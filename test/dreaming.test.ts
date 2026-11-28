@@ -129,12 +129,15 @@ vi.spyOn(Date, "now").mockImplementation(() => now);
 afterAll(() => vi.restoreAllMocks());
 
 let dreamInputs: string[] = [];
+/** Model calls for which the provider answers with an error. */
+let failing: ((user: string) => boolean) | null = null;
 /** Runs while the model "thinks", e.g. to forget a note mid-call. */
 let duringCall: (() => void) | null = null;
 /** The dreaming model: merges the two tea notes, replaces the old job, rolls up the weddings. */
 function generate(_model: string, system: string, user: string): string {
   if (system !== DREAM_PROMPT) return "{}";
   dreamInputs.push(user);
+  if (failing?.(user)) throw new Error("429: rate limited");
   if (duringCall && user.includes("Rachel")) {
     duringCall();
     duringCall = null;
@@ -186,6 +189,7 @@ describe("dreaming in the MemoryObject", () => {
 
   beforeEach(async () => {
     dreamInputs = [];
+    failing = null;
     make();
     await add("The user attended the wedding of Rachel and Mike in the garden.", "2023-03-12");
     await add("The user attended the wedding of Emily and Sarah in the garden.", "2023-06-03");
@@ -306,6 +310,91 @@ describe("dreaming in the MemoryObject", () => {
     await mo.requestReflection(claude, day("2023-11-02"));
     await settle();
     expect(dreamInputs).toHaveLength(2);
+  });
+
+  const dreamLog = (action: string) =>
+    (db.prepare("SELECT detail FROM audit WHERE action = ? ORDER BY rowid").all(action) as { detail: string }[]).map((r) => JSON.parse(r.detail));
+
+  it("asks a neighbourhood again when its model call failed, instead of skipping it for the pass", async () => {
+    // The provider turns down the first two calls that hold the weddings.
+    let left = 2;
+    failing = (user) => user.includes("wedding") && left-- > 0;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(left).toBeLessThanOrEqual(0);
+    // The weddings were rolled up after all, and nothing was given up.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE origin = 'reflection' AND status = 'active'").get()).toEqual({ n: 1 });
+    expect(dreamLog("dream.skipped")).toEqual([]);
+    const runs = dreamLog("dream");
+    expect(runs.reduce((n, r) => n + r.failed, 0)).toBe(2);
+    expect(runs.at(-1)).toMatchObject({ done: true, skipped: 0 });
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("gives a neighbourhood up after three failed calls, says so, and finishes the rest of the pass", async () => {
+    failing = (user) => user.includes("wedding");
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    await settle();
+    const skipped = dreamLog("dream.skipped");
+    expect(skipped.length).toBeGreaterThan(0);
+    expect(skipped[0]).toEqual({ seed: expect.any(String), tries: 3 });
+    // No memory text in the log.
+    expect(JSON.stringify(skipped)).not.toMatch(/wedding/);
+    // The other neighbourhoods were still tidied, and the pass ended.
+    expect(active().filter((c) => c.includes("green tea"))).toHaveLength(1);
+    expect(dreamLog("dream").at(-1)).toMatchObject({ done: true });
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("goes on from where the last pass ended instead of reading every note again", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    expect(first).toBeGreaterThan(0);
+    // A night without anything new: no model call.
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    // A new note about something else has no neighbours: still none.
+    await add("Kubernetes cluster upgrades happen quarterly.", "2023-11-02");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-03"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    // A new wedding is read once, together with the notes around it.
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-04"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first + 1);
+    expect(dreamInputs.at(-1)).toMatch(/Tom and Ana/);
+    expect(dreamInputs.at(-1)).toMatch(/ROLLUP/);
+  });
+
+  it("logs what the guards turned down even when nothing else was proposed", async () => {
+    make();
+    await add("The user paid 200 dollars for the dress in the shop.", "2023-06-03");
+    await add("The user paid 250 dollars for the dress in the shop.", "2023-06-10");
+    await settle();
+    // No tea, job or wedding here: the test model's only proposal comes from this hook.
+    const base = generate;
+    fake.env.AI.run = async (model: string, input: { text?: string[]; messages?: { content: string }[]; contexts?: unknown[] }) => {
+      if (input.messages?.[0]?.content === DREAM_PROMPT) {
+        base(model, input.messages[0].content, input.messages[1]!.content);
+        return { response: JSON.stringify({ merge: [{ keep: 0, drop: [1] }] }) };
+      }
+      return { response: "{}" };
+    };
+    const embed = fakeEnv(generate).env.AI.run;
+    const dreamOnly = fake.env.AI.run;
+    fake.env.AI.run = (async (model: string, input: { text?: string[]; messages?: { content: string }[]; contexts?: unknown[] }) =>
+      input.messages ? dreamOnly(model, input) : embed(model, input)) as typeof fake.env.AI.run;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(dreamInputs.length).toBeGreaterThan(0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'dream.merge'").get()).toEqual({ n: 0 });
+    expect(dreamLog("dream.rejected")).toEqual([[expect.stringMatching(/^merge .* numbers differ$/)]]);
   });
 
   it("does nothing when DREAMING is off", async () => {

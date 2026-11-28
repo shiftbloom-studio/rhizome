@@ -323,14 +323,31 @@ const DREAM_SEEDS_PER_RUN = 300;
 /** Ids remembered as already looked at in the current pass, so a neighbourhood is not sent twice. */
 const DREAM_VISITED = 20_000;
 
+/** A neighbourhood whose model call failed is asked again this many times before the pass moves on without it. */
+const DREAM_TRIES = 3;
+/** Pause before asking again, by failed tries so far; a replayed history only waits out a rate limit. */
+const DREAM_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
+const DREAM_REPLAY_RETRY_MS = [2_000, 10_000, 30_000];
+
 /** Where the dreaming pass is: cursor over notes (created_at, id) and what it has seen this pass. */
 interface DreamState {
   at: number;
   id: string;
   visited: string[];
   passes: number;
-  /** When the last full pass ended. */
+  /** When the last pass ended. */
   doneAt?: number;
+  /** The seed whose model call failed last, and how often in a row. */
+  retry?: { id: string; n: number };
+}
+
+/**
+ * The pass after a finished one. The cursor stays: notes are walked in the order
+ * they were stored, so everything before it has been read, and a new note brings
+ * the older notes around it along as its neighbours.
+ */
+function nextDreamPass(done: DreamState): DreamState {
+  return { at: done.at, id: done.id, visited: [], passes: done.passes };
 }
 
 export class MemoryObject extends DurableObject<Env> {
@@ -2951,12 +2968,13 @@ export class MemoryObject extends DurableObject<Env> {
     this.setMeta("last_reflection_at", String(now));
     this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect', ?)", now, SYSTEM_REFLECTION, JSON.stringify(report));
 
-    // 6. dreaming: a new pass over all notes once the last one is done (src/dreaming.ts).
+    // 6. dreaming: the next pass once the last one is done (src/dreaming.ts). It goes on from
+    // where that one ended, so it reads the notes written since, each with its neighbours.
     // A replayed history (ref "at:...") dreams right away and as of the same time.
     // Otherwise it waits until the person has been away a while (wakeDream).
     if (this.dreamingOn && this.extractionEnabled && !this.dreamPending()) {
       const state = this.dreamState();
-      if (state.doneAt !== undefined) this.saveDreamState({ at: 0, id: "", visited: [], passes: state.passes });
+      if (state.doneAt !== undefined) this.saveDreamState(nextDreamPass(state));
       if (ref.startsWith("at:")) this.enqueue("dream", ref);
       else this.setMeta("dream_wake", String(Date.now() + DREAM_IDLE_MS));
     }
@@ -3188,7 +3206,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
     if (!this.dreamingOn || this.dreamPending()) return;
     const s = this.dreamState();
-    if (s.doneAt !== undefined) this.saveDreamState({ at: 0, id: "", visited: [], passes: s.passes });
+    if (s.doneAt !== undefined) this.saveDreamState(nextDreamPass(s));
     this.enqueue("dream", "idle");
   }
 
@@ -3206,6 +3224,8 @@ export class MemoryObject extends DurableObject<Env> {
    * Runs DREAM_GROUPS_PER_RUN model calls, then comes back until the pass is done
    * or the day's budget is spent. "idle" waits until nothing happened for
    * DREAM_IDLE_MS; "at:<ms>" (a replayed history) runs at once, as of that time.
+   * A neighbourhood whose model call fails is asked again after a pause, up to
+   * DREAM_TRIES times, before the pass moves on without it (dream.skipped).
    */
   private async dream(ref: string): Promise<void> {
     if (!this.dreamingOn || !this.extractionEnabled) return;
@@ -3220,8 +3240,9 @@ export class MemoryObject extends DurableObject<Env> {
     const state = this.dreamState();
     const visited = new Set(state.visited);
     const pools = new Map<string, { id: string; vec: Float32Array }[]>();
-    const report = { groups: 0, seeds: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, budget: false, done: false };
+    const report = { groups: 0, seeds: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false };
     let calls = 0;
+    let retryIn: number | null = null;
     while (calls < DREAM_GROUPS_PER_RUN && report.seeds < DREAM_SEEDS_PER_RUN) {
       // Next note in the walk. Rollups are not seeds: they come along as neighbours.
       const seed = this.sql
@@ -3254,24 +3275,51 @@ export class MemoryObject extends DurableObject<Env> {
         report.budget = true;
         break;
       }
+      const back = { at: state.at, id: state.id };
+      const seen: string[] = [];
+      const see = (id: string) => {
+        if (visited.has(id)) return;
+        visited.add(id);
+        seen.push(id);
+      };
       state.at = Number(seed.created_at);
       state.id = seedId;
-      visited.add(seedId);
+      see(seedId);
       // A note with nothing close to it has nothing to merge, replace or roll up.
       if (near.length === 0) continue;
       calls++;
       const group = this.dreamGroup([seedId, ...near.map((n) => n.item.id)]);
-      for (const n of group) if (!n.rollupOf) visited.add(n.id);
+      for (const n of group) if (!n.rollupOf) see(n.id);
       let plan: DreamPlan;
       try {
         plan = await this.generateJson(model, DREAM_PROMPT, dreamInput(group), (r) => planDream(r, group), 2000, { reasoning_effort: "none" });
       } catch (err) {
         report.failed++;
         console.error("dreaming failed", String(err));
-        continue;
+        const tries = (state.retry?.id === seedId ? state.retry.n : 0) + 1;
+        if (tries >= DREAM_TRIES) {
+          // Given up for good: the walk must not hang on one neighbourhood. Ids only, like the rest of the log.
+          delete state.retry;
+          report.skipped++;
+          this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.skipped', ?)", now, SYSTEM_DREAMING, JSON.stringify({ seed: seedId, tries }));
+          continue;
+        }
+        // Not read yet: the cursor goes back before this seed and its notes count as unseen,
+        // so the next run asks again, after a pause (a rate limit or an outage passes).
+        state.at = back.at;
+        state.id = back.id;
+        for (const id of seen) visited.delete(id);
+        state.retry = { id: seedId, n: tries };
+        retryIn = (replay ? DREAM_REPLAY_RETRY_MS : DREAM_RETRY_MS)[tries - 1]!;
+        break;
       }
+      if (state.retry?.id === seedId) delete state.retry;
       report.groups++;
       report.rejected += plan.rejected.length;
+      // Also when nothing else was proposed: what the guards turn down is how a misbehaving model shows.
+      if (plan.rejected.length) {
+        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rejected', ?)", now, SYSTEM_DREAMING, JSON.stringify(plan.rejected.slice(0, 20)));
+      }
       if (planSize(plan) === 0) continue;
       const done = this.applyDream(plan, group.map((n) => n.id), scope, model, now);
       report.merged += done.merged;
@@ -3281,9 +3329,6 @@ export class MemoryObject extends DurableObject<Env> {
       report.rollups += done.rollups;
       pools.delete(scope);
       const embedFirst = done.rollups + done.rewritten > 0;
-      if (plan.rejected.length) {
-        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rejected', ?)", now, SYSTEM_DREAMING, JSON.stringify(plan.rejected.slice(0, 20)));
-      }
       // New or reworded notes have no embedding until the outbox runs: stop here, so the next run
       // (after the outbox) can put a fresh rollup into the neighbourhoods of its remaining notes.
       if (embedFirst) break;
@@ -3296,7 +3341,7 @@ export class MemoryObject extends DurableObject<Env> {
     } else state.visited = [...visited];
     this.saveDreamState(state);
     if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(report));
-    if (!report.done && !report.budget) this.enqueue("dream", ref, replay ? 0 : 1_000);
+    if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay ? 0 : 1_000));
   }
 
   /** Active notes of a scope with their embeddings, for neighbourhoods. */
