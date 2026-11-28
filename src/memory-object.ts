@@ -578,12 +578,18 @@ export class MemoryObject extends DurableObject<Env> {
 
   async putBlock(
     client: Client,
-    input: { scope: string; label: string; value: string; description?: string; charLimit?: number },
+    input: { scope: string; label: string; value: string; description?: string; charLimit?: number; ifVersion?: number },
   ): Promise<Block> {
     this.userId(client);
     const existing = this.sql
       .exec("SELECT char_limit, version FROM blocks WHERE scope = ? AND label = ?", input.scope, input.label)
       .toArray()[0];
+    // A writer that read version N only replaces version N (0: the block must not exist yet),
+    // so two agents editing the same block cannot silently drop each other's change.
+    const current = existing ? Number(existing.version) : 0;
+    if (input.ifVersion !== undefined && input.ifVersion !== current) {
+      throw new Error(`block changed: ${input.label} is at version ${current}, not ${input.ifVersion}; read it again`);
+    }
     const charLimit = input.charLimit ?? (existing ? Number(existing.char_limit) : 2000);
     if (input.value.length > charLimit) {
       throw new Error(`block value has ${input.value.length} characters, limit is ${charLimit}; condense it first`);
@@ -606,6 +612,18 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   // ----------------------------------------------------------------- reads
+
+  /** Earlier values of one block, newest first. The current value is in listBlocks. */
+  blockVersions(client: Client, scopes: string[], label: string): Omit<Block, "charLimit">[] {
+    this.userId(client);
+    return this.sql
+      .exec("SELECT * FROM block_versions WHERE scope IN (SELECT value FROM json_each(?)) AND label = ? ORDER BY scope, version DESC", JSON.stringify(scopes), label)
+      .toArray()
+      .map((r) => ({
+        scope: String(r.scope), label: String(r.label), value: String(r.value), description: (r.description as string | null) ?? null,
+        version: Number(r.version), updatedAt: iso(r.updated_at), updatedBy: String(r.updated_by),
+      }));
+  }
 
   listBlocks(client: Client, scopes: string[]): Block[] {
     this.userId(client);
@@ -2910,6 +2928,10 @@ export class MemoryObject extends DurableObject<Env> {
         )
         .toArray();
       if (notes.length < 3) return false;
+      // A block under this label that a person or an agent wrote is theirs: reflection only
+      // replaces what reflection wrote.
+      const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
+      if (owner && owner.updated_by !== SYSTEM_REFLECTION) return false;
       const fingerprint = fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).join("\n"));
       if (this.meta(`digest:${scope}:${label}`) === fingerprint) return false;
       const input = notes
