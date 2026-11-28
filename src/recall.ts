@@ -212,16 +212,25 @@ const USER_ROLES = new Set(["user", "human"]);
 
 /** Conversations whose turns compete for a recall's budget: the best ones by their best excerpt. */
 export const CARD_EPISODES = 10;
+/** Conversations a note among the candidates brings along: the first ones it was extracted from. */
+export const NOTE_SOURCE_EPISODES = 2;
 /** Most turns and notes scored in one recall (one reranker call). */
 export const MAX_CARD_UNITS = 200;
-/** A user turn is shown up to this length; longer ones are cut into pieces of it, at most MAX_TURN_PIECES. */
+/**
+ * A user turn is shown up to this length; longer ones are cut into pieces of it. Of a very
+ * long turn the MAX_TURN_PIECES pieces that share the most keywords with the query compete.
+ */
 export const CARD_TURN_CHARS = 1500;
 const MAX_TURN_PIECES = 20;
+/** Pieces looked at in one turn (a unit's place on its card is turn * 1000 + piece). */
+const MAX_TURN_SCAN = 999;
 /** The reranker also sees this much of the reply to a user turn, so a question finds its answer. */
 const REPLY_CHARS = 200;
-/** Of a reply, one window of two sentences is shown, at most this long. */
+/** A reply competes with windows of two sentences, each at most this long. */
 const WINDOW_CHARS = 400;
-/** The best few units of a recall (WIDE_UNITS) show more of a reply: the window and what follows, up to this length. */
+/** Windows of one reply that compete: the ones that share the most keywords with the query. */
+export const REPLY_WINDOWS = 3;
+/** The best few windows of a recall (WIDE_UNITS) show more of their reply: the window and what follows, up to this length. */
 const WIDE_CHARS = 800;
 export const WIDE_UNITS = 3;
 /** Estimated tokens for a card's header line and for each further turn on it. */
@@ -296,12 +305,16 @@ export function sentenceWindows(text: string): string[] {
   return out;
 }
 
-/** Window `index` of sentenceWindows() and the sentences after it, up to `max` characters. */
-export function wideWindow(text: string, index: number, max = WIDE_CHARS): { text: string; last: boolean } {
+/**
+ * Window `index` of sentenceWindows() and the sentences after it, up to `max`
+ * characters and not into window `stop` (a window that is shown on its own).
+ */
+export function wideWindow(text: string, index: number, max = WIDE_CHARS, stop?: number): { text: string; last: boolean } {
   const all = sentences(text);
+  const limit = stop === undefined ? all.length : Math.min(all.length, stop * 2);
   let end = Math.min(all.length, index * 2 + 2);
   let out = all.slice(index * 2, end).join(" ");
-  while (end < all.length && out.length + 1 + all[end]!.length <= max) out += ` ${all[end++]}`;
+  while (end < limit && out.length + 1 + all[end]!.length <= max) out += ` ${all[end++]}`;
   return { text: out.slice(0, max), last: end >= all.length && out.length <= max };
 }
 
@@ -315,8 +328,10 @@ export interface CardUnit {
   text: string;
   /** What the reranker scores. */
   rank: string;
-  /** For a window of a reply: more of it, shown when the unit is among the best WIDE_UNITS. */
+  /** For a window of a reply: more of it, shown when the window is among the best WIDE_UNITS. */
   wide?: string;
+  /** True for a window of a reply (see cardLines). */
+  window?: boolean;
 }
 
 const coverage = (terms: string[][], text: string) => Math.max(0, ...terms.map((t) => keywordCoverage(t, text)));
@@ -324,8 +339,10 @@ const coverage = (terms: string[][], text: string) => Math.max(0, ...terms.map((
 /**
  * The units of one conversation. A user turn is a unit of its own (pieces of
  * CARD_TURN_CHARS when longer) and is scored together with the start of its
- * reply; of every other turn, the window of two sentences that shares the most
- * keywords with the query (the first one on a tie).
+ * reply; of every other turn, the REPLY_WINDOWS windows of two sentences that
+ * share the most keywords with the query (the earlier ones on a tie). One window
+ * alone would leave the choice to literal word overlap: the reranker never saw
+ * the rest of the reply.
  */
 export function turnUnits(key: string, turns: Turn[], terms: string[][]): CardUnit[] {
   const out: CardUnit[] = [];
@@ -335,32 +352,37 @@ export function turnUnits(key: string, turns: Turn[], terms: string[][]): CardUn
     if (USER_ROLES.has(t.role) || t.role === "text") {
       const next = turns[i + 1];
       const reply = next && !USER_ROLES.has(next.role) ? ` [${next.role}] ${next.content.trim().slice(0, REPLY_CHARS)}` : "";
-      const pieces = body.length <= CARD_TURN_CHARS ? [body] : chunk(body.slice(0, CARD_TURN_CHARS * MAX_TURN_PIECES), CARD_TURN_CHARS, 100).slice(0, MAX_TURN_PIECES);
+      const pieces = body.length <= CARD_TURN_CHARS ? [body] : chunk(body, CARD_TURN_CHARS, 100).slice(0, MAX_TURN_SCAN);
       const head = t.role === "text" ? "" : `[${t.role}] `;
-      pieces.forEach((p, j) => {
-        const text = `${head}${j > 0 ? "… " : ""}${p}${j < pieces.length - 1 ? " …" : ""}`;
+      for (const j of bestByCoverage(pieces, terms, MAX_TURN_PIECES)) {
+        const text = `${head}${j > 0 ? "… " : ""}${pieces[j]}${j < pieces.length - 1 ? " …" : ""}`;
         out.push({ key, order: i * 1000 + j, text, rank: text + reply });
-      });
+      }
       return;
     }
     const windows = sentenceWindows(body);
-    if (!windows.length) return;
-    let best = 0;
-    let bestCoverage = -1;
-    windows.forEach((w, j) => {
-      const c = coverage(terms, w);
-      if (c > bestCoverage) {
-        bestCoverage = c;
-        best = j;
-      }
+    const picked = bestByCoverage(windows, terms, REPLY_WINDOWS);
+    picked.forEach((j, n) => {
+      const text = `[${t.role}] ${j > 0 ? "… " : ""}${windows[j]}${j < windows.length - 1 ? " …" : ""}`;
+      // The wider text stops where the next window of this reply begins, so the two never repeat each other.
+      const wide = wideWindow(body, j, WIDE_CHARS, picked[n + 1]);
+      const unit: CardUnit = { key, order: i * 1000 + j, text, rank: text, window: true };
+      if (wide.text.length > windows[j]!.length) unit.wide = `[${t.role}] ${j > 0 ? "… " : ""}${wide.text}${wide.last ? "" : " …"}`;
+      out.push(unit);
     });
-    const text = `[${t.role}] ${best > 0 ? "… " : ""}${windows[best]}${best < windows.length - 1 ? " …" : ""}`;
-    const wide = wideWindow(body, best);
-    const unit: CardUnit = { key, order: i * 1000 + best, text, rank: text };
-    if (wide.text.length > windows[best]!.length) unit.wide = `[${t.role}] ${best > 0 ? "… " : ""}${wide.text}${wide.last ? "" : " …"}`;
-    out.push(unit);
   });
   return out;
+}
+
+/** Positions of the `max` texts that share the most keywords with the query (the earlier ones on a tie), in their order. */
+function bestByCoverage(texts: string[], terms: string[][], max: number): number[] {
+  if (texts.length <= max) return texts.map((_, j) => j);
+  return texts
+    .map((text, j) => ({ j, c: coverage(terms, text) }))
+    .sort((a, b) => b.c - a.c || a.j - b.j)
+    .slice(0, max)
+    .map((x) => x.j)
+    .sort((a, b) => a - b);
 }
 
 /** Score of a unit: the reranker's score against the best unit's, and the share of the query's keywords it holds. */
@@ -370,30 +392,60 @@ export function unitScore(rerank: number, maxRerank: number, terms: string[][], 
 
 /**
  * Picks units best first until the token budget is spent, with at most
- * `maxCards` cards (a unit's key is its card). There is no cap per card and no
- * floor relative to the best unit: a conversation can bring several turns, and a
+ * `maxCards` cards (a unit's key is its card). Keys in `uncapped` (notes) take
+ * none of those places: a note is one line, and counting it would leave
+ * conversations out while budget is left. There is no cap per card and no floor
+ * relative to the best unit: a conversation can bring several turns, and a
  * question spread over many conversations still gets all of them. The best
- * WIDE_UNITS units show their wider text when they have one and it fits. The
- * first unit is always taken. Returns the picked units, best first, with the
- * text they show.
+ * WIDE_UNITS units that have a wider text show it when it fits. The first unit
+ * is always taken. Returns the picked units, best first, with the text they show.
  */
-export function fillCards<T extends { key: string; text: string; score: number; wide?: string }>(units: T[], budget: number, maxCards: number): T[] {
+export function fillCards<T extends { key: string; text: string; score: number; wide?: string }>(
+  units: T[],
+  budget: number,
+  maxCards: number,
+  uncapped?: ReadonlySet<string>,
+): T[] {
   const order = [...units].sort((a, b) => b.score - a.score);
   const open = new Set<string>();
   const out: T[] = [];
   let used = 0;
+  let cards = 0;
+  let widened = 0;
   for (const u of order) {
     const fresh = !open.has(u.key);
-    if (fresh && open.size >= maxCards) continue;
-    const wide = u.wide && out.length < WIDE_UNITS && used + cardCost(u.wide, fresh) <= budget ? u.wide : undefined;
+    const takesPlace = fresh && !uncapped?.has(u.key);
+    if (takesPlace && cards >= maxCards) continue;
+    const wide = u.wide && widened < WIDE_UNITS && used + cardCost(u.wide, fresh) <= budget ? u.wide : undefined;
     const text = wide ?? u.text;
     const cost = cardCost(text, fresh);
     if (used + cost > budget && out.length > 0) continue;
     used += cost;
+    if (takesPlace) cards++;
+    if (wide) widened++;
     open.add(u.key);
     out.push(wide ? { ...u, text } : u);
   }
   return out;
+}
+
+/**
+ * The lines of one card: its picked units in the order of the conversation.
+ * Windows of a reply that follow each other directly become one line, so the
+ * "…" marks only stand where text was left out.
+ */
+export function cardLines(units: Pick<CardUnit, "order" | "text" | "wide" | "window">[]): string[] {
+  const lines: string[] = [];
+  let open: number | null = null; // place of the window the last line ends with, when the next window may join it
+  for (const u of [...units].sort((a, b) => a.order - b.order)) {
+    const rest = /^\[[^\]\n]{1,32}\] … /.exec(u.text);
+    if (u.window && rest && open !== null && u.order === open + 1 && lines.at(-1)!.endsWith(" …")) {
+      lines[lines.length - 1] = `${lines.at(-1)!.slice(0, -2)} ${u.text.slice(rest[0].length)}`;
+    } else lines.push(u.text);
+    // A widened window already runs into the text after it.
+    open = u.window && u.text !== u.wide ? u.order : null;
+  }
+  return lines;
 }
 
 /** Estimated tokens a unit adds: its text, and a header when it opens a card. */
@@ -440,6 +492,8 @@ export function shareUnits<T>(groups: T[][], room: number, priority: (unit: T, g
  * of the query's keywords it holds.
  */
 export function unitPriority(unit: Pick<CardUnit, "text">, lead: string, terms: string[][]): number {
-  const body = unit.text.replace(/^\[[^\]\n]{1,32}\] /, "").replace(/^… /, "").replace(/ …$/, "").slice(0, 200);
-  return (body && lead.includes(body) ? 1 : 0) + coverage(terms, unit.text);
+  // A window joins its two sentences with a space where the excerpt has a line break, so both sides lose their line breaks.
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  const body = flat(unit.text.replace(/^\[[^\]\n]{1,32}\] /, "").replace(/^… /, "").replace(/ …$/, "")).slice(0, 200);
+  return (body && flat(lead).includes(body) ? 1 : 0) + coverage(terms, unit.text);
 }

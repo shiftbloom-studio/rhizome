@@ -17,6 +17,7 @@ import { DUE_SHOWN, dueSection, isLoopId, isValidDue, LOOP_PREFIX, loopsEnabled,
 import {
   assignFactKeys,
   CARD_EPISODES,
+  cardLines,
   confidence,
   diversify,
   fillCards,
@@ -25,6 +26,7 @@ import {
   keywordCoverage,
   keywordTerms,
   MAX_CARD_UNITS,
+  NOTE_SOURCE_EPISODES,
   parseFeatures,
   shouldAbstain,
   shareUnits,
@@ -906,7 +908,10 @@ export class MemoryObject extends DurableObject<Env> {
     // Without the reranker, or when it fails, recall hands out the excerpts as before.
     const cards =
       features.has("turns") && input.cards !== false && input.rerank !== false
-        ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, limit).catch(() => null)
+        ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, limit).catch((err) => {
+            console.error("turn cards failed, recall hands out plain excerpts", String(err));
+            return null;
+          })
         : null;
     const items: MemoryItem[] = cards?.items ?? [];
     let used = cards?.used ?? 0;
@@ -985,14 +990,16 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
-   * Turn cards (recall step "turns"). The conversations of the best excerpts
-   * (CARD_EPISODES, by their best excerpt) are rebuilt from their stored excerpts
-   * and split into turns; turns and the notes among the candidates are scored in
-   * one reranker call (0.7 reranker, 0.3 keyword coverage) and the best fill the
-   * budget, without a cap per conversation. Each conversation becomes one card
-   * with its picked turns in order; a card carries the id and date of the
-   * conversation's best excerpt. Returns null when there is nothing to build
-   * cards from, so recall falls back to plain excerpts.
+   * Turn cards (recall step "turns"). The conversations of the best candidates
+   * (CARD_EPISODES: the conversation of an excerpt, and the conversations a note
+   * was extracted from) are rebuilt from their stored excerpts and split into
+   * turns; turns and the notes among the candidates are scored in one reranker
+   * call (0.7 reranker, 0.3 keyword coverage) and the best fill the budget,
+   * without a cap per conversation. `limit` caps the conversations; notes take
+   * no place. Each conversation becomes one card with its picked turns in order;
+   * a card carries the id and date of the conversation's best excerpt. Returns
+   * null when there is nothing to build cards from, so recall falls back to
+   * plain excerpts.
    */
   private async turnCards(
     query: string,
@@ -1004,24 +1011,51 @@ export class MemoryObject extends DurableObject<Env> {
     budget: number,
     limit: number,
   ): Promise<{ items: MemoryItem[]; used: number } | null> {
+    // Conversations in the order of the candidates. A note brings the conversations it was
+    // extracted from: when the best hits are notes, their turns still compete.
     const lead = new Map<string, (typeof candidates)[number]>();
-    for (const c of candidates) if (c.kind === "chunk" && c.episodeId && !lead.has(c.episodeId)) lead.set(c.episodeId, c);
-    if (lead.size === 0) return null;
-    const episodes = [...lead.keys()].slice(0, CARD_EPISODES);
+    const wanted: string[] = [];
+    for (const c of candidates) {
+      if (c.kind === "chunk") {
+        if (!c.episodeId || lead.has(c.episodeId)) continue;
+        lead.set(c.episodeId, c);
+        if (!wanted.includes(c.episodeId)) wanted.push(c.episodeId);
+        continue;
+      }
+      for (const r of this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' ORDER BY created_at LIMIT ?", c.id, NOTE_SOURCE_EPISODES).toArray()) {
+        if (!wanted.includes(String(r.dst))) wanted.push(String(r.dst));
+      }
+    }
+    if (wanted.length === 0) return null;
     const marks = scopes.map(() => "?").join(", ");
-    const cond = recallCondition("items", window, asOf);
+    // The whole conversation is rebuilt, also from excerpts that left recall on their own
+    // (archived): a card with holes would join turns that never stood next to each other.
+    // The time rules of recallCondition still hold.
+    const when: string[] = [];
+    const whenArgs: number[] = [];
+    if (asOf !== undefined) {
+      when.push("t_event <= ?");
+      whenArgs.push(asOf);
+    }
+    if (window) {
+      when.push("t_event >= ? AND t_event < ?");
+      whenArgs.push(window.from, window.to);
+    }
+    const stored = `FROM items WHERE kind = 'chunk' AND scope IN (${marks})${when.map((w) => ` AND ${w}`).join("")} AND episode_id IN`;
+    const found = new Set(
+      this.sql
+        .exec(`SELECT DISTINCT episode_id ${stored} (${wanted.map(() => "?").join(", ")})`, ...scopes, ...whenArgs, ...wanted)
+        .toArray()
+        .map((r) => String(r.episode_id)),
+    );
+    const episodes = wanted.filter((ep) => found.has(ep)).slice(0, CARD_EPISODES);
+    if (episodes.length === 0) return null;
     const excerpts = new Map<string, string[]>();
-    for (const r of this.sql
-      .exec(
-        `SELECT episode_id, content FROM items WHERE kind = 'chunk' AND episode_id IN (${episodes.map(() => "?").join(", ")})
-         AND scope IN (${marks}) AND ${cond.sql} ORDER BY rowid`,
-        ...episodes,
-        ...scopes,
-        ...cond.args,
-      )
-      .toArray()) {
+    for (const r of this.sql.exec(`SELECT * ${stored} (${episodes.map(() => "?").join(", ")}) ORDER BY rowid`, ...scopes, ...whenArgs, ...episodes).toArray()) {
       const key = String(r.episode_id);
       excerpts.set(key, [...(excerpts.get(key) ?? []), String(r.content)]);
+      // A conversation that came in through a note is carried by its first excerpt.
+      if (!lead.has(key)) lead.set(key, { ...toItem(r), similarity: null, coverage: 0 });
     }
 
     // Notes keep their place; the conversations share the rest of the reranker call,
@@ -1050,7 +1084,7 @@ export class MemoryObject extends DurableObject<Env> {
       ...u,
       score: unitScore(rerank.get(i) ?? 0, maxRerank, terms, u.text) - (notes.get(u.key)?.status === "disputed" ? 0.1 : 0),
     }));
-    const picked = fillCards(scored, budget, limit);
+    const picked = fillCards(scored, budget, limit, new Set(notes.keys()));
 
     const byKey = new Map<string, typeof picked>();
     for (const u of picked) byKey.set(u.key, [...(byKey.get(u.key) ?? []), u]);
@@ -1066,7 +1100,7 @@ export class MemoryObject extends DurableObject<Env> {
         continue;
       }
       const base = lead.get(key)!;
-      const parts = [...list].sort((a, b) => a.order - b.order).map((u) => u.text);
+      const parts = cardLines(list);
       used += parts.reduce((n, p, i) => n + cardCost(p, i === 0), 0);
       const { similarity, coverage: _coverage, vec: _vec, ...item } = base as typeof base & { vec?: unknown };
       const cover = Math.max(...terms.map((t) => keywordCoverage(t, parts.join("\n"))));
