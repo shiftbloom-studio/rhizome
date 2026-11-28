@@ -3369,13 +3369,25 @@ export class MemoryObject extends DurableObject<Env> {
       }
       for (const w of plan.rewrite) {
         if (!this.isActive(w.id)) continue;
+        // The note keeps its id, so what agents and links hold stays valid. Its earlier wording
+        // stays as a row of its own, like a merged duplicate: replaced by the note, no end of
+        // validity, never recalled, and reachable from the note over a reworded_from edge.
+        const before = newId();
+        this.sql.exec(
+          `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at)
+           SELECT ?, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ? FROM items WHERE id = ?`,
+          before, now, now, w.id,
+        );
+        this.link(w.id, before, "reworded_from", 1, now);
         this.sql.exec("UPDATE items SET content = ?, updated_at = ? WHERE id = ?", w.content, now, w.id);
         // New wording, new embedding: the outbox embeds it again and updates the index.
         this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", w.id);
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
         this.refreshFactKeys(w.id);
         // Ids only: the log outlives forget, so it never holds memory text.
-        log("dream.rewrite", { id: w.id });
+        log("dream.rewrite", { id: w.id, before });
         done.rewritten++;
       }
       for (const k of plan.kind) {

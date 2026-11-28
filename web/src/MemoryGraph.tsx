@@ -37,7 +37,7 @@ const HISTORY_COLOR = "#8A0B2C";
 const EDGE_ACTIVE = "#FF2E52";
 const EDGE_CORE = { width: 1, opacity: 0.85 };
 const EDGE_HALO = { width: 4.5, opacity: 0.08, tint: "#FF8FAB" };
-const RED_EDGES = new Set(["supersedes", "merged_into", "contradicts"]);
+const RED_EDGES = new Set(["supersedes", "merged_into", "reworded_from", "contradicts"]);
 const SPARK_COLOR = "#FF2E52";
 /** How close (in CSS pixels) the pointer has to be to a node to hover or pick it. */
 const PICK_RADIUS = 14;

@@ -77,7 +77,7 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
 5. **Dreaming**, unless `DREAMING=off`: a slow care pass over every note, not only the day's changes. It starts after each nightly reflection and whenever nobody has written or recalled for ten minutes. A cursor walks the notes in order; each note with close neighbours (similarity 0.6 or more, same scope) goes to DeepSeek V4.1 Flash with up to 15 of them, about a second and 40 neurons per group. The model may propose to:
    * merge notes that say the same thing,
    * mark a note as replaced by a later one (a new job, a changed preference, a plan that happened),
-   * rewrite a note that cannot be understood on its own,
+   * rewrite a note that cannot be understood on its own (the note keeps its id, and its earlier wording stays as a replaced row linked to it by a `reworded_from` edge),
    * fix a note's kind,
    * write a **rollup**: one note that lists every instance of one kind of thing with its date ("Weddings attended: …", "Races run: …"), so a question like "how many weddings did I go to" finds them in one place. A later pass updates the rollup instead of adding a second one.
 
