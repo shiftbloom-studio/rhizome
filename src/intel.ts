@@ -94,9 +94,16 @@ export function importance(i: ImportanceInput, now = Date.now()): number {
   return Math.round(Math.min(1, Math.max(0, score)) * 1000) / 1000;
 }
 
-/** Old, never recalled, unimportant episode chunks leave the default recall. Raw episodes stay in R2. */
-export function shouldArchive(i: ImportanceInput & { importance: number }, now = Date.now()): boolean {
-  return i.kind === "chunk" && i.accessCount === 0 && i.importance < 0.25 && now - i.lastTouched > 365 * 86_400_000;
+/**
+ * Unimportant episode chunks that memory has held for a year without anyone
+ * recalling them leave the default recall. Raw episodes stay in R2. The year
+ * counts from when the chunk was stored (`storedAt`), not only from when it
+ * was said: an imported or replayed history is old by event time on its first
+ * day, before any recall could have used it.
+ */
+export function shouldArchive(i: ImportanceInput & { importance: number; storedAt: number }, now = Date.now()): boolean {
+  const idleSince = Math.max(i.lastTouched, i.storedAt);
+  return i.kind === "chunk" && i.accessCount === 0 && i.importance < 0.25 && now - idleSince > 365 * 86_400_000;
 }
 
 // ----------------------------------------------------------------- entities

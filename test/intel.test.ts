@@ -65,11 +65,19 @@ describe("importance", () => {
     expect(v).toBeGreaterThan(0);
   });
   it("archives only old, unused, unimportant chunks", () => {
-    const old = { kind: "chunk" as const, trust: "agent_inference", confirmations: 1, accessCount: 0, lastTouched: now - 400 * DAY, importance: 0.1 };
+    const old = { kind: "chunk" as const, trust: "agent_inference", confirmations: 1, accessCount: 0, lastTouched: now - 400 * DAY, storedAt: now - 400 * DAY, importance: 0.1 };
     expect(shouldArchive(old, now)).toBe(true);
     expect(shouldArchive({ ...old, accessCount: 1 }, now)).toBe(false);
     expect(shouldArchive({ ...old, kind: "note" }, now)).toBe(false);
     expect(shouldArchive({ ...old, lastTouched: now - 30 * DAY }, now)).toBe(false);
+  });
+  it("does not archive what was stored less than a year ago, however old the talk is", () => {
+    const imported = { kind: "chunk" as const, trust: "agent_inference", confirmations: 1, accessCount: 0, lastTouched: now - 900 * DAY, importance: 0.1 };
+    expect(shouldArchive({ ...imported, storedAt: now - DAY }, now)).toBe(false);
+    expect(shouldArchive({ ...imported, storedAt: now - 364 * DAY }, now)).toBe(false);
+    expect(shouldArchive({ ...imported, storedAt: now - 366 * DAY }, now)).toBe(true);
+    // A history replayed as of a past date was stored after that date.
+    expect(shouldArchive({ ...imported, storedAt: now + 500 * DAY }, now)).toBe(false);
   });
 });
 
