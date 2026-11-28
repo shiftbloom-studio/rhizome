@@ -2837,23 +2837,34 @@ export class MemoryObject extends DurableObject<Env> {
     const since = Number(this.meta("last_reflection_at") ?? 0);
     const report: Record<string, unknown> = {};
 
-    // 1. importance and decay, archive stale chunks
+    // 1. importance and decay, archive stale chunks. A chunk archived under a rule it no longer
+    // meets (it was confirmed since, or was archived by event time alone) is recalled again.
     let archived = 0;
+    let restored = 0;
     this.ctx.storage.transactionSync(() => {
       for (const r of this.sql
-        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, updated_at, last_accessed, status FROM items WHERE status != 'superseded'")
+        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, created_at, updated_at, last_accessed, status FROM items WHERE status != 'superseded'")
         .toArray()) {
         const input = {
           trust: String(r.trust), kind: r.kind as "chunk" | "note", confirmations: Number(r.confirmations), accessCount: Number(r.access_count),
           lastTouched: Math.max(Number(r.t_event), Number(r.updated_at ?? 0), Number(r.last_accessed ?? 0)),
         };
         const value = importance(input, now);
-        const archive = r.status === "active" && shouldArchive({ ...input, importance: value }, now);
-        if (archive) archived++;
-        this.sql.exec("UPDATE items SET importance = ?, status = CASE WHEN ? THEN 'archived' ELSE status END WHERE id = ?", value, archive ? 1 : 0, r.id);
+        const stale = shouldArchive({ ...input, importance: value, storedAt: Number(r.created_at) }, now);
+        const status = r.status === "active" && stale ? "archived" : r.status === "archived" && r.kind === "chunk" && !stale ? "active" : String(r.status);
+        if (status !== r.status) {
+          if (status === "archived") archived++;
+          else {
+            restored++;
+            // The index may have dropped the vector while the chunk was archived: write it again.
+            this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", r.id, Date.now());
+          }
+        }
+        this.sql.exec("UPDATE items SET importance = ?, status = ? WHERE id = ?", value, status, r.id);
       }
     });
     report.archived = archived;
+    report.restored = restored;
     // Ledger rows that were told long ago, or whose connector stopped asking for the memory.
     this.sql.exec("DELETE FROM deliveries WHERE corrected_at < ? OR (corrected_at IS NULL AND last_at < ?)", now - TOLD_TTL_MS, now - UNTOLD_TTL_MS);
 

@@ -395,16 +395,37 @@ describe("MemoryObject pipeline", () => {
     await mo.addEpisode(claude, { scope: "profile", tEvent: Date.UTC(2023, 4, 10), messages: [{ role: "user", content: "SMALLTALK about the tomatoes in the garden and how fast they grow" }] });
     await settle(mo);
     const chunks = () => db.prepare("SELECT DISTINCT status FROM items WHERE kind = 'chunk'").all();
+    const recallTomatoes = () => mo.recall(claude, { query: "tomatoes garden", scopes: ["profile"], rerank: false });
     // Three weeks after the talk, its chunks are young.
     await mo.requestReflection(web, Date.UTC(2023, 5, 1));
     await settle(mo);
     expect(chunks()).toEqual([{ status: "active" }]);
     expect(mo.stats(web).lastReflection).toBe(String(Date.UTC(2023, 5, 1)));
-    // Today the same chunks are years old, never recalled, and leave the default recall.
+    // Today the talk is years old, but memory has held it for minutes: nobody could have recalled it yet.
     await mo.requestReflection(web);
+    await settle(mo);
+    expect(chunks()).toEqual([{ status: "active" }]);
+    expect((await recallTomatoes()).items[0]).toMatchObject({ kind: "chunk" });
+    // A year in memory without a recall, and it leaves the default recall.
+    db.prepare("UPDATE items SET access_count = 0, last_accessed = NULL WHERE kind = 'chunk'").run();
+    await mo.requestReflection(web, Date.now() + 366 * 86_400_000);
     await settle(mo);
     expect(chunks()).toEqual([{ status: "archived" }]);
     await expect(mo.requestReflection(web, Number.NaN)).rejects.toThrow(/epoch milliseconds/);
+  });
+  it("recalls a chunk again that was archived by its event time alone", async () => {
+    await mo.addEpisode(claude, { scope: "profile", tEvent: Date.UTC(2023, 4, 10), messages: [{ role: "user", content: "SMALLTALK about the tomatoes in the garden and how fast they grow" }] });
+    await settle(mo);
+    // What the rule did before: archived on the first night, by event time.
+    db.prepare("UPDATE items SET status = 'archived' WHERE kind = 'chunk'").run();
+    const recallTomatoes = () => mo.recall(claude, { query: "tomatoes garden", scopes: ["profile"], rerank: false });
+    expect((await recallTomatoes()).items).toHaveLength(0);
+    await mo.requestReflection(web);
+    await settle(mo);
+    expect(db.prepare("SELECT DISTINCT status FROM items WHERE kind = 'chunk'").all()).toEqual([{ status: "active" }]);
+    expect((await recallTomatoes()).items[0]).toMatchObject({ kind: "chunk" });
+    const report = JSON.parse((db.prepare("SELECT detail FROM audit WHERE action = 'reflect' ORDER BY rowid DESC LIMIT 1").get() as { detail: string }).detail);
+    expect(report).toMatchObject({ archived: 0, restored: 1 });
   });
 
   describe("dispute resolution in reflection", () => {
