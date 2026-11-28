@@ -41,6 +41,7 @@ app.onError((err, c) => {
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON body" }, 400);
   const message = err instanceof Error ? err.message : String(err);
   // Validation errors thrown inside the Durable Object arrive as plain errors.
+  if (/block changed:/.test(message)) return c.json({ error: message }, 409);
   if (/empty|limit is|must be|unknown user|invalid grant/.test(message)) return c.json({ error: message }, 400);
   console.error(err);
   return c.json({ error: "internal error" }, 500);
@@ -375,7 +376,7 @@ mem.put("/blocks/:label", async (c) => {
   const client = c.get("client");
   const label = c.req.param("label");
   if (!isValidSlug(label)) throw new HttpError(400, "label must be a lowercase slug, e.g. working-style");
-  const b = await body<{ scope?: string; value?: string; description?: string; charLimit?: number }>(c);
+  const b = await body<{ scope?: string; value?: string; description?: string; charLimit?: number; ifVersion?: number }>(c);
   const scope = writableScope(client, b.scope);
   const value = str(b.value, "value", 20_000);
   if (value === undefined) throw new HttpError(400, "value is required");
@@ -383,7 +384,17 @@ mem.put("/blocks/:label", async (c) => {
   if (charLimit !== undefined && (!Number.isInteger(charLimit) || charLimit < 100 || charLimit > 20_000)) {
     throw new HttpError(400, "charLimit must be an integer between 100 and 20000");
   }
-  return c.json(await memory(c).putBlock(client, { scope, label, value, description: str(b.description, "description", 500), charLimit }));
+  const ifVersion = b.ifVersion === undefined ? undefined : Number(b.ifVersion);
+  if (ifVersion !== undefined && (!Number.isInteger(ifVersion) || ifVersion < 0)) throw new HttpError(400, "ifVersion must be the block's version, or 0 for a new block");
+  return c.json(await memory(c).putBlock(client, { scope, label, value, description: str(b.description, "description", 500), charLimit, ifVersion }));
+});
+
+mem.get("/blocks/:label/versions", async (c) => {
+  const client = c.get("client");
+  const label = c.req.param("label");
+  if (!isValidSlug(label)) throw new HttpError(400, "label must be a lowercase slug, e.g. working-style");
+  const scopes = recallScopes(client, scopeList(c.req.query("scopes")), c.req.query("project"));
+  return c.json({ versions: await memory(c).blockVersions(client, scopes, label) });
 });
 
 mem.get("/episodes", async (c) => {
