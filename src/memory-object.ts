@@ -277,6 +277,13 @@ export interface Block {
 
 type Row = Record<string, SqlStorageValue>;
 
+/** What a delete touched: how many rows went, the episodes whose fact keys need a rebuild, and earlier versions that are current again. */
+interface Dropped {
+  deleted: number;
+  sources: Set<string>;
+  revived: string[];
+}
+
 const OUTBOX_BATCH = 50;
 const JOBS_PER_ALARM = 3;
 const MAX_JOB_ATTEMPTS = 4;
@@ -401,7 +408,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  private enqueue(kind: "extract" | "reflect" | "type" | "dream", ref: string, delayMs = 0): void {
+  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "purge", ref: string, delayMs = 0): void {
     const now = Date.now();
     this.sql.exec("INSERT INTO jobs (kind, ref, not_before, created_at) VALUES (?, ?, ?, ?)", kind, ref, now + delayMs, now);
   }
@@ -1187,58 +1194,168 @@ export class MemoryObject extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- forget
 
-  /** Hard delete of one item, or of an episode with all its chunks and its raw copy. */
-  async forget(client: Client, id: string): Promise<{ deleted: number }> {
+  /**
+   * Hard delete of one item, or of an episode with its chunks, its raw copy and the
+   * notes that were taken from it alone. An excerpt id removes only that excerpt from
+   * search: the conversation it came from still holds the text, so its id is returned.
+   */
+  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
     const episode = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
     const now = Date.now();
     if (episode) {
       if (!can(client, "write", String(episode.scope))) throw new ForbiddenError(String(episode.scope));
+      const r2Key = String(episode.r2_key);
       const chunks = this.sql.exec("SELECT id FROM items WHERE episode_id = ?", id).toArray().map((r) => String(r.id));
+      const notes = this.notesOnlyFrom(id).filter((n) => can(client, "write", n.scope));
+      const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
       this.ctx.storage.transactionSync(() => {
+        for (const n of notes) this.dropNote(n.id, now, dropped);
         for (const c of chunks) this.dropDerived(c);
         this.dropDerived(id);
         this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
         this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
         for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
-        this.audit(client, "forget.episode", { id, chunks: chunks.length });
+        // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
+        this.enqueue("purge", r2Key);
+        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted });
         this.dropOrphanEntities();
       });
-      await this.env.EPISODES.delete(String(episode.r2_key));
+      this.afterDrop(dropped, id);
+      await this.purge(r2Key);
       await this.kick();
-      return { deleted: chunks.length + 1 };
+      return { deleted: chunks.length + 1 + dropped.deleted };
     }
-    const item = this.sql.exec("SELECT scope FROM items WHERE id = ?", id).toArray()[0];
+    const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
     if (!item) return { deleted: 0 };
     if (!can(client, "write", String(item.scope))) throw new ForbiddenError(String(item.scope));
-    // Fact keys hold the note's wording on its source excerpts: drop them, then rebuild from the notes that stay.
-    const sources = this.sql
-      .exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from'", id)
-      .toArray()
-      .map((r) => String(r.dst));
-    const revived = this.sql
-      .exec("SELECT id FROM items WHERE superseded_by = ?", id)
-      .toArray()
-      .map((r) => String(r.id));
+    // A merged duplicate is the same fact under another id, and `remember` may have returned
+    // exactly that id: forget the note it lives on in, which takes every duplicate with it.
+    let target = id;
+    for (const seen = new Set([id]); ; seen.add(target)) {
+      const up = this.sql
+        .exec(
+          `SELECT s.id, s.scope FROM items i JOIN links l ON l.src = i.id AND l.dst = i.superseded_by AND l.kind = 'merged_into'
+           JOIN items s ON s.id = i.superseded_by WHERE i.id = ? AND i.status = 'superseded'`,
+          target,
+        )
+        .toArray()[0];
+      if (!up || seen.has(String(up.id)) || !can(client, "write", String(up.scope))) break;
+      target = String(up.id);
+    }
+    const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
-      for (const ep of sources) {
-        this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND kind = 'chunk')", ep);
-      }
-      // Rollups quote the note: they go with it, including earlier versions.
-      this.dropRollupsOf(id, now);
-      this.dropDerived(id);
-      // Anything that pointed at the forgotten item as its newer version becomes current again.
-      this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", id);
-      this.sql.exec("DELETE FROM items WHERE id = ?", id);
-      this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", id, now);
+      this.dropNote(target, now, dropped);
       this.audit(client, "forget.item", { id });
       this.dropOrphanEntities();
     });
-    for (const ep of sources) this.rebuildFactKeys(ep);
-    if (revived.length) this.ctx.storage.transactionSync(() => revived.forEach((r) => this.refreshFactKeys(r)));
+    this.afterDrop(dropped);
     await this.kick();
-    return { deleted: 1 };
+    return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id) } : { deleted: dropped.deleted };
+  }
+
+  /** Extracted notes whose only source is this episode and that no note a person or agent wrote was merged into. */
+  private notesOnlyFrom(episodeId: string): { id: string; scope: string }[] {
+    return this.sql
+      .exec(
+        `SELECT n.id, n.scope FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' AND n.origin = 'extracted'
+         WHERE l.dst = ? AND l.kind = 'derived_from'
+           AND NOT EXISTS (SELECT 1 FROM links o WHERE o.src = n.id AND o.kind = 'derived_from' AND o.dst != l.dst)
+           AND NOT EXISTS (SELECT 1 FROM links m JOIN items d ON d.id = m.src WHERE m.dst = n.id AND m.kind = 'merged_into' AND d.origin != 'extracted')`,
+        episodeId,
+      )
+      .toArray()
+      .map((r) => ({ id: String(r.id), scope: String(r.scope) }));
+  }
+
+  /**
+   * Deletes one item inside the caller's transaction, with everything that would bring it back:
+   * its merged duplicates (the same text under another id), earlier wordings of it and the
+   * rollups that quote it.
+   * Earlier versions it replaced move on to its own newer version; only when it was the
+   * current one do they become current again.
+   */
+  private dropNote(id: string, now: number, out: Dropped): void {
+    const row = this.sql.exec("SELECT status, superseded_by FROM items WHERE id = ?", id).toArray()[0];
+    if (!row) return;
+    const doomed = [id];
+    for (let i = 0; i < doomed.length; i++) {
+      const duplicates = this.sql
+        .exec(
+          `SELECT i.id FROM items i WHERE i.superseded_by = ? AND i.status = 'superseded' AND EXISTS (
+             SELECT 1 FROM links l WHERE (l.src = i.id AND l.dst = i.superseded_by AND l.kind = 'merged_into')
+                OR (l.src = i.superseded_by AND l.dst = i.id AND l.kind = 'reworded_from'))`,
+          doomed[i]!,
+        )
+        .toArray();
+      for (const d of duplicates) if (!doomed.includes(String(d.id))) doomed.push(String(d.id));
+    }
+    const gone = JSON.stringify(doomed);
+    const next =
+      row.status === "superseded" && row.superseded_by && this.sql.exec("SELECT 1 FROM items WHERE id = ?", String(row.superseded_by)).toArray().length
+        ? String(row.superseded_by)
+        : null;
+    const earlier = this.sql
+      .exec(
+        `SELECT p.id, p.valid_from, p.valid_to, p.expired_at, s.valid_from AS next_from FROM items p JOIN items s ON s.id = p.superseded_by
+         WHERE p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
+        gone, gone,
+      )
+      .toArray();
+    for (const d of doomed) {
+      for (const l of this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from'", d).toArray()) out.sources.add(String(l.dst));
+    }
+    // Fact keys hold the note's wording on its source excerpts: drop them, they are rebuilt from the notes that stay.
+    for (const ep of out.sources) {
+      this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND kind = 'chunk')", ep);
+    }
+    for (const d of doomed) {
+      // Rollups quote the note: they go with it, including earlier versions.
+      this.dropRollupsOf(d, now);
+      this.dropDerived(d);
+    }
+    for (const p of earlier) {
+      const pid = String(p.id);
+      if (next) {
+        this.sql.exec("UPDATE items SET superseded_by = ? WHERE id = ?", next, pid);
+        this.link(next, pid, "supersedes", 1, now);
+        continue;
+      }
+      // An end the replacement gave the fact is lifted; an end date the fact had on its own stays.
+      const closed = closeValidity(
+        p.valid_from == null ? null : Number(p.valid_from),
+        p.next_from == null ? null : Number(p.next_from),
+        Number(p.expired_at ?? now),
+      );
+      const ownEnd = p.valid_to != null && Number(p.valid_to) !== closed;
+      this.sql.exec(
+        "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = CASE WHEN ? THEN valid_to ELSE NULL END, expired_at = NULL WHERE id = ?",
+        ownEnd ? 1 : 0, pid,
+      );
+      out.revived.push(pid);
+    }
+    for (const d of doomed) {
+      this.sql.exec("DELETE FROM items WHERE id = ?", d);
+      this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", d, now);
+    }
+    out.deleted += doomed.length;
+  }
+
+  /** Rebuilds the fact keys a delete touched. `skip` is an episode that was deleted with it. */
+  private afterDrop(dropped: Dropped, skip?: string): void {
+    for (const ep of dropped.sources) if (ep !== skip) this.rebuildFactKeys(ep);
+    if (dropped.revived.length) this.ctx.storage.transactionSync(() => dropped.revived.forEach((r) => this.refreshFactKeys(r)));
+  }
+
+  /** Deletes a raw conversation from R2. On failure its `purge` job stays queued and repeats the delete. */
+  private async purge(r2Key: string): Promise<void> {
+    try {
+      await this.env.EPISODES.delete(r2Key);
+      this.sql.exec("DELETE FROM jobs WHERE kind = 'purge' AND ref = ?", r2Key);
+    } catch (err) {
+      console.error("raw copy not deleted yet, will retry", String(err));
+    }
   }
 
   /** Everything the person owns, page by page, for export. */
@@ -1988,6 +2105,7 @@ export class MemoryObject extends DurableObject<Env> {
         else if (job.kind === "reflect") await this.reflect(String(job.ref).startsWith("at:") ? Number(String(job.ref).slice(3)) : Date.now(), String(job.ref));
         else if (job.kind === "dream") await this.dream(String(job.ref));
         else if (job.kind === "type") await this.fileRecords();
+        else if (job.kind === "purge") await this.env.EPISODES.delete(String(job.ref));
         this.sql.exec("DELETE FROM jobs WHERE seq = ?", job.seq);
       } catch (err) {
         const attempts = Number(job.attempts) + 1;
@@ -2003,7 +2121,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
 
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
-    if (due.some((j) => j.kind !== "extract" && j.kind !== "type")) this.queueRecords();
+    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge")) this.queueRecords();
 
     const outboxPending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE attempts < 8").toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
@@ -2242,7 +2360,11 @@ export class MemoryObject extends DurableObject<Env> {
 
     const created: string[] = [];
     const counts: Record<string, number> = { same: 0, update: 0, contradicts: 0, new: 0 };
+    let forgotten = false;
     this.ctx.storage.transactionSync(() => {
+      // Forgotten while the model was working: nothing taken from it may be written.
+      forgotten = this.sql.exec("SELECT 1 FROM episodes WHERE id = ?", episodeId).toArray().length === 0;
+      if (forgotten) return;
       const entityIds = this.upsertEntities(extraction.entities, tEvent);
       for (const id of entityIds.values()) this.mention(episodeId, id);
       for (const p of plans) {
@@ -2308,6 +2430,7 @@ export class MemoryObject extends DurableObject<Env> {
         now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model, ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length }),
       );
     });
+    if (forgotten) return;
     this.storeFactKeys(episodeId, facts.map((f) => f.statement), vectors);
     if (created.length) this.queueRecords();
     if (created.length) await this.kick(100);
