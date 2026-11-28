@@ -2,7 +2,7 @@
 // Dreaming: the guards on what the model proposes (src/dreaming.ts) and the care
 // pass in the MemoryObject (cursor, budget, idle wait, audit, rollups, forget).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, numbers, planDream, type DreamNote } from "../src/dreaming";
+import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, names, negated, numbers, planDream, type DreamNote } from "../src/dreaming";
 import { MemoryObject } from "../src/memory-object";
 import type { Client } from "../src/scopes";
 import { fakeEnv, fakeState } from "./support/fake-do";
@@ -115,7 +115,73 @@ describe("planDream guards", () => {
 
   it("shows rollups with the numbers of their members", () => {
     expect(dreamInput(group).split("\n").at(-1)).toBe("7. (2023-03-12, ROLLUP of 0) Weddings attended: | - Rachel and Mike (2023-03-12)");
-    expect([...numbers("On 2023-03-12, 1,5 kg and 03")]).toEqual(["2023", "3", "12", "1.5"]);
+    // A full date is one value; other numbers lose leading zeros.
+    expect([...numbers("On 2023-03-12, 1,5 kg and 03")]).toEqual(["2023-03-12", "1.5", "3"]);
+  });
+
+  it("finds names and negations", () => {
+    expect([...names("The user attended Rachel and Mike's wedding. Emily was there too, I think.")]).toEqual(["rachel", "mike"]);
+    expect([...names("Trips:\n- Lisbon (2023-03-12)\n- took the Porto train")]).toEqual(["porto"]);
+    expect(negated("The user no longer prefers dark roast.")).toBe(true);
+    expect(negated("The user doesn't eat meat.")).toBe(true);
+    expect(negated("Der Nutzer trinkt keinen Kaffee.")).toBe(true);
+    expect(negated("The user prefers dark roast and knows a notary.")).toBe(false);
+  });
+
+  it("does not merge two instances of the same kind of thing, or a statement with its negation", () => {
+    const close = [
+      note("w1", "The user attended the wedding of Rachel and Mike.", "2023-03-12"),
+      note("w2", "The user attended the wedding of Emily and Sarah.", "2023-06-03"),
+      note("d1", "The user has a dog called Max.", "2023-01-01"),
+      note("d2", "The user has a dog called Bella.", "2023-01-01"),
+      note("c1", "The user prefers dark roast coffee.", "2023-01-01"),
+      note("c2", "The user no longer prefers dark roast coffee.", "2023-09-01"),
+      note("c3", "User prefers dark roast coffee.", "2023-02-01"),
+    ];
+    const plan = planDream({ merge: [{ keep: 0, drop: [1] }, { keep: 2, drop: [3] }, { keep: 4, drop: [5, 6] }] }, close);
+    expect(plan.merge).toEqual([{ keep: "c1", drop: ["c3"] }]);
+    expect(plan.rejected).toEqual([
+      "merge w2 into w1: names differ",
+      "merge d2 into d1: names differ",
+      "merge c2 into c1: one of them is negated",
+    ]);
+  });
+
+  it("rewrites keep every name, take new names only from the group and keep a negation", () => {
+    const loose = [
+      note("m", "The user does not eat meat and avoids fish.", "2023-01-10", { trust: "agent_inference" }),
+      note("w", "The user attended the wedding of Rachel and Mike.", "2023-03-12"),
+      note("p", "it was at Rachel's place", "2023-03-12", { trust: "agent_inference" }),
+    ];
+    const plan = planDream(
+      {
+        rewrite: [
+          { note: 0, text: "The user eats meat and fish." },
+          { note: 2, text: "The wedding was at her place." },
+          { note: 2, text: "The wedding was at Rachel's place in Lisbon." },
+          { note: 2, text: "The wedding of Rachel and Mike was at Rachel's place." },
+        ],
+      },
+      loose,
+    );
+    expect(plan.rewrite).toEqual([{ id: "p", content: "The wedding of Rachel and Mike was at Rachel's place." }]);
+    expect(plan.rejected).toEqual(["rewrite m: negation changed", "rewrite p: names changed", "rewrite p: names changed"]);
+  });
+
+  it("does not let a rollup put the parts of two dates together", () => {
+    const text = (a: string, b: string, extra = "") => `Weddings attended${extra}:\n- Rachel and Mike (${a})\n- Emily and Sarah (${b})`;
+    const plan = planDream(
+      {
+        rollups: [
+          { members: [0, 1], text: text("2023-06-12", "2023-03-03") },
+          { members: [0, 1], text: text("2023-03-12", "2023-06-03") + "\n3 weddings in total" },
+          { members: [0, 1], text: text("2023-03-12", "2023-06-03", " in 2023") },
+        ],
+      },
+      group,
+    );
+    expect(plan.rollups.map((u) => u.content)).toEqual([text("2023-03-12", "2023-06-03", " in 2023")]);
+    expect(plan.rejected).toEqual(["rollup: 2 numbers not in its members", "rollup: 1 numbers not in its members"]);
   });
 });
 
