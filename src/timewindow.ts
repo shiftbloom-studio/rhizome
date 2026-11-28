@@ -118,23 +118,36 @@ function validDay(year: number, month: number, day: number): [number, number] | 
   return [t, t + DAY];
 }
 
-type Rule = { re: RegExp; window: (m: RegExpExecArray, now: number) => [number, number] | null };
+type Rule = {
+  re: RegExp;
+  /** `year` replaces the guessed year of a date that names none (see `floating`). */
+  window: (m: RegExpExecArray, now: number, year?: number) => [number, number] | null;
+  /** True for a match that is a day or month without a year. */
+  floating?: (m: RegExpExecArray) => boolean;
+  /** False for a match that only counts as a date next to a date word. */
+  plain?: (m: RegExpExecArray) => boolean;
+};
 
 const MONTH_NAMES = Object.keys(MONTHS).sort((a, b) => b.length - a.length).join("|");
 const WEEKDAY_NAMES = Object.keys(WEEKDAYS).join("|");
 const NUMBER_WORDS = `\\d{1,3}|${Object.keys(NUMBERS).sort((a, b) => b.length - a.length).join("|")}`;
 const UNIT_WORDS = "days?|weeks?|months?|years?|tagen?|tage|wochen?|monaten?|monate|jahren?|jahre";
 
+// Words that announce a date. "3.11.24" and "5 may" are dates after one of them
+// and a version number or a verb elsewhere ("Python 3.11.24", "5 may be enough").
+const DATE_WORD = /\b(?:on|am|vom|von|den|dem|of|from|to|and|und|between|zwischen|since|seit|after|nach|ab|before|until|till|bis|zum|date|dated|datum)\s*$/;
+
 // Most specific first. Every rule runs on folded text (lowercase, no diacritics).
 const RULES: Rule[] = [
-  // 2026-03-14, 14.03.2026, 14.3.26
+  // 2026-03-14, 14.03.2026, am 14.3.26
   {
     re: /\b(\d{4})-(\d{2})-(\d{2})\b/g,
     window: (m) => validDay(Number(m[1]), Number(m[2]) - 1, Number(m[3])),
   },
   {
-    re: /\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})\b/g,
+    re: /(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})\b(?!\.\d)/g,
     window: (m) => validDay(m[3]!.length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]) - 1, Number(m[1])),
+    plain: (m) => m[3]!.length === 4,
   },
   // 2026-03
   {
@@ -144,18 +157,22 @@ const RULES: Rule[] = [
   // 14 march 2026, 14. marz, am 14. marz
   {
     re: new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th|\\.)?\\s+(?:of\\s+)?(${MONTH_NAMES})\\b\\.?(?:,?\\s+(\\d{4}))?`, "g"),
-    window: (m, now) => {
+    window: (m, now, year) => {
       const month = MONTHS[m[2]!]!;
-      return validDay(m[3] ? Number(m[3]) : recentMonth(month, now), month, Number(m[1]));
+      return validDay(m[3] ? Number(m[3]) : (year ?? recentMonth(month, now)), month, Number(m[1]));
     },
+    floating: (m) => !m[3],
+    // "may" is also a verb: "5 may" needs a year, an ordinal or a date word.
+    plain: (m) => m[2] !== "may" || Boolean(m[3]) || /^\d{1,2}(?:st|nd|rd|th|\.)/.test(m[0]),
   },
   // march 14, march 14th 2026
   {
     re: new RegExp(`\\b(${MONTH_NAMES})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\d)(?:,?\\s+(\\d{4}))?`, "g"),
-    window: (m, now) => {
+    window: (m, now, year) => {
       const month = MONTHS[m[1]!]!;
-      return validDay(m[3] ? Number(m[3]) : recentMonth(month, now), month, Number(m[2]));
+      return validDay(m[3] ? Number(m[3]) : (year ?? recentMonth(month, now)), month, Number(m[2]));
     },
+    floating: (m) => !m[3],
   },
   // march 2026, im marz 2026
   {
@@ -165,10 +182,11 @@ const RULES: Rule[] = [
   // in march, im marz, during may (a bare month name needs a preposition; "may" is also a verb)
   {
     re: new RegExp(`\\b(?:in|im|during|seit|since|until|bis|before)\\s+(?:the\\s+month\\s+of\\s+|monat\\s+)?(${MONTH_NAMES})\\b`, "g"),
-    window: (m, now) => {
+    window: (m, now, year) => {
       const month = MONTHS[m[1]!]!;
-      return monthWindow(recentMonth(month, now), month);
+      return monthWindow(year ?? recentMonth(month, now), month);
     },
+    floating: () => true,
   },
   // in 2025, im jahr 2025, year 2025
   {
@@ -232,46 +250,116 @@ const RULES: Rule[] = [
   },
 ];
 
+/** Days on each side of the day that "n weeks/months/years ago" points at. */
+const AGO_MARGIN_DAYS = { week: 3, month: 15, year: 182 } as const;
+
+/**
+ * "3 days ago" is that day. "two weeks ago" is the week around the day 14 days
+ * back, not the calendar week it falls in, and months and years likewise.
+ */
 function ago(numberWord: string, unitWord: string, now: number): [number, number] | null {
   const n = num(numberWord);
   const unit = unitOf(unitWord);
   if (n === null || !unit) return null;
-  return unitWindow(unit, shift(unit, now, -n));
+  const target = shift(unit, now, -n);
+  if (unit === "day") return unitWindow("day", target);
+  const margin = AGO_MARGIN_DAYS[unit];
+  return [startOfDay(target) - margin * DAY, startOfDay(target) + (margin + 1) * DAY];
 }
 
 function fold(text: string): string {
   return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/ß/g, "ss").toLowerCase();
 }
 
+// The word in front of a time expression that opens its window to now, or ends it there.
+const SINCE = /\b(?:since|seit|after|nach|ab)(?: the| dem)?\s*$/;
+const BEFORE = /\b(?:before|until|till|bis|vor)(?: the| zum| zur| dem)?\s*$/;
+
+interface Hit {
+  rule: Rule;
+  m: RegExpExecArray;
+  start: number;
+  end: number;
+  from: number;
+  to: number;
+  /** "since X": the window runs on to now. */
+  open: boolean;
+  /** "before X": the window ends where X starts. */
+  cut: boolean;
+}
+
 /**
- * The time window a query talks about, or null when it names none. The first
- * (most specific) rule that matches wins. "since X" / "seit X" stretches the
- * window to now; "before X" / "until X" / "bis X" ends it where X starts.
+ * The time window a query talks about, or null when it names none. Where two
+ * rules read the same words, the more specific one counts.
+ *
+ * One time expression: "since X" / "seit X" / "after X" stretches its window to
+ * now; "before X" / "until X" / "bis X" ends it where X starts.
+ *
+ * Several ("from March 3 to May 20", "between Monday and yesterday"): the window
+ * runs from the earliest start to the latest end, so a range is never cut down
+ * to its first day. A date without a year takes the year named elsewhere in the
+ * query ("from March 3 to May 20, 2025"), and moves back a year when it would
+ * otherwise fall after the date that follows it.
+ *
  * Windows never reach past `now`.
  */
 export function parseTimeWindow(query: string, now = Date.now()): TimeWindow | null {
   const text = fold(query);
+  const hits: Hit[] = [];
   for (const rule of RULES) {
     rule.re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = rule.re.exec(text))) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (hits.some((h) => start < h.end && end > h.start)) continue;
+      const before = text.slice(Math.max(0, start - 12), start);
+      if (rule.plain && !rule.plain(m) && !DATE_WORD.test(before)) continue;
       const w = rule.window(m, now);
       if (!w || !(w[0] < w[1])) continue;
-      let [from, to] = w;
-      const before = text.slice(Math.max(0, m.index - 12), m.index);
-      const lead = m[0];
-      if (/\b(?:since|seit)\s*$/.test(before) || /^(?:since|seit)\b/.test(lead)) to = now + 1;
-      else if (/\b(?:before|until|till|bis(?: zum| zur)?)\s*$/.test(before) || /^(?:before|until|bis)\b/.test(lead)) {
-        to = from;
-        from = 0;
-      }
-      if (from > now) continue; // a future window has nothing to recall
-      to = Math.min(to, now + 1);
-      if (!(from < to)) continue;
-      return { from, to, text: m[0].trim() };
+      const open = SINCE.test(before) || /^(?:since|seit)\b/.test(m[0]);
+      const cut = !open && (BEFORE.test(before) || /^(?:before|until|bis)\b/.test(m[0]));
+      hits.push({ rule, m, start, end, from: w[0], to: w[1], open, cut });
     }
   }
-  return null;
+  if (hits.length === 0) return null;
+  hits.sort((a, b) => a.start - b.start);
+
+  let from: number;
+  let to: number;
+  if (hits.length === 1) {
+    const h = hits[0]!;
+    from = h.cut ? 0 : h.from;
+    to = h.open ? now + 1 : h.cut ? h.from : h.to;
+  } else {
+    alignYears(hits, now);
+    from = Math.min(...hits.map((h) => h.from));
+    to = hits.some((h) => h.open) ? now + 1 : Math.max(...hits.map((h) => h.to));
+  }
+  if (from > now) return null; // a future window has nothing to recall
+  to = Math.min(to, now + 1);
+  if (!(from < to)) return null;
+  return { from, to, text: hits.map((h) => text.slice(h.start, h.end).trim()).join(" … ") };
+}
+
+/** Gives the dates without a year in a query with several dates the year the others imply. */
+function alignYears(hits: Hit[], now: number): void {
+  const floating = (h: Hit) => h.rule.floating?.(h.m) ?? false;
+  const move = (h: Hit, year: number) => {
+    const w = h.rule.window(h.m, now, year);
+    if (w && w[0] < w[1]) [h.from, h.to] = w;
+  };
+  const named = new Set(hits.filter((h) => !floating(h)).flatMap((h) => yearsIn(h.m[0])));
+  if (named.size === 1) for (const h of hits) if (floating(h)) move(h, [...named][0]!);
+  for (let i = hits.length - 2; i >= 0; i--) {
+    const h = hits[i]!;
+    if (floating(h) && h.from > hits[i + 1]!.from) move(h, new Date(h.from).getUTCFullYear() - 1);
+  }
+}
+
+/** The four-digit years written in a matched expression. */
+function yearsIn(match: string): number[] {
+  return [...match.matchAll(/\b((?:19|20)\d{2})\b/g)].map((y) => Number(y[1]));
 }
 
 /**
