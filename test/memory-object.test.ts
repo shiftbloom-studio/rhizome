@@ -3,7 +3,7 @@
 // bindings: extraction, conflict resolution, merging, recall, forgetting and reflection.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DISPUTE_PROMPT, EXTRACTION_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, RESOLVER_PROMPT } from "../src/intel";
-import { MemoryObject } from "../src/memory-object";
+import { jobBackoff, MemoryObject } from "../src/memory-object";
 import { RECORDS_PROMPT } from "../src/records";
 import { MIGRATIONS } from "../src/schema";
 import type { Client } from "../src/scopes";
@@ -335,6 +335,76 @@ describe("MemoryObject pipeline", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM entities").get()).toEqual({ n: 2 });
     for (const n of notes()) await mo.forget(web, String(n.id));
     expect(db.prepare("SELECT COUNT(*) AS n FROM entities").get()).toEqual({ n: 0 });
+  });
+
+  it("keeps retrying a job through a long model outage and extracts once the model is back", async () => {
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
+    const run = fake.env.AI.run;
+    fake.env.AI.run = async (model, input) => {
+      if (input.messages) throw new Error("daily quota used up");
+      return run(model, input);
+    };
+    // Twelve failed tries over more than a day: far past the four tries a job used to get.
+    for (let i = 0; i < 12; i++) {
+      now += 7 * 3_600_000;
+      await mo.alarm();
+    }
+    expect(notes()).toHaveLength(0);
+    expect(mo.stats(claude)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
+    expect(db.prepare("SELECT attempts FROM jobs").get()).toEqual({ attempts: 12 });
+    fake.env.AI.run = run;
+    now += 7 * 3_600_000;
+    await settle(mo);
+    expect(notes()).toHaveLength(1);
+    expect(mo.stats(claude)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
+  });
+
+  it("sets a job aside after sixteen failed tries and reports it", async () => {
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
+    fake.env.AI.run = async (model, input) => {
+      if (input.messages) throw new Error("model is gone");
+      return { data: (input.text ?? []).map(() => new Array(64).fill(0)) };
+    };
+    for (let i = 0; i < 20; i++) {
+      now += 7 * 3_600_000;
+      await mo.alarm();
+    }
+    expect(db.prepare("SELECT attempts, last_error FROM jobs").get()).toEqual({ attempts: 16, last_error: "Error: model is gone" });
+    expect(mo.stats(claude)).toMatchObject({ pendingJobs: 0, failedJobs: 1 });
+    expect(jobBackoff(1)).toBe(60_000);
+    expect(jobBackoff(4)).toBe(480_000);
+    expect(jobBackoff(15)).toBe(6 * 3_600_000);
+  });
+
+  it("does not pay for the extraction again when the embedding of its facts fails", async () => {
+    const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
+    const run = fake.env.AI.run;
+    let failed = 0;
+    fake.env.AI.run = async (model, input) => {
+      if (input.text?.[0]?.startsWith("The user wants the AGPL") && failed++ === 0) throw new Error("embedding failed");
+      return run(model, input);
+    };
+    extractionInputs = [];
+    // Three alarms within the first minute: the job fails once and then waits.
+    for (let i = 0; i < 3; i++) {
+      now += 5_000;
+      await mo.alarm();
+    }
+    expect(failed).toBeGreaterThan(0);
+    expect(notes()).toHaveLength(0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key = ?").get(`extraction:${ep.id}`)).toEqual({ n: 1 });
+    now += 3_600_000;
+    await settle(mo);
+    expect(notes()).toHaveLength(1);
+    expect(extractionInputs).toHaveLength(1);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'extraction:%'").get()).toEqual({ n: 0 });
+  });
+
+  it("reports vectors that wait for a requeue apart from the ones still being tried", async () => {
+    const note = await mo.addNote(claude, { scope: "profile", content: "The user lives in Hamburg and works remotely.", kind: "fact" });
+    db.prepare("UPDATE outbox SET attempts = 8 WHERE item_id = ?").run(note.id);
+    db.prepare("INSERT INTO outbox (op, item_id, attempts, created_at) VALUES ('delete', 'gone', 9, 1)").run();
+    expect(mo.stats(claude)).toMatchObject({ pendingVectors: 1, stalledVectors: 1 });
   });
 
   it("serves the explorer: graph, detail, scopes and activity", async () => {

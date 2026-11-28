@@ -279,7 +279,12 @@ type Row = Record<string, SqlStorageValue>;
 
 const OUTBOX_BATCH = 50;
 const JOBS_PER_ALARM = 3;
-const MAX_JOB_ATTEMPTS = 4;
+/** Tries before a job is set aside. With the waits of jobBackoff that is about 44 hours, longer than a daily model quota stays spent. */
+const MAX_JOB_ATTEMPTS = 16;
+/** Wait before a failed job runs again: 1 minute, doubling, at most 6 hours. */
+export function jobBackoff(attempts: number): number {
+  return Math.min(2 ** attempts * 30_000, 6 * 3_600_000);
+}
 /** Notes compared against when resolving a new fact. Personal memories stay far below this. */
 const MAX_CANDIDATES = 5000;
 /** Disputed pairs per reflection run that go to the model, in one request. */
@@ -1269,13 +1274,18 @@ export class MemoryObject extends DurableObject<Env> {
       items: one("SELECT COUNT(*) AS n FROM items"),
       notes: one("SELECT COUNT(*) AS n FROM items WHERE kind = 'note'"),
       blocks: one("SELECT COUNT(*) AS n FROM blocks"),
-      pendingVectors: one("SELECT COUNT(*) AS n FROM outbox"),
+      // Deletes are always retried; an upsert that failed too often waits for the next requeue.
+      // (8 is the number of tries the outbox gives a row before it sets it aside.)
+      pendingVectors: one("SELECT COUNT(*) AS n FROM outbox WHERE attempts < 8 OR op = 'delete'"),
+      stalledVectors: one("SELECT COUNT(*) AS n FROM outbox WHERE attempts >= 8 AND op = 'upsert'"),
       disputed: one("SELECT COUNT(*) AS n FROM items WHERE status = 'disputed'"),
       superseded: one("SELECT COUNT(*) AS n FROM items WHERE status = 'superseded'"),
       archived: one("SELECT COUNT(*) AS n FROM items WHERE status = 'archived'"),
       entities: one("SELECT COUNT(*) AS n FROM entities"),
       links: one("SELECT COUNT(*) AS n FROM links"),
       pendingJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts < " + MAX_JOB_ATTEMPTS),
+      // Jobs that failed on every try. They stay in the table with their last error.
+      failedJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts >= " + MAX_JOB_ATTEMPTS),
       lastReflection: this.meta("last_reflection_at"),
       bytes: this.ctx.storage.sql.databaseSize,
     };
@@ -1994,7 +2004,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec(
           "UPDATE jobs SET attempts = ?, not_before = ?, last_error = ? WHERE seq = ?",
           attempts,
-          Date.now() + Math.min(2 ** attempts * 30_000, 3_600_000),
+          Date.now() + jobBackoff(attempts),
           String(err).slice(0, 500),
           job.seq,
         );
@@ -2130,6 +2140,23 @@ export class MemoryObject extends DurableObject<Env> {
 
   // ------------------------------------------------------ fact extraction
 
+  /**
+   * An extraction answer kept from an earlier try of the same job. The numbers the model gave
+   * for related notes belong to the prompt of that try, so its labels are dropped and the
+   * facts are compared with memory again.
+   */
+  private keptExtraction(key: string): Extraction | null {
+    const kept = this.meta(key);
+    if (!kept) return null;
+    try {
+      const e = JSON.parse(kept) as Extraction;
+      return { facts: e.facts.map((f) => ({ ...f, relation: null, related: null })), entities: e.entities };
+    } catch {
+      this.sql.exec("DELETE FROM meta WHERE key = ?", key);
+      return null;
+    }
+  }
+
   /** Notes of the given scopes with their embeddings, for exact similarity. */
   private candidates(scopes: string[], excludeIds: string[] = []) {
     return this.sql
@@ -2182,10 +2209,20 @@ export class MemoryObject extends DurableObject<Env> {
       relatedSection(related);
     const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     // No thinking: on long episodes the flash model spends the whole budget on it, and the JSON comes out cut off.
-    const extraction = await this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" });
+    // The model's answer is kept until its notes are written. A step that fails after the paid
+    // call (the embedding of the facts) then repeats without paying for the extraction again.
+    const keptKey = `extraction:${episodeId}`;
+    let extraction = this.keptExtraction(keptKey);
+    if (!extraction) {
+      extraction = await this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" });
+      this.setMeta(keptKey, JSON.stringify(extraction));
+    }
     const now = Date.now();
     if (extraction.facts.length === 0 && extraction.entities.length === 0) {
-      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract.none', ?)", now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId }));
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("DELETE FROM meta WHERE key = ?", keptKey);
+        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract.none', ?)", now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId }));
+      });
       return;
     }
 
@@ -2243,6 +2280,7 @@ export class MemoryObject extends DurableObject<Env> {
     const created: string[] = [];
     const counts: Record<string, number> = { same: 0, update: 0, contradicts: 0, new: 0 };
     this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM meta WHERE key = ?", keptKey);
       const entityIds = this.upsertEntities(extraction.entities, tEvent);
       for (const id of entityIds.values()) this.mention(episodeId, id);
       for (const p of plans) {
@@ -2574,6 +2612,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM links WHERE src = ? OR dst = ?", id, id);
     this.sql.exec("DELETE FROM mentions WHERE ref = ?", id);
     this.sql.exec("DELETE FROM jobs WHERE ref = ?", id);
+    this.sql.exec("DELETE FROM meta WHERE key = ?", `extraction:${id}`);
   }
 
   // ------------------------------------------------------------ reflection
