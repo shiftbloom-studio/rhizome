@@ -43,7 +43,7 @@ Propose only changes that clearly make the memory better. Most groups need few o
 - "supersede": a later note replaces an earlier one because something changed (new job, moved, changed preference, a newer number). "old" and "new" are note numbers; "new" must be the later note.
 - "rewrite": a note that cannot be understood on its own (missing subject, "it", "that thing", fragments). Give the full new text. Keep every fact, name, number and date. Not for notes that are fine.
 - "kind": a note with the wrong kind (preference, decision, fact, learning, note).
-- "rollups": when two or more notes are separate instances of one kind of thing the person did, owns, attended, bought, visited or counts (weddings, trips, purchases, pets, courses, books read, ...), write one rollup that lists every instance on its own line with the date shown for its note (YYYY-MM-DD), so a later question like "how many weddings did I attend" finds them together. Start with a short title line naming the category, for example "Weddings attended:". "members" are the note numbers listed. If a ROLLUP for that category is in the group, include it in "members" and write the updated full list. List only things that happened or are true, not plans: when a plan and its outcome are both there, list the outcome once. Do not roll up notes that are the same instance (merge those).
+- "rollups": when two or more notes are separate instances of one kind of thing the person did, owns, attended, bought, visited or counts (weddings, trips, purchases, pets, courses, books read, ...), write one rollup that lists every instance on its own line with the date shown for its note (YYYY-MM-DD, copied exactly), so a later question like "how many weddings did I attend" finds them together. Start with a short title line naming the category, for example "Weddings attended:". "members" are the note numbers listed. If a ROLLUP for that category is in the group, include it in "members" and write the updated full list. The date shown for a note is the date the note is from, which can be later than the event: when a note's text says when the event was ("last June", "two weeks earlier"), keep those words in its line. List only things that happened or are true, not plans: when a plan and its outcome are both there, list the outcome once. Do not roll up notes that are the same instance (merge those).
 
 Output only JSON, with empty lists where nothing applies:
 {"merge":[{"keep":0,"drop":[3]}],"supersede":[{"old":1,"new":4}],"rewrite":[{"note":2,"text":"..."}],"kind":[{"note":5,"kind":"preference"}],"rollups":[{"members":[0,6,7],"text":"Weddings attended:\\n- ... (2023-03-12)\\n- ..."}]}`;
@@ -93,9 +93,46 @@ export function dreamInput(notes: DreamNote[]): string {
     .join("\n");
 }
 
-/** Numbers in a text, without leading zeros, so "03" and "3" count as the same. */
+const DATE = /\b\d{4}-\d{2}-\d{2}\b/g;
+
+/**
+ * Numbers in a text, without leading zeros, so "03" and "3" count as the same.
+ * A date written as YYYY-MM-DD is one value: its parts are not numbers of their
+ * own, so the parts of two dates cannot be put together into a third.
+ */
 export function numbers(text: string): Set<string> {
-  return new Set([...text.matchAll(/\d+(?:[.,]\d+)?/g)].map((m) => m[0].replace(",", ".").replace(/^0+(?=\d)/, "")));
+  const out = new Set<string>();
+  const rest = text.replace(DATE, (d) => {
+    out.add(d);
+    return " ";
+  });
+  for (const m of rest.matchAll(/\d+(?:[.,]\d+)?/g)) out.add(m[0].replace(",", ".").replace(/^0+(?=\d)/, ""));
+  return out;
+}
+
+const words = (text: string) => text.match(/\p{L}[\p{L}\p{M}'’-]*/gu) ?? [];
+const plain = (word: string) => word.toLowerCase().replace(/['’]s?$/, "");
+
+/**
+ * Words that name someone or something: capitalised and not the first word of a
+ * sentence or line. A rough test that errs towards finding too many (in German
+ * every noun counts), which only makes the guards turn down more.
+ */
+export function names(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const sentence of text.split(/(?<=[.!?:;])\s+|\n+/)) {
+    words(sentence).forEach((w, i) => {
+      if (i > 0 && /^\p{Lu}/u.test(w) && w !== "I") out.add(plain(w));
+    });
+  }
+  return out;
+}
+
+const wordSet = (text: string) => new Set(words(text).map(plain));
+
+/** True when the text says something is not so, or no longer so. */
+export function negated(text: string): boolean {
+  return /(?<![\p{L}])(?:no|not|never|none|neither|nor|without|cannot|stopped|quit|anymore|formerly|nicht|nie|niemals|ohne|kein\p{L}*)(?![\p{L}])|n['’]t(?![\p{L}])|(?<![\p{L}])used to(?![\p{L}])/iu.test(text);
 }
 
 const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x));
@@ -103,10 +140,14 @@ const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x))
 /**
  * Turns the model's answer into changes that are safe to apply. Guards:
  * a note takes part in at most one merge, replacement or rewrite; merges need
- * close embeddings; a replacement needs a later note that is at least as
- * trusted; a rewrite keeps exactly the numbers it had and never touches what
- * the person said in their own words; a rollup may only use numbers and dates
- * found in its members. Rollups themselves are only changed by a new rollup.
+ * close embeddings, and the dropped note may not carry a number or a name the
+ * kept one lacks, nor be its negation (two weddings, "likes" and "no longer
+ * likes" are close embeddings too); a replacement needs a later note that is
+ * at least as trusted; a rewrite keeps exactly the numbers and names it had,
+ * takes new names only from the group, keeps a negation a negation, and never
+ * touches what the person said in their own words; a rollup may only use
+ * numbers and whole dates found in its members. Rollups themselves are only
+ * changed by a new rollup.
  */
 export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -137,6 +178,16 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       // Merging keeps one wording; it must not lose a number only the other note has.
       if (!subset(numbers(n.content), numbers(keep.content))) {
         reject(`merge ${n.id} into ${keep.id}: numbers differ`);
+        continue;
+      }
+      // The model is asked for the same fact, but two instances of one kind of thing are just as close.
+      const kept = wordSet(keep.content);
+      if ([...names(n.content)].some((x) => !kept.has(x))) {
+        reject(`merge ${n.id} into ${keep.id}: names differ`);
+        continue;
+      }
+      if (negated(n.content) !== negated(keep.content)) {
+        reject(`merge ${n.id} into ${keep.id}: one of them is negated`);
         continue;
       }
       drop.push(n.id);
@@ -176,12 +227,23 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       reject(`rewrite ${n.id}: the person's own words`);
       continue;
     }
-    // Every number stays; the only new ones allowed are the note's own date.
+    // Every number stays; the only new ones allowed are the note's own date, whole or in parts.
     const a = numbers(n.content);
     const b = numbers(text);
-    const dated = new Set([...a, ...numbers(day(n.t))]);
+    const dated = new Set([...a, day(n.t), ...numbers(day(n.t).replaceAll("-", " "))]);
     if (!subset(a, b) || !subset(b, dated)) {
       reject(`rewrite ${n.id}: numbers changed`);
+      continue;
+    }
+    // Every name stays, and a new one (the missing subject) must come from the group.
+    const after = wordSet(text);
+    const known = new Set(notes.flatMap((o) => [...wordSet(o.content)]));
+    if ([...names(n.content)].some((x) => !after.has(x)) || [...names(text)].some((x) => !known.has(x))) {
+      reject(`rewrite ${n.id}: names changed`);
+      continue;
+    }
+    if (negated(text) !== negated(n.content)) {
+      reject(`rewrite ${n.id}: negation changed`);
       continue;
     }
     if (text.length < 8 || text.length > Math.max(2 * n.content.length, n.content.length + 200, 600)) {
@@ -210,11 +272,13 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       if (text) reject(`rollup: ${members.size} members, ${text.length} characters`);
       continue;
     }
+    // A date must be one of its members' dates as a whole; of a member's date, only the year may stand alone.
     const allowed = new Set<string>();
     for (const n of [...picked, ...members.values()]) {
       if (!n) continue;
       for (const x of numbers(n.content)) allowed.add(x);
-      for (const x of numbers(day(n.t))) allowed.add(x);
+      allowed.add(day(n.t));
+      allowed.add(day(n.t).slice(0, 4));
     }
     const unknown = [...numbers(text)].filter((x) => !allowed.has(x));
     if (unknown.length) {
