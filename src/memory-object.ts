@@ -355,6 +355,12 @@ interface DreamState {
   doneAt?: number;
 }
 
+/** Equal wording, ignoring case, spacing and end punctuation: the only test that lets two notes merge. */
+export function sameText(a: unknown, b: unknown): boolean {
+  const norm = (t: unknown) => String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim().replace(/[.!?;,]+$/, "");
+  return norm(a) === norm(b);
+}
+
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
 
@@ -2382,7 +2388,7 @@ export class MemoryObject extends DurableObject<Env> {
   private candidates(scopes: string[], excludeIds: string[] = []) {
     return this.sql
       .exec(
-        `SELECT i.id, i.scope, i.content, i.trust, i.status, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+        `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
            AND i.id NOT IN (SELECT value FROM json_each(?))
          ORDER BY i.importance DESC LIMIT ?`,
@@ -2393,7 +2399,7 @@ export class MemoryObject extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => ({
-        id: String(r.id), scope: String(r.scope), content: String(r.content), trust: String(r.trust),
+        id: String(r.id), scope: String(r.scope), content: String(r.content), trust: String(r.trust), status: String(r.status), origin: String(r.origin ?? ""),
         validFrom: r.valid_from == null ? null : Number(r.valid_from), vec: decodeVector(r.vec as ArrayBuffer),
       }));
   }
@@ -2465,7 +2471,8 @@ export class MemoryObject extends DurableObject<Env> {
     facts.forEach((fact, n) => {
       const vec = vectors[n]!;
       // The same fact twice in one episode counts once.
-      if (plans.some((p) => p.fact.scope === fact.scope && nearest(vec, [{ vec: p.vec }], 1, DUPLICATE_SIMILARITY).length)) return;
+      // Equal wording only: changed numbers or weekdays still sit above DUPLICATE_SIMILARITY.
+      if (plans.some((p) => p.fact.scope === fact.scope && sameText(p.fact.statement, fact.statement))) return;
       // The extraction model labelled the fact against a related note of the same scope.
       const shown = fact.related !== null ? related[fact.related] : undefined;
       if (fact.relation && fact.relation !== "new" && shown && shown.scope === fact.scope) {
@@ -2482,7 +2489,8 @@ export class MemoryObject extends DurableObject<Env> {
       // Fallback: cosine thresholds and the separate resolver, as before.
       const best = nearest(vec, pool.filter((c) => c.scope === fact.scope), 1, RELATED_SIMILARITY)[0];
       const plan: Plan = { fact, vec, relation: "new", target: best?.item, similarity: best?.similarity ?? 0 };
-      if (best && best.similarity >= DUPLICATE_SIMILARITY) plan.relation = "same";
+      // Cosine alone never says "same": a close fact with a new value goes to the resolver.
+      if (best && sameText(best.item.content, fact.statement)) plan.relation = "same";
       else if (best && fact.relation === "new" && related.some((r) => r.id === best.item.id)) labelled++; // already compared, nothing to resolve
       else if (best) ask.push(plan);
       plans.push(plan);
@@ -2776,7 +2784,6 @@ export class MemoryObject extends DurableObject<Env> {
     const candidates = pool ? pool.filter((c) => c.id !== id) : this.candidates([scope, "profile"], [id]);
     const near = nearest(vec, candidates, 5, LINK_SIMILARITY);
     for (const n of near) {
-      if (n.similarity >= DUPLICATE_SIMILARITY) continue; // merges handle these
       this.link(id, n.item.id, "similar", n.similarity, now);
     }
   }
@@ -2789,7 +2796,14 @@ export class MemoryObject extends DurableObject<Env> {
     if (!row || row.status !== "active") return;
     const now = Date.now();
     const vec = decodeVector(row.vec as ArrayBuffer);
-    const dup = nearest(vec, this.candidates([String(row.scope)], [id]), 1, DUPLICATE_SIMILARITY)[0];
+    const own = this.sql.exec("SELECT content, origin FROM items WHERE id = ?", id).toArray()[0];
+    const content = String(own?.content ?? "");
+    // Only an equal note merges; a close one with another value stays and gets linked.
+    // Near-equal rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
+    const rollup = own?.origin === "reflection";
+    const dup = nearest(vec, this.candidates([String(row.scope)], [id]), 5, DUPLICATE_SIMILARITY).find((n) =>
+      rollup ? n.item.origin === "reflection" && n.item.status === "active" : sameText(n.item.content, content),
+    );
     this.ctx.storage.transactionSync(() => {
       if (dup) this.merge(dup.item.id, id, now);
       else this.linkSimilar(id, now);
@@ -3125,12 +3139,16 @@ export class MemoryObject extends DurableObject<Env> {
     // 2. duplicates among notes changed since the last run
     let merged = 0;
     const changed = this.sql
-      .exec("SELECT id, scope FROM items WHERE kind = 'note' AND status = 'active' AND COALESCE(updated_at, created_at) > ? LIMIT 500", since)
+      .exec("SELECT id, scope, content, origin FROM items WHERE kind = 'note' AND status = 'active' AND COALESCE(updated_at, created_at) > ? LIMIT 500", since)
       .toArray();
     for (const c of changed) {
       const row = this.sql.exec("SELECT i.status, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", c.id).toArray()[0];
       if (!row || row.status !== "active") continue;
-      const dup = nearest(decodeVector(row.vec as ArrayBuffer), this.candidates([String(c.scope)], [String(c.id)]), 1, 0.95)[0];
+      // Active notes only: a disputed note is settleDisputes' to decide (2b). Facts merge on equal
+      // wording only; two near-equal rollups of dreaming (summaries, origin 'reflection') still merge.
+      const rollup = c.origin === "reflection";
+      const pool = this.candidates([String(c.scope)], [String(c.id)]).filter((x) => x.status === "active" && (!rollup || x.origin === "reflection"));
+      const dup = nearest(decodeVector(row.vec as ArrayBuffer), pool, 5, 0.95).find((n) => rollup || sameText(n.item.content, String(c.content)));
       if (!dup) continue;
       // The older note survives, so ids agents already hold stay valid.
       const [survivor, loser] = String(c.id) < dup.item.id ? [String(c.id), dup.item.id] : [dup.item.id, String(c.id)];
