@@ -30,6 +30,9 @@ const EXTRACTIONS: Record<string, unknown> = {
   MOVED: { facts: [{ statement: "The user wants the Apache license for every project.", kind: "preference", scope: "profile", trust: "user_explicit", valid_from: "2026-11-27", relation: "update", related: 0, entities: [] }], entities: [] },
   TEA: { facts: [{ statement: "The user drinks green tea every morning.", kind: "preference", scope: "profile", trust: "user_explicit", relation: "same", related: 0, entities: [] }], entities: [] },
   COFFEE: { facts: [{ statement: "The user drinks black coffee after lunch.", kind: "preference", scope: "profile", trust: "user_explicit", relation: "update", related: 0, entities: [] }], entities: [] },
+  // Same words, other number: the bag-of-words embedding gives cosine 1, as bge-m3 gives 0.93-0.95.
+  RUNS3: { facts: [{ statement: "The user runs 3 times every week.", kind: "fact", scope: "profile", trust: "user_explicit", entities: [] }], entities: [] },
+  RUNS5: { facts: [{ statement: "The user runs 5 times every week.", kind: "fact", scope: "profile", trust: "user_explicit", entities: [] }], entities: [] },
   VERCEL: { facts: [{ statement: "The user hosted the homepage on Vercel.", kind: "fact", scope: "profile", trust: "user_explicit", valid_to: "2026-11-01", entities: [] }], entities: [] },
 };
 
@@ -348,6 +351,31 @@ describe("MemoryObject pipeline", () => {
     expect(n.find((x) => x.id === b.id)).toMatchObject({ status: "superseded", superseded_by: a.id });
   });
 
+  it("does not drop an extracted fact with a new number as the same, it asks the resolver", async () => {
+    resolverAnswer = "update";
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "RUNS3 training plan for the season" }] });
+    await settle(mo);
+    const calls = resolverCalls;
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "RUNS5 training plan for the season" }] });
+    await settle(mo);
+    expect(resolverCalls).toBe(calls + 1);
+    const n = notes();
+    expect(n).toHaveLength(2);
+    expect(n.find((x) => String(x.content).includes("5 times"))).toMatchObject({ status: "active" });
+    expect(n.find((x) => String(x.content).includes("3 times"))).toMatchObject({ status: "superseded" });
+  });
+
+  it("does not merge a written note into one that only differs in a number", async () => {
+    const a = await mo.addNote(claude, { scope: "profile", content: "The user runs 3 times every week.", kind: "fact" });
+    await settle(mo);
+    const b = await mo.addNote(hermes, { scope: "profile", content: "The user runs 5 times every week.", kind: "fact" });
+    await settle(mo);
+    const n = notes();
+    expect(n.find((x) => x.id === a.id)).toMatchObject({ status: "active", confirmations: 1 });
+    expect(n.find((x) => x.id === b.id)).toMatchObject({ status: "active", superseded_by: null });
+    expect(db.prepare("SELECT kind FROM links WHERE src = ? AND dst = ?").get(b.id, a.id)).toEqual({ kind: "similar" });
+  });
+
   it("forgets an episode with everything derived from it, also the notes taken from it alone", async () => {
     const ep = await mo.addEpisode(claude, { scope: "project:rhizome", messages: [{ role: "user", content: "STYLE notes about replies and how deploys should run" }] });
     await settle(mo);
@@ -655,6 +683,14 @@ describe("MemoryObject pipeline", () => {
       expect(row(newer).status).toBe("disputed");
       expect(row(older).status).toBe("active");
       expect(disputeInputs).toHaveLength(0);
+    });
+
+    it("does not merge a disputed note away as a duplicate before the dispute is settled", async () => {
+      (fake.env as { DISPUTE_RESOLUTION?: string }).DISPUTE_RESOLUTION = "off";
+      const { older, newer } = await agentDispute("The deploy window is 3 hours on Fridays.", "The deploy window is 5 hours on Fridays.");
+      await reflect();
+      expect(row(newer)).toMatchObject({ status: "disputed", superseded_by: null });
+      expect(row(older).status).toBe("active");
     });
 
     it("keeps what the person said over a contradicting guess, without a model", async () => {
