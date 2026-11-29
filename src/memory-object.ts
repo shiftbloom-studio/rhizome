@@ -3510,9 +3510,10 @@ export class MemoryObject extends DurableObject<Env> {
       const seed = this.sql
         .exec(
           `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-           WHERE i.kind = 'note' AND i.status = 'active' AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.id > ?3))
+           WHERE i.kind = 'note' AND i.status = 'active'
+             AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
              AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
-           ORDER BY i.created_at, i.id LIMIT 1`,
+           ORDER BY i.created_at, i.rowid LIMIT 1`,
           this.embeddingModel,
           state.at,
           state.id,
