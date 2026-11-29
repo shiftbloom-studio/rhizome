@@ -280,6 +280,14 @@ export interface Block {
 type Row = Record<string, SqlStorageValue>;
 
 const OUTBOX_BATCH = 50;
+/** Failed tries after which a row is set aside until the next requeue. No row is ever given up. */
+const OUTBOX_MAX_ATTEMPTS = 8;
+/** From this many failed tries on a row is drained on its own, so one bad row cannot use up the tries of its batch. */
+const OUTBOX_ALONE_AFTER = 4;
+/** How often rows that were set aside, and items without a vector, are queued again. */
+const OUTBOX_REQUEUE_MS = 3_600_000;
+/** Items without a vector queued per requeue. */
+const OUTBOX_REQUEUE_LIMIT = 5000;
 const JOBS_PER_ALARM = 3;
 const MAX_JOB_ATTEMPTS = 4;
 /** Notes compared against when resolving a new fact. Personal memories stay far below this. */
@@ -2010,7 +2018,7 @@ export class MemoryObject extends DurableObject<Env> {
     const userId = this.meta("user_id");
     if (!userId) return;
     const outboxLeft = await this.drainOutbox(userId);
-    if (outboxLeft === "retry") return;
+    if (outboxLeft !== "ok") return;
     this.wakeDream();
 
     const due = this.sql
@@ -2039,30 +2047,53 @@ export class MemoryObject extends DurableObject<Env> {
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
     if (due.some((j) => j.kind !== "extract" && j.kind !== "type")) this.queueRecords();
 
-    const outboxPending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE attempts < 8").toArray()[0]?.n ?? 0);
+    const outboxPending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE attempts < ?", OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
       await this.ctx.storage.setAlarm(Date.now() + 100);
       return;
     }
     const wake = this.scheduleIdleDream();
     const next = this.sql.exec("SELECT MIN(not_before) AS t FROM jobs WHERE attempts < ?", MAX_JOB_ATTEMPTS).toArray()[0]?.t;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity);
+    // Rows that were set aside get their next try with the next requeue.
+    const aside = this.sql.exec("SELECT 1 FROM outbox LIMIT 1").toArray().length > 0;
+    const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
-  /** Writes pending items to Vectorize, reusing stored embeddings. Returns "retry" when it backed off. */
-  private async drainOutbox(userId: string): Promise<"ok" | "retry"> {
-    const batch = this.sql
-      // Backfill rows (created_at 0, from migration 11) go after anything written since.
-      .exec("SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < 8 ORDER BY (created_at = 0), seq LIMIT ?", OUTBOX_BATCH)
+  /**
+   * Writes pending items to Vectorize, reusing stored embeddings. Returns "retry" when a
+   * write failed just now and "wait" while the queue is backing off after one.
+   *
+   * The backoff belongs to the queue, not to a row: the time of the next try and the number
+   * of failures in a row are kept (meta outbox_retry_at, outbox_failures), so a write that
+   * pulls the alarm forward does not use up a try, and an outage slows the whole queue down
+   * instead of running every row out of tries. A row that fails OUTBOX_MAX_ATTEMPTS times is
+   * set aside and tried again with each requeue, deletes included.
+   */
+  private async drainOutbox(userId: string): Promise<"ok" | "retry" | "wait"> {
+    this.requeueOutbox();
+    let batch = this.sql
+      // Rows that keep failing go last and alone. Backfill rows (created_at 0) go after anything written since.
+      .exec(
+        "SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < ?1 ORDER BY (attempts >= ?2), (created_at = 0), seq LIMIT ?3",
+        OUTBOX_MAX_ATTEMPTS,
+        OUTBOX_ALONE_AFTER,
+        OUTBOX_BATCH,
+      )
       .toArray();
     if (batch.length === 0) return "ok";
+    const retryAt = Number(this.meta("outbox_retry_at") ?? 0);
+    if (retryAt > Date.now()) {
+      await this.ctx.storage.setAlarm(retryAt);
+      return "wait";
+    }
+    batch = Number(batch[0]!.attempts) >= OUTBOX_ALONE_AFTER ? [batch[0]!] : batch.filter((r) => Number(r.attempts) < OUTBOX_ALONE_AFTER);
     const model = this.embeddingModel;
     const upserts = [...new Set(batch.filter((r) => r.op === "upsert").map((r) => String(r.item_id)))];
     const deletes = batch.filter((r) => r.op === "delete").map((r) => String(r.item_id));
     const seqs = JSON.stringify(batch.map((r) => Number(r.seq)));
     try {
-      const fresh: string[] = [];
       if (upserts.length) {
         const items = this.sql
           .exec(
@@ -2077,6 +2108,7 @@ export class MemoryObject extends DurableObject<Env> {
         for (const i of items) if (i.vec !== null) vectors.set(String(i.id), Array.from(decodeVector(i.vec as ArrayBuffer)));
         if (missing.length) {
           const emb = await this.embed(missing.map((i) => String(i.content)));
+          const fresh: string[] = [];
           missing.forEach((i, n) => {
             vectors.set(String(i.id), emb[n]!);
             this.sql.exec(
@@ -2085,6 +2117,11 @@ export class MemoryObject extends DurableObject<Env> {
             );
             if (i.kind === "note") fresh.push(String(i.id));
           });
+          // Notes written directly by agents: merge exact repeats, link the rest. This needs only
+          // the stored embedding, so it runs before the index write: when that write fails, the
+          // retry finds the embedding in place and would not settle the note again.
+          for (const id of fresh) this.settleNote(id);
+          if (fresh.length) this.queueRecords(1_000);
         }
         if (items.length) {
           await this.env.VECTORS.upsert(
@@ -2100,17 +2137,40 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (deletes.length) await this.env.VECTORS.deleteByIds(deletes);
       this.sql.exec("DELETE FROM outbox WHERE seq IN (SELECT value FROM json_each(?))", seqs);
-      // Notes written directly by agents: merge exact repeats, link the rest.
-      for (const id of fresh) this.settleNote(id);
-      if (fresh.length) this.queueRecords(1_000);
+      if (retryAt) this.sql.exec("DELETE FROM meta WHERE key IN ('outbox_retry_at', 'outbox_failures')");
       return "ok";
     } catch (err) {
       this.sql.exec("UPDATE outbox SET attempts = attempts + 1 WHERE seq IN (SELECT value FROM json_each(?))", seqs);
-      const attempts = Math.max(...batch.map((r) => Number(r.attempts))) + 1;
-      await this.ctx.storage.setAlarm(Date.now() + Math.min(2 ** attempts * 1000, 300_000));
+      const failures = Number(this.meta("outbox_failures") ?? 0) + 1;
+      const next = Date.now() + Math.min(2 ** Math.min(failures, 20) * 1000, 300_000);
+      this.setMeta("outbox_failures", String(failures));
+      this.setMeta("outbox_retry_at", String(next));
+      await this.ctx.storage.setAlarm(next);
       console.error("outbox drain failed", String(err));
       return "retry";
     }
+  }
+
+  /**
+   * Once per OUTBOX_REQUEUE_MS: rows that were set aside get one more try each, and
+   * items without a vector of the current embedding model (their row was lost, or the model
+   * changed) are queued again. Archived items stay out: recall never returns them.
+   */
+  private requeueOutbox(): void {
+    const now = Date.now();
+    if (now - Number(this.meta("outbox_requeue_at") ?? 0) < OUTBOX_REQUEUE_MS) return;
+    this.setMeta("outbox_requeue_at", String(now));
+    this.sql.exec("UPDATE outbox SET attempts = ? WHERE attempts >= ?", OUTBOX_MAX_ATTEMPTS - 1, OUTBOX_MAX_ATTEMPTS);
+    this.sql.exec(
+      `INSERT INTO outbox (op, item_id, created_at)
+       SELECT 'upsert', i.id, 0 FROM items i
+       WHERE i.status != 'archived'
+         AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = i.id AND e.model = ?)
+         AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.item_id = i.id AND o.op = 'upsert')
+       LIMIT ?`,
+      this.embeddingModel,
+      OUTBOX_REQUEUE_LIMIT,
+    );
   }
 
   private get embeddingModel(): string {
@@ -2120,7 +2180,12 @@ export class MemoryObject extends DurableObject<Env> {
   private async embed(texts: string[]): Promise<number[][]> {
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += 50) {
-      const emb = await runAi<{ data: number[][] }>(this.env.AI, this.embeddingModel, { text: texts.slice(i, i + 50).map((t) => t.slice(0, 8000)) });
+      const part = texts.slice(i, i + 50).map((t) => t.slice(0, 8000));
+      const emb = await runAi<{ data?: number[][] }>(this.env.AI, this.embeddingModel, { text: part });
+      // One vector per text, or nothing: a short answer would file vectors under the wrong texts.
+      if (!Array.isArray(emb?.data) || emb.data.length !== part.length || emb.data.some((v) => !v?.length)) {
+        throw new Error(`embedding model returned ${Array.isArray(emb?.data) ? emb.data.length : "no"} usable vectors for ${part.length} texts`);
+      }
       out.push(...emb.data);
     }
     return out;
