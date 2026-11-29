@@ -7,9 +7,8 @@ export function estimateTokens(text: string): number {
 
 /**
  * Splits text into chunks of at most `max` characters, preferring paragraph,
- * then sentence, then word boundaries. Chunks overlap by up to `overlap`
- * characters so a fact that straddles a boundary is still found; the overlap
- * starts at a word, not inside one.
+ * then sentence, then word boundaries. Chunks overlap by `overlap` characters
+ * so a fact that straddles a boundary is still found.
  */
 export function chunk(text: string, max = 1200, overlap = 150): string[] {
   const clean = text.replace(/\r\n/g, "\n").trim();
@@ -30,10 +29,6 @@ export function chunk(text: string, max = 1200, overlap = 150): string[] {
     out.push(clean.slice(start, end).trim());
     if (end >= clean.length) break;
     start = Math.max(end - overlap, start + 1);
-    if (start < end && /\S/.test(clean.charAt(start - 1)) && /\S/.test(clean.charAt(start))) {
-      const space = clean.slice(start, end).search(/\s/);
-      if (space >= 0) start += space + 1;
-    }
   }
   return out.filter(Boolean);
 }

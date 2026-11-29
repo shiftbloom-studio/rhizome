@@ -30,6 +30,9 @@ const EXTRACTIONS: Record<string, unknown> = {
   MOVED: { facts: [{ statement: "The user wants the Apache license for every project.", kind: "preference", scope: "profile", trust: "user_explicit", valid_from: "2026-11-27", relation: "update", related: 0, entities: [] }], entities: [] },
   TEA: { facts: [{ statement: "The user drinks green tea every morning.", kind: "preference", scope: "profile", trust: "user_explicit", relation: "same", related: 0, entities: [] }], entities: [] },
   COFFEE: { facts: [{ statement: "The user drinks black coffee after lunch.", kind: "preference", scope: "profile", trust: "user_explicit", relation: "update", related: 0, entities: [] }], entities: [] },
+  // Same words, other number: the bag-of-words embedding gives cosine 1, as bge-m3 gives 0.93-0.95.
+  RUNS3: { facts: [{ statement: "The user runs 3 times every week.", kind: "fact", scope: "profile", trust: "user_explicit", entities: [] }], entities: [] },
+  RUNS5: { facts: [{ statement: "The user runs 5 times every week.", kind: "fact", scope: "profile", trust: "user_explicit", entities: [] }], entities: [] },
   VERCEL: { facts: [{ statement: "The user hosted the homepage on Vercel.", kind: "fact", scope: "profile", trust: "user_explicit", valid_to: "2026-11-01", entities: [] }], entities: [] },
 };
 
@@ -114,33 +117,6 @@ describe("schema migration 3", () => {
     expect(rows.dup).toEqual({ id: "dup", valid_from: 150, valid_to: null, expired_at: 600 });
     expect(rows.wrong).toEqual({ id: "wrong", valid_from: 120, valid_to: null, expired_at: 700 });
     expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
-  });
-});
-
-describe("schema migrations", () => {
-  it("leaves nothing behind when a migration stops half way, and runs it again on the next start", async () => {
-    const { db, state } = fakeState();
-    const start: { done?: Promise<void> | void } = {};
-    const failing = { ...state, blockConcurrencyWhile: (fn: () => Promise<void> | void) => (start.done = fn()) };
-    MIGRATIONS.push("CREATE TABLE half_done (x TEXT); INSERT INTO no_such_table VALUES (1);");
-    try {
-      new MemoryObject(failing as never, fakeEnv(() => "").env as never);
-      await expect(start.done).rejects.toThrow(/no_such_table/);
-    } finally {
-      MIGRATIONS.pop();
-    }
-    const tables = () => (db.prepare("SELECT name FROM sqlite_master WHERE name = 'half_done'").all() as unknown[]).length;
-    expect(tables()).toBe(0);
-    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
-
-    MIGRATIONS.push("CREATE TABLE half_done (x TEXT);");
-    try {
-      new MemoryObject(state as never, fakeEnv(() => "").env as never);
-      expect(tables()).toBe(1);
-      expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
-    } finally {
-      MIGRATIONS.pop();
-    }
   });
 });
 
@@ -348,148 +324,45 @@ describe("MemoryObject pipeline", () => {
     expect(n.find((x) => x.id === b.id)).toMatchObject({ status: "superseded", superseded_by: a.id });
   });
 
-  it("forgets an episode with everything derived from it, also the notes taken from it alone", async () => {
+  it("does not drop an extracted fact with a new number as the same, it asks the resolver", async () => {
+    resolverAnswer = "update";
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "RUNS3 training plan for the season" }] });
+    await settle(mo);
+    const calls = resolverCalls;
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "RUNS5 training plan for the season" }] });
+    await settle(mo);
+    expect(resolverCalls).toBe(calls + 1);
+    const n = notes();
+    expect(n).toHaveLength(2);
+    expect(n.find((x) => String(x.content).includes("5 times"))).toMatchObject({ status: "active" });
+    expect(n.find((x) => String(x.content).includes("3 times"))).toMatchObject({ status: "superseded" });
+  });
+
+  it("does not merge a written note into one that only differs in a number", async () => {
+    const a = await mo.addNote(claude, { scope: "profile", content: "The user runs 3 times every week.", kind: "fact" });
+    await settle(mo);
+    const b = await mo.addNote(hermes, { scope: "profile", content: "The user runs 5 times every week.", kind: "fact" });
+    await settle(mo);
+    const n = notes();
+    expect(n.find((x) => x.id === a.id)).toMatchObject({ status: "active", confirmations: 1 });
+    expect(n.find((x) => x.id === b.id)).toMatchObject({ status: "active", superseded_by: null });
+    expect(db.prepare("SELECT kind FROM links WHERE src = ? AND dst = ?").get(b.id, a.id)).toEqual({ kind: "similar" });
+  });
+
+  it("forgets an episode with everything derived from it", async () => {
     const ep = await mo.addEpisode(claude, { scope: "project:rhizome", messages: [{ role: "user", content: "STYLE notes about replies and how deploys should run" }] });
     await settle(mo);
-    expect(notes()).toHaveLength(2);
-    expect((await mo.forget(web, ep.id)).deleted).toBe(4);
-    await settle(mo);
-    expect(fake.r2.size).toBe(0);
-    expect(fake.vectors.size).toBe(0);
-    expect(notes()).toHaveLength(0);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM links").get()).toEqual({ n: 0 });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM mentions").get()).toEqual({ n: 0 });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM entities").get()).toEqual({ n: 0 });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM embeddings").get()).toEqual({ n: 0 });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'purge'").get()).toEqual({ n: 0 });
-  });
-
-  it("keeps a note a second conversation also gave rise to when the first one is forgotten", async () => {
-    const first = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
-    await settle(mo);
-    const second = await mo.addEpisode(hermes, { scope: "profile", messages: [{ role: "user", content: "remember: AGPL everywhere, in every repository we create" }] });
-    await settle(mo);
-    expect((await mo.forget(web, first.id)).deleted).toBe(2);
-    expect(notes()).toHaveLength(1);
-    expect((await mo.forget(web, second.id)).deleted).toBe(3);
-    expect(notes()).toHaveLength(0);
-  });
-
-  it("keeps a note the person wrote when a conversation that repeated it is forgotten", async () => {
-    const own = await mo.addNote(web, { scope: "profile", content: "The user wants the AGPL license for every project.", kind: "preference", trust: "user_explicit" });
-    await settle(mo);
-    const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
-    await settle(mo);
-    await mo.forget(web, ep.id);
-    expect(notes().map((n) => n.id)).toContain(own.id);
-    expect(notes().find((n) => n.id === own.id)).toMatchObject({ status: "active" });
-  });
-
-  it("writes nothing from an extraction whose conversation was forgotten while the model worked", async () => {
-    const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
-    const run = fake.env.AI.run;
-    fake.env.AI.run = async (model, input) => {
-      if (input.messages?.[0]?.content === EXTRACTION_PROMPT) await mo.forget(web, ep.id);
-      return run(model, input);
-    };
-    await settle(mo);
-    expect(notes()).toHaveLength(0);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM links").get()).toEqual({ n: 0 });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM entities").get()).toEqual({ n: 0 });
-  });
-
-  it("deletes the raw copy later when R2 does not answer during forget", async () => {
-    const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "SMALLTALK how are you doing today" }] });
-    await settle(mo);
-    const del = fake.env.EPISODES.delete;
-    fake.env.EPISODES.delete = async () => {
-      throw new Error("R2 is down");
-    };
+    const before = fake.vectors.size;
     expect((await mo.forget(web, ep.id)).deleted).toBe(2);
-    expect(fake.r2.size).toBe(1);
-    fake.env.EPISODES.delete = del;
     await settle(mo);
     expect(fake.r2.size).toBe(0);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM jobs").get()).toEqual({ n: 0 });
-  });
-
-  it("forgets a note together with the duplicates that were merged into it", async () => {
-    const a = await mo.addNote(claude, { scope: "profile", content: "The user lives in Hamburg and works remotely.", kind: "fact" });
-    await settle(mo);
-    const b = await mo.addNote(hermes, { scope: "profile", content: "The user lives in Hamburg and works remotely.", kind: "fact" });
-    await settle(mo);
-    expect(notes().find((x) => x.id === b.id)).toMatchObject({ status: "superseded", superseded_by: a.id });
-    expect((await mo.forget(web, a.id)).deleted).toBe(2);
-    await settle(mo);
-    expect(notes()).toHaveLength(0);
-    expect(fake.vectors.size).toBe(0);
-    const res = await mo.recall(claude, { query: "Hamburg remote", scopes: ["profile"], rerank: false });
-    expect(res.items).toHaveLength(0);
-  });
-
-  it("forgets the fact when it is given the id of a merged duplicate, as remember returned it", async () => {
-    await mo.addNote(claude, { scope: "profile", content: "The user lives in Hamburg and works remotely.", kind: "fact" });
-    await settle(mo);
-    const b = await mo.addNote(hermes, { scope: "profile", content: "The user lives in Hamburg and works remotely.", kind: "fact" });
-    await settle(mo);
-    expect((await mo.forget(hermes, b.id)).deleted).toBe(2);
-    expect(notes()).toHaveLength(0);
-  });
-
-  it("forgets a note together with its earlier wordings instead of making them current", async () => {
-    const note = await mo.addNote(claude, { scope: "profile", content: "The user lives in Hamburg and works remotely.", kind: "fact" });
-    const worded = await mo.addNote(claude, { scope: "profile", content: "Lives in Hamburg, remote work, since a long time.", kind: "fact" });
-    await settle(mo);
-    db.prepare("UPDATE items SET status = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?").run(note.id, now, worded.id);
-    db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES (?, ?, 'reworded_from', 1, ?)").run(note.id, worded.id, now);
-    expect((await mo.forget(web, note.id)).deleted).toBe(2);
-    expect(notes()).toHaveLength(0);
-  });
-
-  it("forgetting a middle version leaves the newest one current and the oldest one replaced", async () => {
-    const ids: string[] = [];
-    for (const drink of ["green tea in the morning", "black coffee after lunch", "sparkling water at dinner"]) {
-      ids.push((await mo.addNote(claude, { scope: "profile", content: `The user drinks ${drink}.`, kind: "preference" })).id);
-      await settle(mo);
-    }
-    const [oldest, middle, newest] = ids as [string, string, string];
-    const replace = db.prepare("UPDATE items SET status = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?");
-    replace.run(middle, now, oldest);
-    replace.run(newest, now, middle);
-    expect((await mo.forget(web, middle)).deleted).toBe(1);
-    const left = Object.fromEntries(notes().map((n) => [n.id, n]));
-    expect(left[oldest]).toMatchObject({ status: "superseded", superseded_by: newest });
-    expect(left[newest]).toMatchObject({ status: "active", superseded_by: null });
-    expect(db.prepare("SELECT kind FROM links WHERE src = ? AND dst = ?").get(newest, oldest)).toEqual({ kind: "supersedes" });
-  });
-
-  it("forgetting the newer version lifts the end it gave the older one, but keeps an end date the fact had itself", async () => {
-    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
-    await settle(mo);
-    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "change of plan: APACHE for every repository from today on" }] });
-    await settle(mo);
-    const [agpl, apache] = notes() as [Record<string, unknown>, Record<string, unknown>];
-    const validity = db.prepare("SELECT status, valid_to FROM items WHERE id = ?");
-    expect((validity.get(String(agpl.id)) as { valid_to: number | null }).valid_to).toBeTypeOf("number");
-    await mo.forget(web, String(apache.id));
-    expect(validity.get(String(agpl.id))).toEqual({ status: "active", valid_to: null });
-
-    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "VERCEL hosted the homepage until the first of November" }] });
-    await settle(mo);
-    const vercel = notes().find((n) => String(n.content).includes("Vercel"))!;
-    const later = await mo.addNote(claude, { scope: "profile", content: "The homepage runs on Cloudflare Workers.", kind: "fact" });
-    await settle(mo);
-    db.prepare("UPDATE items SET status = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?").run(later.id, now, String(vercel.id));
-    await mo.forget(web, later.id);
-    expect(validity.get(String(vercel.id))).toEqual({ status: "active", valid_to: Date.parse("2026-11-01") });
-  });
-
-  it("removes one excerpt from search and names the conversation that still holds its text", async () => {
-    const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "SMALLTALK how are you doing today" }] });
-    await settle(mo);
-    const chunk = db.prepare("SELECT id FROM items WHERE kind = 'chunk'").get() as { id: string };
-    expect(await mo.forget(web, chunk.id)).toEqual({ deleted: 1, episode: ep.id });
-    expect(fake.r2.size).toBe(1);
+    expect(fake.vectors.size).toBe(before - 1);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM links WHERE src = ? OR dst = ?").get(ep.id, ep.id)).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM mentions WHERE ref = ?").get(ep.id)).toEqual({ n: 0 });
+    // Workers Builds and GitHub are still mentioned by the two extracted notes.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM entities").get()).toEqual({ n: 2 });
+    for (const n of notes()) await mo.forget(web, String(n.id));
+    expect(db.prepare("SELECT COUNT(*) AS n FROM entities").get()).toEqual({ n: 0 });
   });
 
   it("serves the explorer: graph, detail, scopes and activity", async () => {
@@ -585,6 +458,14 @@ describe("MemoryObject pipeline", () => {
       expect(row(newer).status).toBe("disputed");
       expect(row(older).status).toBe("active");
       expect(disputeInputs).toHaveLength(0);
+    });
+
+    it("does not merge a disputed note away as a duplicate before the dispute is settled", async () => {
+      (fake.env as { DISPUTE_RESOLUTION?: string }).DISPUTE_RESOLUTION = "off";
+      const { older, newer } = await agentDispute("The deploy window is 3 hours on Fridays.", "The deploy window is 5 hours on Fridays.");
+      await reflect();
+      expect(row(newer)).toMatchObject({ status: "disputed", superseded_by: null });
+      expect(row(older).status).toBe("active");
     });
 
     it("keeps what the person said over a contradicting guess, without a model", async () => {

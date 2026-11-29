@@ -42,7 +42,7 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
   ): Promise<{ added: number; skipped: number; scope?: string; heldFor?: string }>;
-  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }>;
+  forget(client: Client, id: string): Promise<{ deleted: number }>;
   scopes(client: Client): Promise<string[]> | string[];
   /** Open loops (OPEN_LOOPS=on). */
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
@@ -224,8 +224,7 @@ export const TOOLS = [
   {
     name: "forget",
     title: "Forget a memory",
-    description:
-      "Deletes a note or a whole conversation by its id, including its search index. A conversation goes with the notes taken from it alone. The id of an excerpt only removes that excerpt from search; forget the conversation to delete its text. Only when the person asks for it.",
+    description: "Deletes a note or a whole conversation by its id, including its search index. Only when the person asks for it.",
     inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
@@ -569,9 +568,6 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       const id = str(args.id, "id", 64, true)!;
       const res = await memory.forget(client, id);
       if (!res.deleted) throw new ToolError("nothing found with this id");
-      if (res.episode) {
-        return text(`Removed the excerpt ${id} from search. The conversation ${res.episode} still holds its text: forget that id to delete it for good.`, { episode: res.episode });
-      }
       return text(`Forgot ${id}.`);
     }
     default:
