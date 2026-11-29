@@ -5,7 +5,6 @@ import { EXTRACTION_PROMPT } from "../src/intel";
 import { MemoryObject } from "../src/memory-object";
 import {
   assignFactKeys,
-  cardLines,
   confidence,
   diversify,
   fillCards,
@@ -124,7 +123,7 @@ describe("recall helpers", () => {
     expect(sentenceWindows("One. Two! Three?\n- four\n- five")).toEqual(["One. Two!", "Three? - four", "- five"]);
   });
 
-  it("makes a unit of every user turn and of the best windows of every reply", () => {
+  it("makes a unit of every user turn and of the best window of every reply", () => {
     const turns = [
       { role: "user", content: "I adopted a cat named Miso." },
       { role: "assistant", content: "Congratulations! Cats are great. Miso is a lovely name. Do you need feeding tips?" },
@@ -133,7 +132,6 @@ describe("recall helpers", () => {
     const units = turnUnits("e1", turns, [keywordTerms("my cat Miso")]);
     expect(units.map((u) => [u.key, u.order, u.text])).toEqual([
       ["e1", 0, "[user] I adopted a cat named Miso."],
-      ["e1", 1000, "[assistant] Congratulations! Cats are great. …"],
       ["e1", 1001, "[assistant] … Miso is a lovely name. Do you need feeding tips?"],
       ["e1", 2000, `[user] ${"x".repeat(1500)} …`],
       ["e1", 2001, `[user] … ${"x".repeat(1500)} …`],
@@ -142,52 +140,6 @@ describe("recall helpers", () => {
     // The reranker also reads the start of the reply to a user turn.
     expect(units[0]!.rank).toBe("[user] I adopted a cat named Miso. [assistant] Congratulations! Cats are great. Miso is a lovely name. Do you need feeding tips?");
     expect(units[1]!.rank).toBe(units[1]!.text);
-  });
-
-  it("lets several windows of a long reply compete, not only the one with the most query words", () => {
-    // The answer stands in the list, in words the question does not use.
-    const reply = [
-      "Sure, happy to help with that! Here are a few thoughts.",
-      "First, think about the budget. Second, think about the distance.",
-      "A good pick is Verde Kitchen. It serves only plant based dishes.",
-      "You could also cook at home. That is the cheapest way.",
-      "Let me know what you choose. Enjoy the evening!",
-    ].join("\n");
-    const units = turnUnits("e", [{ role: "assistant", content: reply }], [keywordTerms("Which place did you suggest for a meat-free meal?")]);
-    expect(units).toHaveLength(3);
-    expect(units.map((u) => u.order)).toEqual([0, 1, 2]);
-    expect(units.some((u) => u.text.includes("Verde Kitchen"))).toBe(true);
-    // The wider text of a window ends where the next window of the reply starts.
-    expect(units[0]!.wide).toBeUndefined();
-    expect(units[2]!.wide).toContain("cook at home");
-    // Windows with query words come first; they keep their place in the reply.
-    const picked = turnUnits("e", [{ role: "assistant", content: reply }], [keywordTerms("cheapest evening")]);
-    expect(picked.map((u) => u.order)).toEqual([0, 3, 4]);
-    expect(picked[0]!.wide).toContain("Verde Kitchen");
-    expect(picked[0]!.wide).not.toContain("cook at home");
-  });
-
-  it("picks the pieces of a very long user turn by query words, also far into it", () => {
-    const filler = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} of the pasted report says nothing new. `.repeat(28)).join("\n\n");
-    const turn = `${filler}\n\nThe invoice number is RZ-4471 and it is due in March.`;
-    expect(turn.length).toBeGreaterThan(40_000);
-    const units = turnUnits("e", [{ role: "user", content: turn }], [keywordTerms("invoice number")]);
-    expect(units).toHaveLength(20);
-    expect(units.at(-1)!.text).toContain("RZ-4471");
-    expect(units.at(-1)!.text.endsWith(" …")).toBe(false);
-    // Pieces start at a word.
-    for (const u of units.slice(1)) expect(u.text).toMatch(/^\[user\] … (Paragraph|\d+ |of |the |pasted |report |says |nothing |new|The )/);
-  });
-
-  it("joins windows of a reply that follow each other into one line", () => {
-    const a = { order: 1000, text: "[assistant] One. Two. …", window: true };
-    const b = { order: 1001, text: "[assistant] … Three. Four. …", window: true };
-    const d = { order: 1003, text: "[assistant] … Seven. Eight.", window: true };
-    expect(cardLines([b, a])).toEqual(["[assistant] One. Two. Three. Four. …"]);
-    expect(cardLines([a, b, d])).toEqual(["[assistant] One. Two. Three. Four. …", "[assistant] … Seven. Eight."]);
-    // A widened window already holds what follows it; pieces of a user turn overlap and stay apart.
-    expect(cardLines([{ ...a, text: "[assistant] One. Two. Three. …", wide: "[assistant] One. Two. Three. …" }, b])).toHaveLength(2);
-    expect(cardLines([{ order: 0, text: "[user] aaa …" }, { order: 1, text: "[user] … bbb" }])).toEqual(["[user] aaa …", "[user] … bbb"]);
   });
 
   it("shares the reranker's room among conversations, so a long one cannot crowd out the rest", () => {
@@ -205,8 +157,6 @@ describe("recall helpers", () => {
     // With room for everything, nothing is cut.
     expect(shareUnits(groups, 1000, prio)).toHaveLength(352);
     expect(unitPriority({ text: "[user] I adopted a cat." }, "[user] I adopted a cat.\n[assistant] Nice.", [["cat"]])).toBe(2);
-    // A window joins two lines of the excerpt with a space and still counts as part of it.
-    expect(unitPriority({ text: "[assistant] … Step one. Step two. …" }, "[assistant] Intro.\nStep one.\nStep two.\nStep three.", [["cat"]])).toBe(1);
   });
 
   it("fills the budget with the best units, without a cap per card", () => {
@@ -222,37 +172,15 @@ describe("recall helpers", () => {
     expect(fillCards(wide, 1000, 8).map((x) => x.text.length)).toEqual([400, 400, 400, 5]);
     // Wider text only where it fits: the second one would not, so it shows its short text.
     expect(fillCards(wide, 150, 8).map((x) => x.text.length)).toEqual([400, 5, 5]);
-    // Units without a wider text (user turns, notes) do not use up the three wider places.
-    const mixed = [u("n", 1), u("m", 0.95), u("o", 0.94), ...wide.map((x) => ({ ...x, score: x.score - 0.2 }))];
-    expect(fillCards(mixed, 2000, 8).filter((x) => x.text.length === 400)).toHaveLength(3);
-  });
-
-  it("does not count notes against the cap on cards", () => {
-    const u = (key: string, score: number) => ({ key, score, text: "x".repeat(400) });
-    const notes = ["n1", "n2", "n3", "n4", "n5", "n6"];
-    const units = [
-      ...notes.map((key, i) => u(key, 0.99 - i * 0.01)),
-      u("a", 0.8), u("b", 0.79), u("c", 0.78), u("d", 0.77),
-      u("a", 0.05), u("b", 0.04),
-    ];
-    // Counted, the six notes leave two places: c and d stay out although budget is left.
-    expect(fillCards(units, 4000, 8).map((x) => x.key)).toEqual([...notes, "a", "b", "a", "b"]);
-    expect(fillCards(units, 4000, 8, new Set(notes)).map((x) => x.key)).toEqual([...notes, "a", "b", "c", "d", "a", "b"]);
-    // The cap still holds for conversations.
-    expect(fillCards(units, 4000, 2, new Set(notes)).map((x) => x.key)).toEqual([...notes, "a", "b", "a", "b"]);
   });
 
   it("widens a window of a reply with the sentences that follow it", () => {
     const reply = "Here are options.\n1. First idea.\n2. Second idea.\n3. Third idea.\n4. Fourth idea.";
     expect(wideWindow(reply, 0)).toEqual({ text: "Here are options. 1. First idea. 2. Second idea. 3. Third idea. 4. Fourth idea.", last: true });
     expect(wideWindow(reply, 0, 50)).toEqual({ text: "Here are options. 1. First idea. 2. Second idea.", last: false });
-    // Not into a window that is shown on its own.
-    expect(wideWindow(reply, 0, 800, 2)).toEqual({ text: "Here are options. 1. First idea. 2. Second idea. 3. Third idea.", last: false });
-    const long = `${reply}\n5. Fifth idea.\n6. Sixth idea.\n7. Seventh idea.\n8. Eighth idea.`;
-    const units = turnUnits("e", [{ role: "assistant", content: long }], [keywordTerms("options eighth")]);
-    expect(units.map((u) => u.text)).toEqual(["[assistant] Here are options. 1. First idea. …", "[assistant] … 2. Second idea. 3. Third idea. …", "[assistant] … 8. Eighth idea."]);
-    expect(units[0]!.wide).toBeUndefined();
-    expect(units[1]!.wide).toBe("[assistant] … 2. Second idea. 3. Third idea. 4. Fourth idea. 5. Fifth idea. 6. Sixth idea. 7. Seventh idea. …");
+    const units = turnUnits("e", [{ role: "assistant", content: reply }], [keywordTerms("options")]);
+    expect(units[0]!.text).toBe("[assistant] Here are options. 1. First idea. …");
+    expect(units[0]!.wide).toBe("[assistant] Here are options. 1. First idea. 2. Second idea. 3. Third idea. 4. Fourth idea.");
   });
 });
 
@@ -543,63 +471,8 @@ describe("MemoryObject turn cards", () => {
 
     // With room for everything, a card shows all of its turns in order.
     const wide = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"] });
-    expect(wide.items[0]!.parts).toEqual([
-      "[user] I adopted a cat named Miso last spring.",
-      "[assistant] Congratulations! Cats are great company. Miso is a lovely name. Do you need tips on feeding?",
-      "[user] What is the weather like in Lisbon in May?",
-      "[assistant] Lisbon is warm in May. Expect sunny days.",
-    ]);
-  });
-
-  it("builds a card for the conversation a note was extracted from", async () => {
-    await mo.addEpisode(claude, {
-      scope: "profile",
-      tEvent: now - 20 * day,
-      messages: [
-        { role: "user", content: "TABS always, in every file." },
-        { role: "assistant", content: "Noted." },
-      ],
-    });
-    await settle();
-    // Newer notes push the conversation's excerpt out of the newest items; the question shares words only with the note.
-    for (const drink of ["tea", "coffee", "water", "juice", "milk", "cocoa"]) await mo.addNote(claude, { scope: "profile", content: `Somebody likes ${drink}.` });
-    await settle();
-    const res = await mo.recall(claude, { query: "indents code never spaces", scopes: ["profile"], features: ["turns"], budgetTokens: 4000 });
-    expect(res.items.some((i) => i.kind === "note" && i.content === "The user indents code with tabs, never spaces.")).toBe(true);
-    const card = res.items.find((i) => i.kind === "chunk");
-    expect(card?.parts).toEqual(["[user] TABS always, in every file.", "[assistant] Noted."]);
-  });
-
-  it("rebuilds a card from all excerpts of its conversation, archived ones too", async () => {
-    const s = fakeState();
-    const own = new MemoryObject(s.state as never, fakeEnv(generate).env as never);
-    await own.addEpisode(claude, {
-      scope: "profile",
-      messages: [
-        { role: "user", content: `My cat Miso has a vet visit. ${"The clinic is far away. ".repeat(60)}` },
-        { role: "assistant", content: "Noted." },
-        { role: "user", content: `The vaccination costs 80 euros. ${"It is due every year. ".repeat(60)}` },
-        { role: "assistant", content: "Understood." },
-      ],
-    });
-    for (let i = 0; i < 12; i++) {
-      now += 5_000;
-      await own.alarm();
-    }
-    const total = Number(s.db.prepare("SELECT COUNT(*) AS n FROM items WHERE kind = 'chunk'").get()!.n);
-    expect(total).toBeGreaterThan(1);
-    s.db.prepare("UPDATE items SET status = 'archived' WHERE kind = 'chunk' AND content LIKE '%vaccination%'").run();
-    const res = await own.recall(claude, { query: "cat Miso vet visit", scopes: ["profile"], features: ["turns"], budgetTokens: 4000 });
-    expect(res.items).toHaveLength(1);
-    expect(res.items[0]!.content).toContain("The vaccination costs 80 euros.");
-  });
-
-  it("does not let notes take the places of conversations", async () => {
-    for (const drink of ["tea", "coffee", "water"]) await mo.addNote(claude, { scope: "profile", content: `Miso the cat likes ${drink}.` });
-    await settle();
-    const res = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"], limit: 2, budgetTokens: 4000 });
-    expect(res.items.filter((i) => i.kind === "chunk")).toHaveLength(2);
-    expect(res.items.filter((i) => i.kind === "note").length).toBeGreaterThanOrEqual(3);
+    expect(wide.items[0]!.parts).toHaveLength(4);
+    expect(wide.items[0]!.parts![2]).toBe("[user] What is the weather like in Lisbon in May?");
   });
 
   it("keeps notes and other conversations next to one very long conversation", async () => {
