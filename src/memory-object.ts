@@ -375,11 +375,15 @@ export class MemoryObject extends DurableObject<Env> {
       version = 0; // meta table does not exist yet
     }
     for (let i = version; i < MIGRATIONS.length; i++) {
-      this.sql.exec(MIGRATIONS[i]!);
-      this.sql.exec(
-        "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        String(i + 1),
-      );
+      // One transaction per migration, together with its version: a migration that stops half
+      // way leaves nothing behind, so the next start runs it again from a clean state.
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(MIGRATIONS[i]!);
+        this.sql.exec(
+          "INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+          String(i + 1),
+        );
+      });
     }
     return version;
   }

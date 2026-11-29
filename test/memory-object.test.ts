@@ -117,6 +117,33 @@ describe("schema migration 3", () => {
   });
 });
 
+describe("schema migrations", () => {
+  it("leaves nothing behind when a migration stops half way, and runs it again on the next start", async () => {
+    const { db, state } = fakeState();
+    const start: { done?: Promise<void> | void } = {};
+    const failing = { ...state, blockConcurrencyWhile: (fn: () => Promise<void> | void) => (start.done = fn()) };
+    MIGRATIONS.push("CREATE TABLE half_done (x TEXT); INSERT INTO no_such_table VALUES (1);");
+    try {
+      new MemoryObject(failing as never, fakeEnv(() => "").env as never);
+      await expect(start.done).rejects.toThrow(/no_such_table/);
+    } finally {
+      MIGRATIONS.pop();
+    }
+    const tables = () => (db.prepare("SELECT name FROM sqlite_master WHERE name = 'half_done'").all() as unknown[]).length;
+    expect(tables()).toBe(0);
+    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
+
+    MIGRATIONS.push("CREATE TABLE half_done (x TEXT);");
+    try {
+      new MemoryObject(state as never, fakeEnv(() => "").env as never);
+      expect(tables()).toBe(1);
+      expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
+    } finally {
+      MIGRATIONS.pop();
+    }
+  });
+});
+
 describe("MemoryObject pipeline", () => {
   let mo: MemoryObject;
   let fake: ReturnType<typeof fakeEnv>;
