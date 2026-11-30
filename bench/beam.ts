@@ -20,6 +20,7 @@
 // The prompts are copied character for character; test/bench-beam.test.ts checks them
 // against test/fixtures/beam-official.json, written by bench/beam-fixture.py.
 
+import { createHash } from "node:crypto";
 import { runAi } from "../src/env";
 import { RECALL_TOOL, recallText } from "../src/mcp";
 import type { EpisodeInput, RecallInput } from "../src/memory-object";
@@ -275,18 +276,6 @@ async function fetchBeamFile(fetcher: typeof fetch, url: string): Promise<Respon
   return fetcher(url);
 }
 
-async function sha256Hex(chunks: Uint8Array[]): Promise<string> {
-  const size = chunks.reduce((n, c) => n + c.byteLength, 0);
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.byteLength;
-  }
-  const digest = await crypto.subtle.digest("SHA-256", all);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 /**
  * Copies one conversation into the bucket once: its questions, and its sessions in parts
  * of one batch (or one plan, for 10M) each. The chat file streams in and is split item by
@@ -319,7 +308,7 @@ export async function importConversation(bucket: Bucket, tier: BeamTier, n: numb
   const cutter = new SessionCutter();
   const splitter = new JsonArraySplitter();
   const decoder = new TextDecoder();
-  const hashed: Uint8Array[] = [];
+  const hash = createHash("sha256");
   const parts: string[] = [];
   let bytes = 0;
   const store = async (items: string[]) => {
@@ -335,7 +324,7 @@ export async function importConversation(bucket: Bucket, tier: BeamTier, n: numb
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    hashed.push(value);
+    hash.update(value);
     bytes += value.byteLength;
     await store(splitter.push(decoder.decode(value, { stream: true })));
   }
@@ -349,7 +338,7 @@ export async function importConversation(bucket: Bucket, tier: BeamTier, n: numb
     tier,
     n,
     source,
-    sha256: await sha256Hex(hashed),
+    sha256: hash.digest("hex"),
     bytes,
     sessions: cutter.sessions,
     messages: cutter.messages,
@@ -415,13 +404,23 @@ export async function runConversation(
   const started = Date.now();
   const sessionOf = new Map<string, string>();
   const indexes = new Map<string, SessionIndex>();
+  const wanted = opts.questions?.length ? new Set(opts.questions) : null;
+  const questions = conversation.questions.filter((q) => !wanted || wanted.has(q.id));
+  const evidenceIds = new Set(questions.flatMap((q) => q.evidence));
   /** Message id → `${sessionId}#${turn}`, as itemRefs names turns. */
   const where = new Map<number, string>();
   let chunks = 0;
+  let sessions = 0;
   for (const key of conversation.parts) {
     for (const s of await loadPart(key)) {
-      indexes.set(s.id, indexSession(s.messages));
-      s.messages.forEach((m, i) => where.set(m.id, `${s.id}#${i}`));
+      // Only sessions with evidence can affect BEAM's coverage score. Indexing every
+      // transcript kept a character offset for the entire conversation in memory.
+      if (s.messages.some((m) => evidenceIds.has(m.id))) {
+        indexes.set(s.id, indexSession(s.messages));
+        s.messages.forEach((m, i) => {
+          if (evidenceIds.has(m.id)) where.set(m.id, `${s.id}#${i}`);
+        });
+      }
       const res = await memory.addEpisode(client, {
         scope: SCOPE,
         sessionId: s.id,
@@ -429,7 +428,8 @@ export async function runConversation(
         messages: s.messages.map((m) => ({ role: m.role, content: m.content })),
         ...(opts.chunking ? { chunking: opts.chunking } : {}),
       });
-      sessionOf.set(res.id, s.id);
+      if (indexes.has(s.id)) sessionOf.set(res.id, s.id);
+      sessions++;
       chunks += res.chunks;
     }
   }
@@ -442,10 +442,8 @@ export async function runConversation(
   const ingestMs = Date.now() - started;
 
   const refs = itemRefs(memory, client, sessionOf, indexes);
-  const wanted = opts.questions?.length ? new Set(opts.questions) : null;
   const views: BeamView[] = [];
-  for (const q of conversation.questions) {
-    if (wanted && !wanted.has(q.id)) continue;
+  for (const q of questions) {
     const ask: RecallInput = {
       query: q.question,
       scopes: [SCOPE],
@@ -469,7 +467,7 @@ export async function runConversation(
       evidenceCovered: evidence.filter((id) => covered.has(where.get(id)!)).length,
     });
   }
-  return { id: conversation.id, tier: conversation.tier, sessions: sessionOf.size, chunks, notes: stats.notes, ingestMs, views };
+  return { id: conversation.id, tier: conversation.tier, sessions, chunks, notes: stats.notes, ingestMs, views };
 }
 
 // ------------------------------------------------------------------- reader

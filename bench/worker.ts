@@ -552,7 +552,7 @@ export class AiOutputCache {
 
 // ------------------------------------------------------------------ Vectorize
 
-type VectorIndex = Pick<Vectorize, "upsert" | "deleteByIds" | "query"> & Partial<Pick<Vectorize, "describe">>;
+type VectorIndex = Pick<Vectorize, "upsert" | "deleteByIds" | "query"> & Partial<Pick<Vectorize, "describe" | "getByIds">>;
 
 /**
  * The benchmark's index as the memory code sees it, remembering the question's last
@@ -560,7 +560,8 @@ type VectorIndex = Pick<Vectorize, "upsert" | "deleteByIds" | "query"> & Partial
  */
 export class TrackedVectors {
   /** The question's vectors not deleted since, in write order: the last one is the probe. */
-  private readonly live = new Map<string, VectorizeVector>();
+  private readonly live = new Map<string, VectorizeVector | undefined>();
+  private latest: VectorizeVector | undefined;
   private lastMutation: string | null = null;
 
   constructor(private readonly index: VectorIndex) {}
@@ -569,7 +570,9 @@ export class TrackedVectors {
     const res = await this.index.upsert(vectors);
     for (const v of vectors) {
       this.live.delete(v.id);
-      this.live.set(v.id, v);
+      // Vectorize can reload an older probe if the latest one is deleted.
+      this.live.set(v.id, this.index.getByIds ? undefined : v);
+      this.latest = v;
     }
     this.lastMutation = res?.mutationId ? String(res.mutationId) : null;
     return res;
@@ -579,6 +582,7 @@ export class TrackedVectors {
     const res = await this.index.deleteByIds(ids);
     // A deleted vector can never be found again, so it must not stay the probe.
     for (const id of ids) this.live.delete(id);
+    if (this.latest && !this.live.has(this.latest.id)) this.latest = undefined;
     this.lastMutation = res?.mutationId ? String(res.mutationId) : null;
     return res;
   }
@@ -594,13 +598,17 @@ export class TrackedVectors {
    * agent asking later. Deletes still pending do not matter: recall skips ids it no longer has.
    */
   async searchable(timeoutMs: number, pollMs = 2_000): Promise<void> {
-    const probe = [...this.live.values()].at(-1);
-    if (!probe) return;
-    const scope = probe.metadata?.scope;
+    const id = this.latest?.id ?? [...this.live.keys()].at(-1);
+    if (!id) return;
+    let probe = this.latest ?? this.live.get(id);
     const until = Date.now() + timeoutMs;
     for (;;) {
-      const res = await this.index.query(probe.values, { topK: 10, namespace: probe.namespace, ...(typeof scope === "string" ? { filter: { scope } } : {}) });
-      if (res.matches.some((m) => m.id === probe.id)) return;
+      if (!probe && this.index.getByIds) [probe] = await this.index.getByIds([id]);
+      if (probe) {
+        const scope = probe.metadata?.scope;
+        const res = await this.index.query(probe.values, { topK: 10, namespace: probe.namespace, ...(typeof scope === "string" ? { filter: { scope } } : {}) });
+        if (res.matches.some((m) => m.id === id)) return;
+      }
       if (this.lastMutation && this.index.describe) {
         const info = await this.index.describe();
         if (String(info.processedUpToMutation) === this.lastMutation) return;

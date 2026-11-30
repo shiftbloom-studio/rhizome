@@ -214,7 +214,8 @@ describe("BEAM dataset", () => {
     const fetches = github({ "chat.json": [CHAT[0]], "chat_trunecated.json": CHAT, "probing_questions/probing_questions.json": QUESTIONS });
     const c = await importConversation(bucket, "100K", 1, fetches as unknown as typeof fetch);
     expect(c).toMatchObject({ id: "beam-100K-1", sessions: 4, messages: 8, source: beamFileUrl("100K", 1, "chat_trunecated.json") });
-    expect(c.sha256).toMatch(/^[0-9a-f]{64}$/);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(CHAT)));
+    expect(c.sha256).toBe(Buffer.from(digest).toString("hex"));
     expect(c.askedAt).toBe(Date.UTC(2024, 3, 6, 8, 5));
     expect(c.parts).toHaveLength(2);
     const part = (await (await bucket.get(c.parts[1]!))!.json()) as BeamSession[];
