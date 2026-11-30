@@ -42,7 +42,7 @@ import {
   type QaRecord,
   type ReaderEffort,
 } from "./official";
-import { MEMORY_VARS, askQuestion, type AgentView } from "./question";
+import { MEMORY_VARS, SCOPE, askQuestion, waitIdle, type AgentView } from "./question";
 import {
   BEAM_ABILITIES,
   BEAM_CONVERSATIONS,
@@ -70,6 +70,12 @@ import {
 } from "./beam";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const BEAM_BATCH_SESSIONS = 256;
+// Leave room within the 45-minute step for background jobs (20 minutes),
+// Vectorize visibility (10 minutes) and checkpointing after ingestion.
+const BEAM_BATCH_INGEST_MS = 10 * 60_000;
+const BEAM_BATCH_IDLE_MS = 20 * 60_000;
+const BEAM_RESUME_TTL_MS = 24 * 3_600_000;
 
 type MemoryVar = (typeof MEMORY_VARS)[number];
 
@@ -564,7 +570,12 @@ export class TrackedVectors {
   private latest: VectorizeVector | undefined;
   private lastMutation: string | null = null;
 
-  constructor(private readonly index: VectorIndex) {}
+  constructor(private readonly index: VectorIndex, private readonly saveProbe?: (probe: VectorizeVector) => void) {}
+
+  restoreProbe(probe: VectorizeVector) {
+    this.latest = probe;
+    this.live.set(probe.id, probe);
+  }
 
   async upsert(vectors: VectorizeVector[]): Promise<VectorizeAsyncMutation> {
     const res = await this.index.upsert(vectors);
@@ -575,6 +586,7 @@ export class TrackedVectors {
       this.latest = v;
     }
     this.lastMutation = res?.mutationId ? String(res.mutationId) : null;
+    if (this.latest) this.saveProbe?.(this.latest);
     return res;
   }
 
@@ -662,8 +674,15 @@ export class BenchMemory extends MemoryObject {
   }
 
   /** Points the memory code at the benchmark's services for one job: paced and cached Workers AI, the tracked index. */
-  private async setUp(job: QuestionJob) {
-    const vectors = new TrackedVectors(this.bench.VECTORS);
+  private async setUp(job: QuestionJob, resumable = false) {
+    const sql = this.ctx.storage.sql;
+    const vectors = new TrackedVectors(this.bench.VECTORS, resumable ? (v) => {
+      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('beam_probe',?)", JSON.stringify({ ...v, values: Array.from(v.values) }));
+    } : undefined);
+    if (resumable) {
+      const saved = sql.exec("SELECT value FROM meta WHERE key='beam_probe'").toArray()[0];
+      if (saved) vectors.restoreProbe(JSON.parse(String(saved.value)));
+    }
     const gate = this.bench.AI_GATE.get(this.bench.AI_GATE.idFromName("workers-ai"));
     const paced = pacedAi(this.bench.AI, (model) => gate.reserve(model, job.paidRpm));
     const model = job.vars.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
@@ -713,10 +732,10 @@ export class BenchMemory extends MemoryObject {
    * Runs one BEAM conversation on this empty memory (bench/beam.ts): all its turns, then
    * the recall for each of its questions. Deletes everything it stored, also when it fails.
    */
-  async beamRun(job: QuestionJob & { questions?: string[] }): Promise<ConversationRecord & { aiCache?: { hits: number; misses: number } }> {
+  async beamRun(job: QuestionJob & { questions?: string[]; checkpointed?: boolean }): Promise<ConversationRecord & { aiCache?: { hits: number; misses: number } }> {
     if (this.running) throw new Error("this memory is already running a question");
     this.running = true;
-    const { vectors, cache, outputs } = await this.setUp(job);
+    const { vectors, cache, outputs } = await this.setUp(job, job.checkpointed);
     try {
       const object = await this.bench.BENCH.get(job.key);
       if (!object) throw new Error(`no conversation at ${job.key}`);
@@ -727,6 +746,9 @@ export class BenchMemory extends MemoryObject {
         return part.json<BeamSession[]>();
       };
       const record = await runConversation(this, benchClient(job.userId), conversation, loadPart, {
+        ...(job.checkpointed ? { ingested: new Map(this.ctx.storage.sql.exec(
+          "SELECT e.session_id, e.id, (SELECT COUNT(*) FROM items i WHERE i.episode_id=e.id AND i.kind='chunk') AS chunks FROM episodes e"
+        ).toArray().map(r => [String(r.session_id), { id: String(r.id), chunks: Number(r.chunks) }])) } : {}),
         features: job.features,
         chunking: job.chunking,
         asOf: job.asOf,
@@ -738,14 +760,67 @@ export class BenchMemory extends MemoryObject {
       return outputs ? { ...record, aiCache: { hits: outputs.hits, misses: outputs.misses } } : record;
     } finally {
       await cache?.save();
-      await this.wipe();
+      if (!job.checkpointed) await this.wipe();
       this.running = false;
     }
   }
 
-  /** An alarm outside a run belongs to a question that was given up, e.g. after a restart: clear it away. */
+  /** Commit a bounded slice of the immutable input. SQLite's episode and chunk rows
+   * commit together, even if the RPC is interrupted before its cursor is returned. */
+  async beamBatch(job: QuestionJob, cursor: { part: number; offset: number }) {
+    if (this.running) throw new Error("conversation batch still running");
+    this.running = true;
+    try {
+      const sql = this.ctx.storage.sql;
+      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('beam_resume_until',?)", String(Date.now() + BEAM_RESUME_TTL_MS));
+      sql.exec("CREATE INDEX IF NOT EXISTS bench_episodes_session ON episodes(session_id)");
+      const { vectors } = await this.setUp(job, true);
+      const manifest = await this.bench.BENCH.get(job.key);
+      if (!manifest) throw new Error(`no conversation at ${job.key}`);
+      const { parts } = await manifest.json<BeamConversation>();
+      let { part, offset } = cursor;
+      const client = benchClient(job.userId);
+      const ingestUntil = Date.now() + BEAM_BATCH_INGEST_MS;
+      ingest: for (let remaining = BEAM_BATCH_SESSIONS; remaining && part < parts.length;) {
+        const object = await this.bench.BENCH.get(parts[part]!);
+        if (!object) throw new Error(`no sessions at ${parts[part]}`);
+        const sessions = await object.json<BeamSession[]>();
+        while (remaining && offset < sessions.length) {
+          if (remaining < BEAM_BATCH_SESSIONS && Date.now() >= ingestUntil) break ingest;
+          const s = sessions[offset++]!;
+          if (!sql.exec("SELECT 1 FROM episodes WHERE session_id=? LIMIT 1", s.id).toArray().length) {
+            await this.addEpisode(client, { scope: SCOPE, sessionId: s.id, tEvent: s.time,
+              messages: s.messages.map(({ role, content }) => ({ role, content })),
+              ...(job.chunking ? { chunking: job.chunking } : {}) });
+          }
+          remaining--;
+        }
+        if (offset === sessions.length) { part++; offset = 0; }
+      }
+      // A reset may have interrupted the kick after SQLite committed an episode.
+      await this.ctx.storage.setAlarm(Date.now() + 1);
+      const stats = await waitIdle(this, client, Math.min(job.idleTimeoutMs, BEAM_BATCH_IDLE_MS));
+      if (stats.stalledVectors) throw new Error(`${stats.stalledVectors} stalled vectors in BEAM batch`);
+      if (part === parts.length) await vectors.searchable(job.vectorTimeoutMs);
+      await this.ctx.storage.setAlarm(Date.now() + BEAM_RESUME_TTL_MS);
+      return { part, offset, done: part === parts.length };
+    } finally {
+      this.running = false;
+    }
+  }
+
+  async finishBeam() {
+    if (this.running) throw new Error("conversation still running");
+    await this.wipe();
+  }
+
   override async alarm(): Promise<void> {
-    if (!this.running) return this.wipe();
+    if (!this.running) {
+      const marker = this.ctx.storage.sql.exec("SELECT value FROM meta WHERE key='beam_resume_until'").toArray()[0];
+      const until = Number(marker?.value);
+      if (until > Date.now()) return this.ctx.storage.setAlarm(until);
+      return this.wipe();
+    }
     return super.alarm();
   }
 
@@ -1111,28 +1186,51 @@ export class BeamWorkflow extends WorkflowEntrypoint<BenchEnv, BeamParams> {
       const config: WorkflowStepConfig = { retries: { limit: 2, delay: "1 minute", backoff: "exponential" }, timeout: (common.reflect ? 2 : 1) * idleTimeoutMs + vectorTimeoutMs + 1_800_000 };
       try {
         type Ingested = Omit<ConversationRecord, "views"> & { views: BeamViewMeta[]; aiCache?: { hits: number; misses: number } };
+        const checkpointed = tier === "10M" && !common.extraction && !common.reflect && !common.embeddingCache;
+        const jobFor = (tag: string) => ({
+          key: e.key,
+          userId: `${e.id}-${tag}`,
+          vars: common.vars,
+          ...(common.features ? { features: common.features } : {}),
+          ...(common.chunking ? { chunking: common.chunking } : {}),
+          extraction: common.extraction,
+          reflect: common.reflect,
+          asOf: common.asOf,
+          paidRpm: common.paidRpm,
+          idleTimeoutMs,
+          vectorTimeoutMs,
+          ...(common.embeddingCache ? { embeddingCache: true } : {}),
+          ...(common.aiCache ? { aiCache: true } : {}),
+          questions: e.questions.map((q) => q.id),
+        });
+        const state = checkpointed ? await step.do(`memory ${e.id}`, FILES_STEP, async () => ({
+          tag: crypto.randomUUID().replace(/-/g, "").slice(0, 12), started: Date.now(),
+        })) : null;
+        const durableId = state ? this.env.MEMORY.idFromName(`${runId}:${e.id}:${state.tag}`) : null;
+        if (state && durableId) {
+          let cursor = { part: 0, offset: 0, done: false };
+          for (let batch = 1; !cursor.done; batch++) {
+            const from = cursor;
+            cursor = await step.do(`ingest ${e.id} batch ${batch}`, {
+              retries: { limit: 5, delay: "1 minute", backoff: "exponential" }, timeout: "45 minutes",
+            }, async () => {
+              const { part, offset, done } = await this.env.MEMORY.get(durableId).beamBatch(jobFor(state.tag), from);
+              return { part, offset, done };
+            });
+          }
+        }
         const record = await step.do(`conversation ${e.id}`, config, async (ctx): Promise<Ingested> => {
-          const tag = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-          const memory = this.env.MEMORY.get(this.env.MEMORY.idFromName(`${runId}:${e.id}:${ctx.attempt}:${tag}`));
-          const out = (await memory.beamRun({
-            key: e.key,
-            userId: `${e.id}-${tag}`,
-            vars: common.vars,
-            ...(common.features ? { features: common.features } : {}),
-            ...(common.chunking ? { chunking: common.chunking } : {}),
-            extraction: common.extraction,
-            reflect: common.reflect,
-            asOf: common.asOf,
-            paidRpm: common.paidRpm,
-            idleTimeoutMs,
-            vectorTimeoutMs,
-            ...(common.embeddingCache ? { embeddingCache: true } : {}),
-            ...(common.aiCache ? { aiCache: true } : {}),
-            questions: e.questions.map((q) => q.id),
-          })) as ConversationRecord & { aiCache?: { hits: number; misses: number } };
+          const tag = state?.tag ?? crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+          const memory = this.env.MEMORY.get(durableId ?? this.env.MEMORY.idFromName(`${runId}:${e.id}:${ctx.attempt}:${tag}`));
+          const out = await memory.beamRun({ ...jobFor(tag), checkpointed });
+          if (state) out.ingestMs = Date.now() - state.started;
           // The texts can pass a step's 1 MiB; they go to the bucket, the step keeps the rest.
           await put(`contexts/${e.id}.json`, JSON.stringify(Object.fromEntries(out.views.map((v) => [v.id, v.text]))), "application/json");
           return { ...out, views: out.views.map(({ text: _text, ...meta }) => meta) };
+        });
+        if (durableId) await step.do(`cleanup ${e.id}`, FILES_STEP, async () => {
+          await this.env.MEMORY.get(durableId).finishBeam();
+          return null;
         });
         return { record: record as Ingested };
       } catch (err) {
