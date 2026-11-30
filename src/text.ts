@@ -52,9 +52,8 @@ export function ftsQuery(input: string): string | null {
     .filter((w) => w.length > 1)
     .slice(0, 24);
   if (words.length === 0) return null;
-  const terms = [...new Set(words)].map((w) => `"${w.replace(/"/g, "")}"`);
-  const last = terms.length - 1;
-  terms[last] = `${terms[last]}*`;
+  const last = words.at(-1);
+  const terms = [...new Set(words)].map((w) => `"${w.replace(/"/g, "")}"${w === last ? "*" : ""}`);
   return terms.join(" OR ");
 }
 

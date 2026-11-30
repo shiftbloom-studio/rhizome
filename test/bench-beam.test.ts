@@ -235,12 +235,13 @@ describe("BEAM dataset", () => {
 describe("BEAM run params", () => {
   it("default to all conversations of 100K, BEAM's judge and the deployed recall", () => {
     const s = beamSettings({}, { RECALL_FEATURES: "all" });
-    expect(s).toMatchObject({ tier: "100K", abilities: null, judge: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" });
+    expect(s).toMatchObject({ tier: "100K", abilities: null, judge: "@cf/deepseek-ai/deepseek-v4.1-flash-1017" });
     expect(s.conversations).toHaveLength(20);
     const env = { BEAM_JUDGE_MODEL: "@cf/meta/llama-4-scout-17b-16e-instruct" };
     expect(beamSettings({}, env).judge).toBe(env.BEAM_JUDGE_MODEL);
     expect(beamSettings({ judge: s.judge }, env).judge).toBe(s.judge);
-    expect(s.common).toMatchObject({ concurrency: 4, embeddingCache: true, aiCache: true, reader: null, features: null });
+    expect(beamSettings({ extraction: false }, {}).common.extraction).toBe(false);
+    expect(s.common).toMatchObject({ extraction: true, concurrency: 4, embeddingCache: true, aiCache: true, reader: null, features: null });
     expect(beamSettings({ tier: "1M" }, {}).common.embeddingCache).toBe(false);
     const picked = beamSettings(JSON.stringify({ conversations: "3,1", abilities: ["summarization"], reader: "gpt-6.1-terra", extraction: true, reflect: true }), {});
     expect(picked).toMatchObject({ conversations: [3, 1], abilities: ["summarization"], common: { reader: "gpt-6.1-terra", readerEffort: "medium", extraction: true, concurrency: 2 } });
@@ -335,7 +336,7 @@ describe("BEAM Workflow", () => {
     const ai = env.AI as unknown as FakeAi;
     const run = ai.run.bind(ai);
     ai.run = async (model, input) => {
-      if (model !== "@cf/meta/llama-3.3-70b-instruct-fp8-fast") return run(model, input);
+      if (model !== "@cf/deepseek-ai/deepseek-v4.1-flash-1017") return run(model, input);
       const body = input as { messages: { role: string; content: string }[] };
       calls.push({ model, messages: body.messages, body });
       if (body.messages[0]!.role === "system") {
@@ -343,13 +344,13 @@ describe("BEAM Workflow", () => {
         const [first, second] = [content.split("First snippet: ")[1]!.split(" \n")[0]!, content.split("Second snippet: ")[1]!.trim()];
         return { response: first === second ? "YES" : "NO" };
       }
-      return { response: '{"score": 1.0, "reason": "fine"}' };
+      return { choices: [{ message: { role: "assistant", content: '{"score": 1.0, "reason": "fine"}' } }] };
     };
     Object.assign(env, { OPENAI_API_KEY: "test-key", OPENAI_BASE_URL: "https://openai.test/v1" });
     try {
       const workflow = new BeamWorkflow({} as ExecutionContext, env);
       const run = fakeStep();
-      const out = (await workflow.run(event("beam-smoke", { conversations: [1], reader: "gpt-6.1-terra" }), run.step)) as BeamOutput;
+      const out = (await workflow.run(event("beam-smoke", { conversations: [1], extraction: false, reader: "gpt-6.1-terra" }), run.step)) as BeamOutput;
       expect(out).toMatchObject({ tier: "100K", conversations: 1, failed: 0 });
       expect(run.ran.slice(0, 3)).toEqual(["dataset 100K/1", "config", "conversation beam-100K-1"]);
       const byName = (x: string, y: string) => x.localeCompare(y);
@@ -368,7 +369,7 @@ describe("BEAM Workflow", () => {
       expect(read.messages[0]!.content).toBe(beamReaderPrompt(contexts["100K-1-information_extraction-0"]!, "When does my first sprint end?"));
       expect(contexts["100K-1-information_extraction-0"]).toContain("March 29");
       // The judge got BEAM's rubric prompt for the trimmed answer, at temperature 0.
-      const judged = calls.filter((c) => c.model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast" && c.messages[0]!.role === "user");
+      const judged = calls.filter((c) => c.model === "@cf/deepseek-ai/deepseek-v4.1-flash-1017" && c.messages[0]!.role === "user");
       expect(judged.map((c) => c.messages[0]!.content)).toContain(beamJudgePrompt("LLM response should state: March 29", "March 29"));
       expect(judged.every((c) => c.body.temperature === 0)).toBe(true);
       expect(calls.filter((c) => c.messages[0]!.role === "system")[0]!.messages).toEqual(equivalenceMessages("Authentication", "Authentication"));
@@ -380,7 +381,7 @@ describe("BEAM Workflow", () => {
       expect(answers.find((a) => a.ability === "abstention")!.evidence).toBe(0);
       expect(await text(env, "runs/beam-smoke/beam.md")).toContain("Overall (mean of abilities)");
       const config = JSON.parse(await text(env, "runs/beam-smoke/config.json"));
-      expect(config).toMatchObject({ benchmark: "beam", tier: "100K", reader: "gpt-6.1-terra", judge: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", upstream: { commit: BEAM_UPSTREAM.commit } });
+      expect(config).toMatchObject({ benchmark: "beam", tier: "100K", reader: "gpt-6.1-terra", judge: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", upstream: { commit: BEAM_UPSTREAM.commit } });
       // BEAM's own files, as its scripts write and read them.
       const upstream = JSON.parse(await text(env, "runs/beam-smoke/upstream/100K/1/rhizome.json"));
       expect(upstream.information_extraction[0]).toEqual({ ...QUESTIONS.information_extraction[0], llm_response: "March 29" });
@@ -396,7 +397,7 @@ describe("BEAM Workflow", () => {
       expect(episodes).toEqual([]);
 
       // A replay takes every finished step from its results.
-      expect(await workflow.run(event("beam-smoke", { conversations: [1], reader: "gpt-6.1-terra" }), run.step)).toEqual(out);
+      expect(await workflow.run(event("beam-smoke", { conversations: [1], extraction: false, reader: "gpt-6.1-terra" }), run.step)).toEqual(out);
     } finally {
       close();
     }
@@ -409,7 +410,7 @@ describe("BEAM Workflow", () => {
       const workflow = new BeamWorkflow({} as ExecutionContext, env);
       await expect(workflow.run(event("no-key", { reader: "gpt-4o" }), fakeStep().step)).rejects.toThrow(/OPENAI_API_KEY/);
       const run = fakeStep();
-      const out = (await workflow.run(event("retrieval", { conversations: [1], abilities: "information_extraction" }), run.step)) as BeamOutput;
+      const out = (await workflow.run(event("retrieval", { conversations: [1], extraction: false, abilities: "information_extraction" }), run.step)) as BeamOutput;
       expect(run.ran.some((n) => n.startsWith("answer"))).toBe(false);
       expect(out.metrics).toMatchObject({ questions: 1, judged: 0, evidenceCoverage: 1 });
       expect(out.markdown).toContain("Retrieval only");
