@@ -235,8 +235,11 @@ describe("BEAM dataset", () => {
 describe("BEAM run params", () => {
   it("default to all conversations of 100K, BEAM's judge and the deployed recall", () => {
     const s = beamSettings({}, { RECALL_FEATURES: "all" });
-    expect(s).toMatchObject({ tier: "100K", abilities: null, judge: "gpt-4.1-mini" });
+    expect(s).toMatchObject({ tier: "100K", abilities: null, judge: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" });
     expect(s.conversations).toHaveLength(20);
+    const env = { BEAM_JUDGE_MODEL: "@cf/meta/llama-4-scout-17b-16e-instruct" };
+    expect(beamSettings({}, env).judge).toBe(env.BEAM_JUDGE_MODEL);
+    expect(beamSettings({ judge: s.judge }, env).judge).toBe(s.judge);
     expect(s.common).toMatchObject({ concurrency: 4, embeddingCache: true, aiCache: true, reader: null, features: null });
     expect(beamSettings({ tier: "1M" }, {}).common.embeddingCache).toBe(false);
     const picked = beamSettings(JSON.stringify({ conversations: "3,1", abilities: ["summarization"], reader: "gpt-6.1-terra", extraction: true, reflect: true }), {});
@@ -325,14 +328,23 @@ describe("BEAM Workflow", () => {
           if (content.includes("QUESTION:\nIn which order")) return reply("Authentication\nSecurity hardening\nTransaction error handling", "gpt-6.1-terra-2026");
           return reply("There is no information about a bank.", "gpt-6.1-terra-2026");
         }
-        if (body.messages[0]!.role === "system") {
-          const [first, second] = [content.split("First snippet: ")[1]!.split(" \n")[0]!, content.split("Second snippet: ")[1]!.trim()];
-          return reply(first === second ? "YES" : "NO", "gpt-4.1-mini-2025");
-        }
-        return reply('{"score": 1.0, "reason": "fine"}', "gpt-4.1-mini-2025");
+        throw new Error("Unexpected OpenAI model: " + body.model);
       }),
     );
     const { env, close } = benchEnv(dir);
+    const ai = env.AI as unknown as FakeAi;
+    const run = ai.run.bind(ai);
+    ai.run = async (model, input) => {
+      if (model !== "@cf/meta/llama-3.3-70b-instruct-fp8-fast") return run(model, input);
+      const body = input as { messages: { role: string; content: string }[] };
+      calls.push({ model, messages: body.messages, body });
+      if (body.messages[0]!.role === "system") {
+        const content = body.messages.at(-1)!.content;
+        const [first, second] = [content.split("First snippet: ")[1]!.split(" \n")[0]!, content.split("Second snippet: ")[1]!.trim()];
+        return { response: first === second ? "YES" : "NO" };
+      }
+      return { response: '{"score": 1.0, "reason": "fine"}' };
+    };
     Object.assign(env, { OPENAI_API_KEY: "test-key", OPENAI_BASE_URL: "https://openai.test/v1" });
     try {
       const workflow = new BeamWorkflow({} as ExecutionContext, env);
@@ -356,7 +368,7 @@ describe("BEAM Workflow", () => {
       expect(read.messages[0]!.content).toBe(beamReaderPrompt(contexts["100K-1-information_extraction-0"]!, "When does my first sprint end?"));
       expect(contexts["100K-1-information_extraction-0"]).toContain("March 29");
       // The judge got BEAM's rubric prompt for the trimmed answer, at temperature 0.
-      const judged = calls.filter((c) => c.model === "gpt-4.1-mini" && c.messages[0]!.role === "user");
+      const judged = calls.filter((c) => c.model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast" && c.messages[0]!.role === "user");
       expect(judged.map((c) => c.messages[0]!.content)).toContain(beamJudgePrompt("LLM response should state: March 29", "March 29"));
       expect(judged.every((c) => c.body.temperature === 0)).toBe(true);
       expect(calls.filter((c) => c.messages[0]!.role === "system")[0]!.messages).toEqual(equivalenceMessages("Authentication", "Authentication"));
@@ -368,7 +380,7 @@ describe("BEAM Workflow", () => {
       expect(answers.find((a) => a.ability === "abstention")!.evidence).toBe(0);
       expect(await text(env, "runs/beam-smoke/beam.md")).toContain("Overall (mean of abilities)");
       const config = JSON.parse(await text(env, "runs/beam-smoke/config.json"));
-      expect(config).toMatchObject({ benchmark: "beam", tier: "100K", reader: "gpt-6.1-terra", judge: "gpt-4.1-mini", upstream: { commit: BEAM_UPSTREAM.commit } });
+      expect(config).toMatchObject({ benchmark: "beam", tier: "100K", reader: "gpt-6.1-terra", judge: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", upstream: { commit: BEAM_UPSTREAM.commit } });
       // BEAM's own files, as its scripts write and read them.
       const upstream = JSON.parse(await text(env, "runs/beam-smoke/upstream/100K/1/rhizome.json"));
       expect(upstream.information_extraction[0]).toEqual({ ...QUESTIONS.information_extraction[0], llm_response: "March 29" });

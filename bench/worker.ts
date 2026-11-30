@@ -73,6 +73,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 type MemoryVar = (typeof MEMORY_VARS)[number];
 
 export interface BenchEnv extends Partial<Record<MemoryVar, string>> {
+  BEAM_JUDGE_MODEL?: string;
   AI: Ai;
   /** One memory per question attempt. */
   MEMORY: DurableObjectNamespace<BenchMemory>;
@@ -969,7 +970,7 @@ export interface BeamParams extends Omit<RunParams, "questions" | "types" | "sam
   abilities?: string[] | string;
   /** The first n conversations, after `conversations`. */
   limit?: number;
-  /** The judge's OpenAI model. Default gpt-4.1-mini, BEAM's own. */
+  /** Workers AI model used to judge BEAM answers. */
   judge?: string;
 }
 
@@ -986,7 +987,7 @@ const BEAM_PARAMS = new Set(["tier", "conversations", "abilities", "limit", "jud
 const NOT_FOR_BEAM = new Set(["questions", "types", "sample", "seed", "baseline"]);
 
 /** Checks a BEAM run's params and fills in the defaults, so a typo fails before any conversation runs. */
-export function beamSettings(raw: unknown, env: Partial<Record<MemoryVar, string>>): BeamSettings {
+export function beamSettings(raw: unknown, env: Pick<BenchEnv, MemoryVar | "BEAM_JUDGE_MODEL">): BeamSettings {
   let p = (raw ?? {}) as Record<string, unknown>;
   if (typeof raw === "string") {
     try {
@@ -1014,8 +1015,8 @@ export function beamSettings(raw: unknown, env: Partial<Record<MemoryVar, string
   if (limit !== undefined) conversations = conversations.slice(0, limit);
   const abilities = names("abilities", p.abilities) ?? null;
   for (const a of abilities ?? []) if (!(BEAM_ABILITIES as readonly string[]).includes(a)) bad(`unknown ability "${a}" (known: ${BEAM_ABILITIES.join(", ")})`);
-  const judge = p.judge ?? BEAM_JUDGE_MODEL;
-  if (typeof judge !== "string" || !MODEL_ID.test(judge)) bad("judge must be an OpenAI model id, e.g. gpt-4.1-mini");
+  const judge = p.judge ?? env.BEAM_JUDGE_MODEL ?? BEAM_JUDGE_MODEL;
+  if (typeof judge !== "string" || !/^@[\w-]+\/[\w-]+\/[\w.-]+$/.test(judge)) bad("judge must be a Workers AI model id, e.g. " + BEAM_JUDGE_MODEL);
   // A conversation's embeddings are kept as one object; above 100K they no longer fit a Durable Object's memory well.
   if (common.embeddingCache === undefined) common.embeddingCache = tier === "100K";
   if (common.concurrency === undefined) common.concurrency = Math.min(4, conversations.length);
@@ -1138,9 +1139,9 @@ export class BeamWorkflow extends WorkflowEntrypoint<BenchEnv, BeamParams> {
         const reader = { hypothesis, readerModel: read.model, readerTokens: { prompt: read.promptTokens, completion: read.completionTokens, ...(read.reasoningTokens !== undefined ? { reasoning: read.reasoningTokens } : {}) } };
         const verdict = await step.do(`judge ${q.id}`, QA_STEP, async () => {
           try {
-            return await judgeAnswer(q.ability, q.rubric, hypothesis, settings.judge, openai);
+            return await judgeAnswer(q.ability, q.rubric, hypothesis, settings.judge, this.env.AI);
           } catch (err) {
-            if (err instanceof OpenAiError && !err.retryable) return { error: err.message.slice(0, 500) };
+            if (!isRetryableAiError(err)) return { error: String((err as Error)?.message ?? err).slice(0, 500) };
             throw err;
           }
         });
