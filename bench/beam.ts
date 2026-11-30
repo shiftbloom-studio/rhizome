@@ -26,7 +26,7 @@ import type { EpisodeInput, RecallInput } from "../src/memory-object";
 import type { Client } from "../src/scopes";
 import { estimateTokens } from "../src/text";
 import { JsonArraySplitter } from "./longmemeval";
-import { REASONING_READER_MAX_TOKENS, type ChatRequest, type ReaderEffort } from "./official";
+import { REASONING_READER_MAX_TOKENS, type ChatReply, type ChatRequest, type ReaderEffort } from "./official";
 import { SCOPE, indexSession, itemRefs, waitIdle, type Memory, type SessionIndex } from "./question";
 
 export const BEAM_UPSTREAM = { repo: "https://github.com/mohammadtavakoli78/BEAM", commit: "b2da22eac88bb0874c64665f13457eb99835774a" } as const;
@@ -721,23 +721,29 @@ export interface BeamVerdict {
   model: string;
 }
 
+export async function beamWorkersChat(ai: Ai, model: string, messages: ChatRequest["messages"]): Promise<ChatReply> {
+  const reply = await runAi<{
+    response?: string;
+    choices?: { message?: { content?: string | null }; finish_reason?: string }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  }>(ai, model, { messages, temperature: 0 });
+  const choice = reply.choices?.[0];
+  const content = reply.response ?? choice?.message?.content;
+  if (typeof content !== "string") throw new Error("Workers AI returned no text");
+  return { content, model, finishReason: choice?.finish_reason ?? null, promptTokens: reply.usage?.prompt_tokens ?? 0, completionTokens: reply.usage?.completion_tokens ?? 0 };
+}
+
 /** Judges one answer as run_evaluation.py does for its ability. */
 export async function judgeAnswer(ability: BeamAbility, rubric: string[], response: string, model: string, ai: Ai): Promise<BeamVerdict> {
   let calls = 0;
   let promptTokens = 0;
   let completionTokens = 0;
   const ask = async (messages: ChatRequest["messages"]): Promise<string> => {
-    const reply = await runAi<{
-      response?: string;
-      choices?: { message?: { content?: string | null } }[];
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    }>(ai, model, { messages, temperature: 0 });
-    const content = reply.response ?? reply.choices?.[0]?.message?.content;
-    if (typeof content !== "string") throw new Error("Workers AI judge returned no text");
+    const reply = await beamWorkersChat(ai, model, messages);
     calls++;
-    promptTokens += reply.usage?.prompt_tokens ?? 0;
-    completionTokens += reply.usage?.completion_tokens ?? 0;
-    return content;
+    promptTokens += reply.promptTokens;
+    completionTokens += reply.completionTokens;
+    return reply.content;
   };
 
   let ordering: OrderingScore | undefined;

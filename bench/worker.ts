@@ -47,6 +47,7 @@ import {
   BEAM_ABILITIES,
   BEAM_CONVERSATIONS,
   BEAM_JUDGE_MODEL,
+  beamWorkersChat,
   BEAM_TIERS,
   BEAM_UPSTREAM,
   beamConversationKey,
@@ -289,7 +290,9 @@ function featureList(v: unknown): string[] | null {
 }
 
 /** Checks a run's params and fills in the defaults, so a typo fails before any question runs. */
-export function runSettings(raw: unknown, env: Partial<Record<MemoryVar, string>>): RunSettings {
+const CF_MODEL_ID = /^@cf\/[\w-]+\/[\w.-]+$/;
+
+export function runSettings(raw: unknown, env: Partial<Record<MemoryVar, string>>, allowWorkersReader = false): RunSettings {
   // The API takes params as JSON text; accept it here too, in case it arrives undecoded.
   let p = (raw ?? {}) as Record<string, unknown>;
   if (typeof raw === "string") {
@@ -323,7 +326,8 @@ export function runSettings(raw: unknown, env: Partial<Record<MemoryVar, string>
   const paidRpm = p.paidRpm ?? 15;
   if (typeof paidRpm !== "number" || !(paidRpm > 0) || !Number.isFinite(paidRpm)) bad("paidRpm must be a positive number");
   const reader = (p.reader ?? null) as string | null;
-  if (reader !== null && (typeof reader !== "string" || !MODEL_ID.test(reader))) bad("reader must be an OpenAI model id, e.g. gpt-4o-2024-08-06");
+  const workersReader = allowWorkersReader && typeof reader === "string" && CF_MODEL_ID.test(reader);
+  if (reader !== null && (typeof reader !== "string" || (!MODEL_ID.test(reader) && !workersReader))) bad(allowWorkersReader ? "reader must be a Workers AI or OpenAI model id" : "reader must be an OpenAI model id, e.g. gpt-4o-2024-08-06");
   const effort = p.readerEffort ?? null;
   if (effort !== null && (typeof effort !== "string" || !(READER_EFFORTS as readonly string[]).includes(effort))) bad(`readerEffort must be one of ${READER_EFFORTS.join(", ")}`);
   if (effort !== null && (reader === null || !REASONING_READER.test(reader))) bad("readerEffort needs a reasoning reader (o-series, GPT-5 or later)");
@@ -1020,7 +1024,7 @@ export function beamSettings(raw: unknown, env: Pick<BenchEnv, MemoryVar | "BEAM
   // A conversation's embeddings are kept as one object; above 100K they no longer fit a Durable Object's memory well.
   if (common.embeddingCache === undefined) common.embeddingCache = tier === "100K";
   if (common.concurrency === undefined) common.concurrency = Math.min(4, conversations.length);
-  return { tier, conversations, abilities: abilities as BeamAbility[] | null, judge, common: runSettings(common, env) };
+  return { tier, conversations, abilities: abilities as BeamAbility[] | null, judge, common: runSettings(common, env, true) };
 }
 
 export interface BeamOutput {
@@ -1047,7 +1051,8 @@ export class BeamWorkflow extends WorkflowEntrypoint<BenchEnv, BeamParams> {
     const runId = event.instanceId;
     const settings = beamSettings(event.payload, this.env);
     const { common, tier } = settings;
-    if (common.reader && !this.env.OPENAI_API_KEY) bad("reader needs the Worker secret OPENAI_API_KEY");
+    const workersReader = common.reader !== null && CF_MODEL_ID.test(common.reader);
+    if (common.reader && !workersReader && !this.env.OPENAI_API_KEY) bad("reader needs the Worker secret OPENAI_API_KEY");
     const openai: OpenAiOptions = { apiKey: this.env.OPENAI_API_KEY ?? "", ...(this.env.OPENAI_BASE_URL ? { baseUrl: this.env.OPENAI_BASE_URL } : {}) };
     const put = (file: string, body: string, type: string) => this.env.BENCH.put(runFile(runId, file), body, { httpMetadata: { contentType: type } });
 
@@ -1133,7 +1138,10 @@ export class BeamWorkflow extends WorkflowEntrypoint<BenchEnv, BeamParams> {
       const context = { contextItems: view.items, contextTokens: view.tokens, evidence: view.evidence, evidenceCovered: view.evidenceCovered };
       if (!common.reader) return { ...base, ...context };
       try {
-        const read = await step.do(`answer ${q.id}`, QA_STEP, () => openAiStep(beamReaderRequest(common.reader!, beamReaderPrompt(text, q.question), common.readerEffort), openai));
+        const request = beamReaderRequest(common.reader!, beamReaderPrompt(text, q.question), common.readerEffort);
+        const read = await step.do(`answer ${q.id}`, QA_STEP, () =>
+          workersReader ? beamWorkersChat(this.env.AI, request.model, request.messages) : openAiStep(request, openai)
+        );
         if ("error" in read) return { ...base, ...context, error: `reader: ${read.error}` };
         const hypothesis = read.content.trim();
         const reader = { hypothesis, readerModel: read.model, readerTokens: { prompt: read.promptTokens, completion: read.completionTokens, ...(read.reasoningTokens !== undefined ? { reasoning: read.reasoningTokens } : {}) } };
