@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Pure helpers for the background intelligence: vector math, importance and
 // decay, entity keys, and validation of what the language models return.

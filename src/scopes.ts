@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Scopes partition one person's memory:
 //   profile            working style, preferences, values. Shared by every agent.

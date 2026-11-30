@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // A regex matcher whose run time grows linearly with the text: the pattern is
 // compiled to a small program and run as a Pike VM (all paths in step, one pass

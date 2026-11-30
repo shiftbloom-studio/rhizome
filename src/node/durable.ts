@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Durable Objects on Node: one SQLite file per object, one in-process instance
 // per name, alarms on timers that survive restarts. Covers what MemoryObject uses.
 import { existsSync, mkdirSync, readdirSync } from "node:fs";

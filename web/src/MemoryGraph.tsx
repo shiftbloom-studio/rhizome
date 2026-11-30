@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // The memory as a living 3D graph: notes coloured by trust, the conversations
 // they came from, and the people, projects and tools they mention. Layout is a

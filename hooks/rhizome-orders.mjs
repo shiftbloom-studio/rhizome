@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Pre-tool-call hook that asks rhizome whether a standing order stops the call.
 // Works as a command hook in Claude Code, Codex, Cursor and Gemini CLI. Node 26,

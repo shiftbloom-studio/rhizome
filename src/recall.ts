@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Pure helpers for recall: confidence per result, abstention, diversity (one hit
 // per episode plus MMR), turn cards and the switches for these steps.

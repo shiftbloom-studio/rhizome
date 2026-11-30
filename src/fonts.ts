@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Brand fonts (Clash Display, General Sans, JetBrains Mono) are proxied
 // through the Worker, so visitors never connect to Fontshare or Google.

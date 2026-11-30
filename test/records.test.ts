@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Records (memory as a database): the pure helpers, and the MemoryObject filing notes,
 // listing them in recall and answering query_records.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";

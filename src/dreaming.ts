@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Dreaming: a slow care pass over everything stored, not just what changed today.
 // A cheap model reads small neighbourhoods of related notes and proposes edits:

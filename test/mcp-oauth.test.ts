@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The whole connector flow through the Worker: discovery, dynamic registration,
 // consent behind Access, code exchange with PKCE, refresh rotation, MCP tool calls
 // with the issued token, revocation and the import endpoint.

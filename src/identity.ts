@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Who is the person in the browser? The memory explorer and the OAuth consent
 // page need a signed-in person, matched to a user by email address. Three ways

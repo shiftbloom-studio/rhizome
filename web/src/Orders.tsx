@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Standing orders: rules the person gave once, checked before an agent's tool call
 // where a hook asks rhizome. Hidden while STANDING_ORDERS is off.
 import { useCallback, useEffect, useState } from "react";

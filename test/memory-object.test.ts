@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Runs the MemoryObject against node:sqlite and fake AI, R2 and Vectorize
 // bindings: extraction, conflict resolution, merging, recall, forgetting and reflection.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";

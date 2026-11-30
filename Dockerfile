@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # rhizome on Node: one container, data in /data. See "Run it without Cloudflare" in the README.
 FROM node:26-slim AS build
 WORKDIR /app

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
 import {
   capTrust,
@@ -90,7 +90,7 @@ describe("model output", () => {
   it("validates and normalises an extraction", () => {
     const x = validateExtraction({
       facts: [
-        { statement: "The user wants AGPL-3.0-or-later for every project.", kind: "preference", scope: "profile", trust: "user_explicit", valid_from: "2026-11-25", entities: ["AGPL-3.0"] },
+        { statement: "The user wants MIT for every project.", kind: "preference", scope: "profile", trust: "user_explicit", valid_from: "2026-11-25", entities: ["AGPL-3.0"] },
         { statement: "short", kind: "fact" },
         { statement: "The homelab runs Proxmox 9.", kind: "weird", scope: "elsewhere", trust: "god", valid_from: "last friday", entities: ["Proxmox", 3] },
       ],

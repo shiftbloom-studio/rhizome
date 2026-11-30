@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Walls: named groups of projects, one per client. A walled project is only
 // searched when an agent names it. Off until the person sets a wall here.
 import { useCallback, useEffect, useState } from "react";

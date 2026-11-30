@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The Vectorize outbox of the MemoryObject: backoff, rows that keep failing,
 // the requeue, and what happens when the embedding model or the index fail.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";

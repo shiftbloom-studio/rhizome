@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The explorer page gets a fresh script nonce, so injected inline scripts can carry it.
 import { describe, expect, it } from "vitest";
 import { withScriptNonce } from "../src/index";

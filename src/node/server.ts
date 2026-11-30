@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // rhizome on Node, without Cloudflare. The same Worker code runs on top of
 // local stand-ins for its bindings:

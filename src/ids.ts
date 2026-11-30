@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 const ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const MASK = 63; // smallest 2^k - 1 >= ALPHABET.length - 1

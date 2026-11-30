@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Standing orders: the rule format, the check, the hook answers per harness, the
 // memory's storage and the MCP and REST surfaces, with the feature off and on.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
