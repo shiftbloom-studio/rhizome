@@ -28,6 +28,7 @@ describe("chunk", () => {
 describe("ftsQuery", () => {
   it("quotes terms, ORs them and prefixes the last", () => {
     expect(ftsQuery("Which license?")).toBe('"which" OR "license"*');
+    expect(ftsQuery("proj status proj")).toBe('"proj"* OR "status"');
   });
   it("strips FTS syntax so user input cannot break the query", () => {
     expect(ftsQuery('a "b" OR c* NEAR(d)')).toBe('"or" OR "near"*');

@@ -997,7 +997,7 @@ export function beamSettings(raw: unknown, env: Pick<BenchEnv, MemoryVar | "BEAM
     }
   }
   if (!p || typeof p !== "object" || Array.isArray(p)) bad("params must be a JSON object");
-  const common: Record<string, unknown> = {};
+  const common: Record<string, unknown> = { extraction: true };
   for (const [key, value] of Object.entries(p)) {
     if (NOT_FOR_BEAM.has(key)) bad(`"${key}" is a LongMemEval param; BEAM runs pick conversations with tier, conversations, abilities and limit`);
     if (!BEAM_PARAMS.has(key)) common[key] = value;
