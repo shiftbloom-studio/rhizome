@@ -415,6 +415,17 @@ describe("BEAM Workflow", () => {
       expect(out.metrics).toMatchObject({ questions: 1, judged: 0, evidenceCoverage: 1 });
       expect(out.markdown).toContain("Retrieval only");
 
+      const ai = env.AI as unknown as FakeAi;
+      const runAi = ai.run.bind(ai);
+      const reader = "@cf/zai-org/glm-5.3";
+      ai.run = async (model, input) => {
+        if (model === reader) return { choices: [{ message: { content: "March 29" } }] };
+        if (model === "@cf/deepseek-ai/deepseek-v4.1-flash-1017") return { response: '{"score": 1}' };
+        return runAi(model, input);
+      };
+      const hosted = await workflow.run(event("cf-reader", { reader, conversations: [1], extraction: false, abilities: "information_extraction" }), fakeStep().step) as BeamOutput;
+      expect(hosted.metrics).toMatchObject({ questions: 1, judged: 1, failed: 0 });
+
       // Its sessions gone, the conversation fails, and its questions say why.
       await env.BENCH.delete(JSON.parse(await text(env, beamConversationKey("100K", 1))).parts[0]);
       const broken = (await workflow.run(event("broken", { conversations: [1] }), fakeStep().step)) as BeamOutput;

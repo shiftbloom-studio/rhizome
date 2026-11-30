@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSession, identify, ipAllowed, sessionKey, setPeerAddress, signInProblem, verifySession } from "../src/identity";
 import worker from "../src/index";
+import type { Env } from "../src/env";
 import { MemoryObject } from "../src/memory-object";
 import type { Client } from "../src/scopes";
 import { LocalAi } from "../src/node/ai";
@@ -84,6 +85,7 @@ describe("sessions", () => {
 
 describe("password sign-in", () => {
   let control: LocalD1;
+  let memory: LocalNamespace<Env, MemoryObject>;
   let env: Record<string, unknown>;
   const call = (path: string, init: RequestInit = {}) => worker.fetch(new Request(HOST + path, init), env as never, ctx);
   const login = (email: string, password: string, next = "/") =>
@@ -97,10 +99,13 @@ describe("password sign-in", () => {
     control = new LocalD1(join(dir, "control.sqlite"));
     control.migrate(MIGRATIONS);
     const fake = fakeEnv(() => "{}");
-    const memory = new LocalNamespace(join(dir, "memory"), MemoryObject, () => env as never);
+    memory = new LocalNamespace(join(dir, "memory"), MemoryObject, () => env as never);
     env = { ...fake.env, CONTROL_DB: control, MEMORY: memory, AUTH_MODE: "password", LOGIN_EMAIL: "me@example.com", LOGIN_PASSWORD: "correct horse battery", SESSION_SECRET: SECRET, EXTRACTION: "off" };
   });
-  afterEach(() => control.db.close());
+  afterEach(() => {
+    memory.close();
+    control.db.close();
+  });
 
   it("signs in, creates the person on first sign-in and opens the explorer", async () => {
     expect((await call("/auth/login")).status).toBe(200);
