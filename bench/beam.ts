@@ -20,18 +20,19 @@
 // The prompts are copied character for character; test/bench-beam.test.ts checks them
 // against test/fixtures/beam-official.json, written by bench/beam-fixture.py.
 
+import { runAi } from "../src/env";
 import { RECALL_TOOL, recallText } from "../src/mcp";
 import type { EpisodeInput, RecallInput } from "../src/memory-object";
 import type { Client } from "../src/scopes";
 import { estimateTokens } from "../src/text";
 import { JsonArraySplitter } from "./longmemeval";
-import { REASONING_READER_MAX_TOKENS, chatCompletion, type ChatReply, type ChatRequest, type OpenAiOptions, type ReaderEffort } from "./official";
+import { REASONING_READER_MAX_TOKENS, type ChatRequest, type ReaderEffort } from "./official";
 import { SCOPE, indexSession, itemRefs, waitIdle, type Memory, type SessionIndex } from "./question";
 
 export const BEAM_UPSTREAM = { repo: "https://github.com/mohammadtavakoli78/BEAM", commit: "b2da22eac88bb0874c64665f13457eb99835774a" } as const;
 
-/** The judge of compute_metrics.py (gpt_llm in src/llm.py). */
-export const BEAM_JUDGE_MODEL = "gpt-4.1-mini";
+/** Default Workers AI judge for the BEAM rubric. */
+export const BEAM_JUDGE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 export const BEAM_TIERS = ["100K", "500K", "1M", "10M"] as const;
 export type BeamTier = (typeof BEAM_TIERS)[number];
@@ -602,9 +603,6 @@ export function equivalenceMessages(first: string, second: string): ChatRequest[
   ];
 }
 
-/** ChatOpenAI(model, temperature=0).invoke(...), as src/llm.py builds the judge. */
-export const judgeCall = (model: string, messages: ChatRequest["messages"]): ChatRequest => ({ model, messages, n: 1, temperature: 0 });
-
 /**
  * parse_json_response() in compute_metrics.py, with its fallback (json_repair) cut down
  * to what a judge's reply needs: a score after "score", in any quotes.
@@ -724,18 +722,17 @@ export interface BeamVerdict {
 }
 
 /** Judges one answer as run_evaluation.py does for its ability. */
-export async function judgeAnswer(ability: BeamAbility, rubric: string[], response: string, model: string, openai: OpenAiOptions): Promise<BeamVerdict> {
+export async function judgeAnswer(ability: BeamAbility, rubric: string[], response: string, model: string, ai: Ai): Promise<BeamVerdict> {
   let calls = 0;
   let promptTokens = 0;
   let completionTokens = 0;
-  let served = "";
-  const ask = async (messages: ChatRequest["messages"]): Promise<ChatReply> => {
-    const reply = await chatCompletion(judgeCall(model, messages), openai);
+  const ask = async (messages: ChatRequest["messages"]): Promise<string> => {
+    const reply = await runAi<{ response?: string; usage?: { prompt_tokens?: number; completion_tokens?: number } }>(ai, model, { messages, temperature: 0 });
+    if (typeof reply.response !== "string") throw new Error("Workers AI judge returned no text");
     calls++;
-    promptTokens += reply.promptTokens;
-    completionTokens += reply.completionTokens;
-    served ||= reply.model;
-    return reply;
+    promptTokens += reply.usage?.prompt_tokens ?? 0;
+    completionTokens += reply.usage?.completion_tokens ?? 0;
+    return reply.response;
   };
 
   let ordering: OrderingScore | undefined;
@@ -748,7 +745,7 @@ export async function judgeAnswer(ability: BeamAbility, rubric: string[], respon
       for (let i = 0; i < rubric.length; i++) {
         if (used.has(i)) continue;
         const reply = await ask(equivalenceMessages(rubric[i]!, line));
-        if (reply.content.toLowerCase().includes("yes")) {
+        if (reply.toLowerCase().includes("yes")) {
           match = i;
           break;
         }
@@ -764,12 +761,12 @@ export async function judgeAnswer(ability: BeamAbility, rubric: string[], respon
   const items: JudgedItem[] = [];
   for (const item of rubric) {
     const reply = await ask([{ role: "user", content: beamJudgePrompt(item, response) }]);
-    items.push({ rubric: item, ...parseJudgeReply(reply.content) });
+    items.push({ rubric: item, ...parseJudgeReply(reply) });
   }
   const llm = items.reduce((n, i) => n + i.score, 0) / items.length;
   // A NaN tau would make the ability's average NaN in report_results.py; it counts as 0 here.
   const score = ordering ? (ordering.tau_norm ?? 0) : llm;
-  return { score, llm_judge_score: llm, items, ...(ordering ? { ordering } : {}), calls, promptTokens, completionTokens, model: served };
+  return { score, llm_judge_score: llm, items, ...(ordering ? { ordering } : {}), calls, promptTokens, completionTokens, model };
 }
 
 // ------------------------------------------------------------------ scores

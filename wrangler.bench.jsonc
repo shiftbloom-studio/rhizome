@@ -12,6 +12,7 @@
   // Splitting the dataset (a few hundred megabytes of JSON) takes seconds of CPU.
   "limits": { "cpu_ms": 300000 },
   "vars": {
+    "BEAM_JUDGE_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     // As deployed (wrangler.jsonc); test/bench-cloudflare.test.ts keeps them equal.
     "RECALL_FEATURES": "all",
     "CHUNKING": "rounds",
