@@ -355,6 +355,8 @@ export async function importConversation(bucket: Bucket, tier: BeamTier, n: numb
 // -------------------------------------------------------------------- memory
 
 export interface ConversationOptions {
+  /** Episodes already committed by the checkpointed ingest steps. */
+  ingested?: Map<string, { id: string; chunks: number }>;
   features?: string[];
   chunking?: EpisodeInput["chunking"];
   asOf?: boolean;
@@ -421,7 +423,9 @@ export async function runConversation(
           if (evidenceIds.has(m.id)) where.set(m.id, `${s.id}#${i}`);
         });
       }
-      const res = await memory.addEpisode(client, {
+      const saved = opts.ingested?.get(s.id);
+      if (opts.ingested && !saved) throw new Error(`missing ingested session ${s.id}`);
+      const res = saved ?? await memory.addEpisode(client, {
         scope: SCOPE,
         sessionId: s.id,
         tEvent: s.time,

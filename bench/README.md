@@ -172,6 +172,8 @@ npx wrangler r2 object get rhizome-bench/runs/beam-smoke/beam.md --remote --pipe
 
 A 100K conversation has about 95 turns; with extraction, the paid-model limit sets the pace (one or two calls per turn). The larger tiers scale with it: about 400 turns at 500K, 800 at 1M and 7,000 at 10M per conversation.
 
+On 10M runs with extraction, reflection and the embedding cache disabled, the Workflow ingests up to 256 sessions per step. After ten minutes it stops starting more sessions in that batch. Within the 45-minute step it allows up to 20 minutes for background work and, on the final batch, ten minutes for Vectorize visibility. Retries reopen the same Durable Object and skip episodes already committed to SQLite. Step history shows each finished batch. The object keeps its data between steps and cleans it up after the recall result has been checkpointed.
+
 ## On GitHub
 
 The Benchmark workflow (Actions > Benchmark > Run workflow) runs the same command on a GitHub-hosted runner. It needs the repository secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, keeps the AI cache between runs, writes the summary to the job page and uploads the run directory as an artifact. One job stops starting questions after 300 minutes; run the workflow again to go on from the cache.

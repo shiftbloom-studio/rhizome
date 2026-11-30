@@ -281,7 +281,7 @@ function benchEnv(root: string): { env: BenchEnv; close: () => void } {
   };
 }
 
-function fakeStep() {
+function fakeStep(onRetry?: () => void) {
   const results = new Map<string, unknown>();
   const ran: string[] = [];
   const step = {
@@ -297,6 +297,7 @@ function fakeStep() {
           return out;
         } catch (err) {
           if (attempt > (config.retries?.limit ?? 5)) throw err;
+          onRetry?.();
         }
       }
     },
@@ -313,6 +314,37 @@ async function text(env: BenchEnv, key: string): Promise<string> {
 }
 
 describe("BEAM Workflow", () => {
+  it("resumes a 10M batch after a reset following an episode commit", async () => {
+    const extra = Array.from({ length: 254 }, (_, i) => [msg(i + 20, "user", `fixture session ${i}`)]);
+    const chat = [CHAT[0], { ...CHAT[1], turns: [...CHAT[1]!.turns, ...extra] }];
+    vi.stubGlobal("fetch", github({ "chat.json": chat, "probing_questions/probing_questions.json": QUESTIONS }));
+    const { env, close } = benchEnv(dir);
+    const original = BenchMemory.prototype.addEpisode;
+    let interrupted = false;
+    const writes = vi.spyOn(BenchMemory.prototype, "addEpisode").mockImplementation(async function (this: BenchMemory, client, input) {
+      const result = await original.call(this, client, input);
+      if (input.sessionId === "t257" && !interrupted) {
+        interrupted = true;
+        throw new Error("lost RPC after SQLite commit");
+      }
+      return result;
+    });
+    try {
+      const reset = vi.fn(() => (env.MEMORY as unknown as { close(): void }).close());
+      const run = fakeStep(reset);
+      const workflow = new BeamWorkflow({} as ExecutionContext, env);
+      const out = await workflow.run(event("resume", { tier: "10M", conversations: [1], extraction: false }), run.step) as BeamOutput;
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(run.ran.filter(n => n.startsWith("ingest "))).toEqual(["ingest beam-10M-1 batch 1", "ingest beam-10M-1 batch 2"]);
+      expect(writes).toHaveBeenCalledTimes(258);
+      expect(out.failed).toBe(0);
+      expect(JSON.parse(await text(env, "runs/resume/conversations.jsonl"))).toMatchObject({ sessions: 258, chunks: 258 });
+    } finally {
+      writes.mockRestore();
+      close();
+    }
+  }, 60_000);
+
   it("ingests a conversation once, asks its questions, has the reader answer and BEAM's judge score them", async () => {
     const repo = github({ "chat.json": CHAT, "probing_questions/probing_questions.json": QUESTIONS });
     const calls: { model: string; messages: { role: string; content: string }[]; body: Record<string, unknown> }[] = [];
