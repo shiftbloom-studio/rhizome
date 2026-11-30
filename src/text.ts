@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /** Rough token estimate (about 4 characters per token for mixed English/German text). */
 export function estimateTokens(text: string): number {

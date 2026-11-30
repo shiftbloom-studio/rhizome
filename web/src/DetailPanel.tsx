@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { TRUST_COLOR } from "./MemoryGraph";

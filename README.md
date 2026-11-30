@@ -4,7 +4,7 @@ Long-term memory for your AI agents. One shared memory across Claude, ChatGPT an
 
 ![The rhizome explorer: 115 notes linked by similarity and tied to the projects and tools they name, with scopes, legend and memory stats](docs/explorer-graph.png)
 
-**License:** AGPL-3.0-or-later
+**License:** MIT
 
 rhizome is a long-horizon memory that belongs to a person, not to an agent. Claude, ChatGPT, Hermes, Cursor and your own agents all read and write the same memory, so each of them knows how you work, what you decided and what you prefer, whichever provider it comes from.
 
@@ -177,7 +177,7 @@ Recall runs the steps below. The `RECALL_FEATURES` variable (comma separated, `a
 # remember something about yourself
 curl -X POST https://memory.example.com/v1/memory/notes \
   -H "Authorization: Bearer $RHIZOME_KEY" -H "Content-Type: application/json" \
-  -d '{"scope":"profile","kind":"preference","trust":"user_explicit","content":"Use the AGPL-3.0-or-later license for every project."}'
+  -d '{"scope":"profile","kind":"preference","trust":"user_explicit","content":"Use the MIT license for every project."}'
 
 # ask from any other agent
 curl -X POST https://memory.example.com/v1/memory/recall \
@@ -335,7 +335,7 @@ Please don't report vulnerabilities in public issues. Use GitHub's private vulne
 
 Copyright © 2026 shiftbloom studio and contributors.
 
-rhizome is free software under the [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version (`AGPL-3.0-or-later`). If you run a modified version as a service, you share your changes under the same license.
+rhizome is free software under the [MIT License](LICENSE). Keep the copyright and license notice with the software.
 
 ---
 

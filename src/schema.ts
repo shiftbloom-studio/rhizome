@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // SQLite schema of one person's memory (inside their Durable Object).
 // Migrations run in order and are recorded in `meta.schema_version`.

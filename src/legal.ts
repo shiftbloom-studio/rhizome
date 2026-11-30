@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Imprint and privacy policy in English and German. Operator details come
 // from deploy-time variables (see README); nothing personal is hardcoded.
@@ -83,7 +83,7 @@ footer a{color:var(--ink60)}
 <div class="meta">${isPrivacy ? `<span>${UPDATED[lang]}</span>` : ""}<a href="${other}" hreflang="${de ? "en" : "de"}">${de ? "English" : "Deutsch"}</a></div>
 ${body}
 </main>
-<footer>${de ? "rhizome ist Open Source unter AGPL-3.0-or-later." : "rhizome is open source under AGPL-3.0-or-later."} ·
+<footer>${de ? "rhizome ist Open Source unter MIT." : "rhizome is open source under MIT."} ·
 ${de ? `<a href="/datenschutz">Datenschutz</a> · <a href="/impressum">Impressum</a>` : `<a href="/privacy">Privacy</a> · <a href="/imprint">Imprint</a>`}</footer>
 </div></body></html>`;
   return new Response(html, {

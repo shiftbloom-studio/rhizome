@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Records: memory as a database. Every note gets one typed row (what kind of thing it
 // is about, who did what, how much, and when), so recall can hand out every note of a

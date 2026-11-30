@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Remote MCP server (Streamable HTTP, stateless). Every request is one JSON-RPC
 // message answered with plain JSON, so no session state lives in the Worker.

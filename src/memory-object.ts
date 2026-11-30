@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // MemoryObject: one Durable Object per human. It is the single writer for all
 // of that person's memory, whichever agent or provider the write comes from.

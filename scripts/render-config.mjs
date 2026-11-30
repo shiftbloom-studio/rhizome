@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Fills the <PLACEHOLDERS> in wrangler.jsonc from environment variables (or a local .env.deploy file)
 // and writes wrangler.deploy.jsonc. Keeps installation-specific values out of the repository.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";

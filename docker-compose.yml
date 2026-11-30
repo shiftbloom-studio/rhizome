@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # rhizome with Ollama for embeddings and extraction, all on your machine.
 #   cp .env.example .env      # set LOGIN_PASSWORD, SESSION_SECRET, ADMIN_TOKEN
 #   docker compose up -d

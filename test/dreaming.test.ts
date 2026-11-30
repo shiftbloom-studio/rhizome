@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Dreaming: the guards on what the model proposes (src/dreaming.ts) and the care
 // pass in the MemoryObject (cursor, budget, idle wait, audit, rollups, forget).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";

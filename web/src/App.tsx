@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { DetailPanel } from "./DetailPanel";
@@ -278,7 +278,7 @@ function Footer({ signOut }: { signOut?: string | null }) {
   };
   return (
     <footer className="foot">
-      <a href="/privacy">Privacy</a> · <a href="/imprint">Imprint</a> · <a href="https://github.com/shiftbloom-studio/rhizome">AGPL-3.0</a>
+      <a href="/privacy">Privacy</a> · <a href="/imprint">Imprint</a> · <a href="https://github.com/shiftbloom-studio/rhizome">MIT</a>
       {signOut && (
         <>
           {" · "}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // API of the memory explorer (the web UI). Every request comes from a signed-in
 // person (see identity.ts); their email address selects the person's memory. The

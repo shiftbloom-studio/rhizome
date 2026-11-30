@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Turns English and German time expressions in a recall query ("last week",
 // "letzten Monat", "im März", "vor 3 Tagen", "since Monday") into a time window,
