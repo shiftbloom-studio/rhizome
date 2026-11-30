@@ -391,7 +391,9 @@ describe("Vectorize", () => {
 
   it("probes with a vector that still exists when the last one was deleted", async () => {
     const local = new LocalVectorIndex(join(dir, "vectors.sqlite"));
+    const getByIds = vi.fn(async ([id]: string[]) => [{ id, values: [1, 0, 0], namespace: "n" }]);
     const vectors = new TrackedVectors({
+      getByIds,
       upsert: (v: VectorizeVector[]) => local.upsert(v as never),
       deleteByIds: (ids: string[]) => local.deleteByIds(ids),
       query: (v: number[], o: VectorizeQueryOptions) => local.query(v, o as never),
@@ -401,6 +403,7 @@ describe("Vectorize", () => {
       await vectors.upsert([{ id: "b", values: [0, 1, 0], namespace: "n", metadata: { scope: "profile", kind: "note" } }]);
       await vectors.deleteByIds(["b"]);
       await vectors.searchable(200, 1);
+      expect(getByIds).toHaveBeenCalledWith(["a"]);
     } finally {
       local.close();
     }

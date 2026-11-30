@@ -164,7 +164,8 @@ export function itemRefs(memory: Memory, client: Client, sessionOf: Map<string, 
   const chunkRef = (episodeId: string | null | undefined, content: string, parts?: string[]): ItemRef => {
     const session = episodeId ? sessionOf.get(episodeId) : undefined;
     if (!session) return { sessions: [], turns: [] };
-    const index = indexes.get(session)!;
+    const index = indexes.get(session);
+    if (!index) return { sessions: [session], turns: [] };
     const turns = parts ? [...new Set(parts.flatMap((p) => partTurn(index, p) ?? []))] : coveredTurns(index, content);
     return { sessions: [session], turns: turns.map((n) => `${session}#${n}`) };
   };
