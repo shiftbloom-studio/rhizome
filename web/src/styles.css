@@ -151,3 +151,11 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 .order-says { font-size: 13px; margin-bottom: 4px; }
+
+/* The grove view (webgl-voronoi3d). */
+.dials { display: grid; gap: 12px; margin-top: 14px; }
+.dials label { display: grid; gap: 6px; }
+.dials input[type="range"] { width: 100%; accent-color: var(--root); }
+.legend i.ring { background: transparent; box-shadow: inset 0 0 0 2px var(--ink); }
+.canopy-tip { max-width: 280px; background: #fbf8f6; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; box-shadow: 0 6px 20px rgba(26, 18, 22, 0.08); }
+.canopy-tip span:last-child { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

@@ -20,6 +20,7 @@
   "dependencies": {
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
+    "@shiftbloom-studio/webgl-voronoi3d": "file:vendor/shiftbloom-studio-webgl-voronoi3d-0.0.0.tgz",
     "d3-force-3d": "^3.0.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
