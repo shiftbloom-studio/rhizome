@@ -113,16 +113,39 @@ export function numbers(text: string): Set<string> {
 const words = (text: string) => text.match(/\p{L}[\p{L}\p{M}'’-]*/gu) ?? [];
 const plain = (word: string) => word.toLowerCase().replace(/['’]s?$/, "");
 
+/** Words that often start a sentence without naming anyone. */
+const STARTERS = new Set(
+  (
+    "a an the this that these those it its he she they we you i his her their our my your there here " +
+    "user users person people someone everyone nobody " +
+    "and but or so if when while after before since because then also yet still as at by for from in into of on to with about " +
+    "is was are were has had have do does did will would can could should may might must " +
+    "no not never yes maybe some all each every both many most one two " +
+    "today yesterday tomorrow now later earlier recently usually always often sometimes once " +
+    "what who where why how which " +
+    "der die das ein eine einen dem den des er es sie wir ich du ihr man nutzer nutzerin benutzer " +
+    "und aber oder wenn als am im in an auf mit von zu für bei nach seit heute gestern morgen"
+  ).split(" "),
+);
+
+// A period after a title or an initial does not end a sentence ("Dr. Smith", "J. Smith").
+const SENTENCE_END = /(?<!\b(?:Dr|Mr|Mrs|Ms|Mx|Prof|St|Sr|Jr|Mt|Nr|vs|etc|bzw|ca|\p{Lu}))(?<=[.!?:;])\s+|\n+/u;
+
 /**
- * Words that name someone or something: capitalised and not the first word of a
- * sentence or line. A rough test that errs towards finding too many (in German
- * every noun counts), which only makes the guards turn down more.
+ * Words that name someone or something: capitalised, and as the first word of
+ * a sentence or line also not a common starter and not found in lowercase in
+ * the text. A rough test that errs towards finding too many (in German every
+ * noun counts), which only makes the guards turn down more.
  */
 export function names(text: string): Set<string> {
   const out = new Set<string>();
-  for (const sentence of text.split(/(?<=[.!?:;])\s+|\n+/)) {
+  const lower = new Set(words(text).filter((w) => !/^\p{Lu}/u.test(w)).map(plain));
+  for (const sentence of text.split(SENTENCE_END)) {
     words(sentence).forEach((w, i) => {
-      if (i > 0 && /^\p{Lu}/u.test(w) && w !== "I") out.add(plain(w));
+      if (!/^\p{Lu}/u.test(w) || w === "I") return;
+      const p = plain(w);
+      if (i === 0 && (STARTERS.has(p) || lower.has(p))) return;
+      out.add(p);
     });
   }
   return out;
