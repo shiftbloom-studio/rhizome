@@ -54,7 +54,7 @@ async function key(grants?: unknown): Promise<{ apiKey: string; client: { id: st
 const COMPUTE = { read: [], write: [], compute: true };
 const hello = (over: Record<string, unknown> = {}) => ({
   protocol: 1,
-  dreamer: { id: "dr_8f0c11aa", name: "fz-sbs", version: "0.1.0", model: "test.gguf", context: 32768, capacity: 1, tokens_per_second: 41.5 },
+  dreamer: { id: "dr_8f0c11aa", name: "studio-pc", version: "0.1.0", model: "test.gguf", context: 32768, capacity: 1, tokens_per_second: 41.5 },
   results: [],
   working: [],
   want: 1,
@@ -295,7 +295,7 @@ describe("what the person sees", () => {
     const { apiKey } = await key(COMPUTE);
     await call("/v1/compute/exchange", json(hello(), apiKey));
     const me = (await (await call("/ui/api/me", { headers: { "cf-access-jwt-assertion": "good-jwt" } })).json()) as { stats: { compute?: unknown } };
-    expect(me.stats.compute).toMatchObject({ mode: "on", jobs_waiting: 0, open: 0, dreamers: [{ name: "fz-sbs", model: "test.gguf", exam: "pending", thoughts_done: 0 }] });
+    expect(me.stats.compute).toMatchObject({ mode: "on", jobs_waiting: 0, open: 0, dreamers: [{ name: "studio-pc", model: "test.gguf", exam: "pending", thoughts_done: 0 }] });
     const viaKey = (await (await call("/v1/memory/stats", { headers: { authorization: `Bearer ${(await key()).apiKey}` } })).json()) as { compute?: unknown };
     expect(viaKey.compute).toMatchObject({ mode: "on" });
 
