@@ -24,6 +24,7 @@ import { callFromHook, cwdFromHook, HOOK_FORMATS, hookOutput, ordersEnabled, pro
 
 import { FlagCache } from "./flags";
 import { compute } from "./compute";
+import { oneLine } from "./logline";
 
 export { MemoryObject } from "./memory-object";
 
@@ -592,7 +593,7 @@ export default {
       ctx.waitUntil(
         reconcile(env).then(
           (r) => console.log("reconcile", JSON.stringify({ ...r, errors: r.errors.length })),
-          (e) => console.error("reconcile failed:", e instanceof Error ? e.message : String(e)),
+          (e) => console.error("reconcile failed:", oneLine(e)),
         ),
       );
       return;

@@ -7,6 +7,7 @@
 // background work); nothing is deleted, and getting it back lifts the suspension.
 
 import type { Env } from "./env";
+import { oneLine } from "./logline";
 import { newId } from "./ids";
 import { stemClient, StemUnavailable, type Stem, type StemUser } from "./stem";
 
@@ -101,7 +102,7 @@ export async function provision(env: Env, p: StemPerson, verified?: () => Promis
     throw e;
   }
   // The memory ties itself to the person on first use anyway; the next run tries again if this fails.
-  await syncMemory(env, id).catch((e: unknown) => console.error("setting up the memory of a new person failed:", String(e)));
+  await syncMemory(env, id).catch((e: unknown) => console.error("setting up the memory of a new person failed:", oneLine(e)));
   return { outcome: "created", userId: id };
 }
 
@@ -133,7 +134,7 @@ async function syncMemory(env: Env, userId: string): Promise<void> {
 export async function restore(env: Env, userId: string): Promise<boolean> {
   const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NOT NULL").bind(Date.now(), userId).run();
   if (!res.meta.changes) return false;
-  await syncMemory(env, userId).catch((e: unknown) => console.error("resuming a memory failed:", String(e)));
+  await syncMemory(env, userId).catch((e: unknown) => console.error("resuming a memory failed:", oneLine(e)));
   return true;
 }
 
@@ -143,7 +144,7 @@ async function suspend(env: Env, userId: string, now: number): Promise<void> {
     db.prepare("UPDATE users SET suspended_at = ?, stem_missing_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NULL").bind(now, Date.now(), userId),
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
   ]);
-  await syncMemory(env, userId).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
+  await syncMemory(env, userId).catch((e: unknown) => console.error("pausing a memory failed:", oneLine(e)));
 }
 
 // ----------------------------------------------------------------- directory
@@ -279,7 +280,7 @@ export async function reconcile(env: Env, now = Date.now(), opts: ReconcileOptio
         }
       }
     }
-    if (report.heldBack) console.error(`reconcile: ${report.heldBack}`);
+    if (report.heldBack) console.error(`reconcile: ${oneLine(report.heldBack)}`);
   }
 
   const expired = await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run();
