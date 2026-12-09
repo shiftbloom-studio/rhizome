@@ -46,6 +46,13 @@ export interface Stats {
   failedJobs: number;
   lastReflection: string | null;
   bytes: number;
+  /** Only with dreamers on: background work that waits for the person's own machine. */
+  compute?: {
+    mode: "on" | "only";
+    jobs_waiting: number;
+    open: number;
+    dreamers: { name: string; model: string | null; last_seen: string; exam: string; thoughts_done: number }[];
+  };
 }
 
 export interface Me {

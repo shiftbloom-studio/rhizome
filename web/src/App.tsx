@@ -264,6 +264,14 @@ export function App() {
             </button>
           </section>
         )}
+        {stats?.compute && stats.compute.jobs_waiting > 0 && (
+          <section>
+            <p className="muted">
+              {stats.compute.jobs_waiting} background {stats.compute.jobs_waiting === 1 ? "job waits" : "jobs wait"} for a dreamer
+              {stats.compute.dreamers.length ? "" : ". None has connected yet"}.
+            </p>
+          </section>
+        )}
         <section>
           <h2 className="label">legend</h2>
           <ul className="legend">
