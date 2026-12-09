@@ -330,6 +330,129 @@ describe("a backlog of conversations on one topic that was stored before a dream
   });
 });
 
+// ------------------------------ a conversation that cannot be handed out
+
+/** A dreamer on a small machine: an ordinary conversation fits its context window, a long one does not. */
+const SMALL = { ...DREAMER, id: "dr_small001", name: "nook", context: 6_000 };
+const LONG = `I pay 40 euros a month for my desk in the studio, please remember that. ${"And then we talked about the weather for a long while. ".repeat(180)}`;
+const subject = (t: { user: string }) => /(40 euros|55 euros|north window)/.exec(t.user.split("\n\nRelated memory:")[0]!)?.[1];
+const reads = (t: WireThought) => ({ id: t.id, text: rent(t.system, t.user) });
+
+/** The backlog of three, with a first conversation that is too long for a small dreamer when `long` is set. */
+async function three(mode = "only", long = false): Promise<World> {
+  const w = world(rent, { RECORDS: "off", DREAMING: "off", DREAMERS: mode });
+  if (mode === "on") examined(w.db);
+  await talk(w, long ? LONG : "I pay 40 euros a month for my desk in the studio, please remember that.", "2026-11-01");
+  await talk(w, "The rent went up: I pay 55 euros a month for my desk in the studio now.", "2026-11-10");
+  await talk(w, "My desk in the studio stands at the north window, which I like a lot.", "2026-11-12");
+  await settle(w, 4);
+  return w;
+}
+
+describe("only a conversation that is being read right now holds back the ones behind it", () => {
+  it("its prompt fits no connected dreamer: the ones behind it are read without it, and the person is told what it needs", async () => {
+    const w = await three("only", true);
+    examined(w.db, SMALL);
+    const seen: WireThought[] = [];
+    let results: { id: string; text: string }[] = [];
+    for (let i = 0; i < 10; i++) {
+      now += 2_000;
+      const res = await w.mo.exchange(thinker, ask({ results }, SMALL));
+      seen.push(...res.thoughts);
+      results = res.thoughts.map(reads);
+      if (res.done && !results.length) break;
+    }
+    // The long one was never handed to it. The two behind it were, and are in memory.
+    expect(seen.map(subject)).toEqual(["55 euros", "north window"]);
+    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    // It waits with its prompt, unleased, and costs no try.
+    expect(rows(w, "SELECT state, dreamer FROM thoughts WHERE class != 'exam'")).toEqual([{ state: "pending", dreamer: null }]);
+    expect(rows(w, "SELECT waiting, attempts, voided FROM jobs")).toEqual([{ waiting: 1, attempts: 0, voided: 0 }]);
+    const need = Number(rows(w, "SELECT (length(system) + length(user) + 2) / 3 + max_tokens AS n FROM thoughts WHERE class != 'exam'")[0]!.n);
+    expect(need).toBeGreaterThan(6_000);
+    expect(w.mo.stats(agent).compute).toMatchObject({
+      jobs_waiting: 1, open: 1, stuck: 0,
+      unserved: [{ class: "extract", open: 1, needs_context: need, largest_context: 6_000, why: `needs a context window of ${need} tokens; your dreamers offer nook: 6000; give a dreamer a larger context window` }],
+    });
+
+    // A larger dreamer comes and reads it. Its fact is the earlier one: it is stored as replaced.
+    examined(w.db);
+    const big = await w.mo.exchange(thinker, ask());
+    expect(big.thoughts.map(subject)).toEqual(["40 euros"]);
+    expect(w.mo.stats(agent).compute!.unserved).toEqual([]);
+    results = big.thoughts.map(reads);
+    for (let i = 0; i < 6 && results.length; i++) results = (await w.mo.exchange(thinker, ask({ results }))).thoughts.map(reads);
+    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(note(w, "40 euros")).toMatchObject({ status: "superseded", superseded_by: note(w, "55 euros").id });
+    expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+  });
+
+  it("its prompt is built and waits only for a free slot of this dreamer: the ones behind it wait", async () => {
+    const w = await three();
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    // Built and not handed out yet, as when more answers came in than slots were free.
+    w.db.prepare("UPDATE thoughts SET state = 'pending', dreamer = NULL, leased_until = NULL WHERE id = ?").run(t.id);
+    const res = await w.mo.exchange(thinker, ask({ want: 2 }));
+    // It fits this dreamer, so it is what this dreamer reads next; the second slot is not filled with the conversation behind it.
+    expect(res.thoughts.map((x) => x.id)).toEqual([t.id]);
+    expect(rows(w, "SELECT COUNT(*) AS n FROM thoughts WHERE class != 'exam'")).toEqual([{ n: 1 }]);
+  });
+
+  it("it is stuck after three unusable answers: it has no thought and holds nobody", async () => {
+    const w = await three();
+    examined(w.db);
+    let results: { id: string; text: string }[] = [];
+    for (let i = 0; i < 80; i++) {
+      now += 10 * MINUTE;
+      await w.mo.alarm();
+      const res = await w.mo.exchange(thinker, ask({ results }));
+      results = res.thoughts.map((t) => (subject(t) === "40 euros" || /previous answer could not be used/.test(t.user) ? { id: t.id, text: "not json at all" } : reads(t)));
+      if (w.mo.stats(agent).compute!.stuck === 1 && !results.length && res.done) break;
+    }
+    expect(w.mo.stats(agent).compute).toMatchObject({ stuck: 1, jobs_waiting: 1 });
+    expect(rows(w, "SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+  });
+
+  it("it used up its tries: the ones behind it are read", async () => {
+    const w = await three();
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    w.db.prepare("UPDATE jobs SET attempts = 16 WHERE seq = (SELECT job_seq FROM thoughts WHERE id = ?)").run(t.id);
+    const res = await w.mo.exchange(thinker, ask({ working: [t.id] }));
+    expect(res.thoughts.map(subject)).toEqual(["55 euros"]);
+  });
+
+  it("it is leased to a dreamer that went away: the wait ends with the lease, without an alarm", async () => {
+    const w = await three();
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    const other = SECOND_EXAMINED(w);
+    now += 10 * MINUTE;
+    // The lease still runs: it is being read, and the one behind it waits.
+    const early = await w.mo.exchange(thinker, ask({}, other));
+    expect(early.thoughts).toEqual([]);
+    now += 6 * MINUTE;
+    // Sixteen minutes after the hand-out, and no alarm ran in between (a parked job sets none).
+    const late = await w.mo.exchange(thinker, ask({}, other));
+    expect(late.thoughts.map(subject)).toEqual(["40 euros"]);
+    expect(late.thoughts[0]!.id).not.toBe(t.id);
+  });
+
+  it("on: it went to the instance's own model: the ones behind it are handed out meanwhile", async () => {
+    const w = await three("on");
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    expect(subject(t)).toBe("40 euros");
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, error: "cannot do this", retry: false }] }));
+    expect(res.thoughts.map(subject)).toEqual(["55 euros"]);
+    expect(w.chats()).toBe(0);
+    await settle(w, 3);
+    expect(w.chats()).toBe(1);
+    expect(current(w)).toEqual([RENT40]);
+  });
+});
+
 // ------------------------------------------------------- a note really moves
 
 const AGPL = "The user wants the AGPL license for every project.";
