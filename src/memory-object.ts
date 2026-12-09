@@ -384,6 +384,8 @@ const DREAM_VISITED = 20_000;
 
 /** A neighbourhood whose model call failed is asked again this many times before the pass moves on without it. */
 const DREAM_TRIES = 3;
+/** Neighbourhoods of a dream pass that can be out with dreamers at the same time, whatever they ask for. */
+const DREAM_FLYING = 16;
 /** Pause before asking again, by failed tries so far; a replayed history only waits out a rate limit. */
 const DREAM_RETRY_MS = [60_000, 5 * 60_000];
 const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
@@ -398,10 +400,20 @@ interface DreamState {
   passes: number;
   /** When the last pass ended. */
   doneAt?: number;
-  /** The seed whose model call failed last, and how often in a row. */
-  retry?: { id: string; n: number };
+  /** The seed whose model call failed last, and how often in a row. `at`: not before then, when the job could not end to wait (see `flying`). */
+  retry?: { id: string; n: number; at?: number };
   /** The notes of neighbourhoods given up in this pass: the next pass reads them first. */
   skipped?: string[];
+  /**
+   * Neighbourhoods that are out with a dreamer, by seed, with the notes each one marked as read.
+   * The walk has gone on past them. One that comes back unread (its notes moved, its thought is
+   * gone) has its notes unmarked and its seed put first in line (dream_late).
+   */
+  flying?: DreamFlight[];
+}
+interface DreamFlight {
+  id: string;
+  seen: string[];
 }
 
 /** A note a pinned prompt showed: its id and a checksum of what was shown of it. */
@@ -430,6 +442,8 @@ interface Run {
   own: boolean;
   /** True inside an exchange, which never calls the instance's own chat model. */
   exchange: boolean;
+  /** Inside an exchange: how many thoughts the dreamer asked for. */
+  want: number;
   /** See MemoryObject.memo. */
   memo: Record<string, unknown>;
   /** MemoryObject.forgets when the run began. */
@@ -2756,7 +2770,7 @@ export class MemoryObject extends DurableObject<Env> {
    * again from the top when the answer is in. `own` lets the instance's own model answer
    * (DREAMERS=on, after the dreamer's patience).
    */
-  private async runJob(job: Row, how: { own?: boolean; exchange?: boolean } = {}): Promise<"done" | "waiting" | "again" | "failed"> {
+  private async runJob(job: Row, how: { own?: boolean; exchange?: boolean; want?: number } = {}): Promise<"done" | "waiting" | "again" | "failed"> {
     const seq = Number(job.seq);
     const kind = String(job.kind);
     const ref = String(job.ref);
@@ -2768,7 +2782,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const run: Run = {
       seq, kind, at: job.pinned_at == null ? Date.now() : Number(job.pinned_at), resumed: job.pinned_at != null, slot: 0, touched: new Set(),
-      own: how.own === true || memo.own === true, exchange: how.exchange === true, memo, forgets: this.forgets, moved: false, by: new Set(),
+      own: how.own === true || memo.own === true, exchange: how.exchange === true, want: how.want ?? 0, memo, forgets: this.forgets, moved: false, by: new Set(),
     };
     // The dreamer's answers could not be used and the instance's own model is to try (DREAMERS=on):
     // that is the alarm's to do, never an exchange's.
@@ -3196,11 +3210,13 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("UPDATE thoughts SET state = 'failed', error = ?, dreamer = ?, leased_until = NULL, done_at = ? WHERE id = ?", r.error ?? "", me.id, now, t.id);
       }
       if (t.job_seq == null) continue;
-      // The job runs again once nothing it asked for is open any more.
+      // The job runs again once nothing it asked for is open any more. A dream pass runs again
+      // with every answer: its neighbourhoods are independent of each other, and the next one
+      // goes out in the exchange that brought this answer.
       const freed = this.sql
         .exec(
           `UPDATE jobs SET waiting = 0, not_before = ?1 WHERE seq = ?2 AND waiting = 1
-             AND NOT EXISTS (SELECT 1 FROM thoughts WHERE job_seq = ?2 AND state IN ('pending', 'leased')) RETURNING seq`,
+             AND (kind = 'dream' OR NOT EXISTS (SELECT 1 FROM thoughts WHERE job_seq = ?2 AND state IN ('pending', 'leased'))) RETURNING seq`,
           now, t.job_seq,
         )
         .toArray();
@@ -3426,7 +3442,7 @@ export class MemoryObject extends DurableObject<Env> {
           continue;
         }
         // "again": the alarm runs it, with the instance's own model if need be.
-        if ((await this.runJob(job, { exchange: true })) === "again") left.add(Number(job.seq));
+        if ((await this.runJob(job, { exchange: true, want })) === "again") left.add(Number(job.seq));
         // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
         if (job.kind === "reflect" || job.kind === "dream") this.queueRecords();
       }
@@ -4839,7 +4855,7 @@ export class MemoryObject extends DurableObject<Env> {
       return;
     }
     const s = this.dreamState();
-    this.saveDreamState({ at: 0, id: "", visited: s.visited, passes: s.passes });
+    this.saveDreamState({ at: 0, id: "", visited: s.visited, passes: s.passes, ...(s.flying ? { flying: s.flying } : {}) });
     this.saveDreamLate([]);
     this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.restart', ?)", Date.now(), SYSTEM_DREAMING, JSON.stringify({ late: late.length }));
   }
@@ -4958,95 +4974,210 @@ export class MemoryObject extends DurableObject<Env> {
     let calls = Number(memo.calls ?? 0);
     let retryIn: number | null = null;
     let waiting: Waiting | null = null;
-    while (calls < DREAM_GROUPS_PER_RUN && report.seeds < DREAM_SEEDS_PER_RUN) {
-      // Next note in the walk: first the ones it passed before they had an embedding, then on
-      // from the cursor. Rollups are not seeds: they come along as neighbours.
-      const late = lateIds.shift();
-      const seed = late !== undefined ? this.dreamSeed(late) : this.sql
-        .exec(
-          `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-           WHERE i.kind = 'note' AND i.status = 'active'
-             AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
-             AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
-           ORDER BY i.created_at, i.rowid LIMIT 1`,
-          this.embeddingModel,
-          state.at,
-          state.id,
-        )
-        .toArray()[0];
-      if (!seed && late !== undefined) continue;
-      if (!seed) {
-        report.done = true;
-        break;
-      }
-      report.seeds++;
-      const seedId = String(seed.id);
-      const scope = String(seed.scope);
-      let near: { item: { id: string }; similarity: number }[] = [];
-      if (!visited.has(seedId)) {
-        let pool = pools.get(scope);
-        if (!pool) pools.set(scope, (pool = this.dreamPool(scope)));
-        // Neighbours may have been seen in an earlier group: an update can sit in two topics.
-        near = nearest(decodeVector(seed.vec as ArrayBuffer), pool.filter((c) => c.id !== seedId), DREAM_GROUP - 1, DREAM_NEIGHBOUR);
-      }
-      // A late note that is not read now stays first in line.
-      const putBack = () => {
-        if (late !== undefined) lateIds.unshift(late);
-      };
-      // Out of budget: the cursor stays before this seed, so the walk goes on from here next time.
-      // The budget caps what the instance's own model costs: a dreamer's thinking does not use it.
-      if (near.length && !this.viaDreamer("dream") && !this.takeDreamBudget()) {
-        putBack();
-        report.budget = true;
-        break;
-      }
+    // With a dreamer, several neighbourhoods are out at a time: as many as the exchange asks for
+    // (one when the alarm runs the job). The walk goes on past a neighbourhood that waits for its
+    // answer (`flying` in the state) instead of stopping at it. No note is in two of them at once:
+    // `busy` holds the notes of every neighbourhood that is out, and the notes its rollups list,
+    // since a new rollup lists those again. A neighbourhood sees memory as it was when it was
+    // asked: a rollup written in the meantime is shown to the neighbourhoods built after it, and
+    // the notes around it meet it there or in the next pass. Every run of the job reads the
+    // neighbourhoods that are out first, each as it was asked, then starts new ones. The
+    // instance's own model answers at once, so nothing is ever out and the walk is as it was.
+    const run = this.run;
+    const want = run?.exchange ? run.want : 1;
+    if (want > Number(memo.wide ?? 1)) memo.wide = want;
+    // A job is DREAM_GROUPS_PER_RUN neighbourhoods for each slot it ever had, so that it does not
+    // have to run empty after every sixth answer.
+    const cap = DREAM_GROUPS_PER_RUN * (this.viaDreamer("dream") ? Number(memo.wide ?? 1) : 1);
+    const room = () => Number(this.sql.exec("SELECT COUNT(*) AS n FROM thoughts WHERE job_seq = ? AND state = 'pending'", run?.seq ?? -1).toArray()[0]?.n ?? 0) < want;
+    const busy = new Set<string>();
+    const cover = (group: DreamNote[], on: boolean) => {
+      for (const n of group) for (const id of [n.id, ...(n.rollupOf ?? [])]) on ? busy.add(id) : busy.delete(id);
+    };
+    const flying: DreamFlight[] = [];
+    // Not read after all: its notes count as unseen and its seed is first in line, behind a seed
+    // that waits for its retry.
+    const giveBack = (f: DreamFlight, at = lateIds.indexOf(state.retry?.id ?? "") + 1) => {
+      this.unpin(`dream:${f.id}`);
+      for (const id of f.seen) visited.delete(id);
+      if (!lateIds.includes(f.id)) lateIds.splice(at, 0, f.id);
+    };
+    const open: (DreamFlight & { held: { user: string; refs: PinRef[] } })[] = [];
+    let given = 0;
+    for (const f of state.flying ?? []) {
+      // A neighbourhood that was asked of a dreamer stays as it was asked (see `asked`): a note
+      // written since that would now be part of it is read with a later seed. When one of its
+      // notes moved, the plan is about text that is gone, and the neighbourhood is asked again.
+      const held = this.pinned(`dream:${f.id}`);
+      if (held && this.unmoved(held.refs).size === held.refs.length) {
+        cover(this.dreamGroup(held.refs.map(([id]) => id)), true);
+        open.push({ ...f, held });
+      } else giveBack(f, lateIds.indexOf(state.retry?.id ?? "") + 1 + given++);
+    }
+    delete state.flying;
+    const save = () => {
+      const left = [...flying, ...open.map(({ id, seen }) => ({ id, seen }))];
+      if (left.length) state.flying = left;
+      else delete state.flying;
+      state.visited = [...visited];
+      this.saveDreamState(state);
+      this.saveDreamLate(lateIds);
+    };
+    // Runs the outbox in the middle of the job, for an exchange (see below). False when it could not.
+    const embedded = async (): Promise<boolean> => {
+      if (!run?.exchange) return false;
+      save();
+      const ok = (await this.drainOutbox(this.meta("user_id")!)) === "ok";
+      // The outbox puts late notes in line, and may start the walk over (addDreamLate).
+      const s = this.dreamState();
+      state.at = s.at;
+      state.id = s.id;
+      lateIds.splice(0, lateIds.length, ...this.dreamLateIds());
+      return ok;
+    };
+    let stop = false;
+    for (;;) {
+      const flight = open.shift();
+      let late: string | undefined;
+      let seedId: string;
+      let scope: string;
+      let ids: string[];
+      let seen: string[] = [];
       const back = { at: state.at, id: state.id };
-      const seen: string[] = [];
       const see = (id: string) => {
         if (visited.has(id)) return;
         visited.add(id);
         seen.push(id);
       };
-      if (late === undefined) {
-        state.at = Number(seed.created_at);
-        state.id = seedId;
+      // A late note that is not read now stays first in line.
+      const putBack = () => {
+        if (late !== undefined) lateIds.unshift(late);
+      };
+      if (flight) {
+        seedId = flight.id;
+        seen = flight.seen;
+        scope = String(this.sql.exec("SELECT scope FROM items WHERE id = ?", seedId).toArray()[0]?.scope ?? "");
+        ids = flight.held.refs.map(([id]) => id);
+        report.seeds++;
+      } else {
+        if (stop || calls + flying.length >= cap || report.seeds + flying.length >= DREAM_SEEDS_PER_RUN) break;
+        // Enough is out for what was asked. While a neighbourhood waits for its retry, one at a time.
+        if (flying.length && (state.retry !== undefined || flying.length >= DREAM_FLYING || !room())) break;
+        // Next note in the walk: first the ones it passed before they had an embedding, then on
+        // from the cursor. Rollups are not seeds: they come along as neighbours.
+        late = lateIds.shift();
+        const seed = late !== undefined ? this.dreamSeed(late) : this.sql
+          .exec(
+            `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+             WHERE i.kind = 'note' AND i.status = 'active'
+               AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
+               AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
+             ORDER BY i.created_at, i.rowid LIMIT 1`,
+            this.embeddingModel,
+            state.at,
+            state.id,
+          )
+          .toArray()[0];
+        if (!seed && late !== undefined) {
+          if (state.retry?.id === late && state.retry.at !== undefined) delete state.retry;
+          continue;
+        }
+        if (!seed) {
+          // The pass is done when the walk is at its end and nothing is out any more.
+          if (!flying.length) report.done = true;
+          break;
+        }
+        seedId = String(seed.id);
+        scope = String(seed.scope);
+        // Not yet: its pause after a failed try is not over, or a neighbourhood that is out lists it.
+        const pause = state.retry?.id === seedId ? Number(state.retry.at ?? 0) - Date.now() : 0;
+        if (pause > 0 || (busy.has(seedId) && !visited.has(seedId))) {
+          putBack();
+          if (pause > 0) retryIn = pause;
+          break;
+        }
+        report.seeds++;
+        let near: { item: { id: string }; similarity: number }[] = [];
+        if (!visited.has(seedId)) {
+          let pool = pools.get(scope);
+          if (!pool) pools.set(scope, (pool = this.dreamPool(scope)));
+          // Neighbours may have been seen in an earlier group: an update can sit in two topics.
+          near = nearest(decodeVector(seed.vec as ArrayBuffer), pool.filter((c) => c.id !== seedId && !busy.has(c.id)), DREAM_GROUP - 1, DREAM_NEIGHBOUR);
+        }
+        // Out of budget: the cursor stays before this seed, so the walk goes on from here next time.
+        // The budget caps what the instance's own model costs: a dreamer's thinking does not use it.
+        if (near.length && !this.viaDreamer("dream") && !this.takeDreamBudget()) {
+          putBack();
+          report.budget = true;
+          break;
+        }
+        if (late === undefined) {
+          state.at = Number(seed.created_at);
+          state.id = seedId;
+        }
+        see(seedId);
+        // A note with nothing close to it has nothing to merge, replace or roll up.
+        if (near.length === 0) continue;
+        ids = [seedId, ...near.map((n) => n.item.id)];
       }
-      see(seedId);
-      // A neighbourhood that was asked of a dreamer stays as it was asked (see `asked`): a note
-      // written since that would now be part of it is read with a later seed. When one of its
-      // notes moved, the plan is about text that is gone, and the neighbourhood is asked again.
-      let held = this.pinned("dream");
-      if (held && (held.refs[0]?.[0] !== seedId || this.unmoved(held.refs).size !== held.refs.length)) {
-        this.unpin("dream");
-        held = null;
+      let group = this.dreamGroup(ids);
+      if (!flight && busy.size) {
+        // A rollup that lists a note of a neighbourhood that is out stays with that neighbourhood.
+        group = group.filter((n) => n.id === seedId || !n.rollupOf?.some((id) => busy.has(id)));
+        if (group.length < 2) continue;
       }
-      // A note with nothing close to it has nothing to merge, replace or roll up.
-      if (near.length === 0 && !held) continue;
       calls++;
-      const group = this.dreamGroup(held ? held.refs.map(([id]) => id) : [seedId, ...near.map((n) => n.item.id)]);
-      for (const n of group) if (!n.rollupOf) see(n.id);
+      if (!flight) for (const n of group) if (!n.rollupOf) see(n.id);
+      const name = `dream:${seedId}`;
+      const touched = new Set(run?.touched);
+      // Not read: back to where the walk was before this seed (a neighbourhood that was out is given back).
+      const unread = () => {
+        if (flight) return giveBack({ id: seedId, seen });
+        state.at = back.at;
+        state.id = back.id;
+        for (const id of seen) visited.delete(id);
+        putBack();
+      };
       let plan: DreamPlan;
       try {
-        const input = held ? held.user : dreamInput(group);
-        const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(group.map((n) => n.id));
-        plan = await this.asked("dream", refs, () => this.generateJson(model, DREAM_PROMPT, input, (r) => planDream(r, group), 2000, { reasoning_effort: "none" }));
-        this.unpin("dream");
+        const input = flight ? flight.held.user : dreamInput(group);
+        const refs = flight ? flight.held.refs : this.dreamers === "off" ? [] : this.pinRefs(group.map((n) => n.id));
+        plan = await this.asked(name, refs, () => this.generateJson(model, DREAM_PROMPT, input, (r) => planDream(r, group), 2000, { reasoning_effort: "none" }));
+        this.unpin(name);
       } catch (err) {
         if (err instanceof Waiting) {
-          // The answer is not in yet. Like a retry, but nothing failed: the cursor goes back before
-          // this seed, its notes count as unseen and a late note stays first in line, so the next
-          // run of the job builds this neighbourhood again. No try is counted.
-          state.at = back.at;
-          state.id = back.id;
-          for (const id of seen) visited.delete(id);
-          putBack();
+          // The answer is not in yet. Nothing failed and no try is counted.
           report.seeds--;
           calls--;
-          waiting = err;
-          break;
+          if (err.thought === null) {
+            // The job only has to run again (memory was cut under it, or the instance's own model
+            // has to answer): the walk is as it was before this seed, and what is out stays out.
+            if (flight) flying.push({ id: seedId, seen });
+            else unread();
+            waiting = err;
+            break;
+          }
+          // Out with a dreamer: the walk goes on, and the next run of the job reads the answer.
+          flying.push({ id: seedId, seen });
+          cover(group, true);
+          waiting ??= err;
+          continue;
         }
         report.failed++;
         console.error("dreaming failed", String(err));
+        if (flight) cover(group, false);
+        // The answers that could not be used go, so the next try asks again instead of reading them.
+        const used = [...(run?.touched ?? [])].filter((id) => !touched.has(id));
+        if (used.length) this.sql.exec("DELETE FROM thoughts WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(used));
+        this.unpin(name);
+        const other = state.retry?.id;
+        if (flight && other !== undefined && other !== seedId && (lateIds.includes(other) || flying.some((f) => f.id === other) || open.some((f) => f.id === other))) {
+          // Another neighbourhood is in the middle of its tries, and the state counts one at a
+          // time: this one is asked again after it, and its try is counted then.
+          unread();
+          stop = true;
+          continue;
+        }
         const tries = (state.retry?.id === seedId ? state.retry.n : 0) + 1;
         if (tries >= DREAM_TRIES) {
           // Given up for this pass: the walk must not hang on one neighbourhood. The notes it had not
@@ -5059,15 +5190,15 @@ export class MemoryObject extends DurableObject<Env> {
           continue;
         }
         // Not read yet: the cursor goes back before this seed and its notes count as unseen,
-        // so the next run asks again, after a pause (a rate limit or an outage passes).
-        state.at = back.at;
-        state.id = back.id;
-        for (const id of seen) visited.delete(id);
-        putBack();
+        // so the next run asks again, after a pause (a rate limit or an outage passes). Nothing
+        // new is started in this run; what is out is still read.
+        unread();
         state.retry = { id: seedId, n: tries };
         retryIn = (replay ? DREAM_REPLAY_RETRY_MS : DREAM_RETRY_MS)[tries - 1]!;
-        break;
+        stop = true;
+        continue;
       }
+      if (flight) cover(group, false);
       if (state.retry?.id === seedId) delete state.retry;
       report.groups++;
       report.rejected += plan.rejected.length;
@@ -5083,27 +5214,29 @@ export class MemoryObject extends DurableObject<Env> {
       report.kinds += done.kinds;
       report.rollups += done.rollups;
       pools.delete(scope);
-      const embedFirst = done.rollups + done.rewritten > 0;
-      // New or reworded notes have no embedding until the outbox runs: stop here, so the next run
-      // (after the outbox) can put a fresh rollup into the neighbourhoods of its remaining notes.
-      if (embedFirst) break;
+      // New or reworded notes have no embedding until the outbox runs: nothing new is started
+      // before it did, so a fresh rollup is in the neighbourhoods of its remaining notes. With
+      // nothing out, the job ends here and the next one starts after the outbox, as it always
+      // did. With neighbourhoods out it cannot end, so an exchange runs the outbox here and goes on.
+      if (done.rollups + done.rewritten > 0 && (flying.length + open.length === 0 || !(await embedded()))) stop = true;
     }
     if (report.done) {
       // Wall-clock time, compared with created_at to see whether new notes came in since.
       state.doneAt = Date.now();
       state.passes++;
-      state.visited = [];
-    } else state.visited = [...visited];
-    this.saveDreamState(state);
-    this.saveDreamLate(lateIds);
-    // The walk is saved up to the neighbourhood that waits; the job is parked and comes back.
+      visited.clear();
+    }
+    // The job cannot end to wait for a retry while neighbourhoods are out: the pause is kept with the seed.
+    if (retryIn !== null && state.retry && flying.length + open.length) state.retry.at = Date.now() + retryIn;
+    save();
+    // The walk is saved with the neighbourhoods that wait; the job is parked and comes back.
     if (waiting) {
       memo.calls = calls;
       throw waiting;
     }
     if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(this.run?.by.size ? { ...report, model: this.author("") } : report));
     // A dreamer's exchange drains the outbox before each job, so its next run need not wait for the alarm.
-    if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" ? 0 : 1_000));
+    if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" || run?.exchange ? 0 : 1_000));
   }
 
   /** A note as a seed of the walk, if it is still an active note with an embedding and not a rollup. */
