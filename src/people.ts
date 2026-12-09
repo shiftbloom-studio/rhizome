@@ -310,7 +310,19 @@ export async function preflight(env: Env) {
       outcome,
     });
   }
-  const newInstances = [...dir.members.values()].filter((m) => !claimed.has(m.sub)).map((m) => ({ sub: m.sub, email: m.email, name: m.name }));
+  const newInstances = [];
+  for (const m of dir.members.values()) {
+    if (claimed.has(m.sub)) continue;
+    // The address sits on a person linked to another stem account (a stem account made again, say): an
+    // unconfirmed address waits, a confirmed one gets a new, empty memory. Either way the operator may move
+    // this account to that person with PUT /v1/admin/users/:id/stem and "move".
+    const holder = users.find((u) => u.stem_sub && u.email && u.email === cleanEmail(m.email));
+    newInstances.push(
+      holder
+        ? { sub: m.sub, email: m.email, name: m.name, outcome: "address-taken" as const, addressOf: holder.id }
+        : { sub: m.sub, email: m.email, name: m.name, outcome: "will-create" as const },
+    );
+  }
   return { app: stem.app, complete: dir.complete && dir.errors.length === 0, errors: dir.errors, people, newInstances };
 }
 
@@ -319,17 +331,27 @@ export async function preflight(env: Env) {
  * linked to another account before (a correction), that account's way in ends in the same batch: its sessions,
  * and every OAuth connection to this memory with its access tokens, because whoever was signed in may have
  * approved them. API keys made with the admin API stay.
+ *
+ * A stem account that sits on another person here is moved only with `move` (a stem account made again got a
+ * new, empty memory, say). That other person loses the account and the address, and their sessions and OAuth
+ * connections end, in the same batch. Their memory stays as it is.
  */
 export async function linkByHand(
   env: Env,
   userId: string,
   sub: string,
-): Promise<{ id: string; stemSub: string; previous: string | null; sessionsEnded: number; connectionsEnded: number } | "unknown user" | "taken" | "not a member"> {
+  move = false,
+): Promise<
+  | { id: string; stemSub: string; previous: string | null; sessionsEnded: number; connectionsEnded: number; movedFrom: { id: string; sessionsEnded: number; connectionsEnded: number } | null }
+  | "unknown user"
+  | "taken"
+  | "not a member"
+> {
   const db = env.CONTROL_DB;
-  const user = await db.prepare("SELECT id, stem_sub FROM users WHERE id = ?").bind(userId).first<{ id: string; stem_sub: string | null }>();
+  const user = await db.prepare("SELECT id, stem_sub, email FROM users WHERE id = ?").bind(userId).first<{ id: string; stem_sub: string | null; email: string | null }>();
   if (!user) return "unknown user";
-  const other = await db.prepare("SELECT id FROM users WHERE stem_sub = ? AND id != ?").bind(sub, userId).first();
-  if (other) return "taken";
+  const other = await db.prepare("SELECT id, email FROM users WHERE stem_sub = ? AND id != ?").bind(sub, userId).first<{ id: string; email: string | null }>();
+  if (other && !move) return "taken";
   const stem = stemClient(env);
   if (!stem) throw new StemUnavailable("stem is not configured");
   if (!(await stem.getUser(sub))) return "not a member";
@@ -337,15 +359,32 @@ export async function linkByHand(
   const relinked = previous !== null && previous !== sub;
   const now = Date.now();
   const ownGrants = "SELECT id FROM clients WHERE user_id = ?";
+  const endConnections = (id: string) => [
+    db.prepare(`UPDATE oauth_grants SET revoked_at = ?, refresh_hash = NULL, code_hash = NULL WHERE revoked_at IS NULL AND client_id IN (${ownGrants})`).bind(now, id),
+    db.prepare(`UPDATE api_keys SET revoked_at = ? WHERE label = 'oauth' AND revoked_at IS NULL AND client_id IN (${ownGrants})`).bind(now, id),
+  ];
+  // The other person gives up the account and the address first (both are unique), then this one takes them.
+  const moving = other
+    ? [
+        db.prepare("UPDATE users SET stem_sub = NULL, email = NULL, stem_missing_at = NULL WHERE id = ?").bind(other.id),
+        db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(other.id),
+        ...endConnections(other.id),
+        ...(other.email && !user.email ? [db.prepare("UPDATE users SET email = ? WHERE id = ?").bind(other.email, userId)] : []),
+      ]
+    : [];
   const results = await db.batch([
+    ...moving,
     db.prepare("UPDATE users SET stem_sub = ? WHERE id = ?").bind(sub, userId),
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
-    ...(relinked
-      ? [
-          db.prepare(`UPDATE oauth_grants SET revoked_at = ?, refresh_hash = NULL, code_hash = NULL WHERE revoked_at IS NULL AND client_id IN (${ownGrants})`).bind(now, userId),
-          db.prepare(`UPDATE api_keys SET revoked_at = ? WHERE label = 'oauth' AND revoked_at IS NULL AND client_id IN (${ownGrants})`).bind(now, userId),
-        ]
-      : []),
+    ...(relinked ? endConnections(userId) : []),
   ]);
-  return { id: userId, stemSub: sub, previous, sessionsEnded: results[1]?.meta.changes ?? 0, connectionsEnded: relinked ? (results[2]?.meta.changes ?? 0) : 0 };
+  const own = results.slice(moving.length);
+  return {
+    id: userId,
+    stemSub: sub,
+    previous,
+    sessionsEnded: own[1]?.meta.changes ?? 0,
+    connectionsEnded: relinked ? (own[2]?.meta.changes ?? 0) : 0,
+    movedFrom: other ? { id: other.id, sessionsEnded: results[1]?.meta.changes ?? 0, connectionsEnded: results[2]?.meta.changes ?? 0 } : null,
+  };
 }

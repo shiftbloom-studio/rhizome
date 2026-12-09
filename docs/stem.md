@@ -75,7 +75,7 @@ In this order:
    curl https://memory.example.com/v1/admin/stem/preflight -H "Authorization: Bearer $ADMIN_TOKEN"
    ```
 
-   Every person here gets an outcome: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification` (same address, not verified in stem yet) or `not-a-member`. `newInstances` lists the stem members who get a new memory. For someone whose address differs between the two, link them by hand:
+   Every person here gets an outcome: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification` (same address, not verified in stem yet) or `not-a-member`. `newInstances` lists the stem members who get a new memory (`will-create`), and those whose address sits on a person linked to another stem account (`address-taken`, with that person's id in `addressOf`; see below). For someone whose address differs between the two, link them by hand:
 
    ```sh
    curl -X PUT https://memory.example.com/v1/admin/users/$USER_ID/stem \
@@ -83,6 +83,15 @@ In this order:
    ```
 
    If the person was linked to another stem account before, that account's way into the memory ends in the same step: its explorer sessions, and every OAuth connection approved on this memory (MCP clients and dreamers, with their tokens). The answer counts them (`sessionsEnded`, `connectionsEnded`); the right person approves their agents again. API keys made with the admin API stay, because they never went through the wrong account; look at `GET /v1/admin/users/$USER_ID/clients` if one may have been handed out to the wrong person.
+
+   **A stem account made again.** When someone's stem account is deleted and they are added again by address, the new account is a stranger to rhizome: an address never hands an existing memory to a new account, because an address can pass to another person. Until stem has confirmed the address for the new account, its sign-in is refused with a page that names both ways out (and preflight shows it as `address-taken`). Once confirmed, the new account gets a new, empty memory, and the old memory is suspended two runs later because its account is gone. If the old memory is theirs, move the new account to it:
+
+   ```sh
+   curl -X PUT https://memory.example.com/v1/admin/users/$OLD_USER_ID/stem \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"sub":"<new stem user id>","move":true}'
+   ```
+
+   In the same step the other person (usually the new, empty memory) loses the stem account and the address, and their explorer sessions and OAuth connections end (`movedFrom` in the answer counts them). Their memory and any admin-made API keys stay; nobody can sign in to it any more, and the person can be linked to an account by hand later. Without `"move": true` the call refuses a stem account that sits on another person.
 
 5. Run reconcile once instead of waiting for the cron:
 

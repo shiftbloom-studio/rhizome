@@ -194,7 +194,7 @@ signin.get("/auth/callback", async (c) => {
     const res = page(
       "This address belongs to another stem account here",
       `<p>In this rhizome, <b>${esc(user.email)}</b> belongs to a memory that is linked to a different stem account than the one you signed in with, so rhizome can't give it to you on its own.</p>
-<p>If the address is yours now, confirm it in stem by signing in there once with an email code, then sign in here again. If it isn't, ask ${runner(env)} to link your stem account by hand.</p>`,
+<p>If that memory is yours from an earlier stem account, ask ${runner(env)} to link it to this one. If you confirm the address in stem instead (sign in there once with an email code, then here again), you get a new, empty memory here, and the other one stays where it is.</p>`,
       403,
     );
     res.headers.append("set-cookie", clearState);
