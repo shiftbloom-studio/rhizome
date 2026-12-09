@@ -598,7 +598,9 @@ describe("a reflection that waits for a dreamer", () => {
     const parked = rows(w, "SELECT seq, waiting, memo FROM jobs WHERE kind = 'reflect'");
     expect(parked).toMatchObject([{ waiting: 1 }]);
     const open = rows(w, "SELECT id, state FROM thoughts");
-    expect(open).toHaveLength(1);
+    // It put no question yet: that happens when a dreamer is there.
+    expect(open).toEqual([]);
+    expect(w.mo.stats(agent).compute).toMatchObject({ jobs_waiting: 1, open: 0 });
     const importance = () => Number(rows(w, "SELECT importance FROM items WHERE kind = 'note' ORDER BY rowid LIMIT 1")[0]!.importance);
     const before = importance();
 
@@ -620,6 +622,38 @@ describe("a reflection that waits for a dreamer", () => {
     await play(w, model, tick(w));
     expect(rows(w, "SELECT 1 FROM audit WHERE action = 'reflect'")).toHaveLength(1);
     expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
+  });
+
+  it("reads the conversations of the day before a reflection that was queued before them builds its prompts", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off" });
+    for (const k of ["first", "second", "third"]) await note(w, `The user keeps the ${k} notebook on the desk at home.`, "2026-11-02");
+    await settle(w);
+    w.env.DREAMERS = "only";
+    examined(w.db);
+    // The reflection is queued at night; the conversation comes in the morning; the dreamer at noon.
+    await w.mo.requestReflection();
+    await settle(w, 2);
+    now += 6 * HOUR;
+    await say(w, "AGPL", "2026-11-26");
+    await settle(w, 2);
+    now += 6 * HOUR;
+    // Before any dreamer came: both jobs are shown as waiting.
+    expect(w.mo.stats(agent).compute).toMatchObject({ mode: "only", jobs_waiting: 2, dreamers: [{ name: "box" }] });
+    const { thoughts } = await play(w, model, async () => void (now += 2_000));
+    const classes = thoughts.map((t) => t.class);
+    expect(classes[0]).toBe("extract");
+    const digest = thoughts.find((t) => t.system === PROFILE_PROMPT)!;
+    expect(digest.user).toContain("The user wants the AGPL license for every project.");
+    expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
+  });
+
+  it("says that work waits for a dreamer from the moment it is stored, before the alarm has looked at it", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });
+    for (const marker of ["AGPL", "STYLE", "RUNS3"]) await say(w, marker, "2026-11-01");
+    // No alarm ran, no dreamer ever came: the most common state after switching to "only".
+    expect(w.mo.stats(agent)).toMatchObject({ pendingJobs: 3, compute: { mode: "only", jobs_waiting: 3, open: 0, dreamers: [] } });
+    await settle(w, 3);
+    expect(w.mo.stats(agent)).toMatchObject({ pendingJobs: 3, compute: { mode: "only", jobs_waiting: 3, open: 3, dreamers: [] } });
   });
 
   it("asks for no housekeeping run while dreamers are off", async () => {
