@@ -310,9 +310,8 @@ describe("a job that waits for a thought", () => {
   it("is parked without using a try, and no alarm is set for it", async () => {
     const { w } = await waiting();
     expect(rows(w, "SELECT kind, attempts, waiting, last_error FROM jobs")).toEqual([{ kind: "extract", attempts: 0, waiting: 1, last_error: null }]);
-    expect(rows(w, "SELECT class, state, slot, max_tokens, extra FROM thoughts")).toEqual([
-      { class: "extract", state: "pending", slot: 0, max_tokens: 3000, extra: JSON.stringify({ json: true, thinking: false, temperature: 0 }) },
-    ]);
+    // Its prompt is built when a dreamer is handed it, from memory as it is then: no thought yet.
+    expect(rows(w, "SELECT 1 FROM thoughts")).toEqual([]);
     const set = w.alarms.length;
     await settle(w, 10);
     now += 3 * 24 * HOUR;
@@ -331,6 +330,9 @@ describe("a job that waits for a thought", () => {
     expect(first).toMatchObject({ protocol: 1, ignored: [], effects: [], done: false, poll_seconds: 5, exam: { state: "passed" }, queue: { jobs_waiting: 1, open: 1, by_class: { extract: 1 } } });
     const t = first.thoughts[0]!;
     expect(t).toMatchObject({ class: "extract", system: EXTRACTION_PROMPT, max_tokens: 3000, temperature: 0, json: true, thinking: false, lease_seconds: 900 });
+    expect(rows(w, "SELECT class, state, slot, max_tokens, extra FROM thoughts")).toEqual([
+      { class: "extract", state: "leased", slot: 0, max_tokens: 3000, extra: JSON.stringify({ json: true, thinking: false, temperature: 0 }) },
+    ]);
     expect(t.user).toContain("Related memory:\n0. The user wants the AGPL license for every project.");
     // Leased: neither this dreamer nor another gets it again.
     expect((await w.mo.exchange(thinker, ask())).thoughts).toEqual([]);
@@ -344,11 +346,15 @@ describe("a job that waits for a thought", () => {
 
     await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
     const taken = await w.mo.exchange(thinker, ask({}, SECOND));
-    expect(taken.thoughts.map((x) => x.id)).toEqual([t.id]);
+    // A conversation's prompt that came back unanswered is built again for the next dreamer.
+    const u = taken.thoughts[0]!;
+    expect(taken.thoughts).toHaveLength(1);
+    expect(u.id).not.toBe(t.id);
+    expect(u.user).toBe(t.user);
     // The first dreamer's answer comes late: the thought is someone else's now.
     expect((await w.mo.exchange(thinker, ask({ results: [answer(t)], want: 0 }))).ignored).toEqual([t.id]);
     expect(notes(w)).toHaveLength(1);
-    const done = await w.mo.exchange(thinker, ask({ results: [answer(t)] }, SECOND));
+    const done = await w.mo.exchange(thinker, ask({ results: [answer(u)] }, SECOND));
     expect(done.effects).toEqual([{ class: "extract", merged: 0, superseded: 1, rewritten: 0, rollups: 0, notes: 1, records: 0 }]);
     expect(done).toMatchObject({ thoughts: [], done: true, poll_seconds: 60, queue: { jobs_waiting: 0, open: 0 } });
     expect(notes(w)).toEqual(["The user wants the AGPL license for every project.", "The user wants the Apache license for every project."]);
@@ -376,12 +382,14 @@ describe("a job that waits for a thought", () => {
     const { w } = await waiting();
     const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
     await w.mo.exchange(thinker, ask({ results: [{ id: t.id, error: "the model crashed", retry: true }], want: 0 }));
-    expect(rows(w, "SELECT state FROM thoughts")).toEqual([{ state: "pending" }]);
+    // Given back: the conversation waits for the next hand-out, where its prompt is built again.
+    expect(rows(w, "SELECT state FROM thoughts")).toEqual([]);
     expect(rows(w, "SELECT attempts, waiting FROM jobs")).toEqual([{ attempts: 0, waiting: 1 }]);
 
     const again = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
-    expect(again.id).toBe(t.id);
-    await w.mo.exchange(thinker, ask({ results: [{ id: t.id, error: "prompt does not fit the context window", retry: false }], want: 0 }));
+    expect(again.id).not.toBe(t.id);
+    expect(again.user).toBe(t.user);
+    await w.mo.exchange(thinker, ask({ results: [{ id: again.id, error: "prompt does not fit the context window", retry: false }], want: 0 }));
     // With DREAMERS=only nobody else may answer: the job fails the normal way, with backoff.
     const job = rows(w, "SELECT attempts, waiting, last_error FROM jobs")[0]!;
     expect(job).toMatchObject({ attempts: 1, waiting: 0 });
@@ -505,7 +513,8 @@ describe("DREAMERS=on", () => {
 
   it("waits for the person's dreamer, and the instance's own model answers when patience is over", async () => {
     const { w } = await waiting("APACHE", { DREAMER_PATIENCE_HOURS: "2" }, "on");
-    const asked = Number(rows(w, "SELECT created_at FROM thoughts")[0]!.created_at);
+    // The patience of a conversation counts from the moment it arrived (its job's first run).
+    const asked = Number(rows(w, "SELECT pinned_at FROM jobs")[0]!.pinned_at);
     expect(rows(w, "SELECT attempts, waiting, not_before FROM jobs")).toEqual([{ attempts: 0, waiting: 1, not_before: asked + 2 * HOUR }]);
     // The alarm is set for the end of patience, not sooner.
     expect(w.alarms.at(-1)).toBe(asked + 2 * HOUR);
@@ -651,7 +660,7 @@ describe("a reflection that waits for a dreamer", () => {
     const w = world(model, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });
     for (const marker of ["AGPL", "STYLE", "RUNS3"]) await say(w, marker, "2026-11-01");
     // No alarm ran, no dreamer ever came: the most common state after switching to "only".
-    expect(w.mo.stats(agent)).toMatchObject({ pendingJobs: 3, compute: { mode: "only", jobs_waiting: 3, open: 0, dreamers: [] } });
+    expect(w.mo.stats(agent)).toMatchObject({ pendingJobs: 3, compute: { mode: "only", jobs_waiting: 3, open: 3, dreamers: [] } });
     await settle(w, 3);
     expect(w.mo.stats(agent)).toMatchObject({ pendingJobs: 3, compute: { mode: "only", jobs_waiting: 3, open: 3, dreamers: [] } });
   });

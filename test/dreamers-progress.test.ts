@@ -21,6 +21,11 @@ beforeEach(() => {
 const MINUTE = 60_000;
 const day = (s: string) => Date.parse(`${s}T12:00:00Z`);
 const SECOND = { ...DREAMER, id: "dr_test0002", name: "attic" };
+/** The second dreamer, with its exam passed. */
+const SECOND_EXAMINED = (w: World) => {
+  examined(w.db, SECOND);
+  return SECOND;
+};
 const rows = (w: World, q: string) => w.db.prepare(q).all() as Record<string, unknown>[];
 const settle = async (w: World, rounds = 10) => {
   for (let i = 0; i < rounds; i++) {
@@ -90,6 +95,7 @@ async function work(w: World, way: Way) {
   let results: { id: string; text: string }[] = [];
   const seen = new Set<string>();
   let lost = 0;
+  let rebuilt = 0;
   for (let turn = 0; turn < 400; turn++) {
     now += 2_000;
     await w.mo.alarm();
@@ -103,6 +109,8 @@ async function work(w: World, way: Way) {
     results = [];
     if (way.vanishAfter !== undefined && me === DREAMER && seen.size >= way.vanishAfter) {
       lost = held.length;
+      // A conversation's prompt that was out and never answered is built again at the next hand-out.
+      rebuilt = held.filter((t) => t.system === EXTRACTION_PROMPT).length;
       held = [];
       me = SECOND;
       now += 16 * MINUTE; // its leases run out
@@ -115,7 +123,7 @@ async function work(w: World, way: Way) {
     const t = held.splice(way.pick(held.length, turn), 1)[0]!;
     results = [{ id: t.id, text: calm(t.system, t.user) }];
   }
-  return { thoughts: seen.size, lost };
+  return { thoughts: seen.size, lost, rebuilt };
 }
 
 const WAYS: [string, Way][] = [
@@ -131,7 +139,7 @@ describe("twelve conversations on overlapping topics, worked through at the same
   for (const [name, way] of WAYS) {
     it(`${name}: one extraction per conversation, and no answer is wasted`, async () => {
       const w = await seeded();
-      const { thoughts, lost } = await work(w, way);
+      const { thoughts, lost, rebuilt } = await work(w, way);
       if (way.vanishAfter !== undefined) expect(lost).toBeGreaterThan(0);
 
       expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
@@ -141,7 +149,7 @@ describe("twelve conversations on overlapping topics, worked through at the same
       // each conversation whose fact sat close to a note that was already there.
       const compared = done.filter((d) => d.resolved > 0).length;
       expect(compared).toBeGreaterThan(0);
-      expect(thoughts).toBe(12 + compared);
+      expect(thoughts).toBe(12 + compared + rebuilt);
       // Whatever the order: every statement is in memory once.
       expect(current(w)).toEqual([...new Set(FACTS)].sort());
       expect(done.reduce((n, d) => n + d.same, 0)).toBe(1);
@@ -160,6 +168,165 @@ describe("twelve conversations on overlapping topics, worked through at the same
     // The answer comes in: the job runs again, embeds its one fact, and is done.
     await w.mo.exchange(thinker, ask({ results: [{ id: first.id, text: calm(first.system, first.user) }], want: 0 }));
     expect(embedded() - before).toBe(1);
+  });
+});
+
+// ------------------------------------------- a backlog, read one after another
+
+const RENT40 = "The user pays 40 euros a month for the studio desk.";
+const RENT55 = "The user pays 55 euros a month for the studio desk.";
+const WINDOW = "The studio desk of the user stands at the north window.";
+const BIKE = "The atlas project has a cargo bike for deliveries.";
+
+/** Labels the new rent as an update of the old one when the prompt shows it; otherwise it says nothing about relations. */
+const rent: Script = (system, user) => {
+  if (system === EXTRACTION_PROMPT) {
+    const episode = user.split("\n\nRelated memory:")[0]!;
+    const i = related(user).findIndex((l) => shown(l) === RENT40);
+    if (/40 euros/.test(episode)) return JSON.stringify({ facts: [fact(RENT40)], entities: [] });
+    if (/55 euros/.test(episode)) return JSON.stringify({ facts: [fact(RENT55, i < 0 ? {} : { relation: "update", related: i })], entities: [] });
+    if (/north window/.test(episode)) return JSON.stringify({ facts: [fact(WINDOW, { relation: "new", related: null })], entities: [] });
+    if (/cargo bike/.test(episode)) return JSON.stringify({ facts: [fact(BIKE, { scope: "project" })], entities: [] });
+    return JSON.stringify({ facts: [], entities: [] });
+  }
+  if (system === RESOLVER_PROMPT) return JSON.stringify({ results: user.split("\n\n").map((_, pair) => ({ pair, relation: "update" })) });
+  return "{}";
+};
+
+/** Three conversations on one topic, stored while no dreamer is there. */
+async function backlog(mode = "only"): Promise<World> {
+  const w = world(rent, { RECORDS: "off", DREAMING: "off", DREAMERS: mode });
+  if (mode === "on") examined(w.db);
+  await talk(w, "I pay 40 euros a month for my desk in the studio, please remember that.", "2026-11-01");
+  await talk(w, "The rent went up: I pay 55 euros a month for my desk in the studio now.", "2026-11-10");
+  await talk(w, "My desk in the studio stands at the north window, which I like a lot.", "2026-11-12");
+  await settle(w, 4);
+  return w;
+}
+
+describe("a backlog of conversations on one topic that was stored before a dreamer came", () => {
+  it("is read one after another: each prompt is built from memory as it is when it is handed out", async () => {
+    const w = await backlog();
+    // Nothing was asked yet, and nothing is pinned against the empty memory.
+    expect(asks(w)).toEqual([]);
+    expect(rows(w, "SELECT kind, waiting, attempts FROM jobs")).toEqual(Array(3).fill({ kind: "extract", waiting: 1, attempts: 0 }));
+    expect(w.alarms.filter((t) => t > now)).toEqual([]);
+
+    examined(w.db);
+    const seen: WireThought[] = [];
+    let results: { id: string; text: string }[] = [];
+    for (let i = 0; i < 10; i++) {
+      now += 2_000;
+      const res = await w.mo.exchange(thinker, ask({ results }));
+      expect(res.ignored).toEqual([]);
+      seen.push(...res.thoughts);
+      results = res.thoughts.map((t) => ({ id: t.id, text: rent(t.system, t.user) }));
+      if (res.done && !results.length) break;
+    }
+    // One question per conversation, in the order they came, and none of them twice.
+    expect(seen.map((t) => t.system)).toEqual([EXTRACTION_PROMPT, EXTRACTION_PROMPT, EXTRACTION_PROMPT]);
+    expect(seen.map((t) => /(40 euros|55 euros|north window)/.exec(t.user.split("\n\nRelated memory:")[0]!)![1])).toEqual(["40 euros", "55 euros", "north window"]);
+    // The first had nothing to look at. The second lists what the first brought, the third what both brought.
+    expect(related(seen[0]!.user)).toEqual([]);
+    expect(related(seen[1]!.user).map(shown)).toEqual([RENT40]);
+    expect(related(seen[2]!.user).map(shown)).toEqual([RENT55]);
+    // The change was labelled by the extraction itself: no comparison was asked.
+    const done = rows(w, "SELECT detail FROM audit WHERE action = 'extract' ORDER BY seq").map((a) => JSON.parse(String(a.detail)) as Record<string, number>);
+    expect(done.map((d) => [d.related, d.labelled, d.resolved, d.update])).toEqual([[0, 0, 0, 0], [1, 1, 0, 1], [1, 0, 0, 0]]);
+    expect(note(w, "40 euros")).toMatchObject({ status: "superseded", superseded_by: note(w, "55 euros").id });
+    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(rows(w, "SELECT id FROM thoughts WHERE state = 'void'")).toEqual([]);
+    expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+    expect(w.chats()).toBe(0);
+  });
+
+  it("does not depend on how many slots the dreamer has: the next conversation of a scope waits for the one before it", async () => {
+    const w = await backlog();
+    await w.mo.addEpisode(agent, { scope: "project:atlas", tEvent: day("2026-11-13"), messages: [{ role: "user", content: "For the atlas project we now have a cargo bike for deliveries." }] });
+    await settle(w, 2);
+    examined(w.db);
+    const first = await w.mo.exchange(thinker, ask({ want: 4 }));
+    // One conversation per scope is out; the free slots are not filled with prompts that could not see each other.
+    expect(first.thoughts.map((t) => /(40 euros|55 euros|north window|cargo bike)/.exec(t.user)![1]).sort()).toEqual(["40 euros", "cargo bike"]);
+    // What still waits is counted although it has no thought yet.
+    expect(first.queue).toMatchObject({ jobs_waiting: 4, open: 4, by_class: { extract: 4 } });
+    expect(first.done).toBe(false);
+
+    const seen = [...first.thoughts].sort((a, b) => (/40 euros/.test(a.user) ? -1 : /40 euros/.test(b.user) ? 1 : 0));
+    let results = first.thoughts.map((t) => ({ id: t.id, text: rent(t.system, t.user) }));
+    for (let i = 0; i < 10; i++) {
+      now += 2_000;
+      const res = await w.mo.exchange(thinker, ask({ results, want: 4 }));
+      seen.push(...res.thoughts);
+      results = res.thoughts.map((t) => ({ id: t.id, text: rent(t.system, t.user) }));
+      if (res.done && !results.length) break;
+    }
+    expect(seen).toHaveLength(4);
+    expect(seen.every((t) => t.system === EXTRACTION_PROMPT)).toBe(true);
+    expect(related(seen[2]!.user).map(shown)).toEqual([RENT40]);
+    expect(current(w)).toEqual([BIKE, WINDOW, RENT55].sort());
+    expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+  });
+
+  it("builds a prompt again that was handed out and never answered", async () => {
+    const w = await backlog();
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    expect(related(t.user)).toEqual([]);
+    // The dreamer is never heard of again. Meanwhile an agent writes the fact down itself.
+    await said(w, RENT40, "2026-11-01");
+    await settle(w, 2);
+    now += 16 * MINUTE;
+    await w.mo.alarm();
+    // Its lease ran out. At the next hand-out the prompt is built again, from memory as it is now,
+    // and no try was used.
+    expect(rows(w, "SELECT waiting, attempts, voided FROM jobs ORDER BY seq LIMIT 1")).toEqual([{ waiting: 1, attempts: 0, voided: 0 }]);
+    const again = (await w.mo.exchange(thinker, ask({}, SECOND_EXAMINED(w)))).thoughts[0]!;
+    expect(again.id).not.toBe(t.id);
+    expect(again.user.split("\n\nRelated memory:")[0]).toBe(t.user);
+    expect(related(again.user).map(shown)).toEqual([RENT40]);
+    // A late answer to the old one is ignored.
+    expect((await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: rent(t.system, t.user) }], want: 0 }))).ignored).toEqual([t.id]);
+    expect(rows(w, "SELECT id FROM thoughts WHERE state = 'void'")).toEqual([]);
+    expect(rows(w, "SELECT attempts, voided FROM jobs WHERE attempts > 0 OR voided > 0")).toEqual([]);
+  });
+
+  it("takes the answer of a dreamer that was only slow: its prompt is not built again under it", async () => {
+    const w = await backlog();
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    now += 16 * MINUTE; // the lease ran out, nobody else came
+    await w.mo.alarm();
+    // Still working on it: the lease is its again.
+    expect((await w.mo.exchange(thinker, ask({ working: [t.id], want: 0 }))).ignored).toEqual([]);
+    expect(rows(w, "SELECT state FROM thoughts WHERE id = '" + t.id + "'")).toEqual([{ state: "leased" }]);
+    now += 16 * MINUTE;
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: rent(t.system, t.user) }] }));
+    expect(res.ignored).toEqual([]);
+    expect(current(w)).toEqual([RENT40]);
+    expect(res.thoughts.map((x) => related(x.user).map(shown))).toEqual([[RENT40]]);
+  });
+
+  it("is shown as waiting work before any dreamer came", async () => {
+    const w = await backlog();
+    expect(w.mo.stats(agent).compute).toMatchObject({
+      mode: "only", jobs_waiting: 3, stuck: 0, open: 3,
+      unserved: [{ class: "extract", open: 3, why: "no dreamer has connected yet" }],
+    });
+  });
+
+  it("on: a conversation that no dreamer came for is read by the instance's own model after the patience, counted from when it arrived", async () => {
+    const w = await backlog("on");
+    expect(w.chats()).toBe(0);
+    expect(asks(w)).toEqual([]);
+    expect(w.mo.stats(agent).compute).toMatchObject({ mode: "on", jobs_waiting: 3, open: 3 });
+    // The alarm is set for the end of the patience, and for nothing before it.
+    expect(Math.max(...w.alarms)).toBeGreaterThan(T + 23 * 60 * MINUTE);
+    now = T + 24 * 60 * MINUTE + 5 * MINUTE;
+    await settle(w, 6);
+    expect(w.chats()).toBe(3);
+    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
   });
 });
 
@@ -206,7 +373,9 @@ describe("a related note that moves while an answer is out", () => {
   it("replaced by another conversation: only the fact that pointed at it is compared again, the other label is applied", async () => {
     const w = await memory();
     await talk(w, BOTH, "2026-11-20");
-    await talk(w, "From now on I want the MIT license for every project.", "2026-11-10");
+    // Said in a project's conversation, so both are out at the same time: conversations of one
+    // scope are handed out one after another, those of different scopes side by side.
+    await w.mo.addEpisode(agent, { scope: "project:atlas", tEvent: day("2026-11-10"), messages: [{ role: "user", content: "From now on I want the MIT license for every project." }, { role: "assistant", content: "Noted, I will keep that in mind." }] });
     await settle(w, 2);
     const out = (await w.mo.exchange(thinker, ask({ want: 2 }))).thoughts;
     expect(out).toHaveLength(2);
