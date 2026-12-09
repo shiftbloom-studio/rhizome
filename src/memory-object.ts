@@ -622,12 +622,18 @@ export class MemoryObject extends DurableObject<Env> {
 
   async putBlock(
     client: Client,
-    input: { scope: string; label: string; value: string; description?: string; charLimit?: number },
+    input: { scope: string; label: string; value: string; description?: string; charLimit?: number; ifVersion?: number },
   ): Promise<Block> {
     this.userId(client);
     const existing = this.sql
       .exec("SELECT char_limit, version FROM blocks WHERE scope = ? AND label = ?", input.scope, input.label)
       .toArray()[0];
+    // A writer that read version N only replaces version N (0: the block must not exist yet),
+    // so two agents editing the same block cannot silently drop each other's change.
+    const current = existing ? Number(existing.version) : 0;
+    if (input.ifVersion !== undefined && input.ifVersion !== current) {
+      throw new Error(`block changed: ${input.label} is at version ${current}, not ${input.ifVersion}; read it again`);
+    }
     const charLimit = input.charLimit ?? (existing ? Number(existing.char_limit) : 2000);
     if (input.value.length > charLimit) {
       throw new Error(`block value has ${input.value.length} characters, limit is ${charLimit}; condense it first`);
@@ -649,7 +655,34 @@ export class MemoryObject extends DurableObject<Env> {
     return this.listBlocks(client, [input.scope]).find((b) => b.label === input.label)!;
   }
 
+  /**
+   * Deletes a block and all its earlier values. For a reflection label the digest fingerprint
+   * goes too, so the next reflection writes it again. False when there was no such block.
+   */
+  deleteBlock(client: Client, scope: string, label: string): boolean {
+    this.userId(client);
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    let found = false;
+    this.ctx.storage.transactionSync(() => {
+      found = this.sql.exec("DELETE FROM blocks WHERE scope = ? AND label = ? RETURNING label", scope, label).toArray().length > 0;
+      if (!found) return;
+      this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND label = ?", scope, label);
+      this.sql.exec("DELETE FROM meta WHERE key = ?", `digest:${scope}:${label}`);
+      this.audit(client, "block.delete", { scope, label });
+    });
+    return found;
+  }
+
   // ----------------------------------------------------------------- reads
+
+  /** Earlier values of one block, newest first. The current value is in listBlocks. */
+  blockVersions(client: Client, scopes: string[], label: string): Omit<Block, "charLimit">[] {
+    this.userId(client);
+    return this.sql
+      .exec("SELECT * FROM block_versions WHERE scope IN (SELECT value FROM json_each(?)) AND label = ? ORDER BY scope, version DESC", JSON.stringify(scopes), label)
+      .toArray()
+      .map(toBlockVersion);
+  }
 
   listBlocks(client: Client, scopes: string[]): Block[] {
     this.userId(client);
@@ -1384,6 +1417,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropRollupsOf(d, now);
       this.dropDerived(d);
     }
+    this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
       const pid = String(p.id);
       if (next) {
@@ -1436,12 +1470,14 @@ export class MemoryObject extends DurableObject<Env> {
       .map(toItem);
     const next = items.length ? items[items.length - 1]!.id : null;
     const blocks = after === "" ? this.sql.exec("SELECT * FROM blocks").toArray().map(toBlock) : [];
+    const versions = after === "" ? this.sql.exec("SELECT * FROM block_versions ORDER BY scope, label, version DESC").toArray().map(toBlockVersion) : [];
     const loops = after === "" ? this.sql.exec("SELECT * FROM loops ORDER BY created_at").toArray().map(toLoop) : [];
     // Only what this client may read, e.g. another agent's private scope stays out.
     const readableLoops = loops.filter((l) => can(client, "read", l.scope));
     return {
       items: items.filter((i) => can(client, "read", i.scope)),
       blocks: blocks.filter((b) => can(client, "read", b.scope)),
+      blockVersions: versions.filter((v) => can(client, "read", v.scope)),
       ...(readableLoops.length ? { loops: readableLoops } : {}),
       next,
     };
@@ -3213,12 +3249,16 @@ export class MemoryObject extends DurableObject<Env> {
     const write = async (scope: string, label: string, prompt: string, description: string, charLimit: number) => {
       const notes = this.sql
         .exec(
-          `SELECT content, note_kind, trust, confirmations, t_event FROM items
+          `SELECT id, content, note_kind, trust, confirmations, t_event FROM items
            WHERE kind = 'note' AND status = 'active' AND scope = ? ORDER BY importance DESC LIMIT 200`,
           scope,
         )
         .toArray();
       if (notes.length < 3) return false;
+      // A block under this label that a person or an agent wrote is theirs: reflection only
+      // replaces what reflection wrote.
+      const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
+      if (owner && owner.updated_by !== SYSTEM_REFLECTION) return false;
       const fingerprint = fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).join("\n"));
       if (this.meta(`digest:${scope}:${label}`) === fingerprint) return false;
       const input = notes
@@ -3236,13 +3276,29 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (!text) return false;
       if (text.length > charLimit) text = text.slice(0, text.lastIndexOf("\n", charLimit) > 0 ? text.lastIndexOf("\n", charLimit) : charLimit);
-      this.sql.exec(
-        `INSERT INTO blocks (scope, label, value, description, char_limit, version, updated_at, updated_by)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-         ON CONFLICT (scope, label) DO UPDATE SET value = excluded.value, version = blocks.version + 1,
-           updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-        scope, label, text, description, charLimit, now, SYSTEM_REFLECTION,
+      // Other requests run during the model call. A note forgotten meanwhile must not end up
+      // in the digest, so the text is dropped unless every note it was written from is still active.
+      const ids = notes.map((n) => String(n.id));
+      const left = Number(
+        this.sql
+          .exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
+          .toArray()[0]?.n ?? 0,
       );
+      if (left !== ids.length) return false;
+      // A person or an agent may have written the label meanwhile: only a block reflection
+      // wrote is replaced, and a new one is only inserted when there is still none.
+      const written = this.sql
+        .exec(
+          `INSERT INTO blocks (scope, label, value, description, char_limit, version, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+           ON CONFLICT (scope, label) DO UPDATE SET value = excluded.value, version = blocks.version + 1,
+             updated_at = excluded.updated_at, updated_by = excluded.updated_by
+           WHERE blocks.updated_by = excluded.updated_by
+           RETURNING version`,
+          scope, label, text, description, charLimit, now, SYSTEM_REFLECTION,
+        )
+        .toArray();
+      if (written.length === 0) return false;
       this.setMeta(`digest:${scope}:${label}`, fingerprint);
       return true;
     };
@@ -3865,6 +3921,22 @@ export class MemoryObject extends DurableObject<Env> {
     return done;
   }
 
+  /**
+   * Deletes the blocks reflection wrote in these scopes and their earlier values: a digest quotes
+   * the notes it was written from. Blocks a person or an agent wrote stay. The next reflection
+   * writes the digest again from the notes that are left.
+   * Every reflection block in the scope goes, also digests the forgotten note was not part of:
+   * that is fine, since the next reflection rebuilds them.
+   */
+  private dropDigestsIn(scopes: string[]): void {
+    for (const scope of scopes) {
+      this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND updated_by = ?", scope, SYSTEM_REFLECTION);
+      this.sql.exec("DELETE FROM blocks WHERE scope = ? AND updated_by = ?", scope, SYSTEM_REFLECTION);
+      const prefix = `digest:${scope}:`;
+      this.sql.exec("DELETE FROM meta WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
+    }
+  }
+
   /** Deletes the rollups that list a note (they quote it); older rollups they replaced become current again. */
   private dropRollupsOf(noteId: string, now: number): void {
     const rollups = this.sql.exec("SELECT src FROM links WHERE dst = ? AND kind = 'rolls_up'", noteId).toArray().map((r) => String(r.src));
@@ -3946,6 +4018,18 @@ function toItem(r: Row): MemoryItem {
     validFrom: r.valid_from == null ? null : iso(r.valid_from),
     validTo: r.valid_to == null ? null : iso(r.valid_to),
     expiredAt: r.expired_at == null ? null : iso(r.expired_at),
+  };
+}
+
+function toBlockVersion(r: Row): Omit<Block, "charLimit"> {
+  return {
+    scope: String(r.scope),
+    label: String(r.label),
+    value: String(r.value),
+    description: (r.description as string | null) ?? null,
+    version: Number(r.version),
+    updatedAt: iso(r.updated_at),
+    updatedBy: String(r.updated_by),
   };
 }
 

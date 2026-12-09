@@ -73,7 +73,7 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
    * Episode chunks that memory has held for more than a year, that were never recalled in that time and are unimportant are archived. The year counts from when a chunk was stored, so an imported or replayed history is not archived on its first night. A chunk that no longer meets the rule is recalled again. Their raw episode stays in R2.
    * Duplicates the day produced are merged.
    * Unless `DISPUTE_RESOLUTION=off`, disputed notes are settled over time. What you said or confirmed wins over a guess, and of two things you said the later one wins. The remaining pairs, at most 20 a night, go to the extraction model in one request, which says whether the newer note replaces the older one (something changed, or an open question got answered), the newer one is wrong, both hold, or it can't tell; a pair it can't tell waits a week. A note replaced over time keeps its history and its validity ends where the newer one starts; a note that was wrong only expires. Every settled pair is in the activity log as `dispute.settle`.
-   * GLM 5.3 rewrites the `distilled-profile` block from the profile notes, and a `summary` block for each changed project. It only runs when the notes changed.
+   * GLM 5.3 rewrites the `distilled-profile` block from the profile notes, and a `summary` block for each changed project. It only runs when the notes changed, and never replaces a block under that label that you or an agent wrote. Forgetting a note deletes the digest of its scope with its earlier values; the next reflection writes it again.
 5. **Dreaming**, unless `DREAMING=off`: a slow care pass over the notes. It starts after each nightly reflection and whenever nobody has written or recalled for ten minutes. A cursor walks the notes in the order they were stored, and each pass goes on from where the last one ended: it reads the notes written since, and each brings the older notes close to it along. A note the cursor passed before it had an embedding (the outbox was behind, or the embedding model changed) is read first in the next pass. Each note with close neighbours (similarity 0.6 or more, same scope) goes to DeepSeek V4.1 Flash with up to 15 of them, about a second and 40 neurons per group. The model may propose to:
    * merge notes that say the same thing,
    * mark a note as replaced by a later one (a new job, a changed preference, a plan that happened),
@@ -148,7 +148,9 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `POST` | `/v1/memory/recall` | Hybrid search (`query`, optional `scopes`, `project`, `limit`, `budgetTokens`, `queries`, `from`, `to`, `asOf`, `features`) |
 | `GET` | `/v1/memory/context` | Cache-friendly core for a system prompt: blocks plus the most trusted notes. Supports `ETag` |
 | `GET` | `/v1/memory/blocks` | List working-memory blocks |
-| `PUT` | `/v1/memory/blocks/:label` | Create or replace a block (`scope`, `value`, `charLimit`) |
+| `PUT` | `/v1/memory/blocks/:label` | Create or replace a block (`scope`, `value`, `charLimit`). With `ifVersion` the write only replaces that version (0: a new block) and answers 409 otherwise |
+| `DELETE` | `/v1/memory/blocks/:label` | Delete a block and all its earlier values (`scope` query, default `profile`) |
+| `GET` | `/v1/memory/blocks/:label/versions` | The last 20 earlier values of a block, newest first |
 | `GET` | `/v1/memory/episodes` | List episodes, newest first |
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
 | `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere |
