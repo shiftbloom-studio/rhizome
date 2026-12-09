@@ -369,7 +369,42 @@ describe("dreaming in the MemoryObject", () => {
     await settle();
     expect(dreamInputs).toHaveLength(first + 1);
     expect(dreamInputs.at(-1)).toMatch(/Tom and Ana/);
-    expect(dreamInputs.at(-1)).toMatch(/ROLLUP/);
+    // The earlier rollup shares no word with the new note in the test embedding, so it is not in the group.
+    // It lists only notes of the group, so the new rollup replaces it.
+    const rollups = db.prepare("SELECT content FROM items WHERE status = 'active' AND origin = 'reflection'").all();
+    expect(rollups).toEqual([{ content: "Weddings attended:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14\n- 2023-10-20" }]);
+  });
+
+  it("reads a note the walk passed while it had no embedding yet", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    // The new wedding cannot be embedded until its outbox row is set aside.
+    const run = fake.env.AI.run;
+    fake.env.AI.run = (async (model: string, input: { text?: string[]; messages?: { content: string }[]; contexts?: unknown[] }) => {
+      if (input.text?.some((t) => t.includes("Tom and Ana"))) throw new Error("embedding failed");
+      return run(model, input);
+    }) as typeof fake.env.AI.run;
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    for (let i = 0; i < 10; i++) {
+      now += 300_000;
+      await settle();
+    }
+    // A later note moves the cursor past it.
+    await add("Kubernetes cluster upgrades happen quarterly.", "2023-11-02");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    // The outbox tries again an hour later and the embedding works: the next pass reads the wedding.
+    fake.env.AI.run = run;
+    now += 3_600_000;
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-03"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first + 1);
+    expect(dreamInputs.at(-1)).toMatch(/Tom and Ana/);
+    expect(mo.stats(claude).pendingJobs).toBe(0);
   });
 
   it("logs what the guards turned down even when nothing else was proposed", async () => {

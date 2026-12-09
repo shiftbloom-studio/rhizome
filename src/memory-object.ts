@@ -348,8 +348,8 @@ const DREAM_VISITED = 20_000;
 /** A neighbourhood whose model call failed is asked again this many times before the pass moves on without it. */
 const DREAM_TRIES = 3;
 /** Pause before asking again, by failed tries so far; a replayed history only waits out a rate limit. */
-const DREAM_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
-const DREAM_REPLAY_RETRY_MS = [2_000, 10_000, 30_000];
+const DREAM_RETRY_MS = [60_000, 5 * 60_000];
+const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
 
 /** Where the dreaming pass is: cursor over notes (created_at, id) and what it has seen this pass. */
 interface DreamState {
@@ -361,15 +361,18 @@ interface DreamState {
   doneAt?: number;
   /** The seed whose model call failed last, and how often in a row. */
   retry?: { id: string; n: number };
+  /** Notes that got their embedding only after the cursor had passed them. Read before the walk goes on. */
+  late?: string[];
 }
 
 /**
  * The pass after a finished one. The cursor stays: notes are walked in the order
  * they were stored, so everything before it has been read, and a new note brings
- * the older notes around it along as its neighbours.
+ * the older notes around it along as its neighbours. Notes it passed before they
+ * had an embedding stay in line (dreamLate).
  */
 function nextDreamPass(done: DreamState): DreamState {
-  return { at: done.at, id: done.id, visited: [], passes: done.passes };
+  return { at: done.at, id: done.id, visited: [], passes: done.passes, ...(done.late?.length ? { late: done.late } : {}) };
 }
 
 /** Equal wording, ignoring case, spacing and end punctuation: the only test that lets two notes merge. */
@@ -2277,6 +2280,7 @@ export class MemoryObject extends DurableObject<Env> {
           // retry finds the embedding in place and would not settle the note again.
           for (const id of fresh) this.settleNote(id);
           if (fresh.length) this.queueRecords(1_000);
+          this.dreamLate(fresh);
         }
         if (items.length) {
           await this.env.VECTORS.upsert(
@@ -3441,7 +3445,33 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private saveDreamState(s: DreamState): void {
-    this.setMeta("dream_state", JSON.stringify({ ...s, visited: s.visited.slice(-DREAM_VISITED) }));
+    const late = s.late ? { late: s.late.slice(-DREAM_VISITED) } : {};
+    this.setMeta("dream_state", JSON.stringify({ ...s, visited: s.visited.slice(-DREAM_VISITED), ...late }));
+  }
+
+  /**
+   * Notes the walk has passed without reading them, because they had no embedding yet
+   * (the outbox set them aside, or the embedding model changed): the walk reads them first.
+   * Notes read in this pass, e.g. reworded by dreaming, are not read again.
+   */
+  private dreamLate(ids: string[]): void {
+    if (!ids.length || !this.dreamingOn) return;
+    const s = this.dreamState();
+    const visited = new Set(s.visited);
+    const behind = this.sql
+      .exec(
+        `SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?1)) AND kind = 'note' AND status = 'active' AND origin != 'reflection'
+           AND (created_at < ?2 OR (created_at = ?2 AND rowid <= COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))`,
+        JSON.stringify(ids),
+        s.at,
+        s.id,
+      )
+      .toArray()
+      .map((r) => String(r.id))
+      .filter((id) => !visited.has(id));
+    if (!behind.length) return;
+    s.late = [...new Set([...(s.late ?? []), ...behind])];
+    this.saveDreamState(s);
   }
 
   /** One model call of the day's dreaming budget (DREAM_DAILY_LIMIT, default 100). False when it is spent. */
@@ -3475,7 +3505,7 @@ export class MemoryObject extends DurableObject<Env> {
       const fresh = this.sql
         .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
         .toArray()[0];
-      if (!fresh) return null;
+      if (!fresh && !s.late?.length) return null;
     }
     const at = Math.max(this.lastActivity() + DREAM_IDLE_MS, Date.now() + 1_000);
     this.setMeta("dream_wake", String(at));
@@ -3527,8 +3557,11 @@ export class MemoryObject extends DurableObject<Env> {
     let calls = 0;
     let retryIn: number | null = null;
     while (calls < DREAM_GROUPS_PER_RUN && report.seeds < DREAM_SEEDS_PER_RUN) {
-      // Next note in the walk. Rollups are not seeds: they come along as neighbours.
-      const seed = this.sql
+      // Next note in the walk: first the ones it passed before they had an embedding, then on
+      // from the cursor. Rollups are not seeds: they come along as neighbours.
+      const late = state.late?.shift();
+      if (state.late && !state.late.length) delete state.late;
+      const seed = late !== undefined ? this.dreamSeed(late) : this.sql
         .exec(
           `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
            WHERE i.kind = 'note' AND i.status = 'active'
@@ -3540,6 +3573,7 @@ export class MemoryObject extends DurableObject<Env> {
           state.id,
         )
         .toArray()[0];
+      if (!seed && late !== undefined) continue;
       if (!seed) {
         report.done = true;
         break;
@@ -3554,8 +3588,13 @@ export class MemoryObject extends DurableObject<Env> {
         // Neighbours may have been seen in an earlier group: an update can sit in two topics.
         near = nearest(decodeVector(seed.vec as ArrayBuffer), pool.filter((c) => c.id !== seedId), DREAM_GROUP - 1, DREAM_NEIGHBOUR);
       }
+      // A late note that is not read now stays first in line.
+      const putBack = () => {
+        if (late !== undefined) state.late = [late, ...(state.late ?? [])];
+      };
       // Out of budget: the cursor stays before this seed, so the walk goes on from here next time.
       if (near.length && !this.takeDreamBudget()) {
+        putBack();
         report.budget = true;
         break;
       }
@@ -3566,8 +3605,10 @@ export class MemoryObject extends DurableObject<Env> {
         visited.add(id);
         seen.push(id);
       };
-      state.at = Number(seed.created_at);
-      state.id = seedId;
+      if (late === undefined) {
+        state.at = Number(seed.created_at);
+        state.id = seedId;
+      }
       see(seedId);
       // A note with nothing close to it has nothing to merge, replace or roll up.
       if (near.length === 0) continue;
@@ -3593,6 +3634,7 @@ export class MemoryObject extends DurableObject<Env> {
         state.at = back.at;
         state.id = back.id;
         for (const id of seen) visited.delete(id);
+        putBack();
         state.retry = { id: seedId, n: tries };
         retryIn = (replay ? DREAM_REPLAY_RETRY_MS : DREAM_RETRY_MS)[tries - 1]!;
         break;
@@ -3626,6 +3668,19 @@ export class MemoryObject extends DurableObject<Env> {
     this.saveDreamState(state);
     if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(report));
     if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay ? 0 : 1_000));
+  }
+
+  /** A note as a seed of the walk, if it is still an active note with an embedding and not a rollup. */
+  private dreamSeed(id: string): Record<string, SqlStorageValue> | undefined {
+    return this.sql
+      .exec(
+        `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active'
+           AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
+        this.embeddingModel,
+        id,
+      )
+      .toArray()[0];
   }
 
   /** Active notes of a scope with their embeddings, for neighbourhoods. */
