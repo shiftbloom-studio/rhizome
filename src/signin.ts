@@ -55,10 +55,13 @@ const unreachable = (detail?: string) =>
 
 const notSetUp = (problem: string) => page("Sign-in is not set up", `<p>rhizome signs people in with stem, and that isn't configured yet: ${esc(problem)}.</p>`, 503);
 
+/** The person who runs this rhizome, with their address when the imprint has one. */
+function runner(env: Env): string {
+  return env.OPERATOR_EMAIL ? `the person who runs this rhizome (<a href="mailto:${esc(env.OPERATOR_EMAIL)}">${esc(env.OPERATOR_EMAIL)}</a>)` : "the person who runs this rhizome";
+}
+
 function whoGrants(env: Env): string {
-  return env.OPERATOR_EMAIL
-    ? `Ask the person who runs this rhizome (<a href="mailto:${esc(env.OPERATOR_EMAIL)}">${esc(env.OPERATOR_EMAIL)}</a>) to add it to rhizome's organization in stem`
-    : "Ask the person who runs this rhizome to add it to rhizome's organization in stem";
+  return `Ask ${runner(env)} to add it to rhizome's organization in stem`;
 }
 
 signin.use("/auth/*", async (c, next) => {
@@ -183,6 +186,16 @@ signin.get("/auth/callback", async (c) => {
   }
 
   const person = await provision(env, { sub: user.id, email: user.email, name: user.name, emailVerified: user.email_verified });
+  if (person.outcome === "taken") {
+    const res = page(
+      "This address belongs to another stem account here",
+      `<p>In this rhizome, <b>${esc(user.email)}</b> belongs to a memory that is linked to a different stem account than the one you signed in with, so rhizome can't give it to you on its own.</p>
+<p>If the address is yours now, confirm it in stem by signing in there once with an email code, then sign in here again. If it isn't, ask ${runner(env)} to link your stem account by hand.</p>`,
+      403,
+    );
+    res.headers.append("set-cookie", clearState);
+    return res;
+  }
   if (person.outcome === "unverified") {
     const res = page(
       "Confirm your address in stem",

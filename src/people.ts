@@ -25,7 +25,9 @@ export interface StemPerson {
 export type Provisioned =
   | { outcome: "existing" | "linked" | "created"; userId: string }
   /** A person with this email exists, but stem has not confirmed the address yet: nothing is linked or created. */
-  | { outcome: "unverified"; userId: string };
+  | { outcome: "unverified"; userId: string }
+  /** The address is on a person linked to another stem account, and stem has not confirmed it for this one. */
+  | { outcome: "taken"; userId: string };
 
 interface UserRow {
   id: string;
@@ -68,9 +70,14 @@ export async function provision(env: Env, p: StemPerson, verified?: () => Promis
 
   if (email) {
     const byEmail = await db.prepare("SELECT id, name, email, stem_sub, suspended_at FROM users WHERE email = ?").bind(email).first<UserRow>();
-    if (byEmail) {
-      // Linked to another stem account already: that account changed its address. Leave both alone.
-      if (byEmail.stem_sub) return { outcome: "unverified", userId: byEmail.id };
+    if (byEmail?.stem_sub) {
+      // The address sits on a person linked to another stem account. stem gives a verified address to one
+      // account only, so when this account has it verified, the other row is out of date (typically someone
+      // suspended who changed their address in stem since): it gives the address up. Otherwise say so.
+      const ok = p.emailVerified ?? (verified ? await verified() : false);
+      if (!ok) return { outcome: "taken", userId: byEmail.id };
+      await db.prepare("UPDATE users SET email = NULL WHERE id = ? AND email = ?").bind(byEmail.id, email).run();
+    } else if (byEmail) {
       const ok = p.emailVerified ?? (verified ? await verified() : false);
       if (!ok) return { outcome: "unverified", userId: byEmail.id };
       const res = await db.prepare("UPDATE users SET stem_sub = ? WHERE id = ? AND stem_sub IS NULL").bind(p.sub, byEmail.id).run();
@@ -175,6 +182,8 @@ export interface ReconcileReport {
   restored: number;
   /** Members whose address matches a person here but is not verified in stem yet. */
   waiting: number;
+  /** Members whose address is on a person linked to another stem account, unconfirmed for them: the operator decides. */
+  taken: number;
   sessionsDeleted: number;
   /** Every directory call succeeded. */
   complete: boolean;
@@ -193,7 +202,7 @@ export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileRe
   if (!stem) throw new StemUnavailable("stem is not configured");
   const db = env.CONTROL_DB;
   const dir = await readDirectory(stem);
-  const report: ReconcileReport = { created: 0, linked: 0, suspended: 0, restored: 0, waiting: 0, sessionsDeleted: 0, complete: dir.complete, heldBack: null, errors: dir.errors };
+  const report: ReconcileReport = { created: 0, linked: 0, suspended: 0, restored: 0, waiting: 0, taken: 0, sessionsDeleted: 0, complete: dir.complete, heldBack: null, errors: dir.errors };
 
   for (const person of dir.members.values()) {
     try {
@@ -201,6 +210,7 @@ export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileRe
       if (r.outcome === "created") report.created++;
       else if (r.outcome === "linked") report.linked++;
       else if (r.outcome === "unverified") report.waiting++;
+      else if (r.outcome === "taken") report.taken++;
     } catch (e) {
       report.errors.push(e instanceof Error ? e.message : String(e));
     }
