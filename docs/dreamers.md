@@ -257,11 +257,13 @@ The consent page needs the person signed in, through stem like the explorer
 `compute` cannot be combined with `memory`. `resource` may be the instance's
 origin or `<origin>/v1/compute`.
 
-When the person is suspended in stem, the exchange answers 403 with
-`access to this memory was removed in stem; …` and refresh tokens are refused
-without being used up. Once access is back, the same sign-in works again
-without a new consent. Revoking the refresh token (`/oauth/revoke`, which the
-dreamer's logout calls) ends the grant and its access tokens.
+When the person is suspended in stem, the exchange answers 403 with the code
+`suspended` (`access to this memory was removed in stem; …`) and refresh tokens
+are refused without being used up. Once access is back, the same sign-in works
+again without a new consent. Revoking the refresh token (`/oauth/revoke`, which
+the dreamer's logout calls) ends the grant and its access tokens: they answer
+401 `bad_key` from then on. A person from before stem who is not linked to a
+stem account keeps working dreamers and keys, like their other agents.
 
 **API key.** The admin API accepts the grant:
 
@@ -295,7 +297,7 @@ No authentication.
 ```
 
 `dreamers` is `off`, `on` or `only`. With `off`, every other compute route
-answers 404 `{ "error": "dreamers are off on this instance" }`. More entries may
+answers 404 `{ "error": "dreamers are off on this instance", "code": "dreamers_off" }`. More entries may
 appear under `auth` later; ignore the ones you do not know.
 
 ### `POST /v1/compute/exchange`
@@ -510,8 +512,11 @@ server for embeddings. A chat model is not needed.
    # … "compute": { "mode": "only", "jobs_waiting": 1, "stuck": 0, "open": 1, "unserved": [{ "class": "extract", "open": 1, "why": "no dreamer has connected yet" }], "dreamers": [] }
    ```
 
-4. Point a dreamer at `http://localhost:8787` with the dreamer's key. To see the
-   protocol by hand, send an exchange yourself:
+4. Point a dreamer at `http://localhost:8787` with the dreamer's key. The dreamer
+   program (`rhizome-dreamer`) can sign in over OAuth instead: give it your
+   `PUBLIC_URL` (the address behind TLS that stem sends you back to), approve it
+   on the consent page after signing in with stem, and it needs no key. To see
+   the protocol by hand, send an exchange yourself:
 
    ```sh
    curl -X POST http://localhost:8787/v1/compute/exchange \
