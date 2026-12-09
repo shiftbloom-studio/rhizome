@@ -63,7 +63,7 @@ app.use("*", async (c, next) => {
 
 app.get("/v1/health", (c) => c.json({ ok: true, version: VERSION }));
 
-// Public pages: imprint, privacy policy, fonts and icon (bypassed in Cloudflare Access).
+// Public pages: imprint, privacy policy, fonts and icon.
 for (const [path, kind] of Object.entries(LEGAL_PATHS)) app.get(path, (c) => legalPage(kind, c.env));
 app.get("/fonts/fonts.css", (c) => fontCss(c.executionCtx));
 app.get("/fonts/:host{fs|gs}/:path{.+}", (c) => fontFile(c.req.param("host"), c.req.param("path")));
