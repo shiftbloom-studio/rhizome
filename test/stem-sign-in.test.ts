@@ -138,8 +138,11 @@ describe("sign-in", () => {
     expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, other.toString())}&state=${state}`, jar)).status).toBe(400);
     expect(rows("SELECT * FROM sessions")).toHaveLength(0);
     expect(rows("SELECT * FROM users")).toHaveLength(0);
-    // A tampered state cookie doesn't open.
-    const bad = pair(cookieOf(login, "__Host-rz_signin")).replace(/.$/, (ch) => (ch === "A" ? "B" : "A"));
+    // A tampered state cookie doesn't open. (Change a character in the middle: the last one of base64url can
+    // carry only padding bits, so changing it may leave the bytes as they were.)
+    const good = pair(cookieOf(login, "__Host-rz_signin"));
+    const at = good.indexOf("=") + 20;
+    const bad = good.slice(0, at) + (good[at] === "A" ? "B" : "A") + good.slice(at + 1);
     expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, authorize)}&state=${state}`, { headers: { cookie: bad } })).status).toBe(400);
   });
 
