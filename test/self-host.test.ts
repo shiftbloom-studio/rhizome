@@ -124,6 +124,15 @@ describe("Node bindings", () => {
     v.close();
   });
 
+  it("Fonts: serves the font CSS without the Cache API, as on Node", async () => {
+    vi.stubGlobal("fetch", async () => new Response(`@font-face{src:url(https://cdn.fontshare.com/wf/x.woff2)}${" ".repeat(100)}`));
+    const { fontCss } = await import("../src/fonts");
+    const res = await fontCss({ waitUntil: () => {} });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("url(/fonts/fs/wf/x.woff2)");
+    vi.unstubAllGlobals();
+  });
+
   it("Workers AI: maps embeddings, chat and rerank to an OpenAI-compatible server", async () => {
     const seen: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
