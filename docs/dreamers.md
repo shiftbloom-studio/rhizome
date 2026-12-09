@@ -98,7 +98,8 @@ showed: there, current, in the same scope, with the same text.
 - Records, disputes and entity tagging: a batch stays the batch that was asked.
   A note that moved is skipped and read again by the next run.
 - Digests and dream neighbourhoods: the answer is used as asked unless one of
-  the notes it was written from is no longer current. Then it is asked again.
+  the notes it was written from moved: replaced, archived, reworded or in
+  another scope by now. Then it is asked again from the notes as they are.
 
 A job whose notes are rewritten under it more than five times in a row without
 one answer being read fails like any other job, with attempts and backoff.

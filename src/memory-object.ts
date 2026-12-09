@@ -4275,13 +4275,14 @@ export class MemoryObject extends DurableObject<Env> {
     const fallback = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     const write = async (scope: string, label: string, prompt: string, description: string, charLimit: number) => {
       // A digest that was asked of a dreamer is the digest of the notes as they were then (see
-      // `asked`): notes written since do not make its answer useless, they are in the next one. Only
-      // when one of its notes is no longer current is it asked again.
+      // `asked`): notes written since do not make its answer useless, they are in the next one. It
+      // is asked again when one of its notes is no longer what the prompt showed: not active any
+      // more, reworded (dreaming does that in place), or moved to another scope.
       const name = `digest:${scope}`;
       let held = this.pinned(name);
       const active = (ids: string[]) =>
         Number(this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)).toArray()[0]?.n ?? 0) === ids.length;
-      if (held && !active(held.refs.map(([id]) => id))) {
+      if (held && (!active(held.refs.map(([id]) => id)) || this.unmoved(held.refs).size !== held.refs.length)) {
         this.unpin(name);
         held = null;
       }
@@ -4304,7 +4305,7 @@ export class MemoryObject extends DurableObject<Env> {
         .join("\n")
         .slice(0, 60_000);
       const ids = held ? held.refs.map(([id]) => id) : notes.map((n) => String(n.id));
-      const refs: PinRef[] = held ? held.refs : this.dreamers === "off" ? [] : ids.map((id) => [id, ""]);
+      const refs: PinRef[] = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(ids);
       let text = "";
       for (const m of [model, fallback]) {
         try {

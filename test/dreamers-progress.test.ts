@@ -392,6 +392,36 @@ describe("answers of the other jobs while memory is written", () => {
     expect(next.user).toContain("repots the plants");
   });
 
+  it("digest: a note reworded while the digest is out makes it ask again, and nothing is written from the old text", async () => {
+    const w = await habits({ RECORDS: "off", DREAMING: "off" });
+    // A digest that repeats what it was shown.
+    const echo = (t: { user: string }) => `## Profile\n${t.user}`;
+    await w.mo.requestReflection(agent);
+    const t = await until(w, PROFILE_PROMPT);
+    expect(t.user).toContain(HABITS[1]!);
+    // Dreaming rewords a note in place: same id, still active, other text.
+    w.db.prepare("UPDATE items SET content = ? WHERE content = ?").run("The user gave all the plants away in November.", HABITS[1]!);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: echo(t) }] }));
+    expect(rows(w, "SELECT value FROM blocks WHERE label = 'distilled-profile'")).toEqual([]);
+    const again = res.thoughts.find((x) => x.system === PROFILE_PROMPT)!;
+    expect(again.user).toContain("gave all the plants away");
+    expect(again.user).not.toContain(HABITS[1]!);
+    await w.mo.exchange(thinker, ask({ results: [{ id: again.id, text: echo(again) }], want: 0 }));
+    const block = String(rows(w, "SELECT value FROM blocks WHERE label = 'distilled-profile'")[0]!.value);
+    expect(block).toContain("gave all the plants away");
+    expect(block).not.toContain(HABITS[1]!);
+  });
+
+  it("digest: a note that moved to another scope while the digest is out makes it ask again", async () => {
+    const w = await habits({ RECORDS: "off", DREAMING: "off" });
+    await w.mo.requestReflection(agent);
+    const t = await until(w, PROFILE_PROMPT);
+    w.db.prepare("UPDATE items SET scope = 'project:garden' WHERE content = ?").run(HABITS[1]!);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: quiet(t.system, t.user) }] }));
+    expect(rows(w, "SELECT value FROM blocks WHERE label = 'distilled-profile'")).toEqual([]);
+    expect(res.thoughts.filter((x) => x.system === PROFILE_PROMPT).every((x) => !x.user.includes(HABITS[1]!))).toBe(true);
+  });
+
   it("dreaming: a note written next to a neighbourhood that is out does not make its answer useless", async () => {
     const w = await habits({ RECORDS: "off", DREAMING: "on" });
     const t = await until(w, DREAM_PROMPT);
