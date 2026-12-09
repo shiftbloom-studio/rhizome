@@ -2819,8 +2819,10 @@ export class MemoryObject extends DurableObject<Env> {
     }
     this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND leased_until < ?", now);
     this.sql.exec("DELETE FROM thoughts WHERE job_seq IS NOT NULL AND job_seq NOT IN (SELECT seq FROM jobs)");
-    this.sql.exec("DELETE FROM thoughts WHERE state IN ('failed', 'void') AND COALESCE(done_at, created_at) < ?", now - DAY_MS);
-    this.sql.exec("DELETE FROM thoughts WHERE state = 'done' AND job_seq IS NULL AND done_at < ?", now - DAY_MS);
+    // Not exam rows: an exam can pause for longer than a day (a laptop closed overnight), and its
+    // rows go when it is graded or when the dreamer is forgotten.
+    this.sql.exec("DELETE FROM thoughts WHERE state IN ('failed', 'void') AND class != 'exam' AND COALESCE(done_at, created_at) < ?", now - DAY_MS);
+    this.sql.exec("DELETE FROM thoughts WHERE state = 'done' AND class != 'exam' AND job_seq IS NULL AND done_at < ?", now - DAY_MS);
     for (const d of this.sql.exec("DELETE FROM dreamers WHERE last_seen < ? RETURNING id", now - DREAMER_TTL_MS).toArray()) {
       this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", d.id);
     }
