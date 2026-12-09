@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Open loops: things an agent was asked to come back to. A loop is a short text in
 // one scope with an optional due time. Like a note's validity (valid_from), the due

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Turns memory files of other agents into notes:
 //   claude-md   CLAUDE.md and similar instruction files (AGENTS.md, GEMINI.md)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Gateway worker: authentication, scope checks and routing to the person's
 // MemoryObject. All memory logic lives in the Durable Object.

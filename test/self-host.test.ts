@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Self-hosting without Cloudflare: the password and proxy sign-ins, and the
 // Node stand-ins for D1, Durable Objects, R2, Vectorize and Workers AI.
 import { mkdtempSync, rmSync } from "node:fs";

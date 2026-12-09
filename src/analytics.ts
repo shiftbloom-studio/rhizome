@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Anonymous MCP usage analytics for PostHog, off by default. With MCP_ANALYTICS=on,
 // POSTHOG_KEY and POSTHOG_HOST set, the Worker sends one event per MCP tool call

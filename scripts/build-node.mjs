@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Bundles the Node server (src/node/server.ts) into dist/node/server.mjs.
 // The Worker's "cloudflare:workers" import is replaced by a small stand-in.
 import { build } from "esbuild";
@@ -13,6 +13,6 @@ await build({
   target: "node26",
   sourcemap: true,
   alias: { "cloudflare:workers": fileURLToPath(new URL("../src/node/cloudflare-workers.ts", import.meta.url)) },
-  banner: { js: "// rhizome for Node. SPDX-License-Identifier: AGPL-3.0-or-later. Source: https://github.com/shiftbloom-studio/rhizome" },
+  banner: { js: "// rhizome for Node. SPDX-License-Identifier: MIT. Source: https://github.com/shiftbloom-studio/rhizome" },
   logLevel: "info",
 });

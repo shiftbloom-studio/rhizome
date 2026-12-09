@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Open loops: opened and closed through the real MCP layer, shown by get_context once due.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { dueSection, MAX_OPEN_LOOPS } from "../src/loops";

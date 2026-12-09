@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Feature flags from PostHog with env as fallback and override (src/flags.ts).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyFlags, FlagCache, flagsUrl, parseFlags } from "../src/flags";

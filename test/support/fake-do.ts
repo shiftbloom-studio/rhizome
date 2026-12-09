@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // A Durable Object storage double backed by node:sqlite, plus fakes for R2,
 // Vectorize and Workers AI, so the MemoryObject's SQL and pipeline run in tests.
 import { DatabaseSync } from "node:sqlite";
