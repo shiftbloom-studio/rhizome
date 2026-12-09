@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: MIT
 -- Control plane. Holds identities and keys only, never memory content.
 
 CREATE TABLE users (

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The part of the Vectorize API rhizome uses: exact cosine search over a SQLite
 // table, with namespaces and metadata filters. One person's memory holds
 // thousands of vectors, not millions, so a full scan in memory is fast enough.

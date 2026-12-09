@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 export type NodeType = "note" | "episode" | "entity";
 
@@ -36,12 +36,14 @@ export interface Stats {
   notes: number;
   blocks: number;
   pendingVectors: number;
+  stalledVectors: number;
   disputed: number;
   superseded: number;
   archived: number;
   entities: number;
   links: number;
   pendingJobs: number;
+  failedJobs: number;
   lastReflection: string | null;
   bytes: number;
 }

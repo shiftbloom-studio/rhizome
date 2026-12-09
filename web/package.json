@@ -2,7 +2,7 @@
   "name": "rhizome-explorer",
   "private": true,
   "version": "0.2.0",
-  "license": "AGPL-3.0-or-later",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,7 @@
   "dependencies": {
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
+    "@shiftbloom-studio/webgl-voronoi3d": "^0.1.0",
     "d3-force-3d": "^3.0.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: MIT
 -- OAuth 2.1 for MCP connectors (Claude, ChatGPT and other MCP clients).
 -- Access tokens are ordinary API keys with a short expiry (label "oauth"), so
 -- revoking a client in the token manager also ends every OAuth connection of it.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import { sameOriginSignIn } from "./redirect";
 import type { Block, Detail, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
 

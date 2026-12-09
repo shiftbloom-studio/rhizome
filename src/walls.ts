@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Walls keep one client's projects apart from another's. A wall is a name and a
 // list of project scopes, set by the person in the explorer. Walls are off by
