@@ -3,7 +3,9 @@
 // neighbourhood. A finished answer is not thrown away because another job made progress;
 // it is unusable only where the note it points at has itself moved.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { EXTRACTION_PROMPT, RESOLVER_PROMPT } from "../src/intel";
+import { DREAM_PROMPT } from "../src/dreaming";
+import { EXTRACTION_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, RESOLVER_PROMPT } from "../src/intel";
+import { RECORDS_PROMPT } from "../src/records";
 import type { WireThought } from "../src/thoughts";
 import { agent, ask, DREAMER, examined, thinker, world, type Script, type World } from "./support/dreamers";
 
@@ -313,5 +315,94 @@ describe("a note that moves while its comparison is out", () => {
     expect(res.thoughts).toEqual([]);
     expect(rows(w, "SELECT status FROM items WHERE content = ?".replace("?", `'${RUNS5}'`))).toEqual([{ status: "disputed" }]);
     expect(rows(w, "SELECT COUNT(*) AS n FROM links WHERE kind = 'contradicts' AND dst = (SELECT id FROM items WHERE content = '" + RUNS3 + "')")).toEqual([{ n: 1 }]);
+  });
+});
+
+// ------------------------------------------------------------ the other jobs
+
+/** Files every note as a habit, tags nothing, writes a one-line digest and proposes no change when dreaming. */
+const quiet: Script = (system, user) => {
+  if (system === RECORDS_PROMPT) return JSON.stringify({ r: user.split("Notes:\n")[1]!.split("\n").map((_, i) => [i, "state", "habit", [], null, null, null]) });
+  if (system === NOTE_ENTITIES_PROMPT) return JSON.stringify({ notes: user.split("\n").map((_, note) => ({ note, entities: [] })) });
+  if (system === PROFILE_PROMPT) return `## Profile\n- ${user.split("\n").length} notes`;
+  if (system === DREAM_PROMPT) return JSON.stringify({ merge: [], supersede: [], rewrite: [], kind: [], rollups: [] });
+  return "{}";
+};
+const HABITS = ["The user waters the plants on the balcony every evening.", "The user waters the plants in the kitchen every morning.", "The user waters the plants in the hall every Sunday."];
+const wasted = (w: World) => [...rows(w, "SELECT id FROM thoughts WHERE state = 'void'"), ...rows(w, "SELECT kind FROM jobs WHERE voided > 0 OR attempts > 0")];
+
+/** A memory with three notes; dreamers only from here on. */
+async function habits(env: Record<string, string>): Promise<World> {
+  const w = world(quiet, { EXTRACTION: "on", ...env });
+  // Records are filed as notes arrive, so for them the dreamer has to be there first.
+  if (env.RECORDS === "on") w.env.DREAMERS = "only";
+  for (const h of HABITS) await said(w, h, "2026-11-03");
+  await settle(w);
+  w.env.DREAMERS = "only";
+  examined(w.db);
+  return w;
+}
+/** Answers thoughts one at a time until one with this system prompt is out, and returns it unanswered. */
+async function until(w: World, system: string): Promise<WireThought> {
+  let results: { id: string; text: string }[] = [];
+  for (let i = 0; i < 20; i++) {
+    const t = (await w.mo.exchange(thinker, ask({ results }))).thoughts[0];
+    if (!t) throw new Error("nothing left to think about");
+    if (t.system === system) return t;
+    results = [{ id: t.id, text: quiet(t.system, t.user) }];
+  }
+  throw new Error("the thought never came");
+}
+
+describe("answers of the other jobs while memory is written", () => {
+  it("records: a batch is filed as it was asked, without the note that moved; what came since gets its own run", async () => {
+    const w = await habits({ RECORDS: "on", DREAMING: "off", EXTRACTION: "off" });
+    const t = await until(w, RECORDS_PROMPT);
+    expect(t.user.split("Notes:\n")[1]!.split("\n")).toHaveLength(3);
+    // While the batch is out: one of its notes is replaced, and a new note arrives.
+    const late = await said(w, "The user repots the plants every spring.", "2026-11-04");
+    w.db.prepare("UPDATE items SET status = 'superseded', superseded_by = ? WHERE content = ?").run(late.id, HABITS[1]!);
+    await settle(w, 2);
+
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: quiet(t.system, t.user) }] }));
+    expect(res.ignored).toEqual([]);
+    expect(wasted(w)).toEqual([]);
+    // The answer was used for the two notes that are still what it read.
+    expect(rows(w, "SELECT i.content FROM records r JOIN items i ON i.id = r.item_id WHERE r.type = 'state'").map((r) => r.content).sort()).toEqual([HABITS[0], HABITS[2]].sort());
+    // The one new thought is the next run, for the note that came since.
+    expect(res.thoughts.map((x) => x.user.split("Notes:\n")[1])).toEqual(["0. (2026-11-04) The user repots the plants every spring."]);
+  });
+
+  it("digest: a note written while the digest is out does not make its answer useless, and is in the next one", async () => {
+    const w = await habits({ RECORDS: "off", DREAMING: "off" });
+    await w.mo.requestReflection(agent);
+    const t = await until(w, PROFILE_PROMPT);
+    await said(w, "The user repots the plants every spring.", "2026-11-04");
+    await settle(w, 2);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: quiet(t.system, t.user) }] }));
+    expect(wasted(w)).toEqual([]);
+    expect(res.thoughts.filter((x) => x.system === PROFILE_PROMPT)).toEqual([]);
+    expect(rows(w, "SELECT value FROM blocks WHERE label = 'distilled-profile'")).toEqual([{ value: "## Profile\n- 3 notes" }]);
+
+    // The next reflection sees that the notes changed since that digest was asked.
+    for (let i = 0; i < 5; i++) await w.mo.exchange(thinker, ask({ want: 0 }));
+    now += 60 * MINUTE;
+    await w.mo.requestReflection(agent);
+    const next = await until(w, PROFILE_PROMPT);
+    expect(next.user).toContain("repots the plants");
+  });
+
+  it("dreaming: a note written next to a neighbourhood that is out does not make its answer useless", async () => {
+    const w = await habits({ RECORDS: "off", DREAMING: "on" });
+    const t = await until(w, DREAM_PROMPT);
+    expect(t.user.split("\n")).toHaveLength(3);
+    await said(w, "The user waters the plants in the cellar every Monday.", "2026-11-04");
+    await settle(w, 2);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: quiet(t.system, t.user) }] }));
+    expect(res.ignored).toEqual([]);
+    expect(wasted(w)).toEqual([]);
+    // The walk went on: the neighbourhood that was answered is not asked again.
+    expect(res.thoughts.map((x) => x.user)).not.toContain(t.user);
+    expect(rows(w, "SELECT id FROM thoughts WHERE id = ?".replace("?", `'${t.id}'`)).length + res.thoughts.filter((x) => x.id === t.id).length).toBeLessThanOrEqual(1);
   });
 });

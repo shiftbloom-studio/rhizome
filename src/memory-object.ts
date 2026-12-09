@@ -2644,6 +2644,12 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
+  /** Forgets a pinned call: what it showed has moved, so the job asks again from memory as it is now. */
+  private unpin(name: string): void {
+    const pins = this.run?.memo.pins as Record<string, Pin> | undefined;
+    if (pins) delete pins[name];
+  }
+
   /** Checksums of current notes by id: what a prompt shows of a note (scope, start of validity, text). */
   private sums(ids: string[]): Map<string, string> {
     const out = new Map<string, string>();
@@ -3701,7 +3707,13 @@ export class MemoryObject extends DurableObject<Env> {
     // The job's own time: a run that waited for thoughts picks the same notes as its first run.
     const at = this.run?.at ?? Date.now();
     this.sql.exec("DELETE FROM records WHERE model LIKE '%#failed' AND created_at < ?", at - DAY_MS);
-    const notes = this.sql
+    // A run after a wait for a dreamer files the batches it asked for then (see `asked`), not the
+    // notes that have no record now: a note merged away or added since would shift every batch and
+    // leave the answers without their prompts. A note that moved since is left for the next run.
+    const held = Array.from({ length: Number(this.memo.batches ?? 0) }, (_, n) => this.pinned(`type:${n}`));
+    const fixed = held.length > 0 && held.every((p) => p !== null);
+    type Note = { id: string; scope: string; content: string; at: number };
+    const notes: Note[] = fixed ? [] : this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, COALESCE(i.valid_from, i.t_event) AS at FROM items i
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.created_at <= ?
@@ -3713,7 +3725,7 @@ export class MemoryObject extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }));
-    if (notes.length === 0) return;
+    if (!fixed && notes.length === 0) return;
     const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
     // Walls: a batch holds notes of one wall (or none), and the model only sees categories used there.
     const walls = this.walls();
@@ -3734,11 +3746,32 @@ export class MemoryObject extends DurableObject<Env> {
         .map(([c]) => c);
     const groups = new Map<string, typeof notes>();
     for (const n of notes) groups.set(wallKey(n.scope), [...(groups.get(wallKey(n.scope)) ?? []), n]);
-    const batches: { key: string; notes: typeof notes }[] = [];
-    for (const [key, g] of groups) for (let i = 0; i < g.length; i += RECORDS_BATCH) batches.push({ key, notes: g.slice(i, i + RECORDS_BATCH) });
+    const batches: { key: string; notes: (Note | null)[]; prompt: string; refs: PinRef[] }[] = [];
+    if (fixed) {
+      for (const p of held) {
+        const still = this.sql
+          .exec("SELECT id, scope, content, COALESCE(valid_from, t_event) AS at FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify([...this.unmoved(p!.refs)]))
+          .toArray()
+          .map((r): [string, Note] => [String(r.id), { id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }]);
+        const byId = new Map(still);
+        batches.push({ key: "", notes: p!.refs.map(([id]) => byId.get(id) ?? null), prompt: p!.user, refs: p!.refs });
+      }
+    } else {
+      const pinning = this.run !== null && this.dreamers !== "off";
+      const pins = this.memo.pins as Record<string, Pin> | undefined;
+      for (const name of Object.keys(pins ?? {})) if (name.startsWith("type:")) delete pins![name];
+      for (const [key, g] of groups) {
+        for (let i = 0; i < g.length; i += RECORDS_BATCH) {
+          const b = g.slice(i, i + RECORDS_BATCH);
+          batches.push({ key, notes: b, prompt: recordsInput(vocabularyOf(key), b), refs: pinning ? this.pinRefs(b.map((n) => n.id)) : [] });
+        }
+      }
+      if (pinning) this.memo.batches = batches.length;
+    }
+    const total = batches.reduce((k, b) => k + b.notes.length, 0);
     const asked = await Promise.all(
-      batches.map(({ key, notes: b }) =>
-        this.generateJson(model, RECORDS_PROMPT, recordsInput(vocabularyOf(key), b), (raw) => validateRecords(raw, b.length), 2000).catch((err) => {
+      batches.map(({ notes: b, prompt, refs }, n) =>
+        this.asked(`type:${n}`, refs, () => this.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
           // A batch that waits for a dreamer: the others still ask for theirs before the job is parked.
           if (err instanceof Waiting) return err;
           console.error("records batch failed", String(err));
@@ -3760,6 +3793,8 @@ export class MemoryObject extends DurableObject<Env> {
         if (answer === "transient") return;
         const records = answer ?? null;
         b.forEach((note, i) => {
+          // Moved since the batch was asked: the next run reads it as it is now.
+          if (!note) return;
           const r = records?.[i] ?? null;
           // Only while the note still says what the model read.
           this.sql.exec(
@@ -3780,7 +3815,7 @@ export class MemoryObject extends DurableObject<Env> {
         });
       });
       const failed = answers.reduce((k, a, n) => k + (a === null ? batches[n]!.notes.length : 0), 0);
-      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model, notes: notes.length, filed, failed, transient }));
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model, notes: total, filed, failed, transient }));
     });
     await this.embedLabels([...labels]);
     // Labels no record uses any more (notes rewritten or deleted) leave the query matching.
@@ -3788,16 +3823,15 @@ export class MemoryObject extends DurableObject<Env> {
     this.labelCache = null;
     // Calls that did not go through: the job backs off and the notes are tried again.
     if (transient) throw new Error(`records: ${transient} of ${batches.length} batches did not reach the model`);
-    if (notes.length === RECORDS_BATCH * RECORDS_PARALLEL) this.enqueue("type", "all");
-    // Notes that came in while this run waited for a dreamer were left out of it: they get their own run.
+    if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.enqueue("type", "all");
+    // Notes that came in while this run waited for a dreamer, or moved under it, were left out of it: they get their own run.
     else if (
       this.run?.resumed &&
       this.sql
         .exec(
-          `SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.created_at > ?
+          `SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status IN ${RECALLABLE}
              AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id)
              AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up') LIMIT 1`,
-          at,
         )
         .toArray().length
     ) {
@@ -4052,28 +4086,41 @@ export class MemoryObject extends DurableObject<Env> {
     const model = this.env.REFLECTION_MODEL ?? DEFAULT_REFLECTION_MODEL;
     const fallback = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     const write = async (scope: string, label: string, prompt: string, description: string, charLimit: number) => {
-      const notes = this.sql
+      // A digest that was asked of a dreamer is the digest of the notes as they were then (see
+      // `asked`): notes written since do not make its answer useless, they are in the next one. Only
+      // when one of its notes is no longer current is it asked again.
+      const name = `digest:${scope}`;
+      let held = this.pinned(name);
+      const active = (ids: string[]) =>
+        Number(this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)).toArray()[0]?.n ?? 0) === ids.length;
+      if (held && !active(held.refs.map(([id]) => id))) {
+        this.unpin(name);
+        held = null;
+      }
+      const notes = held ? [] : this.sql
         .exec(
           `SELECT id, content, note_kind, trust, confirmations, t_event FROM items
            WHERE kind = 'note' AND status = 'active' AND scope = ? ORDER BY importance DESC LIMIT 200`,
           scope,
         )
         .toArray();
-      if (notes.length < 3) return false;
+      if (!held && notes.length < 3) return false;
       // A block under this label that a person or an agent wrote is theirs: reflection only
       // replaces what reflection wrote.
       const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
       if (owner && owner.updated_by !== SYSTEM_REFLECTION) return false;
-      const fingerprint = fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).join("\n"));
-      if (this.meta(`digest:${scope}:${label}`) === fingerprint) return false;
-      const input = notes
+      const fingerprint = held?.x ?? fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).join("\n"));
+      if (!held && this.meta(`digest:${scope}:${label}`) === fingerprint) return false;
+      const input = held ? held.user : notes
         .map((n) => `- (${n.note_kind}, ${n.trust}, confirmed ${n.confirmations}x, ${iso(n.t_event).slice(0, 10)}) ${n.content}`)
         .join("\n")
         .slice(0, 60_000);
+      const ids = held ? held.refs.map(([id]) => id) : notes.map((n) => String(n.id));
+      const refs: PinRef[] = held ? held.refs : this.dreamers === "off" ? [] : ids.map((id) => [id, ""]);
       let text = "";
       for (const m of [model, fallback]) {
         try {
-          text = (await this.generate(m, prompt, input, 1500)).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+          text = (await this.asked(name, refs, () => this.generate(m, prompt, input, 1500), fingerprint)).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
           if (text) break;
         } catch (err) {
           if (err instanceof Waiting) throw err;
@@ -4084,13 +4131,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (text.length > charLimit) text = text.slice(0, text.lastIndexOf("\n", charLimit) > 0 ? text.lastIndexOf("\n", charLimit) : charLimit);
       // Other requests run during the model call. A note forgotten meanwhile must not end up
       // in the digest, so the text is dropped unless every note it was written from is still active.
-      const ids = notes.map((n) => String(n.id));
-      const left = Number(
-        this.sql
-          .exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
-          .toArray()[0]?.n ?? 0,
-      );
-      if (left !== ids.length) return false;
+      if (!active(ids)) return false;
       // A person or an agent may have written the label meanwhile: only a block reflection
       // wrote is replaced, and a new one is only inserted when there is still none.
       const written = this.sql
@@ -4201,7 +4242,7 @@ export class MemoryObject extends DurableObject<Env> {
       const [x, y] = [side(a), side(b)];
       return { key, older: before(x, y) ? x : y, newer: before(x, y) ? y : x };
     });
-    const ask: typeof ordered = [];
+    const ask: ((typeof ordered)[number] | null)[] = [];
     const unsure: Record<string, number> = JSON.parse(this.meta("dispute_unsure") ?? "{}");
     this.ctx.storage.transactionSync(() => {
       for (const p of ordered) {
@@ -4210,18 +4251,32 @@ export class MemoryObject extends DurableObject<Env> {
         else if (now - (unsure[p.key] ?? 0) >= 7 * DAY_MS && ask.length < MAX_DISPUTES) ask.push(p);
       }
     });
+    // Pairs that were asked of a dreamer are the question (see `asked`): a dispute opened since
+    // waits for the next night instead of making the answer useless. A verdict is applied when
+    // both of its notes are still what the pair showed; null marks a pair that moved.
+    const held = this.pinned("settle");
+    if (held) {
+      const still = this.unmoved(held.refs);
+      ask.length = 0;
+      for (let i = 0; i + 1 < held.refs.length; i += 2) {
+        const [a, b] = [held.refs[i]![0], held.refs[i + 1]![0]];
+        ask.push(still.has(a) && still.has(b) ? { key: [a, b].sort(byCodeUnit).join("|"), older: side(a), newer: side(b) } : null);
+      }
+    }
 
     if (ask.length && this.extractionEnabled) {
       const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
       const day = (t: number) => new Date(t).toISOString().slice(0, 10);
-      const input = ask
-        .map((p, i) => `Pair ${i}\nOLDER (${day(p.older.t)}, ${p.older.trust}): ${p.older.content.slice(0, 600)}\nNEWER (${day(p.newer.t)}, ${p.newer.trust}): ${p.newer.content.slice(0, 600)}`)
+      const input = held ? held.user : ask
+        .map((p, i) => `Pair ${i}\nOLDER (${day(p!.older.t)}, ${p!.older.trust}): ${p!.older.content.slice(0, 600)}\nNEWER (${day(p!.newer.t)}, ${p!.newer.trust}): ${p!.newer.content.slice(0, 600)}`)
         .join("\n\n");
+      const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(ask.flatMap((p) => [p!.older.id, p!.newer.id]));
       try {
         // A short judgement per pair: no thinking, so the flash model answers within the budget.
-        const verdicts = await this.generateJson(model, DISPUTE_PROMPT, input, (r) => validateVerdicts(r, ask.length), 1000, { reasoning_effort: "none" });
+        const verdicts = await this.asked("settle", refs, () => this.generateJson(model, DISPUTE_PROMPT, input, (r) => validateVerdicts(r, ask.length), 1000, { reasoning_effort: "none" }));
         this.ctx.storage.transactionSync(() => {
           ask.forEach((p, i) => {
+            if (!p) return;
             if (verdicts[i] === "unsure") {
               counts.unsure++;
               unsure[p.key] = now;
@@ -4261,34 +4316,55 @@ export class MemoryObject extends DurableObject<Env> {
     // How far a job that waited for a thought already got: five batches a job, however often it runs (see reflect).
     const done = (this.memo.tagging ??= { batches: 0, tagged: 0 }) as { batches: number; tagged: number };
     for (; done.batches < 5; done.batches++) {
-      const notes = this.sql
-        .exec(
-          `SELECT id, content, t_event, created_at FROM items
-           WHERE kind = 'note' AND origin != 'extracted' AND status IN ('active', 'disputed')
-             AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
-           ORDER BY created_at, id LIMIT 20`,
-          at,
-          lastId,
-        )
-        .toArray();
+      // A batch that was asked of a dreamer stays that batch (see `asked`): a note remembered since
+      // is in the next one. A note that moved since is skipped (null) and not tagged from old text.
+      const name = `tag:${done.batches}`;
+      const held = this.pinned(name);
+      let notes: (Row | null)[];
+      let last: Row | undefined;
+      if (held) {
+        const still = this.unmoved(held.refs);
+        const byId = new Map(
+          this.sql
+            .exec("SELECT id, content, t_event, created_at FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(held.refs.map(([id]) => id)))
+            .toArray()
+            .map((r): [string, Row] => [String(r.id), r]),
+        );
+        notes = held.refs.map(([id]) => (still.has(id) ? (byId.get(id) ?? null) : null));
+        last = held.refs.map(([id]) => byId.get(id)).filter((r) => r !== undefined).at(-1);
+      } else {
+        notes = this.sql
+          .exec(
+            `SELECT id, content, t_event, created_at FROM items
+             WHERE kind = 'note' AND origin != 'extracted' AND status IN ('active', 'disputed')
+               AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
+             ORDER BY created_at, id LIMIT 20`,
+            at,
+            lastId,
+          )
+          .toArray();
+        last = notes.at(-1) ?? undefined;
+      }
       if (notes.length === 0) break;
-      const input = notes.map((n, i) => `${i}. ${String(n.content).slice(0, 600)}`).join("\n");
+      const input = held ? held.user : notes.map((n, i) => `${i}. ${String(n!.content).slice(0, 600)}`).join("\n");
+      const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(notes.map((n) => String(n!.id)));
       let entities: Extraction["entities"][];
       try {
         // Tagging needs no thinking: with reasoning on, the flash model spends the whole budget before it answers.
         // Workers AI understands reasoning_effort; the self-hosted AI client only forwards the fields it knows.
-        entities = await this.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" });
+        entities = await this.asked(name, refs, () => this.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" }));
       } catch (err) {
         if (err instanceof Waiting) throw err;
         console.error("note tagging failed", String(err));
         break;
       }
-      const last = notes[notes.length - 1]!;
-      at = Number(last.created_at);
-      lastId = String(last.id);
+      if (last) {
+        at = Number(last.created_at);
+        lastId = String(last.id);
+      }
       this.ctx.storage.transactionSync(() => {
         notes.forEach((n, i) => {
-          if (!entities[i]!.length) return;
+          if (!n || !entities[i]!.length) return;
           for (const id of this.upsertEntities(entities[i]!, Number(n.t_event)).values()) this.mention(String(n.id), id);
           done.tagged++;
         });
@@ -4533,14 +4609,25 @@ export class MemoryObject extends DurableObject<Env> {
         state.id = seedId;
       }
       see(seedId);
+      // A neighbourhood that was asked of a dreamer stays as it was asked (see `asked`): a note
+      // written since that would now be part of it is read with a later seed. When one of its
+      // notes moved, the plan is about text that is gone, and the neighbourhood is asked again.
+      let held = this.pinned("dream");
+      if (held && (held.refs[0]?.[0] !== seedId || this.unmoved(held.refs).size !== held.refs.length)) {
+        this.unpin("dream");
+        held = null;
+      }
       // A note with nothing close to it has nothing to merge, replace or roll up.
-      if (near.length === 0) continue;
+      if (near.length === 0 && !held) continue;
       calls++;
-      const group = this.dreamGroup([seedId, ...near.map((n) => n.item.id)]);
+      const group = this.dreamGroup(held ? held.refs.map(([id]) => id) : [seedId, ...near.map((n) => n.item.id)]);
       for (const n of group) if (!n.rollupOf) see(n.id);
       let plan: DreamPlan;
       try {
-        plan = await this.generateJson(model, DREAM_PROMPT, dreamInput(group), (r) => planDream(r, group), 2000, { reasoning_effort: "none" });
+        const input = held ? held.user : dreamInput(group);
+        const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(group.map((n) => n.id));
+        plan = await this.asked("dream", refs, () => this.generateJson(model, DREAM_PROMPT, input, (r) => planDream(r, group), 2000, { reasoning_effort: "none" }));
+        this.unpin("dream");
       } catch (err) {
         if (err instanceof Waiting) {
           // The answer is not in yet. Like a retry, but nothing failed: the cursor goes back before
