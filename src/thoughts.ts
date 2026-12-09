@@ -221,6 +221,8 @@ export function parseExchange(raw: unknown): ExchangeRequest | { status: 400 | 4
   const bad = (error: string, status: 400 | 409 | 413 = 400) => ({ status, error });
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("the body must be a JSON object");
   const b = raw as Record<string, unknown>;
+  // Without a number it is a malformed body; 409 is for a protocol this instance does not speak.
+  if (typeof b.protocol !== "number") return bad("protocol must be a number");
   if (b.protocol !== PROTOCOL) return bad("protocol", 409);
   const d = b.dreamer as Record<string, unknown> | undefined;
   if (!d || typeof d !== "object") return bad("dreamer is required");

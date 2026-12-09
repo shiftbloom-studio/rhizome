@@ -149,6 +149,9 @@ describe("POST /v1/compute/exchange", () => {
     const other = await call("/v1/compute/exchange", json(hello({ protocol: 2 }), apiKey));
     expect(other.status).toBe(409);
     expect(await other.json()).toEqual({ error: "protocol", supported: [1] });
+    // 409 is only for a number the instance does not speak: no protocol, or one that is no number, is a malformed body.
+    expect(await bad(hello({ protocol: undefined }))).toEqual([400, "protocol must be a number"]);
+    expect(await bad(hello({ protocol: "1" }))).toEqual([400, "protocol must be a number"]);
   });
 
   it("answers 403 to a key that names the dreamer id of another key", async () => {
