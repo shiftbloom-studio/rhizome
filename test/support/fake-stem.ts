@@ -11,7 +11,7 @@ export const CLIENT_ID = "rhizome-client";
 export const CLIENT_SECRET = "rhizome-secret";
 export const SESSION_SECRET = "s".repeat(32);
 
-const b64url = (v: string | Buffer) => Buffer.from(v).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64url = (v: string | Buffer) => Buffer.from(v).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/={1,2}$/, "");
 
 export function idToken(claims: Record<string, unknown>): string {
   return `${b64url(JSON.stringify({ alg: "EdDSA", typ: "JWT" }))}.${b64url(JSON.stringify(claims))}.${b64url("not-checked")}`;
