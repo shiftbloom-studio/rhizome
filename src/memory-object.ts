@@ -3189,8 +3189,9 @@ export class MemoryObject extends DurableObject<Env> {
         .toArray()
         .map((t) => ({ state: String(t.state), result: t.result, ...(JSON.parse(String(t.extra)) as { exam: string; model: string }) }));
     let rows = asked();
-    if (!rows.length || rows.some((t) => t.model !== model)) {
-      // A new dreamer, or a new model: it sits the exam from the start.
+    if (!rows.length || rows.some((t) => t.model !== model) || EXAM_CASES.some((c) => !rows.some((t) => t.exam === c.name))) {
+      // A new dreamer, a new model, or questions that are no longer the exam's (the instance was
+      // updated while the dreamer was away): it sits the exam from the start.
       this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id);
       for (const c of EXAM_CASES) {
         const fits = fitsContext(c.system.length + c.user.length, c.maxTokens, me.context);
