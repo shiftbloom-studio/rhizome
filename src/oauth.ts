@@ -308,7 +308,7 @@ oauth.post("/oauth/authorize", async (c) => {
   // A dreamer only ever gets a client with the compute grant, never one that can read or write memory.
   const grants = JSON.stringify(dreamer ? { read: [], write: [], compute: true } : DEFAULT_GRANTS);
   let rz = await db
-    .prepare(`SELECT id FROM clients WHERE user_id = ? AND agent = ? AND provider = ? AND revoked_at IS NULL${dreamer ? " AND grants = ?" : ""} ORDER BY created_at LIMIT 1`)
+    .prepare(`SELECT id FROM clients WHERE user_id = ? AND agent = ? AND provider = ? AND revoked_at IS NULL${dreamer ? " AND grants = ?" : ` AND grants NOT LIKE '%"compute":true%'`} ORDER BY created_at LIMIT 1`)
     .bind(user.id, agent, provider, ...(dreamer ? [grants] : []))
     .first<{ id: string }>();
   if (!rz) {

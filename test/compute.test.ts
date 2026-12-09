@@ -247,6 +247,20 @@ describe("OAuth for dreamers", () => {
     const { access_token } = await connect();
     expect(d1.db.prepare("SELECT COUNT(*) AS n FROM clients").get()).toEqual({ n: 2 });
     expect((await call("/v1/memory/me", { headers: { authorization: `Bearer ${access_token}` } })).status).toBe(403);
+
+    // The other way round: a memory connector that picks the dreamer's names gets a client of its own.
+    d1.db.exec("DELETE FROM clients WHERE id = 'c-mem'");
+    const { client_id } = await register("memory");
+    const { verifier, challenge } = pkce();
+    const page = await (await call(authorizeUrl(client_id, challenge, "memory"), { headers: SIGNED_IN })).text();
+    const consent = /name="consent" value="([^"]+)"/.exec(page)![1]!;
+    const approve = await call("/oauth/authorize", form({ client_id, redirect_uri: REDIRECT, state: "xyz", code_challenge: challenge, resource: "", consent, decision: "allow", agent: "dreamer", provider: "local" }, SIGNED_IN));
+    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+    const tok = (await (await call("/oauth/token", form({ grant_type: "authorization_code", code, code_verifier: verifier, client_id, redirect_uri: REDIRECT }))).json()) as { access_token: string; scope: string };
+    expect(tok.scope).toBe("memory");
+    expect((await call("/v1/memory/me", { headers: { authorization: `Bearer ${tok.access_token}` } })).status).toBe(200);
+    expect((await call("/v1/compute/exchange", json(hello(), tok.access_token))).status).toBe(403);
+    expect(d1.db.prepare("SELECT COUNT(*) AS n FROM clients").get()).toEqual({ n: 2 });
   });
 
   it("binds the approval to the scope, and takes compute only on its own", async () => {
