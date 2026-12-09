@@ -272,16 +272,38 @@ export async function preflight(env: Env) {
   return { app: stem.app, complete: dir.complete && dir.errors.length === 0, errors: dir.errors, people, newInstances };
 }
 
-/** Links a person to a stem account by hand, for an address that differs between the two. */
-export async function linkByHand(env: Env, userId: string, sub: string): Promise<{ id: string; stemSub: string } | "unknown user" | "taken" | "not a member"> {
+/**
+ * Links a person to a stem account by hand, for an address that differs between the two. When the person was
+ * linked to another account before (a correction), that account's way in ends in the same batch: its sessions,
+ * and every OAuth connection to this memory with its access tokens, because whoever was signed in may have
+ * approved them. API keys made with the admin API stay.
+ */
+export async function linkByHand(
+  env: Env,
+  userId: string,
+  sub: string,
+): Promise<{ id: string; stemSub: string; previous: string | null; sessionsEnded: number; connectionsEnded: number } | "unknown user" | "taken" | "not a member"> {
   const db = env.CONTROL_DB;
-  const user = await db.prepare("SELECT id FROM users WHERE id = ?").bind(userId).first();
+  const user = await db.prepare("SELECT id, stem_sub FROM users WHERE id = ?").bind(userId).first<{ id: string; stem_sub: string | null }>();
   if (!user) return "unknown user";
   const other = await db.prepare("SELECT id FROM users WHERE stem_sub = ? AND id != ?").bind(sub, userId).first();
   if (other) return "taken";
   const stem = stemClient(env);
   if (!stem) throw new StemUnavailable("stem is not configured");
   if (!(await stem.getUser(sub))) return "not a member";
-  await db.prepare("UPDATE users SET stem_sub = ? WHERE id = ?").bind(sub, userId).run();
-  return { id: userId, stemSub: sub };
+  const previous = user.stem_sub;
+  const relinked = previous !== null && previous !== sub;
+  const now = Date.now();
+  const ownGrants = "SELECT id FROM clients WHERE user_id = ?";
+  const results = await db.batch([
+    db.prepare("UPDATE users SET stem_sub = ? WHERE id = ?").bind(sub, userId),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
+    ...(relinked
+      ? [
+          db.prepare(`UPDATE oauth_grants SET revoked_at = ?, refresh_hash = NULL, code_hash = NULL WHERE revoked_at IS NULL AND client_id IN (${ownGrants})`).bind(now, userId),
+          db.prepare(`UPDATE api_keys SET revoked_at = ? WHERE label = 'oauth' AND revoked_at IS NULL AND client_id IN (${ownGrants})`).bind(now, userId),
+        ]
+      : []),
+  ]);
+  return { id: userId, stemSub: sub, previous, sessionsEnded: results[1]?.meta.changes ?? 0, connectionsEnded: relinked ? (results[2]?.meta.changes ?? 0) : 0 };
 }
