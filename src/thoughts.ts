@@ -354,6 +354,32 @@ export const EXAM_CASES: ExamCase[] = [
       }),
   },
   {
+    // The first conversation about something has no related memory to lean on. A model that reads
+    // an expense or a finished chapter as a one-off detail there returns nothing, and these are
+    // what records are made from.
+    name: "extract.events",
+    cls: "extract",
+    system: EXTRACTION_PROMPT,
+    user: episode(
+      "[user] hi! quick one before I forget: I paid 80 euros at the vet yesterday for the cat's yearly check-up.\n" +
+        "[assistant] Noted. Anything else?\n" +
+        "[user] yes, I handed in chapter 3 of my thesis on Monday. ok, that's all for today, have a nice evening!\n" +
+        "[assistant] Thanks, you too!",
+    ),
+    maxTokens: 3000,
+    json: true,
+    thinking: false,
+    grade: (text) =>
+      tried(() => {
+        const said = validateExtraction(parseJsonObject(text)).facts.map((f) => f.statement);
+        if (!said.length) return "kept nothing of what happened (an expense, a dated event)";
+        if (!said.some((s) => /\b80\b/.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
+        if (!said.some((s) => /chapter\s*(3|three)|third chapter/i.test(s))) return "dropped the dated event";
+        if (said.some((s) => /nice evening|\bgreet|said (hi|hello|bye|goodbye)|small talk/i.test(s))) return "made a fact out of small talk";
+        return null;
+      }),
+  },
+  {
     name: "extract.resolve",
     cls: "extract",
     system: RESOLVER_PROMPT,

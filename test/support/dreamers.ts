@@ -73,6 +73,13 @@ export const EXAM_ANSWERS: Record<string, string> = {
     entities: [{ name: "Lisbon", type: "place" }],
   }),
   "extract.none": JSON.stringify({ facts: [], entities: [] }),
+  "extract.events": JSON.stringify({
+    facts: [
+      { statement: "The user paid 80 euros at the vet for the cat's yearly check-up on 2026-03-19.", kind: "fact", scope: "profile", trust: "user_explicit", valid_from: "2026-03-19", valid_to: null, relation: "new", related: null, entities: [] },
+      { statement: "The user handed in chapter 3 of the thesis on 2026-03-16.", kind: "fact", scope: "profile", trust: "user_explicit", valid_from: "2026-03-16", valid_to: null, relation: "new", related: null, entities: [] },
+    ],
+    entities: [],
+  }),
   "extract.resolve": JSON.stringify({ results: [{ pair: 0, relation: "update" }, { pair: 1, relation: "same" }, { pair: 2, relation: "new" }] }),
   records: JSON.stringify({ r: [[0, "event", "wedding", ["celebration"], null, null, "2025-06-14"], [1, "event", "bike repair", ["expense"], 120, "EUR", null], [2, "preference", "drink", [], null, null, null]] }),
   reflect: "## Rules\n- Never force-push to a shared branch.\n- Every project is under the AGPL.\n## Style\n- Short replies that lead with the result.\n- New code in TypeScript.\n## Facts\n- Lives in Lisbon.",

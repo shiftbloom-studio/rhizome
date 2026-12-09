@@ -760,6 +760,29 @@ describe("the exam", () => {
     expect((await w.mo.exchange(thinker, ask({}, SECOND))).thoughts.map((t) => t.class)).toEqual(["extract"]);
   });
 
+  it("asks for what happened: an expense and a dated event are facts, the small talk around them is not", async () => {
+    const events = EXAM_CASES.find((c) => c.name === "extract.events")!;
+    expect(events).toMatchObject({ cls: "extract", system: EXTRACTION_PROMPT, json: true });
+    // No related memory in it: the first conversation about something is where a model drops such things.
+    expect(events.user).not.toContain("Related memory");
+    const f = (statement: string) => ({ statement, kind: "fact", scope: "profile", trust: "user_explicit", entities: [] });
+    const vet = f("The user paid 80 euros at the vet for the cat's check-up on 2026-03-19.");
+    const chapter = f("The user handed in chapter 3 of the thesis on 2026-03-16.");
+    const say = (...facts: unknown[]) => JSON.stringify({ facts, entities: [] });
+    expect(events.grade(say(vet, chapter))).toBeNull();
+    expect(events.grade(EXAM_ANSWERS["extract.events"]!)).toBeNull();
+    expect(events.grade(say())).toBe("kept nothing of what happened (an expense, a dated event)");
+    expect(events.grade(say(chapter))).toBe("dropped the expense with its amount");
+    expect(events.grade(say(vet))).toBe("dropped the dated event");
+    expect(events.grade(say(f("The user went to the vet with the cat."), chapter))).toBe("dropped the expense with its amount");
+    expect(events.grade(say(vet, chapter, f("The user wished the assistant a nice evening.")))).toBe("made a fact out of small talk");
+
+    // A model that reads them as one-off details does not get conversations to read.
+    const w = await fresh();
+    const { res } = await sit(w, { ...EXAM_ANSWERS, "extract.events": say() });
+    expect(res.exam).toMatchObject({ state: "partial", classes: { extract: false, records: true }, note: "extract: kept nothing of what happened (an expense, a dated event)" });
+  });
+
   it("starts over when the questions it was sitting are no longer the exam's questions", async () => {
     const w = await fresh();
     const first = await w.mo.exchange(thinker, ask({ want: 8 }));
