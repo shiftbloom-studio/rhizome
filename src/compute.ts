@@ -39,8 +39,12 @@ const fail = (c: Ctx, status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500, cod
 
 /**
  * A person who lost access: authenticate() says so by throwing (SuspendedError, src/auth.ts).
- * Told by the name of the error or a status of 403 on it, so this file needs no more of auth
- * than it had.
+ *
+ * SEAM, to be replaced at the merge with the sign-in branch: SuspendedError does not exist on
+ * this branch, so the error is told by its class name (or a status of 403 on it). Once
+ * src/auth.ts exports the class, this becomes `err instanceof SuspendedError` with an import
+ * from "./auth". The name check breaks in a build that minifies class names: the answer would
+ * be 500 `internal` instead of 403 `suspended`.
  */
 const suspended = (err: unknown): err is Error =>
   err instanceof Error && (err.constructor.name === "SuspendedError" || err.name === "SuspendedError" || (err as { status?: unknown }).status === 403);
