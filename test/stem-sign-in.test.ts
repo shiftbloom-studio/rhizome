@@ -169,6 +169,14 @@ describe("sign-in", () => {
     expect(rows("SELECT * FROM sessions")).toHaveLength(0);
   });
 
+  it("keeps where the sign-in was going in the refusal's 'Sign in again', so a dreamer's consent is not lost", async () => {
+    stem.users.set(BOB.id, BOB);
+    const next = "/oauth/authorize?response_type=code&client_id=rzc_x&scope=compute";
+    const { res } = await signIn(BOB.id, next);
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain(`href="/auth/login?next=${encodeURIComponent(next).replace(/&/g, "&amp;")}"`);
+  });
+
   it("links an existing person by a verified address only", async () => {
     d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('legacy', 'Ada (old)', 0, 'ada@example.com')");
     stem.addMember("org-1", { ...ADA, email: "Ada@Example.com", email_verified: false });

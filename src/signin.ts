@@ -106,8 +106,10 @@ signin.get("/auth/callback", async (c) => {
   const url = c.req.url;
   const stem = stemClient(env)!;
   const clearState = clearCookie(url, stateCookieName(url));
+  // "Sign in again" goes back to where this sign-in was going (a dreamer's consent page, say), once that is known.
+  let login = "/auth/login";
   const again = (title: string, text: string, status = 400) => {
-    const res = page(title, `<p>${text}</p><div class="actions"><a class="btn" href="/auth/login">Sign in again</a></div>`, status);
+    const res = page(title, `<p>${text}</p><div class="actions"><a class="btn" href="${esc(login)}">Sign in again</a></div>`, status);
     res.headers.append("set-cookie", clearState);
     return res;
   };
@@ -124,6 +126,8 @@ signin.get("/auth/callback", async (c) => {
   if (!saved || !state || saved.state !== state || saved.until < Date.now()) {
     return again("Sign-in expired", "This sign-in started in another tab or too long ago. Nothing happened; start it again.");
   }
+  const next = safeNext(saved.next);
+  if (next !== "/") login = `/auth/login?next=${encodeURIComponent(next)}`;
   const error = c.req.query("error");
   if (error) {
     if (error === "access_denied") return again("Sign-in cancelled", "You cancelled the sign-in at stem.", 403);
@@ -178,7 +182,7 @@ signin.get("/auth/callback", async (c) => {
       : page(
           "No access to rhizome yet",
           `<p>You signed in to stem${who}, but this stem account has no access to rhizome yet. ${whoGrants(env)}. Then sign in again.</p>
-<div class="actions"><a class="btn" href="/auth/login">Sign in again</a>${other}</div>`,
+<div class="actions"><a class="btn" href="${esc(login)}">Sign in again</a>${other}</div>`,
           403,
         );
     res.headers.append("set-cookie", clearState);
