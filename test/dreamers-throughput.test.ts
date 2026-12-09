@@ -457,6 +457,36 @@ describe("a dream pass with a dreamer that has several slots", () => {
     expect(rows(w, "SELECT attempts FROM jobs WHERE kind = 'dream'").every((j) => j.attempts === 0)).toBe(true);
   });
 
+  it("a dream job that is lost for good takes its thoughts with it: answers to them are ignored, and the pass is read by a new job", async () => {
+    const w = await orchard();
+    const first = (await w.mo.exchange(thinker, ask({ want: 4 }))).thoughts;
+    w.db.prepare("UPDATE jobs SET attempts = 16 WHERE kind = 'dream'").run();
+    const res = await w.mo.exchange(thinker, ask({ results: first.map(answerOf), want: 4 }));
+    expect(res.ignored.sort(byText)).toEqual(first.map((t) => t.id).sort(byText));
+    expect(rollups(w)).toEqual([]);
+    expect(rows(w, "SELECT 1 FROM thoughts WHERE job_seq IN (SELECT seq FROM jobs WHERE attempts >= 16)")).toEqual([]);
+    // A new job reads the pass from where the walk stood, the four neighbourhoods first.
+    expect(res.thoughts).toHaveLength(4);
+    for (const t of res.thoughts) expect(first.map((f) => f.id)).not.toContain(t.id);
+    const { seen } = await dreamer(w, 4, res.thoughts);
+    const notes = seen.flatMap((t) => shown(t.user));
+    expect(notes).toHaveLength(30);
+    expect(new Set(notes).size).toBe(30);
+    expect(rollups(w)).toHaveLength(10);
+    expect(rows(w, "SELECT 1 FROM thoughts")).toEqual([]);
+  });
+
+  it("a thought of a job at the limit is not handed out, also before it is tidied away", async () => {
+    const w = await orchard();
+    const first = (await w.mo.exchange(thinker, ask({ want: 2 }))).thoughts;
+    await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+    w.db.prepare("UPDATE jobs SET attempts = 16 WHERE kind = 'dream'").run();
+    const mo = w.mo as unknown as { leasable(me: unknown, exam: unknown, limit: number): unknown[] };
+    const all = { state: "passed", classes: { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true } };
+    expect(rows(w, "SELECT 1 FROM thoughts WHERE state = 'pending'")).toHaveLength(first.length);
+    expect(mo.leasable({ ...DREAMER, context: 32768 }, all, 8)).toEqual([]);
+  });
+
   it("asks one neighbourhood at a time when the alarm runs the pass, as before", async () => {
     const w = await orchard();
     now += 11 * MINUTE;
