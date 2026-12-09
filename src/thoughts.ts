@@ -115,6 +115,8 @@ export class Waiting extends Error {
   constructor(
     readonly thought: string | null,
     readonly slot: number,
+    /** True when the job waits for a dreamer's next visit and has not put its question yet. */
+    readonly visit = false,
   ) {
     super(thought ? `waiting for thought ${thought}` : "waiting to run again");
     this.name = "Waiting";
