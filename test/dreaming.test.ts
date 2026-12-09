@@ -316,6 +316,56 @@ describe("dreaming in the MemoryObject", () => {
     expect(after[0]!.content.split("\n")).toHaveLength(5);
   });
 
+  it("keeps the earlier wording of a rewritten note, out of recall", async () => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    // Same id, new wording.
+    expect(db.prepare("SELECT content, status FROM items WHERE id = ?").get(id)).toEqual({ content: "The garden wedding of Emily and Sarah cost 450 dollars.", status: "active" });
+    const before = db.prepare("SELECT l.dst AS id, i.content, i.status, i.superseded_by, i.valid_to, i.expired_at FROM links l JOIN items i ON i.id = l.dst WHERE l.src = ? AND l.kind = 'reworded_from'").all(id) as Record<string, unknown>[];
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ content: "it cost 450 dollars, the wedding in the garden", status: "superseded", superseded_by: id, valid_to: null });
+    expect(before[0]!.expired_at).toBe(day("2023-11-01"));
+    const log = JSON.parse((db.prepare("SELECT detail FROM audit WHERE action = 'dream.rewrite'").get() as { detail: string }).detail);
+    expect(log).toEqual({ id, before: before[0]!.id });
+    // Recall returns the note in its new wording only, now and as of an earlier time.
+    for (const asOf of [undefined, day("2023-07-01")]) {
+      const found = (await mo.recall(claude, { query: "wedding garden cost 450 dollars", scopes: ["profile"], rerank: false, ...(asOf ? { asOf } : {}) })).items.map((i) => i.content);
+      expect(found).toContain("The garden wedding of Emily and Sarah cost 450 dollars.");
+      expect(found).not.toContain("it cost 450 dollars, the wedding in the garden");
+    }
+    // The earlier wording has no vector of its own, not even after the hourly requeue.
+    const embedded = () => db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE item_id = ?").get(String(before[0]!.id));
+    expect(embedded()).toEqual({ n: 0 });
+    expect(fake.vectors.has(String(before[0]!.id))).toBe(false);
+    now += 2 * 3_600_000;
+    await settle();
+    expect(embedded()).toEqual({ n: 0 });
+    expect(fake.vectors.has(String(before[0]!.id))).toBe(false);
+  });
+
+  it("forgetting a rewritten note takes its earlier wording with it", async () => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const before = (db.prepare("SELECT dst FROM links WHERE src = ? AND kind = 'reworded_from'").get(id) as { dst: string }).dst;
+    await mo.forget(claude, id);
+    // No row holds either wording, and neither id keeps an embedding.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE content LIKE '%450 dollars%'").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE id IN (?, ?)").get(id, before)).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE item_id IN (?, ?)").get(id, before)).toEqual({ n: 0 });
+    // The index is told to drop both ids.
+    const deletes = (db.prepare("SELECT item_id FROM outbox WHERE op = 'delete'").all() as { item_id: string }[]).map((r) => r.item_id);
+    expect(deletes).toEqual(expect.arrayContaining([id, before]));
+    await settle();
+    expect(fake.vectors.has(id)).toBe(false);
+    expect(fake.vectors.has(before)).toBe(false);
+  });
+
   it("logs rewrites by id only, so forget leaves no memory text behind", async () => {
     await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
     await settle();
