@@ -389,6 +389,8 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
 - `stuck`: jobs among them whose answers could not be used three times. They
   wait for a dreamer with another model or version.
 - `open`: thoughts that are waiting or leased.
+- `dreamers[].thoughts_done`: every answer the dreamer handed in that was taken,
+  the eight thoughts of each exam it sat included.
 - `unserved`: with `only`, kinds of work with open thoughts that none of the
   person's dreamers can do, and why. Empty with `on`.
 
