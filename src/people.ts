@@ -118,7 +118,7 @@ export async function restore(env: Env, userId: string): Promise<boolean> {
 async function suspend(env: Env, userId: string, now: number): Promise<void> {
   const db = env.CONTROL_DB;
   await db.batch([
-    db.prepare("UPDATE users SET suspended_at = ? WHERE id = ? AND suspended_at IS NULL").bind(now, userId),
+    db.prepare("UPDATE users SET suspended_at = ?, stem_missing_at = NULL WHERE id = ? AND suspended_at IS NULL").bind(now, userId),
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
   ]);
   await memory(env, userId).provision(userId, true).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
@@ -189,20 +189,29 @@ export interface ReconcileReport {
   complete: boolean;
   /** Set when suspensions were held back by one of the two safety rules. */
   heldBack: string | null;
+  /** People missing from the directory for the first time: marked, and suspended by the next run if still missing. */
+  missing: number;
   errors: string[];
+}
+
+export interface ReconcileOptions {
+  /** The operator's sync: suspend people missing from the directory now, without waiting for a second run. */
+  suspendNow?: boolean;
 }
 
 /**
  * One reconcile run. Safety: it suspends nobody unless every directory call of the run succeeded, and
  * never more than half of the active linked people at once when that is more than three. A stem or
- * configuration fault must not look like a decision.
+ * configuration fault must not look like a decision. Nobody is suspended by a single run either: the first
+ * run that misses a person marks them, the next one suspends them if they are still missing (or the
+ * operator asks for it with suspendNow).
  */
-export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileReport> {
+export async function reconcile(env: Env, now = Date.now(), opts: ReconcileOptions = {}): Promise<ReconcileReport> {
   const stem = stemClient(env);
   if (!stem) throw new StemUnavailable("stem is not configured");
   const db = env.CONTROL_DB;
   const dir = await readDirectory(stem);
-  const report: ReconcileReport = { created: 0, linked: 0, suspended: 0, restored: 0, waiting: 0, taken: 0, sessionsDeleted: 0, complete: dir.complete, heldBack: null, errors: dir.errors };
+  const report: ReconcileReport = { created: 0, linked: 0, suspended: 0, restored: 0, waiting: 0, taken: 0, sessionsDeleted: 0, complete: dir.complete, heldBack: null, missing: 0, errors: dir.errors };
 
   for (const person of dir.members.values()) {
     try {
@@ -217,9 +226,14 @@ export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileRe
   }
   if (report.errors.length) report.complete = false;
 
-  const { results: linked } = await db.prepare("SELECT id, stem_sub, suspended_at FROM users WHERE stem_sub IS NOT NULL").all<{ id: string; stem_sub: string; suspended_at: number | null }>();
+  const { results: linked } = await db
+    .prepare("SELECT id, stem_sub, suspended_at, stem_missing_at FROM users WHERE stem_sub IS NOT NULL")
+    .all<{ id: string; stem_sub: string; suspended_at: number | null; stem_missing_at: number | null }>();
   for (const u of linked) {
-    if (u.suspended_at && dir.members.has(u.stem_sub) && (await restore(env, u.id))) report.restored++;
+    if (!dir.members.has(u.stem_sub)) continue;
+    // Back in the directory: a mark from an earlier run is gone.
+    if (u.stem_missing_at) await db.prepare("UPDATE users SET stem_missing_at = NULL WHERE id = ?").bind(u.id).run();
+    if (u.suspended_at && (await restore(env, u.id))) report.restored++;
   }
   const gone = linked.filter((u) => !u.suspended_at && !dir.members.has(u.stem_sub));
   const active = linked.filter((u) => !u.suspended_at).length;
@@ -230,8 +244,13 @@ export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileRe
       report.heldBack = `not suspending ${gone.length} of ${active} active people at once: check stem and STEM_APP`;
     } else {
       for (const u of gone) {
-        await suspend(env, u.id, now);
-        report.suspended++;
+        if (u.stem_missing_at || opts.suspendNow) {
+          await suspend(env, u.id, now);
+          report.suspended++;
+        } else {
+          await db.prepare("UPDATE users SET stem_missing_at = ? WHERE id = ?").bind(now, u.id).run();
+          report.missing++;
+        }
       }
     }
     if (report.heldBack) console.error(`reconcile: ${report.heldBack}`);
