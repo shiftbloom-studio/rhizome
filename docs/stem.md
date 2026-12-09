@@ -54,7 +54,7 @@ curl -X DELETE https://stem.example.com/api/v1/orgs/$ORG_ID/members/$STEM_USER_I
 | `STEM_ISSUER` | variable | stem's origin, e.g. `https://stem.example.com`. Plain http only for a stem on localhost |
 | `STEM_CLIENT_ID` | variable | `client_id` from step 1 |
 | `STEM_CLIENT_SECRET` | secret | `client_secret` from step 1 |
-| `STEM_APP` | variable | The `app` from step 1. Default `rhizome` |
+| `STEM_APP` | variable | The `app` from step 1. Default `rhizome`. Two rhizome instances on one stem need an app id each: every member of an app's organizations gets a memory on every instance with that app id |
 | `SESSION_SECRET` | secret | 32+ random characters. Protects the sign-in and encrypts the stem tokens kept for a session. Changing it ends every session at its next check |
 | `STEM_SERVICE` | deploy variable | Optional. The name of the stem Worker when both run on one Cloudflare account. `npm run config` then adds the service binding `STEM` to stem's `AppGateway` entrypoint with `props: { "app": STEM_APP }`, and rhizome talks to stem through it instead of over the internet |
 
@@ -66,7 +66,7 @@ People who exist today have an email address and no stem account linked. They ke
 
 In this order:
 
-1. `npm run migrate` applies `migrations/0005_stem.sql` (new columns `users.stem_sub` and `users.suspended_at`, a `sessions` table), `migrations/0006_stem_missing.sql` (`users.stem_missing_at`) and `migrations/0007_memory_pending.sql` (`users.memory_pending_at`). They only add; the code running now ignores them.
+1. `npm run migrate` applies `migrations/0005_stem.sql` (new columns `users.stem_sub` and `users.suspended_at`, a `sessions` table), `migrations/0006_stem_missing.sql` (`users.stem_missing_at`) and `migrations/0007_memory_pending.sql` (`users.memory_pending_at`). They only add; the code running now ignores them. On Node there is no separate step: the server applies new migrations itself when it starts, so this happens at step 3.
 2. Register rhizome in stem and add everyone who should keep access to rhizome's organization (steps 1 and 2).
 3. Set the variables and secrets (step 3) and deploy.
 4. Look at the preflight before anyone signs in:
@@ -84,7 +84,7 @@ In this order:
 
    This is your word about whom the memory belongs to: the named stem account gets this person's memory at its next sign-in, with or without `move`. The answer names what it replaced (`previous`, and with `move` the person in `movedFrom`), and the same call with those values puts it back. If the person was linked to another stem account before, that account's way into the memory ends in the same step: its explorer sessions, and every OAuth connection approved on this memory (MCP clients and dreamers, with their tokens). The answer counts them (`sessionsEnded`, `connectionsEnded`); the right person approves their agents again. API keys made with the admin API stay, because they never went through the wrong account; look at `GET /v1/admin/users/$USER_ID/clients` if one may have been handed out to the wrong person.
 
-   **A stem account made again.** When someone's stem account is deleted and they are added again by address, the new account is a stranger to rhizome: an address never hands an existing memory to a new account, because an address can pass to another person. Until stem has confirmed the address for the new account, its sign-in is refused with a page that names both ways out (and preflight shows it as `address-taken`). Once confirmed, the new account gets a new, empty memory, and the old memory is suspended two runs later because its account is gone. If the old memory is theirs, move the new account to it:
+   **A stem account made again.** When someone's stem account is deleted and they are added again by address, the new account is a stranger to rhizome: an address never hands an existing memory to a new account, because an address can pass to another person. Preflight shows such a member as `address-taken` as long as stem has not confirmed the address for the new account. Signing in with an email code confirms it, so in practice the person's first sign-in already lands in a new, empty memory, and the old memory is suspended two runs later because its account is gone. (Only a sign-in while the address is still unconfirmed is refused, with a page that names both ways out.) Look at the preflight right after you add someone again by address. If the old memory is theirs, move the new account to it:
 
    ```sh
    curl -X PUT https://memory.example.com/v1/admin/users/$OLD_USER_ID/stem \
