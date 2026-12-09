@@ -31,6 +31,7 @@ import {
   classOfPrompt,
   dreamerMark,
   dreamersMode,
+  examAsked,
   examResult,
   fitsContext,
   patienceMs,
@@ -441,12 +442,22 @@ interface Run {
  * The exam result of a dreamer for what it runs now; pending when it has none. Results are kept
  * per model and version of the dreamer program: a dreamer that was fixed sits the exam again
  * although its model file is the same.
+ *
+ * A stored result carries the names of the questions it answered (`asked`). With `current`,
+ * a result that answered other questions than the exam has now, or does not say, is no
+ * result: the dreamer sits the exam again. Without it the stored result is read as it is,
+ * which is what the person is shown until that dreamer's next exchange.
  */
-function examOf(row: Record<string, SqlStorageValue> | undefined): ExamResult {
+function examOf(row: Record<string, SqlStorageValue> | undefined, current = false): ExamResult {
   try {
-    const all = JSON.parse(String(row?.exam ?? "{}")) as Record<string, ExamResult | undefined>;
-    const result = all[dreamerMark(row?.model, row?.version)];
-    if (result && result.classes && ["passed", "partial", "failed"].includes(result.state)) return result;
+    const all = JSON.parse(String(row?.exam ?? "{}")) as Record<string, (ExamResult & { asked?: string[] }) | undefined>;
+    const stored = all[dreamerMark(row?.model, row?.version)];
+    if (stored && stored.classes && ["passed", "partial", "failed"].includes(stored.state)) {
+      const { asked, ...result } = stored;
+      const now = examAsked();
+      const same = Array.isArray(asked) && asked.length === now.length && now.every((name) => asked.includes(name));
+      if (same || !current) return result;
+    }
   } catch {
     // a broken record means a new exam
   }
@@ -3225,8 +3236,19 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id);
     }
     const row = this.sql.exec("SELECT model, version, exam FROM dreamers WHERE id = ?", me.id).toArray()[0];
-    const stored = examOf(row);
+    const stored = examOf(row, true);
     if (stored.state !== "pending") return stored;
+    // A stored result that answered other questions (the instance gained or lost a case since)
+    // is dropped here, at the dreamer's exchange, so everyone sees that it sits the exam again.
+    if (examOf(row).state !== "pending") {
+      try {
+        const kept = JSON.parse(String(row?.exam ?? "{}")) as Record<string, unknown>;
+        delete kept[model];
+        this.sql.exec("UPDATE dreamers SET exam = ? WHERE id = ?", JSON.stringify(kept), me.id);
+      } catch {
+        // a broken record starts over below
+      }
+    }
     const asked = () =>
       this.sql
         .exec("SELECT state, result, extra FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id)
@@ -3264,7 +3286,7 @@ export class MemoryObject extends DurableObject<Env> {
       // a broken record starts over
     }
     delete all[model];
-    all[model] = result;
+    all[model] = { ...result, asked: examAsked() } as ExamResult;
     // The newest few models are enough to switch back and forth without a new exam.
     for (const old of Object.keys(all).slice(0, -8)) delete all[old];
     this.sql.exec("UPDATE dreamers SET exam = ?, exam_model = ? WHERE id = ?", JSON.stringify(all), me.model, me.id);

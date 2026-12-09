@@ -55,7 +55,7 @@ export function examined(db: DatabaseSync, dreamer: { id: string; name: string; 
   const all = { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true, ...classes };
   const passed = Object.values(all).filter(Boolean).length;
   // Results are kept per model and version of the dreamer.
-  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all } };
+  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all, asked: EXAM_CASES.map((c) => c.name) } };
   db.prepare(
     `INSERT INTO dreamers (id, client_id, name, model, version, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, ?, 32768, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model, version = excluded.version, last_seen = excluded.last_seen`,
