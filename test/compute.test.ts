@@ -244,14 +244,21 @@ describe("the error answers of the compute routes", () => {
     expect(await see(broken)).toEqual([500, "internal"]);
     env.MEMORY = memoryOf;
 
-    // The person lost access: made in authenticate() (it throws), told with its own code here.
+    // Only auth.ts's own SuspendedError means a suspended person: a look-alike by name or status is a fault.
     class SuspendedError extends Error {}
     const db = env.CONTROL_DB;
-    env.CONTROL_DB = { prepare: () => { throw new SuspendedError("access to this memory was removed"); } };
-    const gone = await exchange(hello(), dreamer.apiKey);
-    expect(await gone.clone().json()).toEqual({ error: "access to this memory was removed", code: "suspended" });
-    expect(await see(gone)).toEqual([403, "suspended"]);
+    for (const err of [new SuspendedError("look-alike"), Object.assign(new Error("a status of 403"), { status: 403 })]) {
+      env.CONTROL_DB = { prepare: () => { throw err; } };
+      expect(await said(await exchange(hello(), dreamer.apiKey))).toEqual([500, "internal"]);
+    }
     env.CONTROL_DB = db;
+
+    // The person lost access in stem: authenticate() throws, and the answer has its own code.
+    d1.db.exec("UPDATE users SET suspended_at = 1 WHERE id = 'u1'");
+    const gone = await exchange(hello(), dreamer.apiKey);
+    expect(await gone.clone().json()).toEqual({ error: SUSPENDED_MESSAGE, code: "suspended" });
+    expect(await see(gone)).toEqual([403, "suspended"]);
+    d1.db.exec("UPDATE users SET suspended_at = NULL WHERE id = 'u1'");
 
     start({});
     const off = await key(COMPUTE);
