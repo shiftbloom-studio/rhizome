@@ -394,6 +394,74 @@ describe("OAuth for dreamers", () => {
   });
 });
 
+describe("the sign-in side in front of the compute routes", () => {
+  const codeOf = async (res: Response) => {
+    const body = (await res.json()) as { error?: unknown; code?: string };
+    expect(typeof body.error).toBe("string");
+    expect(COMPUTE_ERROR_CODES as readonly string[]).toContain(body.code);
+    return [res.status, body.code];
+  };
+
+  it("answers every refusal of a key, a token or a person with a code of the list", async () => {
+    const exchange = (k?: string) => call("/v1/compute/exchange", json(hello(), k));
+    // The explorer's session is no way in: the routes take keys and tokens only.
+    expect(await codeOf(await call("/v1/compute/exchange", { method: "POST", headers: { "content-type": "application/json", cookie: SIGNED_IN.cookie! }, body: JSON.stringify(hello()) }))).toEqual([401, "bad_key"]);
+
+    // A memory connector's OAuth token has no scope compute.
+    const { client_id } = await register("memory");
+    const { verifier, challenge } = pkce();
+    const page = await (await call(authorizeUrl(client_id, challenge, "memory"), { headers: SIGNED_IN })).text();
+    const consent = /name="consent" value="([^"]+)"/.exec(page)![1]!;
+    const approve = await call("/oauth/authorize", form({ client_id, redirect_uri: REDIRECT, state: "xyz", code_challenge: challenge, resource: "", consent, decision: "allow", agent: "claude", provider: "anthropic" }, SIGNED_IN));
+    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+    const memoryToken = ((await (await call("/oauth/token", form({ grant_type: "authorization_code", code, code_verifier: verifier, client_id, redirect_uri: REDIRECT }))).json()) as { access_token: string }).access_token;
+    expect(await codeOf(await exchange(memoryToken))).toEqual([403, "no_compute_grant"]);
+
+    // A dreamer's token: expired, then revoked (the dreamer's logout).
+    const dreamer = await connect();
+    expect((await exchange(dreamer.access_token)).status).toBe(200);
+    d1.db.prepare("UPDATE api_keys SET expires_at = 1 WHERE label = 'oauth' AND client_id IN (SELECT id FROM clients WHERE agent = 'dreamer')").run();
+    expect(await codeOf(await exchange(dreamer.access_token))).toEqual([401, "bad_key"]);
+    const fresh = (await (await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: dreamer.refresh_token, client_id: dreamer.client_id }))).json()) as { access_token: string; refresh_token: string; scope: string };
+    expect(fresh.scope).toBe("compute");
+    expect((await exchange(fresh.access_token)).status).toBe(200);
+    expect((await call("/oauth/revoke", form({ token: fresh.refresh_token, client_id: dreamer.client_id }))).status).toBe(200);
+    expect(await codeOf(await exchange(fresh.access_token))).toEqual([401, "bad_key"]);
+
+    // A person who is not linked to a stem account (from before stem, say): their agents and dreamers are untouched.
+    d1.db.exec("UPDATE users SET stem_sub = NULL WHERE id = 'u1'");
+    const unlinked = hello({ dreamer: { ...hello().dreamer, id: "dr_unlinked01" } });
+    expect((await call("/v1/compute/exchange", json(unlinked, (await key(COMPUTE)).apiKey))).status).toBe(200);
+  });
+
+  it("stops a suspended person's dreamer with the code suspended, keeps everything, and lets the same sign-in work again", async () => {
+    const memory = await key();
+    const stored = await call("/v1/memory/episodes", json({ messages: [{ role: "user", content: "I keep bees on the roof." }] }, memory.apiKey));
+    expect(stored.status).toBe(201);
+    const items = async () => ((await (await call("/v1/memory/stats", { headers: { authorization: `Bearer ${memory.apiKey}` } })).json()) as { items: number }).items;
+    const before = await items();
+    const dreamer = await connect();
+    expect((await call("/v1/compute/exchange", json(hello(), dreamer.access_token))).status).toBe(200);
+
+    // Removed in stem: reconcile sets suspended_at (src/people.ts).
+    d1.db.exec("UPDATE users SET suspended_at = 1 WHERE id = 'u1'");
+    const res = await call("/v1/compute/exchange", json(hello(), dreamer.access_token));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: SUSPENDED_MESSAGE, code: "suspended" });
+    // The refresh is refused without being used up.
+    expect((await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: dreamer.refresh_token, client_id: dreamer.client_id }))).status).toBe(403);
+
+    // Back in stem: the same token and the same refresh token work, nothing was deleted, no new consent.
+    d1.db.exec("UPDATE users SET suspended_at = NULL WHERE id = 'u1'");
+    expect((await call("/v1/compute/exchange", json(hello(), dreamer.access_token))).status).toBe(200);
+    const again = await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: dreamer.refresh_token, client_id: dreamer.client_id }));
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { scope: string }).scope).toBe("compute");
+    expect(await items()).toBe(before);
+    expect(before).toBeGreaterThan(0);
+  });
+});
+
 describe("what the person sees", () => {
   it("has the compute block in the explorer's /ui/api/me with dreamers on, and not without", async () => {
     const { apiKey } = await key(COMPUTE);
