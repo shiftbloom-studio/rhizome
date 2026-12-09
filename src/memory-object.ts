@@ -394,6 +394,15 @@ interface DreamState {
   skipped?: string[];
 }
 
+/** A note a pinned prompt showed: its id and a checksum of what was shown of it. */
+type PinRef = [id: string, sum: string];
+/** A model call pinned in a job's memo: its thought, the notes its prompt showed, and a value the caller keeps with it. */
+interface Pin {
+  t: string;
+  refs: PinRef[];
+  x?: string;
+}
+
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
   seq: number;
@@ -2594,6 +2603,70 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * A model call of the running job whose prompt was fixed when it was first asked (see `asked`),
+   * as long as its thought is still there: the prompt as it was sent, and the notes it showed.
+   * Null when the call was never asked or its thought is gone (forget, the end of patience),
+   * and then the job builds the prompt from memory as it is now.
+   */
+  private pinned(name: string): { user: string; refs: PinRef[]; x?: string } | null {
+    const run = this.run;
+    if (!run || this.dreamers === "off") return null;
+    const pins = run.memo.pins as Record<string, Pin> | undefined;
+    const p = pins?.[name];
+    if (!p) return null;
+    const t = this.sql.exec("SELECT user FROM thoughts WHERE id = ? AND job_seq = ? AND state != 'void'", p.t, run.seq).toArray()[0];
+    if (!t) {
+      delete pins![name];
+      return null;
+    }
+    return { user: String(t.user), refs: p.refs, ...(p.x === undefined ? {} : { x: p.x }) };
+  }
+
+  /**
+   * Makes a model call of the running job and, when it has to wait for a thought, pins it
+   * under `name`: the thought, and the notes its prompt shows (`refs`, see pinRefs). A later
+   * run of the job then asks with the prompt of that thought instead of building one from
+   * memory, so the answer is found whatever other jobs wrote in between. What the answer says
+   * about a note is used only while that note is unmoved (see `unmoved`). The memo keeps ids
+   * and checksums, never text: the text stays in the thought, which forget deletes.
+   */
+  private async asked<T>(name: string, refs: PinRef[], call: () => Promise<T>, x?: string): Promise<T> {
+    try {
+      return await call();
+    } catch (err) {
+      const run = this.run;
+      if (err instanceof Waiting && err.thought !== null && run) {
+        const pins = (run.memo.pins ??= {}) as Record<string, Pin>;
+        // The first wait is for the prompt itself; a later one may be for its "answer again" follow-up.
+        pins[name] ??= { t: err.thought, refs, ...(x === undefined ? {} : { x }) };
+      }
+      throw err;
+    }
+  }
+
+  /** Checksums of current notes by id: what a prompt shows of a note (scope, start of validity, text). */
+  private sums(ids: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    const rows = this.sql
+      .exec(`SELECT id, scope, content, valid_from FROM items WHERE kind = 'note' AND status IN ${RECALLABLE} AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids))
+      .toArray();
+    for (const r of rows) out.set(String(r.id), noteSum(String(r.scope), r.valid_from == null ? null : Number(r.valid_from), String(r.content)));
+    return out;
+  }
+
+  /** Notes as a pin keeps them: the id and a checksum of what was shown. */
+  private pinRefs(ids: string[]): PinRef[] {
+    const sums = this.sums(ids);
+    return ids.map((id) => [id, sums.get(id) ?? ""]);
+  }
+
+  /** The pinned notes that are still what the prompt showed: there, current, same scope, same text. */
+  private unmoved(refs: PinRef[]): Set<string> {
+    const sums = this.sums(refs.map(([id]) => id));
+    return new Set(refs.filter(([id, sum]) => sum !== "" && sums.get(id) === sum).map(([id]) => id));
+  }
+
+  /**
    * Runs one job. Shared by the alarm and by an exchange with a dreamer. A job whose model
    * call waits for a thought is parked: no try is used and no backoff starts, and it runs
    * again from the top when the answer is in. `own` lets the instance's own model answer
@@ -3080,6 +3153,23 @@ export class MemoryObject extends DurableObject<Env> {
       }));
   }
 
+  /** Current notes by id, in the shape of `candidates`. */
+  private notesById(ids: string[]) {
+    const rows = this.sql
+      .exec(
+        `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+         WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.id IN (SELECT value FROM json_each(?))`,
+        this.embeddingModel,
+        JSON.stringify(ids),
+      )
+      .toArray()
+      .map((r) => ({
+        id: String(r.id), scope: String(r.scope), content: String(r.content), trust: String(r.trust), status: String(r.status), origin: String(r.origin ?? ""),
+        validFrom: r.valid_from == null ? null : Number(r.valid_from), vec: decodeVector(r.vec as ArrayBuffer),
+      }));
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+
   /**
    * Turns one episode into notes: the extraction model proposes facts, exact
    * repeats are merged, near matches go to the resolver (same, update,
@@ -3105,11 +3195,25 @@ export class MemoryObject extends DurableObject<Env> {
     if (body.length > 30_000) body = `${body.slice(0, 15_000)}\n[…]\n${body.slice(-15_000)}`;
     // Memory first: the notes most related to this episode go into the same
     // prompt, so the model can say which of them a fact repeats, updates or contradicts.
-    const related = await this.relatedToEpisode(String(ep.scope), messages, body);
-    const user =
-      `Episode time: ${when.toISOString()} (${when.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })})\n` +
-      `Agent: ${ep.agent} (provider ${ep.provider})\nEpisode scope: ${ep.scope}\nMessages:\n${body}` +
-      relatedSection(related);
+    // A job that waited for a dreamer asks with the prompt it sent then (see `asked`): what another
+    // job wrote since changes nothing, and the conversation is not embedded again. A related note
+    // that moved since it was shown (replaced, reworded, forgotten) is null here, so a label that
+    // points at it is not used and its fact is compared with memory as it is now.
+    const pin = this.pinned("extract");
+    let related: (ReturnType<MemoryObject["candidates"]>[number] | null)[];
+    let user: string;
+    if (pin) {
+      const rows = this.notesById([...this.unmoved(pin.refs)]);
+      related = pin.refs.map(([id]) => rows.get(id) ?? null);
+      user = pin.user;
+    } else {
+      const fresh = await this.relatedToEpisode(String(ep.scope), messages, body);
+      related = fresh;
+      user =
+        `Episode time: ${when.toISOString()} (${when.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })})\n` +
+        `Agent: ${ep.agent} (provider ${ep.provider})\nEpisode scope: ${ep.scope}\nMessages:\n${body}` +
+        relatedSection(fresh);
+    }
     const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     // No thinking: on long episodes the flash model spends the whole budget on it, and the JSON comes out cut off.
     // The model's answer is kept until its notes are written. A step that fails after the paid
@@ -3117,7 +3221,8 @@ export class MemoryObject extends DurableObject<Env> {
     const keptKey = `extraction:${episodeId}`;
     let extraction = this.keptExtraction(keptKey);
     if (!extraction) {
-      extraction = await this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" });
+      const refs = pin ? pin.refs : this.dreamers === "off" ? [] : this.pinRefs(related.map((r) => r!.id));
+      extraction = await this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
       // An answer that came through a thought is kept there until the job is done, with the
       // prompt it belongs to, so its labels stay usable. Only a call the instance paid for is kept here.
       if (!this.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify(extraction));
@@ -3142,7 +3247,7 @@ export class MemoryObject extends DurableObject<Env> {
     const vectors = facts.length ? await this.embed(facts.map((f) => f.statement)) : [];
     const pool = this.candidates([...new Set(facts.map((f) => f.scope))]);
 
-    type Plan = { fact: (typeof facts)[number]; vec: number[]; relation: Relation; target?: (typeof pool)[number]; similarity: number };
+    type Plan = { n: number; fact: (typeof facts)[number]; vec: number[]; relation: Relation; target?: (typeof pool)[number]; similarity: number };
     const plans: Plan[] = [];
     const ask: Plan[] = [];
     let labelled = 0;
@@ -3160,21 +3265,62 @@ export class MemoryObject extends DurableObject<Env> {
         // unrelated one. Below that the fallback decides.
         if (similarity >= LINK_SIMILARITY) {
           labelled++;
-          plans.push({ fact, vec, relation: fact.relation, target: shown, similarity });
+          plans.push({ n, fact, vec, relation: fact.relation, target: shown, similarity });
           return;
         }
       }
       // Fallback: cosine thresholds and the separate resolver, as before.
       const best = nearest(vec, pool.filter((c) => c.scope === fact.scope), 1, RELATED_SIMILARITY)[0];
-      const plan: Plan = { fact, vec, relation: "new", target: best?.item, similarity: best?.similarity ?? 0 };
+      const plan: Plan = { n, fact, vec, relation: "new", target: best?.item, similarity: best?.similarity ?? 0 };
       // Cosine alone never says "same": a close fact with a new value goes to the resolver.
       if (best && sameText(best.item.content, fact.statement)) plan.relation = "same";
-      else if (best && fact.relation === "new" && related.some((r) => r.id === best.item.id)) labelled++; // already compared, nothing to resolve
+      // Already compared, nothing to resolve. Only a note that is still what the model was shown counts.
+      else if (best && fact.relation === "new" && related.some((r) => r?.id === best.item.id)) labelled++;
       else if (best) ask.push(plan);
       plans.push(plan);
     });
 
-    if (ask.length) {
+    if (ask.length && this.viaDreamer("extract")) {
+      // The pairs of a call are fixed when it is asked, like the related notes above. A verdict is
+      // applied when its existing note is still what the pair showed. A fact whose note moved in
+      // the meantime, or that only now needs a verdict because its label lost its note, is asked
+      // once more against memory as it is now. If that note moves as well, the fact is kept as new
+      // with its similar links, and dreaming reads the neighbourhood later. So a conversation costs
+      // at most three model calls, whatever other jobs do while it waits.
+      let open = ask;
+      for (const name of ["resolve", "resolve2"]) {
+        if (!open.length) break;
+        const asked = this.pinned(name);
+        // Each ref carries the number of its fact after the checksum.
+        const refs: PinRef[] = asked ? asked.refs : this.pinRefs(open.map((p) => p.target!.id)).map(([id, sum], i) => [id, `${sum}:${open[i]!.n}`]);
+        const still = this.notesById([...this.unmoved(refs.map(([id, sum]) => [id, sum.split(":")[0]!]))]);
+        const pairs = refs.map(([id, sum]) => ({ n: Number(sum.split(":")[1]), target: still.get(id) ?? null }));
+        const prompt = asked ? asked.user : open.map((p, i) => `Pair ${i}\nEXISTING: ${p.target!.content}\nNEW: ${p.fact.statement}`).join("\n\n");
+        let relations: Relation[];
+        try {
+          relations = await this.asked(name, refs, () => this.generateJson(model, RESOLVER_PROMPT, prompt, (r) => validateRelations(r, pairs.length), 1500));
+        } catch (err) {
+          if (err instanceof Waiting) throw err;
+          console.error("resolver failed, keeping facts as new", String(err));
+          break;
+        }
+        const left: Plan[] = [];
+        for (const p of open) {
+          const i = pairs.findIndex((x) => x.n === p.n);
+          const shown = i < 0 ? null : pairs[i]!.target;
+          if (!shown) {
+            left.push(p);
+            continue;
+          }
+          p.target = shown;
+          p.similarity = cosine(p.vec, shown.vec);
+          p.relation = relations[i]!;
+        }
+        open = left;
+      }
+      // Asked twice and its note moved both times, or the resolver failed: new.
+      for (const p of open) p.relation = "new";
+    } else if (ask.length) {
       const pairs = ask.map((p, i) => `Pair ${i}\nEXISTING: ${p.target!.content}\nNEW: ${p.fact.statement}`).join("\n\n");
       try {
         const relations = await this.generateJson(model, RESOLVER_PROMPT, pairs, (r) => validateRelations(r, ask.length), 1500);
@@ -3195,9 +3341,14 @@ export class MemoryObject extends DurableObject<Env> {
       if (forgotten) return;
       const entityIds = this.upsertEntities(extraction.entities, tEvent);
       for (const id of entityIds.values()) this.mention(episodeId, id);
+      // Other requests run during the model calls. A note that was replaced, reworded or forgotten
+      // since this run read it is not what its verdict was about: nothing is written against it,
+      // and the fact is kept as new.
+      const there = this.unmoved(plans.filter((p) => p.target && p.relation !== "new").map((p) => [p.target!.id, noteSum(p.target!.scope, p.target!.validFrom, p.target!.content)]));
       for (const p of plans) {
         let relation = p.relation;
-        const target = p.target;
+        const target = p.target && there.has(p.target.id) ? p.target : undefined;
+        if (!target) relation = "new";
         if (target) {
           const newRank = TRUST_RANK[p.fact.trust] ?? 1;
           const oldRank = TRUST_RANK[target.trust] ?? 1;
@@ -4745,4 +4896,9 @@ export function fnv1a(text: string): string {
     h = Math.imul(h, 0x01000193);
   }
   return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/** A checksum of what a prompt shows of a note. It tells whether the note moved since; it is not the text. */
+function noteSum(scope: string, validFrom: number | null, content: string): string {
+  return fnv1a(`${scope}\n${validFrom ?? ""}\n${content}`);
 }
