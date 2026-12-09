@@ -2193,8 +2193,14 @@ export class MemoryObject extends DurableObject<Env> {
     if (client) this.userId(client);
     else if (!this.meta("user_id")) return { scheduled: false };
     if (at !== undefined && !Number.isFinite(at)) throw new Error("reflection time must be epoch milliseconds");
-    const pending = this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'reflect' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
+    const pending = this.sql.exec("SELECT waiting FROM jobs WHERE kind = 'reflect' AND ref != 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
     if (!pending) this.enqueue("reflect", at === undefined ? "all" : `at:${at}`);
+    // A reflection that waits for a dreamer can wait for days, and it did its model-free steps on
+    // its first run. Importance, decay, archiving and the merging of duplicates still run every
+    // night, as a job of their own that asks no model and leaves the waiting one as it is.
+    else if (Number(pending.waiting) === 1 && !this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'reflect' AND ref = 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0]) {
+      this.enqueue("reflect", "tidy");
+    }
     await this.kick(1_000);
     return { scheduled: true };
   }
@@ -4071,6 +4077,13 @@ export class MemoryObject extends DurableObject<Env> {
       merged++;
     }
     report.merged ??= merged;
+
+    // Housekeeping only (see requestReflection): the steps above need no model. The reflection
+    // that waits for a dreamer does the rest, and the time of the last reflection stays its own.
+    if (ref === "tidy") {
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect.housekeeping', ?)", now, SYSTEM_REFLECTION, JSON.stringify(report));
+      return;
+    }
 
     // 2b. disputed notes, settled by trust and time (feature flag, see settleDisputes)
     if (this.flagEnv().DISPUTE_RESOLUTION === "on") report.disputes ??= await this.settleDisputes(now);
