@@ -5,7 +5,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MemoryObject } from "../../src/memory-object";
 import type { Client } from "../../src/scopes";
-import { EXAM_CASES, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
+import { EXAM_CASES, dreamerMark, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
 import { fakeEnv, fakeState } from "./fake-do";
 
 export const GRANTS = { read: ["profile", "project:*", "agent:self"], write: ["profile", "project:*", "agent:self"] };
@@ -50,14 +50,15 @@ export function world(script: Script, env: Record<string, string> = {}): World {
 export const DREAMER = { id: "dr_test0001", name: "box", version: "0.1.0", model: "test.gguf", context: 32_768, capacity: 1, tokensPerSecond: 40 };
 
 /** A dreamer that already passed its exam for its model, so tests of the jobs need not sit it. */
-export function examined(db: DatabaseSync, dreamer: { id: string; name: string; model: string | null } = DREAMER, classes: Record<string, boolean> = {}): void {
+export function examined(db: DatabaseSync, dreamer: { id: string; name: string; model: string | null; version?: string | null } = DREAMER, classes: Record<string, boolean> = {}): void {
   const all = { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true, ...classes };
   const passed = Object.values(all).filter(Boolean).length;
-  const exam = { [dreamer.model ?? ""]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all } };
+  // Results are kept per model and version of the dreamer.
+  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all } };
   db.prepare(
-    `INSERT INTO dreamers (id, client_id, name, model, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, 32768, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model`,
-  ).run(dreamer.id, dreamer.name, dreamer.model, JSON.stringify(exam), dreamer.model, Date.now(), Date.now());
+    `INSERT INTO dreamers (id, client_id, name, model, version, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, ?, 32768, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model, version = excluded.version, last_seen = excluded.last_seen`,
+  ).run(dreamer.id, dreamer.name, dreamer.model, dreamer.version ?? null, JSON.stringify(exam), dreamer.model, Date.now(), Date.now());
 }
 
 export const ask = (over: Partial<ExchangeRequest> = {}, dreamer = DREAMER): ExchangeRequest => ({ dreamer, results: [], working: [], want: 1, leaving: false, ...over });
