@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Built-in sign-in for AUTH_MODE=password: one email address and password from
 // the configuration, kept in a signed, HttpOnly cookie for seven days. Meant for

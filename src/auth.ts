@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import type { Env } from "./env";
 import { newId, newSecret, sha256Hex } from "./ids";
 import { DEFAULT_GRANTS, isValidScope, isValidSlug, type Client, type Grants } from "./scopes";

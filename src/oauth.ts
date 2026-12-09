@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // OAuth 2.1 authorization server for MCP connectors, following the MCP
 // authorization spec: protected resource metadata (RFC 9728), authorization

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The Workers AI binding on Node. rhizome makes three kinds of calls: embeddings
 // ({ text }), chat ({ messages }) and reranking ({ query, contexts }). They go to
 //

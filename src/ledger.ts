@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Ledger: rhizome remembers which connector was given which memory. When a
 // memory it was given is replaced later, or the person deletes it, exactly that

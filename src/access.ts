@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Verifies the Cloudflare Access JWT on requests to the memory explorer.
 // Access already blocks unauthenticated visitors at the edge; checking the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 declare module "d3-force-3d" {
   export interface SimNode {
     id: string;

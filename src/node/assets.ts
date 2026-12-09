@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Serves the built explorer (web/dist) like Workers static assets: single-page
 // fallback to index.html and the header rules from _headers.
 import { readFile, stat } from "node:fs/promises";
