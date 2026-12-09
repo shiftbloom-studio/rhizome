@@ -4,7 +4,7 @@
 // can be read second, and its fact must not replace the later one.
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { EXTRACTION_PROMPT } from "../src/intel";
-import { agent, world, type Script, type World } from "./support/dreamers";
+import { agent, byText, world, type Script, type World } from "./support/dreamers";
 
 vi.spyOn(console, "error").mockImplementation(() => {});
 let now = Date.UTC(2026, 11, 5, 12);
@@ -48,7 +48,7 @@ async function read(order: (typeof S2)[], trust = { march: "user_explicit", apri
   const links = (w.db.prepare("SELECT src, dst, kind FROM links WHERE kind IN ('supersedes', 'contradicts')").all() as Record<string, unknown>[]).map(
     (l) => `${l.src === april.id ? "april" : "march"} ${l.kind} ${l.dst === april.id ? "april" : "march"}`,
   );
-  const keys = (w.db.prepare("SELECT k.keys AS keys FROM chunk_keys k JOIN items i ON i.rowid = k.rowid WHERE i.kind = 'chunk'").all() as Record<string, unknown>[]).map((r) => String(r.keys)).sort();
+  const keys = (w.db.prepare("SELECT k.keys AS keys FROM chunk_keys k JOIN items i ON i.rowid = k.rowid WHERE i.kind = 'chunk'").all() as Record<string, unknown>[]).map((r) => String(r.keys)).sort(byText);
   return { rows, march, april, links, keys };
 }
 

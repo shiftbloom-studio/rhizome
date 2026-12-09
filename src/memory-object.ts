@@ -444,7 +444,7 @@ interface Run {
  * per model and version of the dreamer program: a dreamer that was fixed sits the exam again
  * although its model file is the same.
  *
- * A stored result carries the names of the questions it answered (`asked`). With `current`,
+ * A stored result carries the questions it answered (`asked`, see `examAsked`). With `current`,
  * a result that answered other questions than the exam has now, or does not say, is no
  * result: the dreamer sits the exam again. Without it the stored result is read as it is,
  * which is what the person is shown until that dreamer's next exchange.
@@ -456,7 +456,7 @@ function examOf(row: Record<string, SqlStorageValue> | undefined, current = fals
     if (stored && stored.classes && ["passed", "partial", "failed"].includes(stored.state)) {
       const { asked, ...result } = stored;
       const now = examAsked();
-      const same = Array.isArray(asked) && asked.length === now.length && now.every((name) => asked.includes(name));
+      const same = Array.isArray(asked) && asked.length === now.length && now.every((question) => asked.includes(question));
       if (same || !current) return result;
     }
   } catch {
@@ -2962,17 +2962,19 @@ export class MemoryObject extends DurableObject<Env> {
    * then. Called by an exchange after it took the results, so a late answer is still read.
    * Nothing was answered, so nothing is wasted and no try is counted.
    *
-   * One prompt is left alone: the one the asking dreamer held, still names under `working` and
-   * asks nothing new next to (`want` 0). Its lease is over (the hand-out's time was up), but it is
-   * a slow machine still at it, and nobody else has asked for the work: its answer is taken when
-   * it comes. The next dreamer that asks for work, or this one when it does, gets the prompt built again.
+   * A dreamer that asks for nothing (`want` 0) takes nothing away: it only hands in results or
+   * renews, and drops nothing but what it held itself and no longer names under `working`. So a
+   * prompt whose lease is over (the hand-out's time was up) stays while its slow holder is still
+   * at it and nobody has asked for the work, whoever else calls in between: its answer is taken
+   * when it comes. The first dreamer that asks for work (`want` above 0), the holder included,
+   * gets the prompt built again.
    */
   private unask(me: DreamerInfo, req: ExchangeRequest): void {
     const back = this.sql
       .exec(
         `SELECT j.seq, j.memo FROM jobs j WHERE j.kind = 'extract' AND j.waiting = 1
            AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state = 'pending' AND t.dreamer IS NOT NULL
-                         AND NOT (?3 = 0 AND t.dreamer = ?1 AND t.id IN (SELECT value FROM json_each(?2))))
+                         AND NOT (?3 = 0 AND (t.dreamer != ?1 OR t.id IN (SELECT value FROM json_each(?2)))))
            AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state IN ('leased', 'done', 'failed'))`,
         me.id, JSON.stringify(req.working), req.want,
       )

@@ -306,6 +306,11 @@ export interface ExamCase {
   maxTokens: number;
   json: boolean;
   thinking: boolean;
+  /**
+   * Raised by hand when the grading of a case changes while its question stays the same, so
+   * that stored results are out of date and dreamers sit the exam again. Absent means 0.
+   */
+  rev?: number;
   grade(text: string): string | null;
 }
 
@@ -347,6 +352,17 @@ const EXAM_DREAM: DreamNote[] = [
   { id: "e3", content: "The user no longer likes espresso after lunch.", kind: "preference", trust: "agent_inference", t: day("2025-09-01"), vec: [0, 1, 0] },
 ];
 
+/**
+ * The exam. A stored result belongs to these cases as a dreamer sees them: for each one a
+ * fingerprint of its system prompt, user text, token limit and flags (`examAsked`). Change any
+ * of those and every dreamer sits the exam again at its next exchange, with no further step.
+ *
+ * The grader is NOT part of the fingerprint: its source is rewritten by the bundler from one
+ * build to the next, and hashing it would send every dreamer back to the exam on every
+ * deploy. Whoever changes what `grade` accepts or turns away while the question stays the
+ * same raises `rev` on that case (add `rev: 1`, then 2, ...). Without that, results graded
+ * the old way stay valid.
+ */
 export const EXAM_CASES: ExamCase[] = [
   {
     name: "extract.facts",
@@ -523,10 +539,28 @@ export const EXAM_CASES: ExamCase[] = [
 ];
 
 /**
- * The questions the exam asks now, by name. A stored result says which questions it answered;
- * one that answered other questions is not a result for this exam.
+ * The questions the exam asks now: per case its name, its grading revision and a fingerprint
+ * of what the dreamer is sent. A stored result says which questions it answered; one that
+ * answered other questions (or names them without a fingerprint, as results did for one
+ * release) is not a result for this exam.
  */
-export const examAsked = (): string[] => EXAM_CASES.map((c) => c.name);
+export const examAsked = (): string[] =>
+  EXAM_CASES.map((c) => `${c.name}:${c.rev ?? 0}:${fingerprint(JSON.stringify([c.system, c.user, c.maxTokens, c.json, c.thinking]))}`);
+
+/**
+ * A short fingerprint of a text: two 32-bit FNV-1a hashes as 16 hex digits. It only has to
+ * tell that a question changed, synchronously and without a crypto API; it protects nothing.
+ */
+function fingerprint(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    a = Math.imul(a ^ ch, 0x01000193);
+    b = Math.imul(b ^ ch ^ (i & 0xff), 0x811c9dc5);
+  }
+  return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
+}
 
 /** The exam result from what each question got: null passed, a string says why not, undefined is still open. */
 export function examResult(reasons: Record<string, string | null | undefined>): ExamResult {
