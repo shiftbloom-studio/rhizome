@@ -232,7 +232,10 @@ describe("OAuth for dreamers", () => {
   it("shows its own consent page, without names to choose, and issues a token that can only think", async () => {
     const { html, access_token, refresh_token, scope, client_id } = await connect();
     expect(html).toContain("Let rhizome dreamer think for your memory?");
-    expect(html).toContain("It cannot search your memory, read anything it was not sent, or write to your memory by itself.");
+    // The page says what is true: a dreamer's answers are written into memory.
+    expect(html).toContain("What it answers is written into your memory. Its answers become notes, records and the summaries of your profile and projects");
+    expect(html).toContain("It cannot search your memory or read anything it was not sent.");
+    expect(html).not.toMatch(/cannot[^.]*write/);
     expect(html).toContain("person@example.com");
     expect(html).not.toMatch(/name="agent"|name="provider"/);
     expect(scope).toBe("compute");

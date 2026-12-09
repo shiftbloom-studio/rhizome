@@ -432,6 +432,8 @@ interface Run {
   forgets: number;
   /** True once this run read an answer for the first time: the job got somewhere. */
   moved: boolean;
+  /** The dreamer models whose answers this run read. */
+  by: Set<string>;
 }
 
 /**
@@ -2591,10 +2593,11 @@ export class MemoryObject extends DurableObject<Env> {
     const key = await thoughtKey(cls, system, user, maxTokens, extra);
     const now = Date.now();
     const t = this.sql
-      .exec("SELECT id, state, slot, result, used_at FROM thoughts WHERE job_seq = ? AND key = ? AND state != 'void' ORDER BY created_at, id LIMIT 1", run.seq, key)
+      .exec("SELECT id, state, slot, result, used_at, model FROM thoughts WHERE job_seq = ? AND key = ? AND state != 'void' ORDER BY created_at, id LIMIT 1", run.seq, key)
       .toArray()[0];
     if (t) run.touched.add(String(t.id));
     if (t?.state === "done") {
+      if (t.model != null) run.by.add(String(t.model));
       if (t.used_at == null) {
         this.sql.exec("UPDATE thoughts SET used_at = ? WHERE id = ?", now, t.id);
         run.moved = true;
@@ -2675,6 +2678,16 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The model to name for what the running job writes: the dreamer's, when its answers came
+   * through thoughts, and the instance's setting otherwise. So a note, a record and the activity
+   * log say who did the thinking.
+   */
+  private author(setting: string): string {
+    const by = this.run?.by;
+    return by && by.size ? [...by].join(" + ") : setting;
+  }
+
   /** Forgets a pinned call: what it showed has moved, so the job asks again from memory as it is now. */
   private unpin(name: string): void {
     const pins = this.run?.memo.pins as Record<string, Pin> | undefined;
@@ -2721,7 +2734,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const run: Run = {
       seq, kind, at: job.pinned_at == null ? Date.now() : Number(job.pinned_at), resumed: job.pinned_at != null, slot: 0, touched: new Set(),
-      own: how.own === true || memo.own === true, exchange: how.exchange === true, memo, forgets: this.forgets, moved: false,
+      own: how.own === true || memo.own === true, exchange: how.exchange === true, memo, forgets: this.forgets, moved: false, by: new Set(),
     };
     // The dreamer's answers could not be used and the instance's own model is to try (DREAMERS=on):
     // that is the alarm's to do, never an exchange's.
@@ -3544,7 +3557,7 @@ export class MemoryObject extends DurableObject<Env> {
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, updated_at, status, valid_from, valid_to)
            VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'extracted', ?, ?, ?, ?, ?)`,
-          id, p.fact.scope, p.fact.statement, p.fact.kind, p.fact.trust, ep.client_id, ep.agent, ep.provider, model,
+          id, p.fact.scope, p.fact.statement, p.fact.kind, p.fact.trust, ep.client_id, ep.agent, ep.provider, this.author(model),
           tFact, now,
           importance({ trust: p.fact.trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: tFact }, now),
           now, relation === "contradicts" ? "disputed" : "active",
@@ -3571,7 +3584,7 @@ export class MemoryObject extends DurableObject<Env> {
       for (const id of created) this.linkSimilar(id, now);
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract', ?)",
-        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model, ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length }),
+        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length }),
       );
     });
     if (forgotten) return;
@@ -3960,7 +3973,7 @@ export class MemoryObject extends DurableObject<Env> {
             `INSERT OR REPLACE INTO records (item_id, type, category, tags, quantity, unit, occurred_at, model, created_at)
              SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM items WHERE id = ? AND content = ?`,
             r ? r.type : "none", r ? r.category : "", r ? r.tags.join(" | ") : "", r?.quantity ?? null, r?.unit ?? null, r?.date ?? null,
-            records ? model : `${model}#failed`, now, note.id, note.content,
+            records ? this.author(model) : `${this.author(model)}#failed`, now, note.id, note.content,
           );
           // INSERT OR REPLACE deleted an older row and its tags (trigger) first.
           if (r && this.sql.exec("SELECT 1 FROM records WHERE item_id = ? AND created_at = ?", note.id, now).toArray().length) {
@@ -3974,7 +3987,7 @@ export class MemoryObject extends DurableObject<Env> {
         });
       });
       const failed = answers.reduce((k, a, n) => k + (a === null ? batches[n]!.notes.length : 0), 0);
-      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model, notes: total, filed, failed, transient }));
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model: this.author(model), notes: total, filed, failed, transient }));
     });
     await this.embedLabels([...labels]);
     // Labels no record uses any more (notes rewritten or deleted) leave the query matching.
@@ -4330,6 +4343,8 @@ export class MemoryObject extends DurableObject<Env> {
     report.projects = summarised;
 
     this.setMeta("last_reflection_at", String(now));
+    // Who did the thinking, when it was a dreamer (the block itself stays reflection's: updated_by).
+    if (this.run?.by.size) report.model = this.author("");
     this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect', ?)", now, SYSTEM_REFLECTION, JSON.stringify(report));
 
     // 6. dreaming: the next pass once the last one is done (src/dreaming.ts). It goes on from
@@ -4839,7 +4854,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rejected', ?)", now, SYSTEM_DREAMING, JSON.stringify(plan.rejected.slice(0, 20)));
       }
       if (planSize(plan) === 0) continue;
-      const done = this.applyDream(plan, group.map((n) => n.id), scope, model, now);
+      const done = this.applyDream(plan, group.map((n) => n.id), scope, this.author(model), now);
       report.merged += done.merged;
       report.superseded += done.superseded;
       report.rewritten += done.rewritten;
@@ -4864,7 +4879,7 @@ export class MemoryObject extends DurableObject<Env> {
       memo.calls = calls;
       throw waiting;
     }
-    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(report));
+    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(this.run?.by.size ? { ...report, model: this.author("") } : report));
     // A dreamer's exchange drains the outbox before each job, so its next run need not wait for the alarm.
     if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" ? 0 : 1_000));
   }

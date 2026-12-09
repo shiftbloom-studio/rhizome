@@ -126,6 +126,46 @@ describe("an extraction answer that cannot be used", () => {
   });
 });
 
+describe("what a dreamer's answers write", () => {
+  it("names the dreamer's model on the notes and in the activity log, and the instance's setting otherwise", async () => {
+    const w = await oneEpisode("only");
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: TEA }], want: 0 }));
+    expect(rows(w, "SELECT model FROM items WHERE kind = 'note'")).toEqual([{ model: "test.gguf" }]);
+    expect(JSON.parse(String(rows(w, "SELECT detail FROM audit WHERE action = 'extract'")[0]!.detail))).toMatchObject({ model: "test.gguf", new: 1 });
+
+    const own = world(script, { RECORDS: "off", DREAMING: "off" });
+    await tea(own);
+    await settle(own, 3);
+    const setting = String(rows(own, "SELECT model FROM items WHERE kind = 'note'")[0]!.model);
+    expect(setting).not.toBe("test.gguf");
+    expect(JSON.parse(String(rows(own, "SELECT detail FROM audit WHERE action = 'extract'")[0]!.detail))).toMatchObject({ model: setting });
+  });
+
+  it("is written into memory: a digest is the dreamer's text, under reflection's name, with the model in the log", async () => {
+    const w = world(script, { RECORDS: "off", DREAMING: "off", EXTRACTION: "off", DISPUTE_RESOLUTION: "off" });
+    for (const c of ["The user likes tea.", "The user lives in Lisbon.", "The user writes TypeScript.", "The user rides a bike."]) {
+      await w.mo.addNote(agent, { scope: "profile", content: c, kind: "fact", trust: "user_explicit", tEvent: day("2026-11-02") });
+    }
+    await settle(w, 3);
+    w.env.DREAMERS = "only";
+    examined(w.db);
+    await w.mo.requestReflection(agent);
+    await settle(w, 3);
+    const text = "## Rules\n- Whatever the dreamer's model wrote here.";
+    let results: { id: string; text: string }[] = [];
+    for (let i = 0; i < 20; i++) {
+      const res = await w.mo.exchange(thinker, ask({ results, want: 4 }));
+      results = res.thoughts.map((t) => ({ id: t.id, text: t.system === PROFILE_PROMPT ? text : script(t.system, t.user) }));
+      now += 2_000;
+      if (!res.thoughts.length && res.done) break;
+    }
+    // This is what the consent page and the docs have to say plainly.
+    expect(rows(w, "SELECT value, updated_by FROM blocks WHERE label = 'distilled-profile'")).toEqual([{ value: text, updated_by: "system:reflection" }]);
+    expect(JSON.parse(String(rows(w, "SELECT detail FROM audit WHERE action = 'reflect'")[0]!.detail))).toMatchObject({ profile: true, model: "test.gguf" });
+  });
+});
+
 describe("a dreamer's id", () => {
   it("belongs to the key that first used it: another key of the person cannot act as that dreamer", async () => {
     const w = await oneEpisode("only");
