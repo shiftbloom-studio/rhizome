@@ -2,11 +2,11 @@
 // Sign-in with stem against a fake stem: the OpenID Connect flow, sessions kept honest with stem,
 // people linked or created, reconcile with its safety rules, suspension, operator helpers and logout.
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { SESSION_TTL } from "../src/identity";
 import { provision, reconcile } from "../src/people";
-import { decodeIdToken, resetStemCaches } from "../src/stem";
+import { decodeIdToken, resetStemCaches, stemClient, StemUnavailable } from "../src/stem";
 import { safeNext } from "../src/signin";
 import { fakeD1 } from "./support/fake-d1";
 import { fakeStem, idToken, ISSUER, CLIENT_ID, memoryNamespace, stemEnv, type FakeStem } from "./support/fake-stem";
@@ -405,6 +405,35 @@ describe("reconcile", () => {
     stem.down = false;
     stem.failMembersOf = null;
     expect(await reconcile(env as never)).toMatchObject({ suspended: 1 });
+  });
+
+  it("does not take a directory without any organization for STEM_APP as complete", async () => {
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    stem.orgs = [{ id: "org-other", name: "Other app", app: "other" }];
+    const r = await reconcile(env as never);
+    expect(r).toMatchObject({ suspended: 0, complete: false });
+    expect(r.heldBack).toMatch(/directory call failed|no organization/);
+    expect(r.errors.join(" ")).toMatch(/no organization for the app rhizome/);
+    expect(rows("SELECT * FROM users WHERE suspended_at IS NOT NULL")).toHaveLength(0);
+  });
+
+  it("treats a 404 on stem's organization list as stem being unavailable, over HTTPS", async () => {
+    delete env.STEM;
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (input: Request | string) => {
+      const url = new URL(typeof input === "string" ? input : input.url);
+      seen.push(url.pathname);
+      if (url.pathname === "/.well-known/openid-configuration") return Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/a`, token_endpoint: `${ISSUER}/t` });
+      if (url.pathname === "/t") return Response.json({ access_token: "dir", expires_in: 300 });
+      return Response.json({ error: "not_found" }, { status: 404 });
+    });
+    try {
+      await expect(stemClient(env as never)!.listOrgs()).rejects.toBeInstanceOf(StemUnavailable);
+      expect(seen).toContain("/api/v1/orgs");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("never suspends more than half of the active people at once when that is more than three", async () => {

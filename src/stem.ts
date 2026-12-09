@@ -193,8 +193,13 @@ export function stemClient(env: Env): Stem | null {
     clientId,
     discovery,
     token,
-    listOrgs: async () =>
-      binding ? rpc(() => binding.listOrgs()) : ((await directory<{ data: StemOrg[] }>("/orgs"))?.data ?? []),
+    listOrgs: async () => {
+      if (binding) return rpc(() => binding.listOrgs());
+      // A 404 here is a proxy or a wrong address, never an answer that there are no organizations.
+      const res = await directory<{ data: StemOrg[] }>("/orgs");
+      if (!res) throw new StemUnavailable("stem's directory answered 404 for /orgs");
+      return res.data ?? [];
+    },
     listMembers: async (orgId, page) => {
       if (binding) return rpc(() => binding.listMembers(orgId, page));
       const res = await directory<StemPage>(`/orgs/${encodeURIComponent(orgId)}/members?limit=${page.limit}&offset=${page.offset}`);
