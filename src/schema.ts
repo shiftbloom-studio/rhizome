@@ -425,4 +425,11 @@ export const MIGRATIONS: string[] = [
     tokens_out    INTEGER NOT NULL DEFAULT 0
   );
   `,
+  // 14: when a thought was handed out. One hand-out can be kept alive for a bounded time from
+  // then on (MAX_HOLD_SECONDS, src/thoughts.ts), and timed_out counts the hand-outs a dreamer
+  // kept alive to that end without answering.
+  `
+  ALTER TABLE thoughts ADD COLUMN leased_at INTEGER;
+  ALTER TABLE dreamers ADD COLUMN timed_out INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

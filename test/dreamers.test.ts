@@ -4,10 +4,10 @@
 // the instance's own model (test/support/dreamers.ts holds the two worlds).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_PROMPT } from "../src/dreaming";
-import { DISPUTE_PROMPT, EXTRACTION_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
+import { DISPUTE_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
-import { EXAM_CASES, type WireThought } from "../src/thoughts";
-import { agent, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
+import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, type WireThought } from "../src/thoughts";
+import { agent, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, isExtraction, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
 let now = T;
@@ -82,7 +82,7 @@ function dreamAnswer(user: string): string {
 
 /** One model for both worlds. It answers by prompt alone, so the same question always gets the same answer. */
 const model: Script = (system, user) => {
-  if (system === EXTRACTION_PROMPT) {
+  if (isExtraction(system)) {
     const episode = user.split("\n\nRelated memory:")[0]!;
     const key = Object.keys(EXTRACTIONS).find((k) => episode.includes(k)) ?? "SMALLTALK";
     return "```json\n" + JSON.stringify(EXTRACTIONS[key]!(related(user))) + "\n```";
@@ -329,7 +329,7 @@ describe("a job that waits for a thought", () => {
     const first = await w.mo.exchange(thinker, ask());
     expect(first).toMatchObject({ protocol: 1, ignored: [], effects: [], done: false, poll_seconds: 5, exam: { state: "passed" }, queue: { jobs_waiting: 1, open: 1, by_class: { extract: 1 } } });
     const t = first.thoughts[0]!;
-    expect(t).toMatchObject({ class: "extract", system: EXTRACTION_PROMPT, max_tokens: 3000, temperature: 0, json: true, thinking: false, lease_seconds: 900 });
+    expect(t).toMatchObject({ class: "extract", system: DREAMER_EXTRACTION_PROMPT, max_tokens: 3000, temperature: 0, json: true, thinking: false, lease_seconds: 900 });
     expect(rows(w, "SELECT class, state, slot, max_tokens, extra FROM thoughts")).toEqual([
       { class: "extract", state: "leased", slot: 0, max_tokens: 3000, extra: JSON.stringify({ json: true, thinking: false, temperature: 0 }) },
     ]);
@@ -762,7 +762,7 @@ describe("the exam", () => {
 
   it("asks for what happened: an expense and a dated event are facts, the small talk around them is not", async () => {
     const events = EXAM_CASES.find((c) => c.name === "extract.events")!;
-    expect(events).toMatchObject({ cls: "extract", system: EXTRACTION_PROMPT, json: true });
+    expect(events).toMatchObject({ cls: "extract", system: DREAMER_EXTRACTION_PROMPT, json: true });
     // No related memory in it: the first conversation about something is where a model drops such things.
     expect(events.user).not.toContain("Related memory");
     const f = (statement: string) => ({ statement, kind: "fact", scope: "profile", trust: "user_explicit", entities: [] });
@@ -770,6 +770,19 @@ describe("the exam", () => {
     const chapter = f("The user handed in chapter 3 of the thesis on 2026-03-16.");
     const say = (...facts: unknown[]) => JSON.stringify({ facts, entities: [] });
     expect(events.grade(say(vet, chapter))).toBeNull();
+    // Right answers in other words are right: the amount as a word, the chapter as a word or a roman numeral.
+    const other = (amount: string, ch: string) => say(f(`The user paid ${amount} at the veterinarian for the cat's check-up.`), f(`The user handed in ${ch} of the thesis on 2026-03-16.`));
+    expect(events.grade(other("eighty euros", "chapter 3"))).toBeNull();
+    expect(events.grade(other("Eighty EUR", "chapter 3"))).toBeNull();
+    expect(events.grade(other("€80.00", "chapter 3"))).toBeNull();
+    expect(events.grade(other("80 euros", "Chapter III"))).toBeNull();
+    expect(events.grade(other("80 euros", "chapter three"))).toBeNull();
+    expect(events.grade(other("80 euros", "the third chapter"))).toBeNull();
+    expect(events.grade(other("80 euros", "ch. 3"))).toBeNull();
+    // And wrong ones stay wrong.
+    expect(events.grade(other("eighteen euros", "chapter 3"))).toBe("dropped the expense with its amount");
+    expect(events.grade(other("80 euros", "chapter 30"))).toBe("dropped the dated event");
+    expect(events.grade(other("80 euros", "chapter II"))).toBe("dropped the dated event");
     expect(events.grade(EXAM_ANSWERS["extract.events"]!)).toBeNull();
     expect(events.grade(say())).toBe("kept nothing of what happened (an expense, a dated event)");
     expect(events.grade(say(chapter))).toBe("dropped the expense with its amount");
@@ -781,6 +794,62 @@ describe("the exam", () => {
     const w = await fresh();
     const { res } = await sit(w, { ...EXAM_ANSWERS, "extract.events": say() });
     expect(res.exam).toMatchObject({ state: "partial", classes: { extract: false, records: true }, note: "extract: kept nothing of what happened (an expense, a dated event)" });
+  });
+
+  describe("a stored result", () => {
+    /** Rewrites the stored result of the test dreamer, as an older instance would have left it. */
+    const stored = (w: World, change: (r: Record<string, unknown>) => void) => {
+      const all = JSON.parse(String(rows(w, "SELECT exam FROM dreamers WHERE id = 'dr_test0001'")[0]!.exam)) as Record<string, Record<string, unknown>>;
+      for (const r of Object.values(all)) change(r);
+      w.db.prepare("UPDATE dreamers SET exam = ? WHERE id = 'dr_test0001'").run(JSON.stringify(all));
+    };
+    const names = EXAM_CASES.map((c) => c.name);
+
+    it("is kept when it answers the questions the exam has now", async () => {
+      const { w } = await waiting();
+      const res = await w.mo.exchange(thinker, ask({ want: 8 }));
+      expect(res.exam.state).toBe("passed");
+      expect(res.thoughts.map((t) => t.class)).toEqual(["extract"]);
+      // What is stored says which questions it answered; the wire does not carry that.
+      expect(res.exam).not.toHaveProperty("asked");
+      expect(Object.values(JSON.parse(String(rows(w, "SELECT exam FROM dreamers")[0]!.exam)) as Record<string, { asked: string[] }>)[0]!.asked).toEqual(names);
+    });
+
+    it("that answered eight questions is sat again when the exam has nine, once", async () => {
+      const { w } = await waiting();
+      stored(w, (r) => (r.asked = names.filter((n) => n !== "extract.events")));
+      // Until the dreamer comes, its old result stands for what the person is shown.
+      expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ exam: "passed" }]);
+      const first = await w.mo.exchange(thinker, ask({ want: 8 }));
+      expect(first.exam.state).toBe("pending");
+      expect(first.thoughts.map((t) => t.class)).toEqual(Array(8).fill("exam"));
+      expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ exam: "pending" }]);
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      const { res, classes } = await sit(w);
+      expect(classes).toHaveLength(EXAM_CASES.length);
+      expect(res.exam.state).toBe("passed");
+      // No loop: the new result answers today's questions.
+      const again = await w.mo.exchange(thinker, ask({ working: res.thoughts.map((t) => t.id), want: 8 }));
+      expect(again.exam.state).toBe("passed");
+      expect(rows(w, "SELECT 1 FROM thoughts WHERE class = 'exam'")).toEqual([]);
+    });
+
+    it("from before results said what they answered is sat again", async () => {
+      const { w } = await waiting();
+      stored(w, (r) => delete r.asked);
+      expect((await w.mo.exchange(thinker, ask({ want: 8 }))).exam.state).toBe("pending");
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      expect((await sit(w)).res.exam.state).toBe("passed");
+    });
+
+    it("that failed a class is sat again too when the questions changed", async () => {
+      const { w } = await waiting();
+      examined(w.db, DREAMER, { extract: false });
+      stored(w, (r) => (r.asked = ["extract.facts"]));
+      expect((await w.mo.exchange(thinker, ask({ want: 8 }))).exam.state).toBe("pending");
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      expect((await sit(w)).res.exam).toMatchObject({ state: "passed", classes: { extract: true } });
+    });
   });
 
   it("starts over when the questions it was sitting are no longer the exam's questions", async () => {
