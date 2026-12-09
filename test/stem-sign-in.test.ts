@@ -361,6 +361,9 @@ describe("reconcile", () => {
     expect(mcp.status).toBe(403);
     expect(rows("SELECT * FROM sessions WHERE user_id = ?", bobId)).toHaveLength(0);
     expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+    const again = await signIn(BOB.id);
+    expect(again.res.status).toBe(403);
+    expect(await again.res.text()).toContain("Your access to rhizome was removed in stem. Your memory is kept");
     // The admin API keeps working, and Ada is untouched.
     expect((await call(`/v1/admin/users/${bobId}/clients`, { headers: { authorization: "Bearer admin-token" } })).status).toBe(200);
     expect(rows<{ suspended_at: number | null }>("SELECT suspended_at FROM users WHERE stem_sub = ?", ADA.id)[0]!.suspended_at).toBeNull();
