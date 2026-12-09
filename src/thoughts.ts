@@ -513,6 +513,12 @@ export const EXAM_CASES: ExamCase[] = [
   },
 ];
 
+/**
+ * The questions the exam asks now, by name. A stored result says which questions it answered;
+ * one that answered other questions is not a result for this exam.
+ */
+export const examAsked = (): string[] => EXAM_CASES.map((c) => c.name);
+
 /** The exam result from what each question got: null passed, a string says why not, undefined is still open. */
 export function examResult(reasons: Record<string, string | null | undefined>): ExamResult {
   const classes = Object.fromEntries(WORK_CLASSES.map((c) => [c, true])) as Record<WorkClass, boolean>;

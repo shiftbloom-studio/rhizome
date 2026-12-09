@@ -796,6 +796,62 @@ describe("the exam", () => {
     expect(res.exam).toMatchObject({ state: "partial", classes: { extract: false, records: true }, note: "extract: kept nothing of what happened (an expense, a dated event)" });
   });
 
+  describe("a stored result", () => {
+    /** Rewrites the stored result of the test dreamer, as an older instance would have left it. */
+    const stored = (w: World, change: (r: Record<string, unknown>) => void) => {
+      const all = JSON.parse(String(rows(w, "SELECT exam FROM dreamers WHERE id = 'dr_test0001'")[0]!.exam)) as Record<string, Record<string, unknown>>;
+      for (const r of Object.values(all)) change(r);
+      w.db.prepare("UPDATE dreamers SET exam = ? WHERE id = 'dr_test0001'").run(JSON.stringify(all));
+    };
+    const names = EXAM_CASES.map((c) => c.name);
+
+    it("is kept when it answers the questions the exam has now", async () => {
+      const { w } = await waiting();
+      const res = await w.mo.exchange(thinker, ask({ want: 8 }));
+      expect(res.exam.state).toBe("passed");
+      expect(res.thoughts.map((t) => t.class)).toEqual(["extract"]);
+      // What is stored says which questions it answered; the wire does not carry that.
+      expect(res.exam).not.toHaveProperty("asked");
+      expect(Object.values(JSON.parse(String(rows(w, "SELECT exam FROM dreamers")[0]!.exam)) as Record<string, { asked: string[] }>)[0]!.asked).toEqual(names);
+    });
+
+    it("that answered eight questions is sat again when the exam has nine, once", async () => {
+      const { w } = await waiting();
+      stored(w, (r) => (r.asked = names.filter((n) => n !== "extract.events")));
+      // Until the dreamer comes, its old result stands for what the person is shown.
+      expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ exam: "passed" }]);
+      const first = await w.mo.exchange(thinker, ask({ want: 8 }));
+      expect(first.exam.state).toBe("pending");
+      expect(first.thoughts.map((t) => t.class)).toEqual(Array(8).fill("exam"));
+      expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ exam: "pending" }]);
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      const { res, classes } = await sit(w);
+      expect(classes).toHaveLength(EXAM_CASES.length);
+      expect(res.exam.state).toBe("passed");
+      // No loop: the new result answers today's questions.
+      const again = await w.mo.exchange(thinker, ask({ working: res.thoughts.map((t) => t.id), want: 8 }));
+      expect(again.exam.state).toBe("passed");
+      expect(rows(w, "SELECT 1 FROM thoughts WHERE class = 'exam'")).toEqual([]);
+    });
+
+    it("from before results said what they answered is sat again", async () => {
+      const { w } = await waiting();
+      stored(w, (r) => delete r.asked);
+      expect((await w.mo.exchange(thinker, ask({ want: 8 }))).exam.state).toBe("pending");
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      expect((await sit(w)).res.exam.state).toBe("passed");
+    });
+
+    it("that failed a class is sat again too when the questions changed", async () => {
+      const { w } = await waiting();
+      examined(w.db, DREAMER, { extract: false });
+      stored(w, (r) => (r.asked = ["extract.facts"]));
+      expect((await w.mo.exchange(thinker, ask({ want: 8 }))).exam.state).toBe("pending");
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      expect((await sit(w)).res.exam).toMatchObject({ state: "passed", classes: { extract: true } });
+    });
+  });
+
   it("starts over when the questions it was sitting are no longer the exam's questions", async () => {
     const w = await fresh();
     const first = await w.mo.exchange(thinker, ask({ want: 8 }));
