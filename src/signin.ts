@@ -164,12 +164,20 @@ signin.get("/auth/callback", async (c) => {
       u.search = new URLSearchParams({ id_token_hint: tokens.id_token, client_id: stem.clientId, post_logout_redirect_uri: `${origin(url)}/` }).toString();
       other = `<a class="btn ghost" href="${esc(u.toString())}">Use another stem account</a>`;
     }
-    const res = page(
-      "No access to rhizome yet",
-      `<p>You signed in to stem${who}, but this stem account has no access to rhizome yet. ${whoGrants(env)}. Then sign in again.</p>
+    const known = await env.CONTROL_DB.prepare("SELECT 1 AS ok FROM users WHERE stem_sub = ?").bind(claims.sub).first();
+    const res = known
+      ? page(
+          "Access removed",
+          `<p>Your access to rhizome was removed in stem. Your memory is kept, and your agents' keys work again once you have access again. ${whoGrants(env)}.</p>
+<div class="actions">${other}</div>`,
+          403,
+        )
+      : page(
+          "No access to rhizome yet",
+          `<p>You signed in to stem${who}, but this stem account has no access to rhizome yet. ${whoGrants(env)}. Then sign in again.</p>
 <div class="actions"><a class="btn" href="/auth/login">Sign in again</a>${other}</div>`,
-      403,
-    );
+          403,
+        );
     res.headers.append("set-cookie", clearState);
     return res;
   }
