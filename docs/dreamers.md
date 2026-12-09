@@ -159,6 +159,33 @@ nothing else is left, rhizome starts a dream pass for it right away instead of
 waiting for ten quiet minutes, unless the pass is finished and no note has
 arrived since.
 
+### A dream pass uses the slots a dreamer has
+
+The instance's own model reads one neighbourhood of a dream pass after the
+other. For a dreamer, as many neighbourhoods are out at a time as its exchange
+asks for (`want`), at most 16 for a person, and the exchange that brings an
+answer is handed the next one. When the alarm starts the pass before a dreamer
+is there, one neighbourhood waits, and the pass widens with the dreamer's first
+answer.
+
+- No note is in two neighbourhoods that are out together. A note close to two
+  of them is shown in the one that went out first; the other is built without
+  it. The notes an existing rollup lists count as part of the neighbourhood that
+  shows the rollup.
+- A neighbourhood sees memory as it was when it was handed out. A rollup or a
+  rewording that another answer writes meanwhile is not in it. It is embedded
+  in the same exchange and shown to the neighbourhoods built after it; notes of
+  the same kind that were already out meet it in the next pass.
+- Each answer goes through the same guards as before and is applied only while
+  every note it was shown is unchanged. Otherwise that one neighbourhood is
+  asked again, first in line; the others are not touched.
+- An answer that cannot be used is asked again after one minute and after five,
+  then given up for this pass (`dream.skipped`), as on the instance's own model.
+  While one neighbourhood is in its tries, new ones go out one at a time.
+- A pass that stops in the middle (the dreamer leaves, is stopped, or a lease
+  runs out) goes on where it stopped: what was out is handed out again as it
+  was asked, and the walk behind it is kept.
+
 A thought is not handed to a dreamer whose context window is too small for it:
 `ceil((system.length + user.length) / 3) + max_tokens > context`. It waits for a
 bigger dreamer, or in `on` mode for patience. While it waits it holds nothing
