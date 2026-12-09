@@ -11,7 +11,9 @@
 // one provider) and issues short-lived API keys as access tokens.
 
 import { Hono } from "hono";
-import { KEY_PREFIX } from "./auth";
+import { KEY_PREFIX, parseGrants } from "./auth";
+import { COMPUTE_SCOPE } from "./compute";
+import { dreamersMode } from "./thoughts";
 import type { Env } from "./env";
 import { identify, hmacHex, signInHint, signInUrl } from "./identity";
 import { newId, newSecret, sha256Hex } from "./ids";
@@ -23,6 +25,8 @@ const CODE_TTL = 5 * 60_000;
 const REFRESH_PREFIX = "rzr_";
 const CLIENT_PREFIX = "rzc_";
 const SCOPE = "memory";
+/** With dreamers on there is a second scope, for a dreamer: it may think for the memory and nothing else (src/compute.ts). */
+const scopes = (env: Env) => (dreamersMode(env) === "off" ? [SCOPE] : [SCOPE, COMPUTE_SCOPE]);
 
 type OAuth = { Bindings: Env };
 export const oauth = new Hono<OAuth>();
@@ -42,12 +46,12 @@ export function resourceMetadataUrl(url: string): string {
 
 // ------------------------------------------------------------------ metadata
 
-const protectedResource = (url: string) =>
+const protectedResource = (url: string, env: Env) =>
   Response.json(
     {
       resource: `${origin(url)}/mcp`,
       authorization_servers: [origin(url)],
-      scopes_supported: [SCOPE],
+      scopes_supported: scopes(env),
       bearer_methods_supported: ["header"],
       resource_name: "rhizome memory",
       resource_documentation: "https://github.com/shiftbloom-studio/rhizome#mcp",
@@ -55,7 +59,7 @@ const protectedResource = (url: string) =>
     { headers: { ...cors, "cache-control": "public, max-age=3600" } },
   );
 
-const authorizationServer = (url: string) => {
+const authorizationServer = (url: string, env: Env) => {
   const o = origin(url);
   return Response.json(
     {
@@ -64,7 +68,7 @@ const authorizationServer = (url: string) => {
       token_endpoint: `${o}/oauth/token`,
       registration_endpoint: `${o}/oauth/register`,
       revocation_endpoint: `${o}/oauth/revoke`,
-      scopes_supported: [SCOPE],
+      scopes_supported: scopes(env),
       response_types_supported: ["code"],
       response_modes_supported: ["query"],
       grant_types_supported: ["authorization_code", "refresh_token"],
@@ -77,10 +81,10 @@ const authorizationServer = (url: string) => {
   );
 };
 
-oauth.get("/.well-known/oauth-protected-resource", (c) => protectedResource(c.req.url));
-oauth.get("/.well-known/oauth-protected-resource/mcp", (c) => protectedResource(c.req.url));
-oauth.get("/.well-known/oauth-authorization-server", (c) => authorizationServer(c.req.url));
-oauth.get("/.well-known/oauth-authorization-server/mcp", (c) => authorizationServer(c.req.url));
+oauth.get("/.well-known/oauth-protected-resource", (c) => protectedResource(c.req.url, c.env));
+oauth.get("/.well-known/oauth-protected-resource/mcp", (c) => protectedResource(c.req.url, c.env));
+oauth.get("/.well-known/oauth-authorization-server", (c) => authorizationServer(c.req.url, c.env));
+oauth.get("/.well-known/oauth-authorization-server/mcp", (c) => authorizationServer(c.req.url, c.env));
 oauth.options("/oauth/*", () => new Response(null, { status: 204, headers: cors }));
 oauth.options("/.well-known/*", () => new Response(null, { status: 204, headers: cors }));
 
@@ -144,7 +148,7 @@ oauth.post("/oauth/register", async (c) => {
       grant_types: grantTypes,
       response_types: ["code"],
       token_endpoint_auth_method: authMethod,
-      scope: SCOPE,
+      scope: b.scope === COMPUTE_SCOPE && scopes(c.env).includes(COMPUTE_SCOPE) ? COMPUTE_SCOPE : SCOPE,
     },
     { status: 201, headers: { ...noStore, ...cors } },
   );
@@ -170,6 +174,8 @@ interface AuthorizeParams {
   state: string;
   code_challenge: string;
   resource: string;
+  /** "compute" for a dreamer; a memory connector has none. */
+  scope?: string;
 }
 
 /** Checks an authorization request. Returns an error page, an error redirect, or the client and parameters. */
@@ -184,12 +190,16 @@ async function checkAuthorize(env: Env, url: string, p: Record<string, string | 
   if (!p.code_challenge || p.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(p.code_challenge)) {
     return back("invalid_request", "PKCE with code_challenge_method=S256 is required");
   }
-  if (p.scope && !p.scope.split(" ").every((s) => s === SCOPE || s === "")) return back("invalid_scope", `the only scope is ${SCOPE}`);
-  // RFC 8707: the only resource is this server's MCP endpoint (a trailing slash or the bare origin is accepted too).
-  if (p.resource && ![`${origin(url)}/mcp`, `${origin(url)}/mcp/`, origin(url), `${origin(url)}/`].includes(p.resource)) {
+  // A dreamer asks for exactly the scope "compute". It is never mixed with memory access.
+  const dreamer = p.scope === COMPUTE_SCOPE && scopes(env).includes(COMPUTE_SCOPE);
+  if (!dreamer && p.scope && !p.scope.split(" ").every((s) => s === SCOPE || s === "")) return back("invalid_scope", scopes(env).length === 1 ? `the only scope is ${SCOPE}` : `the scope is ${SCOPE} or ${COMPUTE_SCOPE}, never both`);
+  // RFC 8707: the only resource is this server's MCP endpoint (a trailing slash or the bare origin is accepted too),
+  // or the dreamer API for a dreamer.
+  const resources = [`${origin(url)}/mcp`, `${origin(url)}/mcp/`, origin(url), `${origin(url)}/`, ...(dreamer ? [`${origin(url)}/v1/compute`] : [])];
+  if (p.resource && !resources.includes(p.resource)) {
     return back("invalid_target", "unknown resource");
   }
-  return { client, params: { client_id: client.id, redirect_uri: redirect, state: p.state ?? "", code_challenge: p.code_challenge, resource: p.resource ?? "" } };
+  return { client, params: { client_id: client.id, redirect_uri: redirect, state: p.state ?? "", code_challenge: p.code_challenge, resource: p.resource ?? "", ...(dreamer ? { scope: COMPUTE_SCOPE } : {}) } };
 }
 
 async function signedInUser(env: Env, req: Request): Promise<{ id: string; name: string; email: string; key: string } | null> {
@@ -227,6 +237,20 @@ oauth.get("/oauth/authorize", async (c) => {
   const known = KNOWN_HOSTS.some((h) => target.hostname === h || target.hostname.endsWith(`.${h}`)) || target.hostname === "localhost" || target.hostname === "127.0.0.1";
   const consent = await consentToken(user.key, params);
   const hidden = [...Object.entries(params), ["consent", consent]].map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v!)}">`).join("");
+  if (params.scope === COMPUTE_SCOPE) {
+    // A dreamer: its own consent text, and no names to choose. It is always the client dreamer / local.
+    return page(
+      `Let ${esc(client.name)} think for your memory?`,
+      `<p><b>${esc(client.name)}</b> wants to lend your memory the computing power of the machine it runs on, as <b>${esc(user.email)}</b>. It is a dreamer: rhizome sends it the text it is to think about, parts of your conversations and notes, and it sends its answers back.</p>
+<p>That text is all it gets. It cannot search your memory, read anything it was not sent, or write to your memory by itself.</p>
+<p class="${known ? "muted" : "warn"}">After you allow it, you go back to <b>${esc(where)}</b>.${known ? "" : " rhizome does not know this address. Allow it only if you started this connection yourself."}</p>
+<form method="post" action="/oauth/authorize">${hidden}
+<div class="actions"><button name="decision" value="allow" class="btn">Allow</button><button name="decision" value="deny" class="btn ghost">Cancel</button></div>
+</form>`,
+      200,
+      formTarget(params.redirect_uri),
+    );
+  }
   return page(
     `Connect ${esc(client.name)}?`,
     `<p><b>${esc(client.name)}</b> wants to read and write your memory as <b>${esc(user.email)}</b>. It gets the same access as an agent with a key: your profile, every project and its own private notes.</p>
@@ -260,6 +284,7 @@ oauth.post("/oauth/authorize", async (c) => {
     code_challenge_method: "S256",
     response_type: "code",
     resource: field("resource"),
+    scope: field("scope"),
   });
   if (checked instanceof Response) return checked;
   const { client, params } = checked;
@@ -272,22 +297,25 @@ oauth.post("/oauth/authorize", async (c) => {
   if (field("decision") !== "allow") {
     return redirectWith(params.redirect_uri, { error: "access_denied", error_description: "the person declined", state: params.state, iss });
   }
-  const agent = field("agent")?.trim() ?? "";
-  const provider = field("provider")?.trim() ?? "";
+  const dreamer = params.scope === COMPUTE_SCOPE;
+  const agent = dreamer ? "dreamer" : (field("agent")?.trim() ?? "");
+  const provider = dreamer ? "local" : (field("provider")?.trim() ?? "");
   if (!isValidSlug(agent) || !isValidSlug(provider)) return page("Check the names", "<p>Agent and provider must be lowercase slugs like <code>claude</code> or <code>openai</code>. Go back and fix them.</p>", 400);
 
   const now = Date.now();
   const db = c.env.CONTROL_DB;
   // Reuse the person's client for this agent and provider, so its private notes stay together.
+  // A dreamer only ever gets a client with the compute grant, never one that can read or write memory.
+  const grants = JSON.stringify(dreamer ? { read: [], write: [], compute: true } : DEFAULT_GRANTS);
   let rz = await db
-    .prepare("SELECT id FROM clients WHERE user_id = ? AND agent = ? AND provider = ? AND revoked_at IS NULL ORDER BY created_at LIMIT 1")
-    .bind(user.id, agent, provider)
+    .prepare(`SELECT id FROM clients WHERE user_id = ? AND agent = ? AND provider = ? AND revoked_at IS NULL${dreamer ? " AND grants = ?" : ""} ORDER BY created_at LIMIT 1`)
+    .bind(user.id, agent, provider, ...(dreamer ? [grants] : []))
     .first<{ id: string }>();
   if (!rz) {
     rz = { id: newId() };
     await db
       .prepare("INSERT INTO clients (id, user_id, name, agent, provider, grants, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(rz.id, user.id, `${client.name} (via OAuth)`, agent, provider, JSON.stringify(DEFAULT_GRANTS), now)
+      .bind(rz.id, user.id, `${client.name} (via OAuth)`, agent, provider, grants, now)
       .run();
   }
   const code = newSecret("rza_");
@@ -305,7 +333,7 @@ const CONSENT_TTL = 15 * 60_000;
 
 
 const consentMessage = (issued: string, p: AuthorizeParams) =>
-  [issued, p.client_id, p.redirect_uri, p.state, p.code_challenge, p.resource].join("\n");
+  [issued, p.client_id, p.redirect_uri, p.state, p.code_challenge, p.resource, ...(p.scope ? [p.scope] : [])].join("\n");
 
 /**
  * CSRF token for the consent form: an HMAC over the request, keyed with a value
@@ -358,6 +386,8 @@ async function issueTokens(env: Env, grantId: string, clientId: string): Promise
   const access = newSecret(KEY_PREFIX);
   const refresh = newSecret(REFRESH_PREFIX);
   const db = env.CONTROL_DB;
+  const granted = await db.prepare("SELECT grants FROM clients WHERE id = ?").bind(clientId).first<{ grants: string }>();
+  const scope = parseGrants(granted?.grants ?? "").compute ? COMPUTE_SCOPE : SCOPE;
   await db.batch([
     db
       .prepare("INSERT INTO api_keys (hash, prefix, client_id, created_at, label, expires_at) VALUES (?, ?, ?, ?, 'oauth', ?)")
@@ -367,7 +397,7 @@ async function issueTokens(env: Env, grantId: string, clientId: string): Promise
     db.prepare("DELETE FROM api_keys WHERE client_id = ? AND label = 'oauth' AND expires_at < ?").bind(clientId, now),
   ]);
   return Response.json(
-    { access_token: access, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL / 1000, refresh_token: refresh, scope: SCOPE },
+    { access_token: access, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL / 1000, refresh_token: refresh, scope },
     { headers: { ...noStore, ...cors } },
   );
 }
