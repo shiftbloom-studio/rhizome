@@ -54,6 +54,21 @@ async function signIn(sub: string, next = "/", extra: Record<string, unknown> = 
 
 const asNow = (cookie: string) => ({ headers: { cookie } });
 const ageSession = (ms: number) => d1.db.prepare("UPDATE sessions SET checked_at = checked_at - ?").run(ms);
+const form = (o: Record<string, string>, extra: Record<string, string> = {}) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...extra }, body: new URLSearchParams(o).toString() });
+
+/** Connects an MCP client over OAuth with a signed-in session; answers its tokens. */
+async function connectClaude(cookie: string) {
+  const reg = (await (await call("/oauth/register", { method: "POST", body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/cb"], token_endpoint_auth_method: "none" }) })).json()) as { client_id: string };
+  const verifier = "v".repeat(64);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const params = { client_id: reg.client_id, redirect_uri: "https://claude.ai/cb", state: "s", code_challenge: challenge, resource: "" };
+  const page = await (await call(`/oauth/authorize?${new URLSearchParams({ ...params, response_type: "code", code_challenge_method: "S256" })}`, asNow(cookie))).text();
+  const consent = /name="consent" value="([^"]+)"/.exec(page)![1]!;
+  const approve = await call("/oauth/authorize", form({ ...params, consent, agent: "claude", provider: "anthropic", decision: "allow" }, { cookie, "sec-fetch-site": "same-origin" }));
+  const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+  const tokens = (await (await call("/oauth/token", form({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: reg.client_id }))).json()) as { refresh_token: string; access_token: string };
+  return { tokens, reg };
+}
 
 describe("sign-in", () => {
   it("sends the browser to stem with state, nonce and PKCE, kept in an encrypted HttpOnly cookie", async () => {
@@ -439,16 +454,7 @@ describe("OAuth token endpoint", () => {
   it("refuses a suspended person's refresh token without using it up", async () => {
     stem.addMember("org-1", ADA);
     const { session } = await signIn(ADA.id);
-    const reg = (await (await call("/oauth/register", { method: "POST", body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/cb"], token_endpoint_auth_method: "none" }) })).json()) as { client_id: string };
-    const verifier = "v".repeat(64);
-    const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const params = { client_id: reg.client_id, redirect_uri: "https://claude.ai/cb", state: "s", code_challenge: challenge, resource: "" };
-    const page = await (await call(`/oauth/authorize?${new URLSearchParams({ ...params, response_type: "code", code_challenge_method: "S256" })}`, asNow(pair(session)))).text();
-    const consent = /name="consent" value="([^"]+)"/.exec(page)![1]!;
-    const form = (o: Record<string, string>, extra: Record<string, string> = {}) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...extra }, body: new URLSearchParams(o).toString() });
-    const approve = await call("/oauth/authorize", form({ ...params, consent, agent: "claude", provider: "anthropic", decision: "allow" }, { cookie: pair(session), "sec-fetch-site": "same-origin" }));
-    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
-    const tokens = (await (await call("/oauth/token", form({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: reg.client_id }))).json()) as { refresh_token: string; access_token: string };
+    const { tokens, reg } = await connectClaude(pair(session));
 
     stem.removeMember("org-1", ADA.id);
     await reconcile(env as never);
@@ -489,11 +495,43 @@ describe("operator helpers", () => {
     stem.addMember("org-1", ADA);
     const put = (sub: string) => admin("/v1/admin/users/old/stem", { method: "PUT", body: JSON.stringify({ sub }) });
     expect((await put("sub-nobody")).status).toBe(400);
-    expect(await (await put(ADA.id)).json()).toEqual({ id: "old", stemSub: ADA.id });
+    expect(await (await put(ADA.id)).json()).toEqual({ id: "old", stemSub: ADA.id, previous: null, sessionsEnded: 0, connectionsEnded: 0 });
     expect((await admin("/v1/admin/users/missing/stem", { method: "PUT", body: JSON.stringify({ sub: ADA.id }) })).status).toBe(404);
     const sync = await admin("/v1/admin/stem/sync", { method: "POST" });
     expect(await sync.json()).toMatchObject({ created: 0, linked: 0, suspended: 0, restored: 0 });
     // The address follows stem now.
     expect(rows("SELECT email FROM users")).toEqual([{ email: "ada@example.com" }]);
+  });
+
+  it("re-linking by hand ends the old account's sessions and OAuth connections on that memory", async () => {
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-1", BOB);
+    d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('x', 'Bob legacy', 0, 'bob@old.example')");
+    const put = (sub: string) => admin("/v1/admin/users/x/stem", { method: "PUT", body: JSON.stringify({ sub }) });
+    // The operator links x to the wrong account; that account signs in and connects an app.
+    expect((await put(ADA.id)).status).toBe(200);
+    const { session } = await signIn(ADA.id);
+    expect(await (await call("/ui/api/me", asNow(pair(session)))).json()).toMatchObject({ userId: "x" });
+    const { tokens, reg } = await connectClaude(pair(session));
+    // An agent key the operator made stays: it was never in the wrong account's hands.
+    const made = (await (await admin("/v1/admin/clients", { method: "POST", body: JSON.stringify({ userId: "x", agent: "cli", provider: "local" }) })).json()) as { apiKey: string };
+
+    // The correction.
+    const fixed = await put(BOB.id);
+    expect(await fixed.json()).toMatchObject({ id: "x", stemSub: BOB.id, previous: ADA.id, sessionsEnded: 1, connectionsEnded: 1 });
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+    ageSession(11 * 60_000);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+    expect((await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: reg.client_id }))).status).toBe(400);
+    expect((await call("/mcp", { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}` }, body: "{}" })).status).toBe(401);
+    expect((await call("/v1/memory/me", { headers: { authorization: `Bearer ${made.apiKey}` } })).status).toBe(200);
+  });
+
+  it("never lets a session open a memory linked to another stem account", async () => {
+    stem.addMember("org-1", ADA);
+    const { session } = await signIn(ADA.id);
+    // However a row got there: a session of sub-ada on a person linked to someone else is refused.
+    d1.db.exec("UPDATE users SET stem_sub = 'sub-someone-else'");
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
   });
 });

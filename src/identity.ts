@@ -212,7 +212,7 @@ export async function signedIn(env: Env, req: Request, now = Date.now()): Promis
   const row = await db
     .prepare(
       `SELECT s.user_id, s.stem_sub, s.refresh_enc, s.checked_at, s.checking_until, s.expires_at, u.email, u.name, u.suspended_at
-         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?`,
+         FROM sessions s JOIN users u ON u.id = s.user_id AND u.stem_sub = s.stem_sub WHERE s.id_hash = ?`,
     )
     .bind(hash)
     .first<SessionRow>();
