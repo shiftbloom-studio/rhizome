@@ -728,7 +728,8 @@ describe("the exam", () => {
     const first = await w.mo.exchange(thinker, ask({ want: 8 }));
     expect(first.exam).toEqual({ state: "pending", classes: { extract: false, records: false, reflect: false, settle: false, entities: false, dream: false } });
     expect(first.thoughts.map((t) => t.class)).toEqual(Array(8).fill("exam"));
-    expect(first.thoughts.map((t) => t.system).sort()).toEqual(EXAM_CASES.map((c) => c.system).sort());
+    expect(EXAM_CASES.length).toBeGreaterThanOrEqual(8);
+    for (const t of first.thoughts) expect(EXAM_CASES.some((c) => c.system === t.system && c.user === t.user)).toBe(true);
     expect(first.done).toBe(false);
     // Made-up input only: nothing of the person's memory is in an exam question.
     expect(first.thoughts.map((t) => t.user).join("\n")).not.toMatch(/license for every project/);
@@ -757,6 +758,18 @@ describe("the exam", () => {
     // A dreamer that passed gets it.
     examined(w.db, SECOND);
     expect((await w.mo.exchange(thinker, ask({}, SECOND))).thoughts.map((t) => t.class)).toEqual(["extract"]);
+  });
+
+  it("starts over when the questions it was sitting are no longer the exam's questions", async () => {
+    const w = await fresh();
+    const first = await w.mo.exchange(thinker, ask({ want: 8 }));
+    // As after an update of the instance that added a question while the dreamer was away.
+    w.db.exec("DELETE FROM thoughts WHERE class = 'exam' AND state = 'pending'");
+    w.db.prepare("UPDATE thoughts SET state = 'done', result = '{}' WHERE class = 'exam'").run();
+    const again = await w.mo.exchange(thinker, ask({ results: first.thoughts.map((t) => ({ id: t.id, text: examAnswer(t)! })), want: 8 }));
+    expect(again.exam.state).toBe("pending");
+    expect(again.thoughts).toHaveLength(8);
+    expect(rows(w, "SELECT COUNT(*) AS n FROM thoughts WHERE class = 'exam'")).toEqual([{ n: EXAM_CASES.length }]);
   });
 
   it("fails a dreamer whose answers cannot be used, and examines a new model again", async () => {
