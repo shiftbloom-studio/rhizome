@@ -59,6 +59,8 @@ export interface DreamNote {
   vec: ArrayLike<number>;
   /** Set for rollup notes: ids of the notes it lists. */
   rollupOf?: string[];
+  /** Ids of the conversations the note was taken from, when it was extracted. */
+  from?: string[];
 }
 
 export interface DreamPlan {
@@ -226,6 +228,15 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
     const old = at(s?.old);
     const next = at(s?.new);
     if (!old || !next || old === next || old.rollupOf || next.rollupOf || used.has(old.id)) continue;
+    // What one conversation says is one account: one sentence of it does not outdate another.
+    // The proposal is turned down and nothing else happens: both notes stay current and no
+    // link is made between them. They are not sent into a dispute either, because a pair the
+    // model wanted to replace is not a pair that contradicts. If they really cannot both be
+    // true, a later conversation settles it, as for any two notes.
+    if (old.from?.some((id) => next.from?.includes(id))) {
+      reject(`supersede ${old.id} by ${next.id}: both come from the same conversation`);
+      continue;
+    }
     if (next.t < old.t) {
       reject(`supersede ${old.id} by ${next.id}: replacement is older`);
       continue;
