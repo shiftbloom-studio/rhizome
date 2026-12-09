@@ -587,6 +587,29 @@ describe("reconcile", () => {
     expect(rows<{ s: number | null }>("SELECT suspended_at AS s FROM users WHERE id = ?", id)[0]!.s).toBeNull();
   });
 
+  it("calls only the memories that are not in line yet; the operator's sync reaches everyone", async () => {
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-1", BOB);
+    await reconcile(env as never);
+    const calls = vi.spyOn(mem, "get");
+    // Nothing changed: a scheduled run calls no memory object.
+    await reconcile(env as never);
+    expect(calls).not.toHaveBeenCalled();
+    expect(rows("SELECT id FROM users WHERE memory_pending_at IS NOT NULL")).toHaveLength(0);
+    // The manual sync goes over everyone.
+    const sync = await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" } });
+    expect(sync.status).toBe(200);
+    const ids = rows<{ id: string }>("SELECT id FROM users").map((r) => `user:${r.id}`);
+    expect(calls.mock.calls.map((c) => c[0]).sort()).toEqual(ids.sort());
+    // A suspension marks the row until its memory answered.
+    calls.mockClear();
+    stem.removeMember("org-1", BOB.id);
+    await reconcile(env as never, Date.now(), { suspendNow: true });
+    const bob = rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", BOB.id)[0]!.id;
+    expect(calls.mock.calls.map((c) => c[0])).toEqual([`user:${bob}`]);
+    expect(rows("SELECT id FROM users WHERE memory_pending_at IS NOT NULL")).toHaveLength(0);
+  });
+
   it("deletes expired sessions", async () => {
     stem.addMember("org-1", ADA);
     await signIn(ADA.id);
