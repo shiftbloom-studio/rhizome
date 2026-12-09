@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_PROMPT } from "../src/dreaming";
 import { DISPUTE_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
-import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, type WireThought } from "../src/thoughts";
+import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, examAsked, type WireThought } from "../src/thoughts";
 import { agent, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, isExtraction, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
@@ -804,6 +804,66 @@ describe("the exam", () => {
       w.db.prepare("UPDATE dreamers SET exam = ? WHERE id = 'dr_test0001'").run(JSON.stringify(all));
     };
     const names = EXAM_CASES.map((c) => c.name);
+    /** Changes one exam case for the length of a test, as a later version of the instance would have it. */
+    const changed = async (name: string, change: Partial<(typeof EXAM_CASES)[number]>, run: () => Promise<void>) => {
+      const c = EXAM_CASES.find((x) => x.name === name)!;
+      const before = { ...c };
+      Object.assign(c, change);
+      try {
+        await run();
+      } finally {
+        for (const k of Object.keys(c)) delete (c as unknown as Record<string, unknown>)[k];
+        Object.assign(c, before);
+      }
+    };
+    const again = async (w: World) => (await w.mo.exchange(thinker, ask({ want: 8 }))).exam.state;
+
+    it("says what each question was, as the dreamer saw it: a fingerprint per case, not its name", () => {
+      const asked = examAsked();
+      expect(asked).toHaveLength(EXAM_CASES.length);
+      for (const [i, c] of EXAM_CASES.entries()) expect(asked[i]).toMatch(new RegExp(`^${c.name.replace(".", "\\.")}:0:[0-9a-f]{16}$`));
+      expect(examAsked()).toEqual(asked);
+    });
+
+    it("is sat again when the text of a question changed under the same name", async () => {
+      const { w } = await waiting();
+      expect(await again(w)).toBe("passed");
+      const c = EXAM_CASES.find((x) => x.name === "extract.none")!;
+      await changed("extract.none", { user: `${c.user} ` }, async () => {
+        expect(await again(w)).toBe("pending");
+      });
+    });
+
+    it("is sat again when the system prompt, the token limit or a flag of a question changed", async () => {
+      for (const change of [{ system: `${EXAM_CASES[0]!.system} ` }, { maxTokens: EXAM_CASES[0]!.maxTokens + 1 }, { json: !EXAM_CASES[0]!.json }, { thinking: !EXAM_CASES[0]!.thinking }]) {
+        const { w } = await waiting();
+        await changed(EXAM_CASES[0]!.name, change, async () => {
+          expect(await again(w)).toBe("pending");
+        });
+      }
+    });
+
+    it("is sat again when the author of a case raised its number, because the grading changed", async () => {
+      const { w } = await waiting();
+      await changed("dream", { rev: 1 }, async () => {
+        expect(examAsked().find((a) => a.startsWith("dream:"))).toMatch(/^dream:1:/);
+        expect(await again(w)).toBe("pending");
+      });
+      // Back to what it answered: the grading function itself is not part of the fingerprint.
+      const { w: same } = await waiting();
+      await changed("dream", { grade: () => "another grader" }, async () => {
+        expect(await again(same)).toBe("passed");
+      });
+    });
+
+    it("that only names its questions, as results did for one release, is sat again once", async () => {
+      const { w } = await waiting();
+      stored(w, (r) => (r.asked = names));
+      expect(await again(w)).toBe("pending");
+      await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
+      expect((await sit(w)).res.exam.state).toBe("passed");
+      expect(await again(w)).toBe("passed");
+    });
 
     it("is kept when it answers the questions the exam has now", async () => {
       const { w } = await waiting();
@@ -812,12 +872,12 @@ describe("the exam", () => {
       expect(res.thoughts.map((t) => t.class)).toEqual(["extract"]);
       // What is stored says which questions it answered; the wire does not carry that.
       expect(res.exam).not.toHaveProperty("asked");
-      expect(Object.values(JSON.parse(String(rows(w, "SELECT exam FROM dreamers")[0]!.exam)) as Record<string, { asked: string[] }>)[0]!.asked).toEqual(names);
+      expect(Object.values(JSON.parse(String(rows(w, "SELECT exam FROM dreamers")[0]!.exam)) as Record<string, { asked: string[] }>)[0]!.asked).toEqual(examAsked());
     });
 
     it("that answered eight questions is sat again when the exam has nine, once", async () => {
       const { w } = await waiting();
-      stored(w, (r) => (r.asked = names.filter((n) => n !== "extract.events")));
+      stored(w, (r) => (r.asked = examAsked().filter((a) => !a.startsWith("extract.events:"))));
       // Until the dreamer comes, its old result stands for what the person is shown.
       expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ exam: "passed" }]);
       const first = await w.mo.exchange(thinker, ask({ want: 8 }));
@@ -845,7 +905,7 @@ describe("the exam", () => {
     it("that failed a class is sat again too when the questions changed", async () => {
       const { w } = await waiting();
       examined(w.db, DREAMER, { extract: false });
-      stored(w, (r) => (r.asked = ["extract.facts"]));
+      stored(w, (r) => (r.asked = examAsked().slice(0, 1)));
       expect((await w.mo.exchange(thinker, ask({ want: 8 }))).exam.state).toBe("pending");
       await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
       expect((await sit(w)).res.exam).toMatchObject({ state: "passed", classes: { extract: true } });

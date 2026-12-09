@@ -444,7 +444,7 @@ interface Run {
  * per model and version of the dreamer program: a dreamer that was fixed sits the exam again
  * although its model file is the same.
  *
- * A stored result carries the names of the questions it answered (`asked`). With `current`,
+ * A stored result carries the questions it answered (`asked`, see `examAsked`). With `current`,
  * a result that answered other questions than the exam has now, or does not say, is no
  * result: the dreamer sits the exam again. Without it the stored result is read as it is,
  * which is what the person is shown until that dreamer's next exchange.
@@ -456,7 +456,7 @@ function examOf(row: Record<string, SqlStorageValue> | undefined, current = fals
     if (stored && stored.classes && ["passed", "partial", "failed"].includes(stored.state)) {
       const { asked, ...result } = stored;
       const now = examAsked();
-      const same = Array.isArray(asked) && asked.length === now.length && now.every((name) => asked.includes(name));
+      const same = Array.isArray(asked) && asked.length === now.length && now.every((question) => asked.includes(question));
       if (same || !current) return result;
     }
   } catch {

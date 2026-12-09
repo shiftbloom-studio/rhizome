@@ -262,9 +262,10 @@ The result is kept per dreamer, model and version of the dreamer program
 (`dreamer.version`). A dreamer gets only thoughts of the classes it passed, and
 the `exam` object of every exchange says which those are and why the others
 failed. A new model or a new version starts a new exam; going back reuses the
-earlier result. A result belongs to the questions it answered: when an update of
-the instance adds or removes an exam question, a dreamer sits the exam again at
-its next exchange, as if its version had changed. To sit the exam again with the same model and version (after a
+earlier result. A result belongs to the questions it answered, as the dreamer
+was sent them (prompts, token limit and flags): when an update of the instance
+adds, removes or rewords an exam question, or changes how one is graded, a
+dreamer sits the exam again at its next exchange, as if its version had changed. To sit the exam again with the same model and version (after a
 change to the model server, say), the dreamer sends `"retake_exam": true` in one
 exchange. An exam can pause: questions that were answered stay answered until
 the dreamer comes back, for up to 30 days.
