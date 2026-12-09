@@ -68,6 +68,7 @@
   // Optional var RECORDS ("off"): every note filed as a typed row for the recall step "records" and query_records. On by default. RECORDS_MODEL picks the model.
   // Optional var VECTOR_FILTERS ("on"): recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README).
   // Optional vars DREAMING ("off"), DREAM_MODEL, DREAM_DAILY_LIMIT: the care pass over all notes (see README). On by default.
+  // Optional vars DREAMERS ("on" or "only"), DREAMER_PATIENCE_HOURS: background model work done by a dreamer on the person's own machine, see docs/dreamers.md. Off by default.
   // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING and RECORDS, when unset, follow PostHog flags with POSTHOG_FLAGS=on (src/flags.ts).
   // Placeholders ending in "?" are optional and become empty strings when unset.
 }

@@ -40,6 +40,16 @@ export interface Env {
   /** Model calls (neighbourhoods) for dreaming per person and UTC day. Default: 100 (about 4,000 neurons). */
   DREAM_DAILY_LIMIT?: string;
   /**
+   * Dreamers (src/thoughts.ts, docs/dreamers.md): the person's own machine does the generative work.
+   * Unset or "off": no dreamer API, every job calls the instance's own model. "on": for a person with a
+   * dreamer, jobs wait for it and fall back to the instance's own model after DREAMER_PATIENCE_HOURS.
+   * "only": the instance's chat models are never called; work waits until a dreamer shows up.
+   * Embeddings and reranking stay on the instance's own model in every mode.
+   */
+  DREAMERS?: string;
+  /** DREAMERS=on: hours a thought waits for a dreamer before the instance's own model answers it. Default: 24. */
+  DREAMER_PATIENCE_HOURS?: string;
+  /**
    * "on": the ledger records which connector was given which memory and tells it once,
    * on its next get_context or recall, when that memory was replaced or deleted. Default: on (unset follows the
    * PostHog flag, src/flags.ts); "off" turns it off.

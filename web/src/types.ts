@@ -46,6 +46,17 @@ export interface Stats {
   failedJobs: number;
   lastReflection: string | null;
   bytes: number;
+  /** Only with dreamers on: background work that waits for the person's own machine. */
+  compute?: {
+    mode: "on" | "only";
+    jobs_waiting: number;
+    /** Jobs whose answers could not be used: they wait for another model or dreamer version. */
+    stuck: number;
+    open: number;
+    /** Kinds of work no dreamer of the person can do (only with mode "only"), and why. */
+    unserved: { class: string; open: number; why: string; needs_context?: number; largest_context?: number }[];
+    dreamers: { name: string; model: string | null; version: string | null; last_seen: string; exam: string; thoughts_done: number; holding: number; holding_since: string | null; timed_out: number }[];
+  };
 }
 
 export interface Me {

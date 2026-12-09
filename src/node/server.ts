@@ -52,10 +52,17 @@ const ai: AiConfig =
     ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN }
     : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL };
 if (provider === "cloudflare" && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
+// DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
+const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
 if (provider === "openai") {
   // The defaults are Workers AI model ids, which an OpenAI-compatible server doesn't know.
   if (!vars.EMBEDDING_MODEL) fail("set EMBEDDING_MODEL to an embedding model your AI server serves, e.g. bge-m3 on Ollama");
-  if (vars.EXTRACTION !== "off" && !vars.EXTRACTION_MODEL) fail("set EXTRACTION_MODEL to a chat model (e.g. qwen3:8b on Ollama), or EXTRACTION=off");
+  if (dreamersOnly) {
+    // Without chat models the names only label what a dreamer wrote.
+    vars.EXTRACTION_MODEL ||= "dreamer";
+    vars.RECORDS_MODEL ||= "dreamer";
+  }
+  if (vars.EXTRACTION !== "off" && !vars.EXTRACTION_MODEL) fail("set EXTRACTION_MODEL to a chat model (e.g. qwen3:8b on Ollama), or EXTRACTION=off, or DREAMERS=only");
   if (!vars.RERANK_MODEL) vars.RERANK_MODEL = "reranker";
   if (!vars.REFLECTION_MODEL && vars.EXTRACTION_MODEL) vars.REFLECTION_MODEL = vars.EXTRACTION_MODEL;
   if (!vars.REFLECTION_MODEL) console.warn("rhizome: no REFLECTION_MODEL or EXTRACTION_MODEL, nightly profile summaries will fail");
@@ -168,6 +175,7 @@ const users = (await control.prepare("SELECT COUNT(*) AS n FROM users").first<{ 
 
 console.log(`rhizome listening on http://${host}:${port}${publicUrl ? ` (public URL ${publicUrl.origin})` : ""}`);
 console.log(`data in ${dataDir}, ${resumed} memory store(s), AI via ${provider === "openai" ? ai.baseUrl : "Workers AI REST"}`);
+if (vars.DREAMERS) console.log(dreamersOnly ? "dreamers only: generative work waits for a dreamer, no chat model is called" : `dreamers: ${vars.DREAMERS}`);
 const problem = signInProblem(env);
 console.log(problem ? `explorer and OAuth consent are off: ${problem}` : `explorer sign-in: ${authMode(env)}`);
 if (!users && !vars.ADMIN_TOKEN && authMode(env) !== "password") {
