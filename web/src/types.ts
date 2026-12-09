@@ -50,8 +50,12 @@ export interface Stats {
   compute?: {
     mode: "on" | "only";
     jobs_waiting: number;
+    /** Jobs whose answers could not be used: they wait for another model or dreamer version. */
+    stuck: number;
     open: number;
-    dreamers: { name: string; model: string | null; last_seen: string; exam: string; thoughts_done: number }[];
+    /** Kinds of work no dreamer of the person can do (only with mode "only"), and why. */
+    unserved: { class: string; open: number; why: string }[];
+    dreamers: { name: string; model: string | null; version: string | null; last_seen: string; exam: string; thoughts_done: number }[];
   };
 }
 
