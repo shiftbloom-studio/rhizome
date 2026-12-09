@@ -114,7 +114,7 @@ The web UI at `/` shows the memory as a 3D graph.
 
 People sign in with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service, using a passkey or an email code. There is no other way in. Who may use rhizome is decided in stem: everyone in an organization whose app is rhizome's (`STEM_APP`, default `rhizome`) gets a memory of their own, and nobody has to touch rhizome for that. A reconcile run reads stem's directory every 10 minutes and creates the memory before the person ever signs in; their first sign-in would create it too.
 
-When someone leaves rhizome's organizations, they are suspended once two reconcile runs in a row miss them, so a single odd answer from stem locks nobody out. They can't sign in, and their agents' keys and OAuth tokens get 403. Nothing is deleted. Add them back and the next run (or their next sign-in) lifts the suspension.
+When someone leaves rhizome's organizations, they are suspended once two reconcile runs in a row miss them, so a single odd answer from stem locks nobody out. They can't sign in, and their agents' keys, OAuth tokens and dreamers get 403. Nothing is deleted. Add them back and the next run (or their next sign-in) lifts the suspension.
 
 | Variable | Meaning |
 | --- | --- |
@@ -275,7 +275,7 @@ npm run setup
 npm run local                 # builds the explorer and the server, then starts on http://localhost:8787
 ```
 
-Register rhizome in your stem first ([docs/stem.md](docs/stem.md)). stem only takes `https` return addresses on a real hostname, so rhizome needs its `PUBLIC_URL` behind TLS for sign-in, also at home (see below). Then open your `PUBLIC_URL` and sign in with stem. Your memory exists once you are in rhizome's organization in stem. To connect an agent, add `<PUBLIC_URL>/mcp` as an MCP server and approve it (OAuth), or create a client with an API key through the admin API as in step 5 below. Your user id for that is `userId` at `<PUBLIC_URL>/ui/api/me` while you are signed in.
+Register rhizome in your stem first ([docs/stem.md](docs/stem.md)). stem only takes `https` return addresses on a real hostname, so rhizome needs its `PUBLIC_URL` behind TLS for sign-in, also at home (see below). Then open your `PUBLIC_URL` and sign in with stem. Your memory exists once you are in rhizome's organization in stem. To connect an agent, add `<PUBLIC_URL>/mcp` as an MCP server and approve it (OAuth), or create a client with an API key through the admin API as in step 5 below. Your user id for that is `userId` at `<PUBLIC_URL>/ui/api/me` while you are signed in. To do the background thinking on your own PC instead of the server, set `DREAMERS=only`, leave out the chat model, and point the dreamer program (`rhizome-dreamer`) at `PUBLIC_URL`: it shows a consent page you approve after signing in with stem ([docs/dreamers.md](docs/dreamers.md)).
 
 Things worth knowing:
 
