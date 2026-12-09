@@ -74,6 +74,8 @@ export const RETRY_TEMPERATURES = [0.3, 0.6];
 export const UNUSABLE_ANSWER = /model output invalid twice|could not be done by the dreamer/;
 /** What did the thinking: a dreamer's model and the version of the dreamer program. */
 export const dreamerMark = (model: unknown, version: unknown): string => `${model ?? ""}@${version ?? ""}`;
+/** The refusal of an exchange that names a dreamer id another key of the person uses (403). */
+export const OTHER_KEY = "this dreamer id belongs to another key";
 /** A dreamer that has not been seen for this long is forgotten, so its person is served by the instance again. */
 export const DREAMER_TTL_MS = 30 * 86_400_000;
 

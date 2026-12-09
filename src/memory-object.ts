@@ -19,6 +19,7 @@ import {
   EXAM_CASES,
   LEASE_SECONDS,
   MAX_VOIDED,
+  OTHER_KEY,
   PRIORITY,
   PROTOCOL,
   PUMP_MS,
@@ -2930,6 +2931,10 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     this.tidyThoughts(mode);
     const me = req.dreamer;
+    // A dreamer's id belongs to the key that first used it: another key of the same person cannot
+    // renew or give back its leases, or take over its exam.
+    const owner = this.sql.exec("SELECT client_id FROM dreamers WHERE id = ?", me.id).toArray()[0];
+    if (owner && owner.client_id !== client.id) throw new Error(OTHER_KEY);
     this.sql.exec(
       `INSERT INTO dreamers (id, client_id, name, version, model, context, capacity, tps, first_seen, last_seen)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
