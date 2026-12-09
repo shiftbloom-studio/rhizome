@@ -53,7 +53,13 @@ export const MAX_WORKING = 64;
 export const MAX_EXCHANGE_BYTES = MAX_RESULTS * MAX_RESULT_BYTES + 64 * 1024;
 /** An exchange runs jobs for about this long before it answers. */
 export const PUMP_MS = 8_000;
-/** Thoughts of one job that may be voided in a row, because its prompt keeps changing, before the job fails. */
+/**
+ * Thoughts of one job that may go to waste in a row before the job fails the normal way. Most
+ * calls are pinned (MemoryObject.asked), so what other jobs write no longer changes a prompt.
+ * What is left: a note that a pinned prompt showed moved, so the call has to be asked again
+ * (a dream neighbourhood, a digest), and the "answer again" follow-up of an answer that could
+ * not be used. A job whose notes are rewritten under it again and again stops here.
+ */
 export const MAX_VOIDED = 5;
 /** A dreamer that has not been seen for this long is forgotten, so its person is served by the instance again. */
 export const DREAMER_TTL_MS = 30 * 86_400_000;
