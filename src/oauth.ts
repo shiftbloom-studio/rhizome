@@ -5,15 +5,14 @@
 // server metadata (RFC 8414), dynamic client registration (RFC 7591),
 // authorization code with PKCE S256 only, refresh token rotation, revocation.
 //
-// The consent page needs a signed-in person (Cloudflare Access, the built-in
-// password sign-in or a sign-in proxy, see identity.ts), so only they can approve
-// a connector. Approving maps the connector to a rhizome client (one agent of
+// The consent page needs a person signed in with stem (see identity.ts), so only
+// they can approve a connector. Approving maps the connector to a rhizome client (one agent of
 // one provider) and issues short-lived API keys as access tokens.
 
 import { Hono } from "hono";
-import { KEY_PREFIX } from "./auth";
+import { KEY_PREFIX, SUSPENDED_MESSAGE } from "./auth";
 import type { Env } from "./env";
-import { identify, hmacHex, signInHint, signInUrl } from "./identity";
+import { identify, hmacHex, signedIn, signInHint, signInUrl } from "./identity";
 import { newId, newSecret, sha256Hex } from "./ids";
 import { DEFAULT_GRANTS, isValidSlug } from "./scopes";
 
@@ -194,9 +193,7 @@ async function checkAuthorize(env: Env, url: string, p: Record<string, string | 
 
 async function signedInUser(env: Env, req: Request): Promise<{ id: string; name: string; email: string; key: string } | null> {
   const identity = await identify(env, req);
-  if (!identity) return null;
-  const user = await env.CONTROL_DB.prepare("SELECT id, name FROM users WHERE email = ?").bind(identity.email).first<{ id: string; name: string }>();
-  return user ? { ...user, email: identity.email, key: identity.key } : null;
+  return identity ? { id: identity.userId, name: identity.name, email: identity.email, key: identity.key } : null;
 }
 
 /** Guesses agent and provider slugs from the app's name, e.g. "Claude" → claude / anthropic. */
@@ -216,8 +213,10 @@ oauth.get("/oauth/authorize", async (c) => {
   if (checked instanceof Response) return checked;
   const user = await signedInUser(c.env, c.req.raw);
   if (!user) {
+    const state = await signedIn(c.env, c.req.raw);
+    if (!state.ok && state.reason === "suspended") return page("Access removed", "<p>Your access to rhizome was removed in stem, so you can't connect apps right now. Your memory is kept.</p>", 403);
     const login = signInUrl(c.env, new URL(c.req.url).pathname + new URL(c.req.url).search);
-    if (login && !(await identify(c.env, c.req.raw))) return c.redirect(login, 302);
+    if (login) return c.redirect(login, 302);
     return page("Sign-in needed", `<p>${signInHint(c.env)}, then start the connection again.</p>`, 401);
   }
   const { client, params } = checked;
@@ -383,6 +382,7 @@ oauth.post("/oauth/token", async (c) => {
     const code = typeof form.code === "string" ? form.code : "";
     const verifier = typeof form.code_verifier === "string" ? form.code_verifier : "";
     if (!code || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return oauthError("invalid_request", "code and a valid code_verifier are required");
+    if (await suspendedGrant(db, "code_hash", await sha256Hex(code))) return suspendedError();
     // Single use: the code is cleared in the same statement that reads it.
     const grant = await db
       .prepare(
@@ -400,6 +400,8 @@ oauth.post("/oauth/token", async (c) => {
   if (form.grant_type === "refresh_token") {
     const token = typeof form.refresh_token === "string" ? form.refresh_token : "";
     if (!token.startsWith(REFRESH_PREFIX)) return oauthError("invalid_grant", "unknown refresh token");
+    // Checked before rotation, so the connection works again once the suspension is lifted.
+    if (await suspendedGrant(db, "refresh_hash", await sha256Hex(token))) return suspendedError();
     // Rotation: the old refresh token is cleared in the same statement that reads it,
     // so two concurrent requests with one token cannot both get a new pair.
     const grant = await db
@@ -515,4 +517,19 @@ footer{margin-top:28px;font-size:13px;color:var(--ink60)}footer a{color:var(--in
       "referrer-policy": "same-origin",
     },
   });
+}
+
+// -------------------------------------------------------------- suspension
+
+/** Whether the person behind a code or refresh token is suspended in stem (src/people.ts). */
+async function suspendedGrant(db: D1Database, column: "code_hash" | "refresh_hash", hash: string): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT u.suspended_at FROM oauth_grants g JOIN clients c ON c.id = g.client_id JOIN users u ON u.id = c.user_id WHERE g.${column} = ?`)
+    .bind(hash)
+    .first<{ suspended_at: number | null }>();
+  return Boolean(row?.suspended_at);
+}
+
+function suspendedError(): Response {
+  return oauthError("access_denied", SUSPENDED_MESSAGE, 403);
 }

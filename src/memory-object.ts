@@ -2122,6 +2122,20 @@ export class MemoryObject extends DurableObject<Env> {
     return { scheduled: true };
   }
 
+  /**
+   * Ties a new memory to its person before any agent or page touches it, and pauses (suspended) or resumes
+   * its background work. Called from src/people.ts when stem adds, removes or restores a person.
+   */
+  async provision(userId: string, suspended = false): Promise<{ userId: string; suspended: boolean }> {
+    const owner = this.meta("user_id");
+    if (owner && owner !== userId) throw new Error("this memory belongs to another person");
+    if (!owner) this.setMeta("user_id", userId);
+    const was = this.meta("suspended") === "1";
+    this.setMeta("suspended", suspended ? "1" : "0");
+    if (was && !suspended) await this.kick(1_000);
+    return { userId, suspended };
+  }
+
   // ------------------------------------------------------------ open loops
 
   /**
@@ -2202,6 +2216,8 @@ export class MemoryObject extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const userId = this.meta("user_id");
     if (!userId) return;
+    // Suspended in stem (src/people.ts): no background work until provision() lifts it.
+    if (this.meta("suspended") === "1") return;
     const outboxLeft = await this.drainOutbox(userId);
     if (outboxLeft !== "ok") return;
     this.wakeDream();
