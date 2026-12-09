@@ -91,8 +91,8 @@ export async function provision(env: Env, p: StemPerson, verified?: () => Promis
   const id = newId();
   try {
     await db
-      .prepare("INSERT INTO users (id, name, created_at, email, stem_sub) VALUES (?, ?, ?, ?, ?)")
-      .bind(id, name || email.split("@")[0] || "person", Date.now(), email || null, p.sub)
+      .prepare("INSERT INTO users (id, name, created_at, email, stem_sub, memory_pending_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(id, name || email.split("@")[0] || "person", Date.now(), email || null, p.sub, Date.now())
       .run();
   } catch (e) {
     // Created by a parallel run (sign-in and reconcile at once): take that one.
@@ -100,30 +100,37 @@ export async function provision(env: Env, p: StemPerson, verified?: () => Promis
     if (again) return { outcome: "existing", userId: again.id };
     throw e;
   }
-  try {
-    await memory(env, id).provision(id);
-  } catch (e) {
-    // The memory ties itself to the person on first use anyway.
-    console.error("setting up the memory of a new person failed:", e instanceof Error ? e.message : String(e));
-  }
+  // The memory ties itself to the person on first use anyway; the next run tries again if this fails.
+  await syncMemory(env, id, false).catch((e: unknown) => console.error("setting up the memory of a new person failed:", String(e)));
   return { outcome: "created", userId: id };
+}
+
+/**
+ * Brings a person's memory object in line with their row (paused or not), then clears the row's mark, unless
+ * the row was marked again meanwhile (a suspension and a restore crossing): that mark is the next run's.
+ */
+async function syncMemory(env: Env, userId: string, suspended: boolean): Promise<void> {
+  const db = env.CONTROL_DB;
+  const row = await db.prepare("SELECT memory_pending_at FROM users WHERE id = ?").bind(userId).first<{ memory_pending_at: number | null }>();
+  await memory(env, userId).provision(userId, suspended);
+  if (row?.memory_pending_at != null) await db.prepare("UPDATE users SET memory_pending_at = NULL WHERE id = ? AND memory_pending_at = ?").bind(userId, row.memory_pending_at).run();
 }
 
 /** Lifts a suspension (sign-in of someone who is back in stem, or reconcile). */
 export async function restore(env: Env, userId: string): Promise<boolean> {
-  const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL WHERE id = ? AND suspended_at IS NOT NULL").bind(userId).run();
+  const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NOT NULL").bind(Date.now(), userId).run();
   if (!res.meta.changes) return false;
-  await memory(env, userId).provision(userId, false).catch((e: unknown) => console.error("resuming a memory failed:", String(e)));
+  await syncMemory(env, userId, false).catch((e: unknown) => console.error("resuming a memory failed:", String(e)));
   return true;
 }
 
 async function suspend(env: Env, userId: string, now: number): Promise<void> {
   const db = env.CONTROL_DB;
   await db.batch([
-    db.prepare("UPDATE users SET suspended_at = ?, stem_missing_at = NULL WHERE id = ? AND suspended_at IS NULL").bind(now, userId),
+    db.prepare("UPDATE users SET suspended_at = ?, stem_missing_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NULL").bind(now, Date.now(), userId),
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
   ]);
-  await memory(env, userId).provision(userId, true).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
+  await syncMemory(env, userId, true).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
 }
 
 // ----------------------------------------------------------------- directory
@@ -199,6 +206,8 @@ export interface ReconcileReport {
 export interface ReconcileOptions {
   /** The operator's sync: suspend people missing from the directory now, without waiting for a second run. */
   suspendNow?: boolean;
+  /** The operator's sync: bring every linked person's memory in line, not only the marked ones. */
+  everyone?: boolean;
 }
 
 /**
@@ -263,12 +272,15 @@ export async function reconcile(env: Env, now = Date.now(), opts: ReconcileOptio
   const expired = await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run();
   report.sessionsDeleted = expired.meta.changes ?? 0;
 
-  // Every linked person's memory follows the control database, on every run. The call is idempotent, so a
-  // pause or resume that failed earlier (the object was being reset) is simply made again here.
-  const { results: states } = await db.prepare("SELECT id, suspended_at FROM users WHERE stem_sub IS NOT NULL").all<{ id: string; suspended_at: number | null }>();
+  // Memories follow the control database. A scheduled run calls only those whose row is marked (suspended,
+  // restored or created, and the memory has not answered since), so a pause or resume that failed earlier is
+  // made again here; the operator's sync goes over everyone. The call is idempotent.
+  const { results: states } = await db
+    .prepare(`SELECT id, suspended_at FROM users WHERE ${opts.everyone ? "stem_sub IS NOT NULL" : "memory_pending_at IS NOT NULL"}`)
+    .all<{ id: string; suspended_at: number | null }>();
   for (const u of states) {
     try {
-      await memory(env, u.id).provision(u.id, Boolean(u.suspended_at));
+      await syncMemory(env, u.id, Boolean(u.suspended_at));
     } catch (e) {
       report.errors.push(`memory of ${u.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
