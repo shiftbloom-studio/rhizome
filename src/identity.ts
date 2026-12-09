@@ -90,7 +90,7 @@ export function cookie(req: Request, name: string): string | undefined {
 // -------------------------------------------------------------------- crypto
 
 export function b64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/={1,2}$/, "");
 }
 
 function unb64url(input: string): Uint8Array {
