@@ -120,8 +120,12 @@ describe("planDream guards", () => {
   });
 
   it("finds names and negations", () => {
-    expect([...names("The user attended Rachel and Mike's wedding. Emily was there too, I think.")]).toEqual(["rachel", "mike"]);
-    expect([...names("Trips:\n- Lisbon (2023-03-12)\n- took the Porto train")]).toEqual(["porto"]);
+    expect([...names("The user attended Rachel and Mike's wedding. Emily was there too, I think.")]).toEqual(["rachel", "mike", "emily"]);
+    expect([...names("Trips:\n- Lisbon (2023-03-12)\n- took the Porto train")]).toEqual(["trips", "lisbon", "porto"]);
+    // A name can start a sentence; a common starter or a word also used in lowercase does not count.
+    expect([...names("Max is the user's beagle. It likes walks. Coffee is fine, coffee every day.")]).toEqual(["max"]);
+    // A title does not end the sentence.
+    expect([...names("Dr. Smith referred the user to Dr. Jones.")]).toEqual(["dr", "smith", "jones"]);
     expect(negated("The user no longer prefers dark roast.")).toBe(true);
     expect(negated("The user doesn't eat meat.")).toBe(true);
     expect(negated("Der Nutzer trinkt keinen Kaffee.")).toBe(true);
@@ -166,6 +170,28 @@ describe("planDream guards", () => {
     );
     expect(plan.rewrite).toEqual([{ id: "p", content: "The wedding of Rachel and Mike was at Rachel's place." }]);
     expect(plan.rejected).toEqual(["rewrite m: negation changed", "rewrite p: names changed", "rewrite p: names changed"]);
+  });
+
+  it("sees a name that starts a sentence, in merges and rewrites", () => {
+    const pets = [
+      note("p1", "Max is the user's beagle.", "2023-01-01"),
+      note("p2", "Bella is the user's beagle.", "2023-01-01"),
+      note("f", "it cost 450 dollars", "2023-06-03", { trust: "agent_inference" }),
+      note("c", "Anna called about the trip.", "2023-06-03", { trust: "agent_inference" }),
+    ];
+    const plan = planDream(
+      {
+        merge: [{ keep: 0, drop: [1] }],
+        rewrite: [
+          { note: 2, text: "Rachel's wedding cost 450 dollars." },
+          { note: 3, text: "Emily called about the trip." },
+        ],
+      },
+      pets,
+    );
+    expect(plan.merge).toEqual([]);
+    expect(plan.rewrite).toEqual([]);
+    expect(plan.rejected).toEqual(["merge p2 into p1: names differ", "rewrite f: names changed", "rewrite c: names changed"]);
   });
 
   it("does not let a rollup put the parts of two dates together", () => {
