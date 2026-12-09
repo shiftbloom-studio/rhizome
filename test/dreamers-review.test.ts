@@ -3,8 +3,9 @@
 // interrupted, a dreamer that left during its exam, and one that names another's id.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXTRACTION_PROMPT, PROFILE_PROMPT } from "../src/intel";
-import { EXAM_CASES, parseExchange } from "../src/thoughts";
-import { agent, ask, DREAMER, examAnswer, examined, thinker, world, type World } from "./support/dreamers";
+import { createHash } from "node:crypto";
+import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, parseExchange } from "../src/thoughts";
+import { agent, ask, DREAMER, examAnswer, examined, isExtraction, thinker, world, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
 let now = T;
@@ -27,7 +28,7 @@ const settle = async (w: World, rounds = 5) => {
 };
 
 const TEA = JSON.stringify({ facts: [{ statement: "The user likes green tea.", kind: "preference", scope: "profile", trust: "user_explicit", entities: [] }], entities: [] });
-const script = (system: string, _user: string) => (system === EXTRACTION_PROMPT ? TEA : system === PROFILE_PROMPT ? "## Profile\n- digest" : "{}");
+const script = (system: string, _user: string) => (isExtraction(system) ? TEA : system === PROFILE_PROMPT ? "## Profile\n- digest" : "{}");
 const tea = (w: World) => w.mo.addEpisode(agent, { scope: "profile", tEvent: day("2026-11-20"), messages: [{ role: "user", content: "I really like green tea in the morning, please remember." }] });
 
 /** One conversation whose extraction waits for a dreamer that passed its exam. */
@@ -146,6 +147,76 @@ describe("an extraction answer that cannot be used", () => {
     expect(again.id).not.toBe(t.id);
     await w.mo.exchange(thinker, ask({ results: [{ id: again.id, text: TEA }], want: 0 }));
     expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
+  });
+});
+
+describe("the extraction prompt", () => {
+  const RULE =
+    " What happened in the person's life is a fact about their world when it comes with a date or an amount (a purchase, an expense, a visit, a trip, a deadline, a milestone reached): keep it, with the amount and the date. Chatter about the task at hand still gives nothing.";
+  /** A world that keeps the system prompts the instance's own model was called with. */
+  const watched = (env: Record<string, string>) => {
+    const own: string[] = [];
+    const w = world((system, user) => {
+      own.push(system);
+      return script(system, user);
+    }, { RECORDS: "off", DREAMING: "off", ...env });
+    return { w, own };
+  };
+
+  it("of the instance's own model is the text of main, byte for byte", () => {
+    // sha256 of EXTRACTION_PROMPT in src/intel.ts on main. The extraction benchmark replays that
+    // model's answers from a cache keyed by the prompt: a change here is a change of what was measured.
+    expect(EXTRACTION_PROMPT).toHaveLength(2484);
+    expect(createHash("sha256").update(EXTRACTION_PROMPT).digest("hex")).toBe("f3e85ad9452d16cfd3e84d2a42a8a09f5d35ee13f882b1ed29e41e3d853e58a8");
+  });
+
+  it("of a dreamer is that text with one more rule, and nothing else differs", () => {
+    expect(DREAMER_EXTRACTION_PROMPT).toContain(RULE);
+    expect(DREAMER_EXTRACTION_PROMPT.replace(RULE, "")).toBe(EXTRACTION_PROMPT);
+    expect(EXTRACTION_PROMPT).not.toContain("What happened in the person's life");
+    for (const c of EXAM_CASES.filter((x) => x.name === "extract.facts" || x.name === "extract.none" || x.name === "extract.events")) expect(c.system).toBe(DREAMER_EXTRACTION_PROMPT);
+  });
+
+  it("with DREAMERS unset: the instance's model gets main's text", async () => {
+    const { w, own } = watched({});
+    await tea(w);
+    await settle(w, 3);
+    expect(own).toEqual([EXTRACTION_PROMPT]);
+    expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
+  });
+
+  it("only: the dreamer's thought carries the rule, and the instance's model is never asked", async () => {
+    const { w, own } = watched({ DREAMERS: "only" });
+    examined(w.db);
+    await tea(w);
+    await settle(w, 3);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    expect(t.system).toBe(DREAMER_EXTRACTION_PROMPT);
+    expect(own).toEqual([]);
+  });
+
+  it("on: the dreamer was given the rule, and after the patience the instance's model gets main's text", async () => {
+    const { w, own } = watched({ DREAMERS: "on", DREAMER_PATIENCE_HOURS: "2" });
+    examined(w.db);
+    await tea(w);
+    await settle(w, 3);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    expect(t.system).toBe(DREAMER_EXTRACTION_PROMPT);
+    now += 2 * HOUR + MINUTE;
+    await settle(w, 3);
+    expect(own).toEqual([EXTRACTION_PROMPT]);
+    expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
+  });
+
+  it("on: a conversation the dreamer could not do goes to the instance's model with main's text", async () => {
+    const { w, own } = watched({ DREAMERS: "on" });
+    examined(w.db);
+    await tea(w);
+    await settle(w, 3);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    await w.mo.exchange(thinker, ask({ results: [{ id: t.id, error: "cannot do this", retry: false }], want: 0 }));
+    await settle(w, 3);
+    expect(own).toEqual([EXTRACTION_PROMPT]);
   });
 });
 

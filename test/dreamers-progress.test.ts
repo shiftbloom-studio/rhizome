@@ -4,10 +4,10 @@
 // it is unusable only where the note it points at has itself moved.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_PROMPT } from "../src/dreaming";
-import { EXTRACTION_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, RESOLVER_PROMPT } from "../src/intel";
+import { NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
-import type { WireThought } from "../src/thoughts";
-import { agent, ask, DREAMER, examined, thinker, world, type Script, type World } from "./support/dreamers";
+import { DREAMER_EXTRACTION_PROMPT, type WireThought } from "../src/thoughts";
+import { agent, ask, DREAMER, examined, isExtraction, thinker, world, type Script, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
 let now = T;
@@ -63,7 +63,7 @@ const FACTS = [
 
 /** Says "same" when memory already holds the statement, and lets every close pair stand as two notes. */
 const calm: Script = (system, user) => {
-  if (system === EXTRACTION_PROMPT) {
+  if (isExtraction(system)) {
     const statement = FACTS[Number(/conversation (\d+)\b/.exec(user)![1])]!;
     const i = related(user).findIndex((l) => shown(l) === statement);
     return JSON.stringify({ facts: [fact(statement, i < 0 ? {} : { relation: "same", related: i })], entities: [] });
@@ -110,7 +110,7 @@ async function work(w: World, way: Way) {
     if (way.vanishAfter !== undefined && me === DREAMER && seen.size >= way.vanishAfter) {
       lost = held.length;
       // A conversation's prompt that was out and never answered is built again at the next hand-out.
-      rebuilt = held.filter((t) => t.system === EXTRACTION_PROMPT).length;
+      rebuilt = held.filter((t) => isExtraction(t.system)).length;
       held = [];
       me = SECOND;
       now += 16 * MINUTE; // its leases run out
@@ -180,7 +180,7 @@ const BIKE = "The atlas project has a cargo bike for deliveries.";
 
 /** Labels the new rent as an update of the old one when the prompt shows it; otherwise it says nothing about relations. */
 const rent: Script = (system, user) => {
-  if (system === EXTRACTION_PROMPT) {
+  if (isExtraction(system)) {
     const episode = user.split("\n\nRelated memory:")[0]!;
     const i = related(user).findIndex((l) => shown(l) === RENT40);
     if (/40 euros/.test(episode)) return JSON.stringify({ facts: [fact(RENT40)], entities: [] });
@@ -224,7 +224,7 @@ describe("a backlog of conversations on one topic that was stored before a dream
       if (res.done && !results.length) break;
     }
     // One question per conversation, in the order they came, and none of them twice.
-    expect(seen.map((t) => t.system)).toEqual([EXTRACTION_PROMPT, EXTRACTION_PROMPT, EXTRACTION_PROMPT]);
+    expect(seen.map((t) => t.system)).toEqual([DREAMER_EXTRACTION_PROMPT, DREAMER_EXTRACTION_PROMPT, DREAMER_EXTRACTION_PROMPT]);
     expect(seen.map((t) => /(40 euros|55 euros|north window)/.exec(t.user.split("\n\nRelated memory:")[0]!)![1])).toEqual(["40 euros", "55 euros", "north window"]);
     // The first had nothing to look at. The second lists what the first brought, the third what both brought.
     expect(related(seen[0]!.user)).toEqual([]);
@@ -262,7 +262,7 @@ describe("a backlog of conversations on one topic that was stored before a dream
       if (res.done && !results.length) break;
     }
     expect(seen).toHaveLength(4);
-    expect(seen.every((t) => t.system === EXTRACTION_PROMPT)).toBe(true);
+    expect(seen.every((t) => t.system === DREAMER_EXTRACTION_PROMPT)).toBe(true);
     expect(related(seen[2]!.user).map(shown)).toEqual([RENT40]);
     expect(current(w)).toEqual([BIKE, WINDOW, RENT55].sort());
     expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
@@ -463,7 +463,7 @@ const RUNS5 = "The user runs 5 times every week.";
 
 /** Labels each fact as an update of the note it sees in the prompt, and calls a close pair an update (license) or a contradiction (runs). */
 const moving: Script = (system, user) => {
-  if (system === EXTRACTION_PROMPT) {
+  if (isExtraction(system)) {
     const episode = user.split("\n\nRelated memory:")[0]!;
     const lines = related(user);
     const at = (re: RegExp) => {

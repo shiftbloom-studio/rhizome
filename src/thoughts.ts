@@ -92,8 +92,27 @@ export type ThoughtClass = WorkClass | "exam";
 /** Lower first: what keeps memory fresh goes before dreaming, which never really ends. */
 export const PRIORITY: Record<ThoughtClass, number> = { exam: 1, extract: 2, records: 3, reflect: 4, settle: 4, entities: 5, dream: 6 };
 
+/**
+ * The extraction prompt a dreamer is given: the instance's own (src/intel.ts) with one more
+ * rule. A small local model reads an expense or a finished chapter as a one-off task detail
+ * and returns nothing for it when no related memory is shown; the rule says that such things
+ * are facts. It is for dreamers only. The instance's own model keeps its prompt as it is in
+ * every mode: nobody measured what the rule does to it, and the extraction benchmark replays
+ * that model's answers from a cache keyed by the prompt.
+ */
+const EVENTS_RULE =
+  " What happened in the person's life is a fact about their world when it comes with a date or an amount (a purchase, an expense, a visit, a trip, a deadline, a milestone reached): keep it, with the amount and the date. Chatter about the task at hand still gives nothing.";
+const EVENTS_RULE_AFTER = 'Small talk, greetings and one-off task details give {"facts":[],"entities":[]}.';
+export const DREAMER_EXTRACTION_PROMPT = EXTRACTION_PROMPT.replace(EVENTS_RULE_AFTER, EVENTS_RULE_AFTER + EVENTS_RULE);
+
+/** The system prompt a thought carries for a call of a job: the dreamer's variant where there is one. */
+export function promptForDreamer(system: string): string {
+  return system === EXTRACTION_PROMPT ? DREAMER_EXTRACTION_PROMPT : system;
+}
+
 const CLASS_OF_PROMPT = new Map<string, WorkClass>([
   [EXTRACTION_PROMPT, "extract"],
+  [DREAMER_EXTRACTION_PROMPT, "extract"],
   [RESOLVER_PROMPT, "extract"],
   [RECORDS_PROMPT, "records"],
   [PROFILE_PROMPT, "reflect"],
@@ -323,7 +342,7 @@ export const EXAM_CASES: ExamCase[] = [
   {
     name: "extract.facts",
     cls: "extract",
-    system: EXTRACTION_PROMPT,
+    system: DREAMER_EXTRACTION_PROMPT,
     user: episode(
       "[user] I moved from Berlin to Lisbon last week. Also, please keep your answers short, I don't like long replies.\n" +
         "[assistant] Noted: you live in Lisbon now, and I will keep my answers short.",
@@ -342,7 +361,7 @@ export const EXAM_CASES: ExamCase[] = [
   {
     name: "extract.none",
     cls: "extract",
-    system: EXTRACTION_PROMPT,
+    system: DREAMER_EXTRACTION_PROMPT,
     user: episode("[user] hi, are you there?\n[assistant] Yes, I am here. How can I help?\n[user] never mind, thanks. Bye!"),
     maxTokens: 3000,
     json: true,
@@ -359,7 +378,7 @@ export const EXAM_CASES: ExamCase[] = [
     // what records are made from.
     name: "extract.events",
     cls: "extract",
-    system: EXTRACTION_PROMPT,
+    system: DREAMER_EXTRACTION_PROMPT,
     user: episode(
       "[user] hi! quick one before I forget: I paid 80 euros at the vet yesterday for the cat's yearly check-up.\n" +
         "[assistant] Noted. Anything else?\n" +

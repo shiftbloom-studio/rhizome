@@ -5,7 +5,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MemoryObject } from "../../src/memory-object";
 import type { Client } from "../../src/scopes";
-import { EXAM_CASES, dreamerMark, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
+import { EXTRACTION_PROMPT } from "../../src/intel";
+import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, dreamerMark, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
 import { fakeEnv, fakeState } from "./fake-do";
 
 export const GRANTS = { read: ["profile", "project:*", "agent:self"], write: ["profile", "project:*", "agent:self"] };
@@ -60,6 +61,9 @@ export function examined(db: DatabaseSync, dreamer: { id: string; name: string; 
      ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model, version = excluded.version, last_seen = excluded.last_seen`,
   ).run(dreamer.id, dreamer.name, dreamer.model, dreamer.version ?? null, JSON.stringify(exam), dreamer.model, Date.now(), Date.now());
 }
+
+/** True for the extraction prompt, the instance's own or the one a dreamer is given (it carries one more rule). */
+export const isExtraction = (system: string): boolean => system === EXTRACTION_PROMPT || system === DREAMER_EXTRACTION_PROMPT;
 
 export const ask = (over: Partial<ExchangeRequest> = {}, dreamer = DREAMER): ExchangeRequest => ({ dreamer, results: [], working: [], want: 1, leaving: false, ...over });
 
