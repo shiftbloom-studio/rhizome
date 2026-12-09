@@ -48,8 +48,19 @@ async function read(order: (typeof S2)[], trust = { march: "user_explicit", apri
   const links = (w.db.prepare("SELECT src, dst, kind FROM links WHERE kind IN ('supersedes', 'contradicts')").all() as Record<string, unknown>[]).map(
     (l) => `${l.src === april.id ? "april" : "march"} ${l.kind} ${l.dst === april.id ? "april" : "march"}`,
   );
-  return { rows, march, april, links };
+  const keys = (w.db.prepare("SELECT k.keys AS keys FROM chunk_keys k JOIN items i ON i.rowid = k.rowid WHERE i.kind = 'chunk'").all() as Record<string, unknown>[]).map((r) => String(r.keys)).sort();
+  return { rows, march, april, links, keys };
 }
+
+describe("the fact keys of the two conversations", () => {
+  it("come out the same in both orders: the replaced fact finds no excerpt", async () => {
+    const inOrder = await read([S2, S4]);
+    const reversed = await read([S4, S2]);
+    expect(reversed.keys).toEqual(inOrder.keys);
+    expect(inOrder.keys.some((k) => k.includes("30 April"))).toBe(true);
+    for (const { keys } of [inOrder, reversed]) expect(keys.some((k) => k.includes("15 March"))).toBe(false);
+  });
+});
 
 describe("an update between two conversations", () => {
   it("ends with the later one current, whichever was read first", async () => {

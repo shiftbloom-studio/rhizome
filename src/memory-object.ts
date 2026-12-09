@@ -3498,6 +3498,8 @@ export class MemoryObject extends DurableObject<Env> {
     }
 
     const created: string[] = [];
+    /** Indexes of facts stored as already replaced (the note they would update is the later one). */
+    const born = new Set<number>();
     const counts: Record<string, number> = { same: 0, update: 0, contradicts: 0, new: 0 };
     let forgotten = false;
     this.ctx.storage.transactionSync(() => {
@@ -3574,8 +3576,10 @@ export class MemoryObject extends DurableObject<Env> {
         if (p.fact.heldFor) this.hold(id, p.fact.scope, p.fact.heldFor, "extraction", now);
         if (relation === "update" && target) {
           // The fact is the earlier one: it is stored with its history, replaced by the note that was already there.
-          if (earlier) this.supersede(id, target.id, now);
-          else this.supersede(target.id, id, now);
+          if (earlier) {
+            this.supersede(id, target.id, now);
+            born.add(p.n);
+          } else this.supersede(target.id, id, now);
         }
         if (relation === "contradicts" && target) this.link(id, target.id, "contradicts", p.similarity, now);
         for (const name of p.fact.entities) {
@@ -3590,7 +3594,10 @@ export class MemoryObject extends DurableObject<Env> {
       );
     });
     if (forgotten) return;
-    this.storeFactKeys(episodeId, facts.map((f) => f.statement), vectors);
+    // A fact that was stored as already replaced gives no key, as a note replaced later gives
+    // none (rebuildFactKeys): the keys are the same whatever order the conversations were read in.
+    const keyed = facts.map((_, n) => n).filter((n) => !born.has(n));
+    this.storeFactKeys(episodeId, keyed.map((n) => facts[n]!.statement), keyed.map((n) => vectors[n]));
     if (created.length) this.queueRecords();
     if (created.length) await this.kick(100);
   }
