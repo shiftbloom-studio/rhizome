@@ -161,7 +161,9 @@ arrived since.
 
 A thought is not handed to a dreamer whose context window is too small for it:
 `ceil((system.length + user.length) / 3) + max_tokens > context`. It waits for a
-bigger dreamer, or in `on` mode for patience.
+bigger dreamer, or in `on` mode for patience. While it waits it holds nothing
+back, and with `only` the `compute` block of stats lists it under `unserved`
+with the window it needs and the windows your dreamers offer.
 
 ### Conversations are read one after another
 
@@ -174,7 +176,16 @@ itself which note it repeats or changes. From the hand-out on the prompt is
 fixed, as described above.
 
 Conversations of one scope are handed out one at a time, in the order they
-arrived: the next one waits until the one before it is done. The result does
+arrived: the next one waits while the one before it is being read. That means
+one of three things: a thought of it is leased and the lease still runs, a
+thought of it is ready and fits the asking dreamer (it only waits for a free
+slot), or its answers are in and it is about to be written. A conversation
+that the asking dreamer cannot be given never holds the ones behind it: one
+whose prompt is too large for that dreamer's context window, one that is stuck
+or between two tries, one whose tries are used up, one the instance's own model
+is to read. The ones behind it are read without it, and when it is read later
+its facts are placed by the time they were said. A dreamer that went away holds
+its scope for at most one lease time (15 minutes after its last call). The result does
 not depend on how many slots a dreamer has. Conversations of other scopes and
 other kinds of work (filing records) fill the free slots; a reflection and a
 dream pass start when the conversations this dreamer can read are done. A
@@ -439,8 +450,18 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
   be read and have no thought yet.
 - `dreamers[].thoughts_done`: every answer the dreamer handed in that was taken,
   the thoughts of each exam it sat included.
-- `unserved`: with `only`, kinds of work with open thoughts that none of the
-  person's dreamers can do, and why. Empty with `on`.
+- `unserved`: with `only`, open work that none of the person's dreamers can
+  take, at most one entry per class. Empty with `on`. Two cases:
+  - No dreamer passed the exam for the class: `open` counts all its open
+    thoughts and `why` is the reason from the exam.
+  - Dreamers can do the class, but a thought is too large for the context
+    window of every one of them (a long conversation, a digest of many notes):
+    `open` counts those thoughts, `needs_context` is the window the largest of
+    them needs, `largest_context` the largest window among those dreamers, and
+    `why` says both, for example `needs a context window of 9120 tokens; your
+    dreamers offer attic: 8192; give a dreamer a larger context window`. Start
+    the dreamer with a larger context window, or connect one on a machine that
+    has room for it. The two fields are only present in this case.
 
 The explorer shows one line in its side panel while jobs wait for a dreamer.
 
