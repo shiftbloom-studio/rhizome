@@ -145,6 +145,7 @@ describe("sign-in", () => {
     const html = await res.text();
     expect(html).toContain("No access to rhizome yet");
     expect(html).toContain("bob@example.com");
+    expect(html).toContain(`href="${ISSUER}/api/auth/oauth2/end-session?id_token_hint=`);
     expect(session).toBeUndefined();
     expect(rows("SELECT * FROM users")).toHaveLength(0);
     expect(rows("SELECT * FROM sessions")).toHaveLength(0);
