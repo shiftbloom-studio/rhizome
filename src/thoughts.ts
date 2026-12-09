@@ -116,18 +116,19 @@ export const DREAMER_EXTRACTION_PROMPT = EXTRACTION_PROMPT.replace(EVENTS_RULE_A
 
 /**
  * Calls a dreamer answers without thinking, and the room their answers get. Measured on a
- * 9B model, a records thought wrote about 2 500 tokens of which 82 % were reasoning, and the
- * comparison of an extraction (the resolver) about 1 700 of which 98 % were: half of all the
- * time a backlog took. The answers themselves are short: one array per note for at most 20
- * notes, and one verdict per pair for at most 12 facts. The instance's own model keeps its
- * calls as they are in every mode; nobody measured what the change does to it.
+ * 9B model, the comparison of an extraction (the resolver) wrote about 1 700 tokens of which
+ * 98 % were reasoning; without it, it decided the same in half a second. Its answer is one
+ * verdict per pair for at most 12 facts. The instance's own model keeps its calls as they
+ * are in every mode; nobody measured what the change does to it.
+ *
+ * Filing records is not here, although 82 % of what it wrote was reasoning. Measured without
+ * thinking, one records thought in 18 ran into its token limit and left its 20 notes without
+ * a record, and the same conversations were filed more coarsely (twice the categories, half
+ * the tags, fewer dates). A records thought goes to a dreamer as the instance's own model
+ * is called.
  */
 const RESOLVER_TOKENS = 400;
-const RECORDS_TOKENS = 1200;
-const DREAMER_CALLS = new Map<string, number>([
-  [RESOLVER_PROMPT, RESOLVER_TOKENS],
-  [RECORDS_PROMPT, RECORDS_TOKENS],
-]);
+const DREAMER_CALLS = new Map<string, number>([[RESOLVER_PROMPT, RESOLVER_TOKENS]]);
 
 /** A call of a job as a dreamer is asked it: for the calls above without thinking and with fewer tokens, else unchanged. */
 export function callForDreamer<T extends { thinking: boolean }>(system: string, maxTokens: number, extra: T): { maxTokens: number; extra: T } {
@@ -472,9 +473,9 @@ export const EXAM_CASES: ExamCase[] = [
     cls: "records",
     system: RECORDS_PROMPT,
     user: recordsInput([], EXAM_RECORDS),
-    maxTokens: RECORDS_TOKENS,
+    maxTokens: 2000,
     json: true,
-    thinking: false,
+    thinking: true,
     grade: (text) =>
       tried(() => {
         const r = validateRecords(parseJsonObject(text), EXAM_RECORDS.length);

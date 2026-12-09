@@ -204,18 +204,20 @@ after the patience with `on`.
 
 ### What a dreamer is asked without thinking
 
-Filing records and the comparison of an extraction (the second thought of a
-conversation, which says whether a new fact repeats, replaces or contradicts a
-stored one) go out with `thinking: false` and a smaller `max_tokens` (1200 and
-400). Their answers are short and fixed in form, and on a small local model
-reasoning was four fifths and more of what these thoughts wrote: half of the
-time a backlog took. Extraction, dreaming, settling and tagging never asked for
-thinking; the digests of a reflection still do. The instance's own model keeps
-its calls unchanged in every mode.
+The comparison of an extraction (the second thought of a conversation, which
+says whether a new fact repeats, replaces or contradicts a stored one) goes out
+with `thinking: false` and a smaller `max_tokens` (400). Its answer is one
+verdict per pair, and on a small local model nearly all of what this thought
+wrote was reasoning; without it the model decided the same in half a second.
+Extraction, dreaming, settling and tagging never asked for thinking. Filing
+records and the digests of a reflection do (`thinking: true`): without it a
+small model filed the same notes more coarsely, and one records answer in 18
+did not fit its token limit. The instance's own model keeps its calls unchanged
+in every mode.
 
-The exam asks these two the same way. Since a result belongs to the questions
-as they were sent, every dreamer sits the exam once more at its first exchange
-after an update that changes them.
+The exam asks the comparison the same way. Since a result belongs to the
+questions as they were sent, every dreamer sits the exam once more at its first
+exchange after an update that changes one.
 
 ### Conversations are read one after another
 
