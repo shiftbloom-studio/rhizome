@@ -352,4 +352,24 @@ export const MIGRATIONS: string[] = [
   INSERT INTO outbox (op, item_id, created_at) SELECT 'upsert', id, 0 FROM items;
   INSERT INTO jobs (kind, ref, not_before, created_at) SELECT 'type', 'all', 0, 0 WHERE EXISTS (SELECT 1 FROM items WHERE kind = 'note');
   `,
+  // 12: earlier values of working-memory blocks. Every write that changes a block's value
+  // keeps the value it replaces, whoever wrote it, so an overwritten block can be read
+  // back. The newest 20 earlier values per block are kept.
+  `
+  CREATE TABLE block_versions (
+    scope       TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    value       TEXT NOT NULL,
+    description TEXT,
+    updated_at  INTEGER NOT NULL,
+    updated_by  TEXT NOT NULL,
+    PRIMARY KEY (scope, label, version)
+  );
+  CREATE TRIGGER blocks_versions_au AFTER UPDATE OF value ON blocks WHEN old.value != new.value BEGIN
+    INSERT OR REPLACE INTO block_versions (scope, label, version, value, description, updated_at, updated_by)
+    VALUES (old.scope, old.label, old.version, old.value, old.description, old.updated_at, old.updated_by);
+    DELETE FROM block_versions WHERE scope = old.scope AND label = old.label AND version <= old.version - 20;
+  END;
+  `,
 ];
