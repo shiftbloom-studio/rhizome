@@ -30,6 +30,8 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
 export function parseGrants(json: string): Grants {
   try {
     const g = JSON.parse(json) as Partial<Grants>;
+    // A dreamer's grant stands alone: it may think for the memory and can neither read nor write it.
+    if (g.compute === true) return { read: [], write: [], compute: true };
     return { read: Array.isArray(g.read) ? g.read : [], write: Array.isArray(g.write) ? g.write : [] };
   } catch {
     return { read: [], write: [] };
