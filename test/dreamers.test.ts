@@ -584,6 +584,53 @@ describe("DREAMERS off", () => {
   });
 });
 
+// ------------------------------------------------- a reflection that waits
+
+describe("a reflection that waits for a dreamer", () => {
+  it("does not stop the nightly housekeeping: importance still decays and the waiting job is left alone", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off" });
+    for (const k of ["first", "second", "third"]) await note(w, `The user keeps the ${k} notebook on the desk at home.`, "2026-11-02", "profile", "agent_inference");
+    await settle(w);
+    w.env.DREAMERS = "only";
+    examined(w.db);
+    await w.mo.requestReflection();
+    await settle(w, 3);
+    const parked = rows(w, "SELECT seq, waiting, memo FROM jobs WHERE kind = 'reflect'");
+    expect(parked).toMatchObject([{ waiting: 1 }]);
+    const open = rows(w, "SELECT id, state FROM thoughts");
+    expect(open).toHaveLength(1);
+    const importance = () => Number(rows(w, "SELECT importance FROM items WHERE kind = 'note' ORDER BY rowid LIMIT 1")[0]!.importance);
+    const before = importance();
+
+    // Nights pass and no dreamer comes.
+    for (let night = 0; night < 3; night++) {
+      now += 20 * 24 * HOUR;
+      await w.mo.requestReflection();
+      await settle(w, 3);
+    }
+    expect(importance()).toBeLessThan(before);
+    expect(rows(w, "SELECT 1 FROM audit WHERE action = 'reflect.housekeeping'")).toHaveLength(3);
+    // The waiting job and its question are as they were, and nothing piles up next to it.
+    expect(rows(w, "SELECT seq, waiting, memo FROM jobs")).toEqual(parked);
+    expect(rows(w, "SELECT id, state FROM thoughts")).toEqual(open);
+    expect(w.chats()).toBe(0);
+
+    // When the dreamer comes, the reflection goes on and ends as usual.
+    examined(w.db);
+    await play(w, model, tick(w));
+    expect(rows(w, "SELECT 1 FROM audit WHERE action = 'reflect'")).toHaveLength(1);
+    expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
+  });
+
+  it("asks for no housekeeping run while dreamers are off", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off" });
+    await note(w, "The user keeps a notebook on the desk at home.", "2026-11-02");
+    await w.mo.requestReflection();
+    await w.mo.requestReflection();
+    expect(rows(w, "SELECT kind, ref FROM jobs WHERE kind = 'reflect'")).toEqual([{ kind: "reflect", ref: "all" }]);
+  });
+});
+
 // -------------------------------------------------------------- dreaming
 
 describe("dreaming for a dreamer", () => {
