@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import { authenticate } from "./auth";
 import type { Env } from "./env";
-import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_RESULT_BYTES, MAX_WANT, PROTOCOL, dreamersMode, parseExchange } from "./thoughts";
+import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_RESULT_BYTES, MAX_WANT, OTHER_KEY, PROTOCOL, dreamersMode, parseExchange } from "./thoughts";
 
 /** The OAuth scope a dreamer asks for (src/oauth.ts). */
 export const COMPUTE_SCOPE = "compute";
@@ -64,5 +64,11 @@ compute.post("/exchange", async (c) => {
   const req = parseExchange(raw);
   if ("status" in req) return req.status === 409 ? c.json({ error: "protocol", supported: [PROTOCOL] }, 409) : c.json({ error: req.error }, req.status);
   const memory = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  return c.json(await memory.exchange(client, req));
+  try {
+    return c.json(await memory.exchange(client, req));
+  } catch (err) {
+    // The dreamer id is in use by another key of this person: the dreamer has to make itself a new one.
+    if (String(err).includes(OTHER_KEY)) return c.json({ error: OTHER_KEY }, 403);
+    throw err;
+  }
 });

@@ -151,6 +151,16 @@ describe("POST /v1/compute/exchange", () => {
     expect(await other.json()).toEqual({ error: "protocol", supported: [1] });
   });
 
+  it("answers 403 to a key that names the dreamer id of another key", async () => {
+    const first = await key(COMPUTE);
+    const second = await key(COMPUTE);
+    expect((await call("/v1/compute/exchange", json(hello(), first.apiKey))).status).toBe(200);
+    const res = await call("/v1/compute/exchange", json(hello({ leaving: true }), second.apiKey));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "this dreamer id belongs to another key" });
+    expect((await call("/v1/compute/exchange", json(hello({ dreamer: { id: "dr_another01", name: "other" } }), second.apiKey))).status).toBe(200);
+  });
+
   it("answers 413 for a result or a body that is too large, and 429 when the key is too fast", async () => {
     const { apiKey } = await key(COMPUTE);
     const big = await call("/v1/compute/exchange", json(hello({ results: [{ id: "th_1", text: "x".repeat(200_001) }] }), apiKey));

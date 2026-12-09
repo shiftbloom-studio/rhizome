@@ -125,6 +125,23 @@ describe("an extraction answer that cannot be used", () => {
   });
 });
 
+describe("a dreamer's id", () => {
+  it("belongs to the key that first used it: another key of the person cannot act as that dreamer", async () => {
+    const w = await oneEpisode("only");
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    const other = { ...thinker, id: "c8" };
+    for (const body of [ask({ leaving: true, want: 0 }), ask({ working: [t.id] }), ask({ results: [{ id: t.id, text: TEA }] })]) {
+      await expect(w.mo.exchange(other, body)).rejects.toThrow("this dreamer id belongs to another key");
+    }
+    // Nothing of the first dreamer's was touched.
+    expect(rows(w, "SELECT state, dreamer FROM thoughts")).toEqual([{ state: "leased", dreamer: DREAMER.id }]);
+    expect(rows(w, "SELECT client_id FROM dreamers")).toEqual([{ client_id: thinker.id }]);
+    // With an id of its own the other key is a dreamer like any other.
+    const res = await w.mo.exchange(other, ask({}, { ...DREAMER, id: "dr_other001", name: "other" }));
+    expect(res.exam.state).toBe("pending");
+  });
+});
+
 describe("an exam that is interrupted", () => {
   it("goes on where it stopped when the dreamer comes back a day later", async () => {
     const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });
