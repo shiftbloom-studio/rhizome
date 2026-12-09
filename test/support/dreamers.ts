@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { MemoryObject } from "../../src/memory-object";
 import type { Client } from "../../src/scopes";
 import { EXTRACTION_PROMPT } from "../../src/intel";
-import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, dreamerMark, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
+import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, dreamerMark, examAsked, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
 import { fakeEnv, fakeState } from "./fake-do";
 
 export const GRANTS = { read: ["profile", "project:*", "agent:self"], write: ["profile", "project:*", "agent:self"] };
@@ -55,12 +55,15 @@ export function examined(db: DatabaseSync, dreamer: { id: string; name: string; 
   const all = { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true, ...classes };
   const passed = Object.values(all).filter(Boolean).length;
   // Results are kept per model and version of the dreamer.
-  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all, asked: EXAM_CASES.map((c) => c.name) } };
+  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all, asked: examAsked() } };
   db.prepare(
     `INSERT INTO dreamers (id, client_id, name, model, version, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, ?, 32768, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model, version = excluded.version, last_seen = excluded.last_seen`,
   ).run(dreamer.id, dreamer.name, dreamer.model, dreamer.version ?? null, JSON.stringify(exam), dreamer.model, Date.now(), Date.now());
 }
+
+/** Compare function for sorting strings: a sort without one orders by UTF-16 code units, which is rarely what is meant. */
+export const byText = (a: unknown, b: unknown): number => String(a ?? "").localeCompare(String(b ?? ""));
 
 /** True for the extraction prompt, the instance's own or the one a dreamer is given (it carries one more rule). */
 export const isExtraction = (system: string): boolean => system === EXTRACTION_PROMPT || system === DREAMER_EXTRACTION_PROMPT;
@@ -177,7 +180,7 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     for (const id of ids) out = out.split(id).join(`<${label.get(id)}>`);
     return out;
   };
-  const sorted = <T>(rows: T[]) => rows.map((r) => JSON.stringify(r)).sort();
+  const sorted = <T>(rows: T[]) => rows.map((r) => JSON.stringify(r)).sort(byText);
   // Who did the thinking is the one thing that differs between the two worlds: what a dreamer's
   // answer wrote names the dreamer's model, the rest the instance's setting.
   const model = (m: unknown) => (m == null ? null : String(m).endsWith("#failed") ? "(model)#failed" : "(model)");
@@ -203,7 +206,7 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     walk: walk && { id: of(walk.id), visited: (walk.visited as string[]).map(of), passes: walk.passes, done: walk.doneAt !== undefined, retry: walk.retry ? text(JSON.stringify(walk.retry)) : null, skipped: ((walk.skipped as string[]) ?? []).map(of) },
     late: text(all(db, "SELECT value FROM meta WHERE key = 'dream_late'")[0]?.value ?? ""),
     digests: sorted(all(db, "SELECT key, value FROM meta WHERE key LIKE 'digest:%'")),
-    unsure: Object.keys(JSON.parse(String(all(db, "SELECT value FROM meta WHERE key = 'dispute_unsure'")[0]?.value ?? "{}"))).map((k) => k.split("|").map(of).sort().join(" | ")).sort(),
+    unsure: Object.keys(JSON.parse(String(all(db, "SELECT value FROM meta WHERE key = 'dispute_unsure'")[0]?.value ?? "{}"))).map((k) => k.split("|").map(of).sort(byText).join(" | ")).sort(byText),
     kept: all(db, "SELECT key FROM meta WHERE key LIKE 'extraction:%'").length,
     jobs: sorted(all(db, "SELECT kind, ref FROM jobs").map((j) => [j.kind, text(j.ref)])),
     thoughts: all(db, "SELECT class, state FROM thoughts WHERE class != 'exam'"),
