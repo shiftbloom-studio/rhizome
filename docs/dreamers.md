@@ -201,11 +201,12 @@ the lease up again.
 ## The exam
 
 A dreamer that shows up with a model or a version this memory has not seen from
-it gets eight exam thoughts first. They use the real system prompts with made-up
+it sits a short exam first (nine thoughts at present). They use the real system prompts with made-up
 input, so no personal data is in them. rhizome grades the answers with the
 validators the jobs use, plus a few expectations: two notes that repeat each
 other must be merged, a statement and its negation must not be, small talk must
-produce no facts, a digest must keep the rules it was given.
+produce no facts, an expense and a dated event must be kept with amount and
+date, a digest must keep the rules it was given.
 
 The result is kept per dreamer, model and version of the dreamer program
 (`dreamer.version`). A dreamer gets only thoughts of the classes it passed, and
@@ -420,7 +421,7 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
 - `open`: thoughts that are waiting or leased, and conversations that wait to
   be read and have no thought yet.
 - `dreamers[].thoughts_done`: every answer the dreamer handed in that was taken,
-  the eight thoughts of each exam it sat included.
+  the thoughts of each exam it sat included.
 - `unserved`: with `only`, kinds of work with open thoughts that none of the
   person's dreamers can do, and why. Empty with `on`.
 

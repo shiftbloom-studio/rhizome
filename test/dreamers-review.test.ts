@@ -3,7 +3,7 @@
 // interrupted, a dreamer that left during its exam, and one that names another's id.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXTRACTION_PROMPT, PROFILE_PROMPT } from "../src/intel";
-import { parseExchange } from "../src/thoughts";
+import { EXAM_CASES, parseExchange } from "../src/thoughts";
 import { agent, ask, DREAMER, examAnswer, examined, thinker, world, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
@@ -243,7 +243,10 @@ describe("work that no dreamer of the person can do", () => {
     let res = await w.mo.exchange(thinker, ask({ want: 8 }, fresh));
     // While it sits the exam it may still turn out to be able to.
     expect(w.mo.stats(agent).compute!.unserved).toEqual([]);
-    res = await w.mo.exchange(thinker, ask({ results: res.thoughts.map((t) => ({ id: t.id, text: /are you there/.test(t.user) ? chatty : examAnswer(t)! })), want: 8 }, fresh));
+    const reply = (t: { id: string; system: string; user: string }) => ({ id: t.id, text: /are you there/.test(t.user) ? chatty : examAnswer(t)! });
+    res = await w.mo.exchange(thinker, ask({ results: res.thoughts.map(reply), want: 8 }, fresh));
+    // The exam has more questions than fit one exchange.
+    for (let i = 0; i < 3 && res.exam.state === "pending"; i++) res = await w.mo.exchange(thinker, ask({ results: res.thoughts.map(reply), want: 8 }, fresh));
     expect(res.exam).toMatchObject({ state: "partial", classes: { extract: false } });
     expect(res.thoughts).toEqual([]);
     expect(w.mo.stats(agent).compute).toMatchObject({
@@ -323,8 +326,8 @@ describe("an exam that is interrupted", () => {
     now += 25 * HOUR; // the laptop was closed overnight
     await settle(w, 2);
     const rest = (await w.mo.exchange(thinker, ask({ want: 8 }, fresh))).thoughts;
-    // Only the three questions it had not answered yet.
-    expect(rest).toHaveLength(3);
+    // Only the questions it had not answered yet.
+    expect(rest).toHaveLength(EXAM_CASES.length - 5);
     res = await w.mo.exchange(thinker, ask({ results: rest.map((t) => ({ id: t.id, text: examAnswer(t)! })), want: 0 }, fresh));
     expect(res.exam).toMatchObject({ state: "passed", classes: { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true } });
   });
