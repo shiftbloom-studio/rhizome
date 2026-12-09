@@ -874,6 +874,39 @@ describe("operator helpers", () => {
     expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
   });
 
+  it("undoes a first link by hand made by mistake the way docs/stem.md says, and why {\"sub\": null} is no undo", async () => {
+    // A person from before stem, and Bob, a member with his own address. The operator links her to Bob by mistake.
+    d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('x', 'Xenia', 0, 'x@old.example')");
+    stem.addMember("org-1", BOB);
+    const put = (id: string, body: object) => admin(`/v1/admin/users/${id}/stem`, { method: "PUT", body: JSON.stringify(body) });
+    expect(await (await put("x", { sub: BOB.id })).json()).toMatchObject({ id: "x", previous: null });
+    // The address of a linked person follows the stem account: after one run the row holds Bob's address. A
+    // {"sub": null} that kept it would let the next run link Bob to this memory again by his verified address.
+    await reconcile(env as never);
+    expect(rows("SELECT email, stem_sub FROM users WHERE id = 'x'")).toEqual([{ email: BOB.email, stem_sub: BOB.id }]);
+    expect((await put("x", { sub: null })).status).toBe(400);
+    const { session } = await signIn(BOB.id);
+    expect(await (await call("/ui/api/me", asNow(pair(session)))).json()).toMatchObject({ userId: "x" });
+
+    // The way back: Bob gets a person of his own, his account moves there, Xenia's address is set again.
+    const bob = ((await (await admin("/v1/admin/users", { method: "POST", body: JSON.stringify({ name: "Bob" }) })).json()) as { id: string }).id;
+    expect(await (await put(bob, { sub: BOB.id, move: true })).json()).toMatchObject({ id: bob, movedFrom: { id: "x", sessionsEnded: 1 } });
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+    const patched = await admin("/v1/admin/users/x", { method: "PATCH", body: JSON.stringify({ email: "x@old.example" }) });
+    expect(patched.status).toBe(200);
+    // The next run leaves her alone (no account, so nothing to suspend), and Bob's memory is his own.
+    await reconcile(env as never);
+    await reconcile(env as never, later(20));
+    expect(rows("SELECT id, email, stem_sub, suspended_at FROM users ORDER BY id = 'x'")).toEqual([
+      { id: bob, email: BOB.email, stem_sub: BOB.id, suspended_at: null },
+      { id: "x", email: "x@old.example", stem_sub: null, suspended_at: null },
+    ]);
+    // Once she is a member with that address confirmed, the run links her to her memory.
+    stem.addMember("org-1", { id: "sub-xenia", email: "x@old.example", name: "Xenia", email_verified: true });
+    await reconcile(env as never);
+    expect(rows("SELECT stem_sub FROM users WHERE id = 'x'")).toEqual([{ stem_sub: "sub-xenia" }]);
+  });
+
   it("gives a person with a re-made stem account a new memory, and lets the operator move that account back to the old one", async () => {
     stem.addMember("org-1", ADA);
     await reconcile(env as never);
