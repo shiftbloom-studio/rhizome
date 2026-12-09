@@ -17,6 +17,7 @@ import {
   DREAMER_TRIES,
   DREAMER_TTL_MS,
   EXAM_CASES,
+  EXAM_PRESENT_MS,
   LEASE_SECONDS,
   MAX_VOIDED,
   OTHER_KEY,
@@ -2535,14 +2536,19 @@ export class MemoryObject extends DurableObject<Env> {
     return this.run?.memo ?? {};
   }
 
-  /** True when one of the person's dreamers can do a class: it passed the exam for it, or is still sitting it. */
+  /**
+   * True when one of the person's dreamers can do a class: it passed the exam for it, or is
+   * sitting the exam right now. A dreamer whose exam is open counts only while it was seen
+   * within EXAM_PRESENT_MS: one that left in the middle must not make every job wait.
+   */
   private dreamerFor(cls: WorkClass): boolean {
+    const lately = Date.now() - EXAM_PRESENT_MS;
     return this.sql
-      .exec("SELECT model, exam FROM dreamers")
+      .exec("SELECT model, version, exam, last_seen FROM dreamers")
       .toArray()
       .some((d) => {
         const exam = examOf(d);
-        return exam.state === "pending" || exam.classes[cls];
+        return exam.state === "pending" ? Number(d.last_seen) >= lately : exam.classes[cls];
       });
   }
 
