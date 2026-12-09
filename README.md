@@ -24,6 +24,7 @@ The same code also runs on your own machine. `npm run local` or `docker compose 
 - A remote MCP server with OAuth for Claude, ChatGPT and other MCP clients, plus API keys for Claude Code, Hermes and your own agents.
 - Imports of `CLAUDE.md`, `AGENTS.md` and Hermes memory files.
 - Runs on Cloudflare, or on your own machine with Node, SQLite and any OpenAI-compatible model server.
+- Optionally, the background model work runs on your own machine through a dreamer, and the instance only embeds and reranks.
 
 ## How it works
 
@@ -84,6 +85,20 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
    The code applies only what its guards allow: a merge needs close embeddings, must not lose a number or a name, never joins a statement with its negation and never replaces your own wording with a guess, a replacement must be later and at least as trusted, a rewrite keeps exactly the numbers and names it had, takes new names only from the notes of its group, keeps a negation a negation and never changes what you said in your own words, and a rollup may only contain numbers and whole dates from the notes it lists (the parts of two dates do not make a third). Nothing is deleted: merged and replaced notes keep their history. Every change is in the activity log by id, without memory text (`dream.merge`, `dream.supersede`, `dream.rewrite`, `dream.kind`, `dream.rollup`), as is what the guards turned down (`dream.rejected`), and forgetting a note also deletes the rollups that list it. At most `DREAM_DAILY_LIMIT` groups (default 100, about 4,000 neurons) per person and UTC day; the walk goes on from there the next day. When a model call fails, the group is asked again after a pause (one, then five minutes); after three failed calls the walk moves on without it (`dream.skipped`) and the next pass reads it first. When too many notes wait to be read first (after the embedding model changed), the walk starts over from the first note (`dream.restart`). `DREAM_MODEL` picks another model. See `src/dreaming.ts`.
 
 Set `EXTRACTION=off` to store episodes without extraction (disputes are then only settled where trust decides), and `EXTRACTION_MODEL` or `REFLECTION_MODEL` to use other Workers AI models. At most `EXTRACTION_DAILY_LIMIT` episodes (default 200) per person and UTC day go through extraction; the rest are stored and searchable without extracted notes.
+
+### Dreamers
+
+Everything in the list above is generative work that nobody waits for, so it does not have to run where rhizome runs. With `DREAMERS=on` or `DREAMERS=only`, a dreamer does it: a small program on your own machine with a local model, which connects to rhizome, is handed one prompt after the other and sends the answers back. rhizome applies them with the same guards as for its own models.
+
+| `DREAMERS` | What happens |
+| --- | --- |
+| unset or `off` | The default. No dreamer API, every job calls the instance's own model. |
+| `on` | For a person with a dreamer, background jobs wait for it. A model call that has waited longer than `DREAMER_PATIENCE_HOURS` (default 24) goes to the instance's own model. People without a dreamer are served as before. |
+| `only` | The instance's chat models are never called. Background work waits until a dreamer connects. |
+
+A waiting job is parked, uses no retry attempt and runs again when its answer is in. An answer is stored under a hash of the whole prompt, so it can only be used by the prompt that asked for it: if memory changed in the meantime, the job asks again and the old answer is dropped. `forget` deletes every stored prompt and answer of the person. A new dreamer first sits a short exam with made-up input and only gets the kinds of work its model passed.
+
+Embeddings and reranking stay on the instance's own model in every mode, because recall needs them while the agent waits. A dreamer signs in through OAuth with the scope `compute`, or with an API key whose grants are `{"read":[],"write":[],"compute":true}`; either way it can exchange thoughts and cannot read or write memory. The protocol, the exam and a walk-through on the Node build are in [docs/dreamers.md](docs/dreamers.md).
 
 ## Memory explorer
 
@@ -251,6 +266,7 @@ Open http://localhost:8787 and sign in with `LOGIN_EMAIL` and `LOGIN_PASSWORD`. 
 Things worth knowing:
 
 * **Models.** `EMBEDDING_MODEL` and `EXTRACTION_MODEL` must be models your server serves. `bge-m3` matches the Worker's embeddings. Any chat model that writes JSON reliably works for extraction; smaller ones miss more facts. `EXTRACTION=off` stores conversations without extracting notes. `AI_PROVIDER=cloudflare` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` uses Workers AI and its default models from Node.
+* **Dreamers.** With `DREAMERS=only` the server starts without `EXTRACTION_MODEL` or any other chat model, since a dreamer does that work (see [docs/dreamers.md](docs/dreamers.md)). `EMBEDDING_MODEL` is still required.
 * **Reranking** is optional: point `AI_RERANK_URL` at a `/rerank` endpoint (llama.cpp with `--reranking`, vLLM, TEI or Infinity). Without it, recall keeps the fused order of vector and full-text search.
 * **Reachable from elsewhere.** rhizome listens on `127.0.0.1` unless you set `HOST`. Put a reverse proxy with TLS in front (Caddy, nginx, Traefik) and set `PUBLIC_URL` to its address, because OAuth for Claude and ChatGPT needs an `https` URL they can reach. With `TRUST_PROXY=true` rhizome takes the client address from the last `X-Forwarded-For` entry, the one your proxy added; only set it when the proxy is the only way in.
 * **Sign-in.** `AUTH_MODE=password` needs nothing else. With `proxy`, rhizome only believes the email header when the proxy also sends `PROXY_AUTH_SECRET`, or when the connection comes from an address in `PROXY_TRUSTED_IPS` (the TCP peer, never a header). Use the address list for proxies that can't add headers, such as Tailscale Serve. A Cloudflare Tunnel with Access works too: keep `AUTH_MODE=access`.
@@ -306,7 +322,7 @@ A rhizome Worker can deploy with Workers Builds on every push to `main`, and no 
 
 ## Costs
 
-On Node the costs are your machine's. On Cloudflare, measured list prices on Workers AI and Vectorize (November 2026). An idle memory costs only storage, roughly $0.20 a month after a year of heavy use. Active use is dominated by fact extraction, about $0.0006 per short episode with DeepSeek V4.1 Flash, and by the nightly reflection, which only calls GLM 5.3 when notes changed. Filing records costs about 4 neurons per note with Llama 4 Scout (measured on a batch of ten). Details in [docs/m0-spike.md](docs/m0-spike.md).
+On Node the costs are your machine's. On Cloudflare, measured list prices on Workers AI and Vectorize (November 2026). An idle memory costs only storage, roughly $0.20 a month after a year of heavy use. Active use is dominated by fact extraction, about $0.0006 per short episode with DeepSeek V4.1 Flash, and by the nightly reflection, which only calls GLM 5.3 when notes changed. Filing records costs about 4 neurons per note with Llama 4 Scout (measured on a batch of ten). Details in [docs/m0-spike.md](docs/m0-spike.md). With `DREAMERS=only`, extraction, reflection, records and dreaming no longer call Workers AI; what remains there is embedding what you store and each query, and one rerank call per recall.
 
 ## Roadmap
 
