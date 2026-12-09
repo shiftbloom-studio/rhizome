@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { TRUST_COLOR } from "./MemoryGraph";
+import { TRUST_COLOR } from "./colors";
 import type { Detail, Neighbour } from "./types";
 
 const RELATION: Record<string, { out: string; in: string }> = {
