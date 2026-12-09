@@ -255,7 +255,8 @@ curl -X POST https://memory.example.com/v1/admin/clients \
 ## Protocol (version 1)
 
 JSON over HTTPS, base path `/v1/compute`. Errors always have the body
-`{ "error": "…" }`.
+`{ "error": "…", "code": "…" }`: a sentence for people, and a code from the
+table under [Errors](#errors).
 
 ### `GET /v1/compute/info`
 
@@ -308,8 +309,10 @@ Request:
 }
 ```
 
-- `dreamer.id`: 8 to 64 characters of `a-z`, `0-9`, `_` and `-`, made once per
-  install and kept. `name` is shown to the person, at most 64 characters. The
+- `dreamer.id`: 8 to 64 characters of `a-z`, `0-9`, `_` and `-`. A dreamer
+  makes one for each sign-in (a new key or a new OAuth sign-in gets a new id)
+  and keeps it for as long as it uses that sign-in. `name` is shown to the
+  person, at most 64 characters. The
   other fields are optional; without `context` no thought is held back for size.
 - `results`: at most 16. Each has `text` (at most `max_result_bytes` bytes of
   UTF-8) or `error`. With `retry: true` the thought goes back in the queue (the
@@ -326,7 +329,7 @@ Request:
   dreamer runs now is dropped and the exam starts again in this exchange. Send
   it once, not with every call.
 - A `dreamer.id` belongs to the key or OAuth client that first used it. Another
-  client of the same person that names it gets 403.
+  client of the same person that names it gets 403 `dreamer_id_taken`.
 
 Response 200:
 
@@ -387,15 +390,29 @@ the jobs whose answers just came in, then whatever else is due, until there are
 as many open thoughts as the dreamer asked for. It never calls the instance's
 chat model.
 
-| Status | Meaning |
-| --- | --- |
-| 400 | malformed body, including a `protocol` that is missing or not a number |
-| 401 | missing or invalid key |
-| 403 | `this key may not think for a memory`, or `this dreamer id belongs to another key` |
-| 404 | dreamers are off |
-| 409 | `{ "error": "protocol", "supported": [1] }`: a protocol number this instance does not speak |
-| 413 | a result or the body is too large |
-| 429 | `slow down` (the instance's rate limiter, per client) |
+### Errors
+
+Every error answer of the compute routes is `{ "error": "…", "code": "…" }`.
+`error` is a sentence for people and may be reworded at any time. `code` is the
+contract, and the list below is closed. A dreamer acts on the code, and on the
+status alone when it does not know the code.
+
+| Status | `code` | Meaning | What a dreamer does |
+| --- | --- | --- | --- |
+| 400 | `bad_body` | The body is not JSON or not what the protocol asks for, including a `protocol` that is missing or not a number. | A fault in the dreamer: stop and report it. |
+| 401 | `bad_key` | No key, or one that is unknown, revoked or expired. | Refresh the OAuth token, or ask the person to sign in again. |
+| 403 | `no_compute_grant` | The key is a memory key, not a dreamer's. | Stop: the person has to make a dreamer's key or sign in with the scope `compute`. |
+| 403 | `suspended` | The person lost access to this instance. Nothing is deleted, and the key works again once access is back. | Stop working, try again much later. |
+| 403 | `dreamer_id_taken` | The `dreamer.id` belongs to another key or OAuth client of the person. | Make a new id and call again. |
+| 404 | `dreamers_off` | This instance takes no dreamers (`DREAMERS` is unset or `off`). | Stop; `GET /v1/compute/info` says when that changes. |
+| 404 | `not_found` | No such compute route. | A fault in the dreamer: stop and report it. |
+| 409 | `protocol` | A protocol number this instance does not speak. The body also has `"supported": [1]`. | Speak a supported version, or stop. |
+| 413 | `too_large` | A result text or the whole body is too large. | Hand in fewer results per call; report a single result that is too large as an error with `retry: false`. |
+| 429 | `slow_down` | The instance's rate limiter, per client. | Wait and call again. |
+| 500 | `internal` | Something failed on the instance. | Call again later with the same results. |
+
+`GET /v1/compute/info` has no error answer of its own: with dreamers off it
+answers 200 with `"dreamers": "off"`.
 
 ## What the person sees
 
