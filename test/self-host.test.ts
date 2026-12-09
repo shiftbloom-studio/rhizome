@@ -84,6 +84,7 @@ describe("sessions", () => {
 
 describe("password sign-in", () => {
   let control: LocalD1;
+  let memory: { close(): void };
   let env: Record<string, unknown>;
   const call = (path: string, init: RequestInit = {}) => worker.fetch(new Request(HOST + path, init), env as never, ctx);
   const login = (email: string, password: string, next = "/") =>
@@ -97,10 +98,14 @@ describe("password sign-in", () => {
     control = new LocalD1(join(dir, "control.sqlite"));
     control.migrate(MIGRATIONS);
     const fake = fakeEnv(() => "{}");
-    const memory = new LocalNamespace(join(dir, "memory"), MemoryObject, () => env as never);
+    memory = new LocalNamespace(join(dir, "memory"), MemoryObject, () => env as never);
     env = { ...fake.env, CONTROL_DB: control, MEMORY: memory, AUTH_MODE: "password", LOGIN_EMAIL: "me@example.com", LOGIN_PASSWORD: "correct horse battery", SESSION_SECRET: SECRET, EXTRACTION: "off" };
   });
-  afterEach(() => control.db.close());
+  // Open SQLite files cannot be deleted on Windows: close them before the folder goes.
+  afterEach(() => {
+    memory.close();
+    control.db.close();
+  });
 
   it("signs in, creates the person on first sign-in and opens the explorer", async () => {
     expect((await call("/auth/login")).status).toBe(200);
