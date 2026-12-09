@@ -28,6 +28,10 @@ export interface FakeStem extends StemBinding {
   failMembersOf: string | null;
   /** Delay of the refresh grant in ms, for races. */
   refreshDelay: number;
+  /** Entries that replace the discovery document's own (another host as an endpoint, say). */
+  discoveryOverride: Record<string, string>;
+  /** The host of every request stem was sent. */
+  hosts: string[];
   /** Stem's live refresh tokens (rotating). */
   refresh: Map<string, string>;
   /** What /oauth2/authorize would do for a signed-in stem user: returns the code. */
@@ -59,6 +63,8 @@ export function fakeStem(): FakeStem {
     down: false,
     failMembersOf: null,
     refreshDelay: 0,
+    discoveryOverride: {},
+    hosts: [],
     refresh,
     authorize(sub, authorizeUrl, extra = {}) {
       const q = new URL(authorizeUrl).searchParams;
@@ -76,12 +82,14 @@ export function fakeStem(): FakeStem {
     async fetch(req: Request) {
       if (stem.down) throw new Error("connection refused");
       const url = new URL(req.url);
+      stem.hosts.push(url.host);
       if (url.pathname === "/.well-known/openid-configuration") {
         return Response.json({
           issuer: ISSUER,
           authorization_endpoint: `${ISSUER}/api/auth/oauth2/authorize`,
           token_endpoint: `${ISSUER}/api/auth/oauth2/token`,
           end_session_endpoint: `${ISSUER}/api/auth/oauth2/end-session`,
+          ...stem.discoveryOverride,
         });
       }
       if (url.pathname === "/api/auth/oauth2/token" && req.method === "POST") {
