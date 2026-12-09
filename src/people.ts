@@ -101,26 +101,39 @@ export async function provision(env: Env, p: StemPerson, verified?: () => Promis
     throw e;
   }
   // The memory ties itself to the person on first use anyway; the next run tries again if this fails.
-  await syncMemory(env, id, false).catch((e: unknown) => console.error("setting up the memory of a new person failed:", String(e)));
+  await syncMemory(env, id).catch((e: unknown) => console.error("setting up the memory of a new person failed:", String(e)));
   return { outcome: "created", userId: id };
 }
 
 /**
- * Brings a person's memory object in line with their row (paused or not), then clears the row's mark, unless
- * the row was marked again meanwhile (a suspension and a restore crossing): that mark is the next run's.
+ * Brings a person's memory object in line with their row: paused or not as the row says at the moment of the
+ * call, whatever the caller read earlier. Then the row's mark is cleared, but only when neither the mark nor
+ * the state changed meanwhile (a suspension and a restore crossing); otherwise the row stays marked for the
+ * next run.
  */
-async function syncMemory(env: Env, userId: string, suspended: boolean): Promise<void> {
+async function syncMemory(env: Env, userId: string): Promise<void> {
   const db = env.CONTROL_DB;
-  const row = await db.prepare("SELECT memory_pending_at FROM users WHERE id = ?").bind(userId).first<{ memory_pending_at: number | null }>();
+  const row = await db.prepare("SELECT suspended_at, memory_pending_at FROM users WHERE id = ?").bind(userId).first<{ suspended_at: number | null; memory_pending_at: number | null }>();
+  if (!row) return;
+  const suspended = row.suspended_at !== null;
   await memory(env, userId).provision(userId, suspended);
-  if (row?.memory_pending_at != null) await db.prepare("UPDATE users SET memory_pending_at = NULL WHERE id = ? AND memory_pending_at = ?").bind(userId, row.memory_pending_at).run();
+  await db
+    .prepare(
+      `UPDATE users SET memory_pending_at = CASE
+         WHEN (suspended_at IS NOT NULL) != ? THEN COALESCE(memory_pending_at, ?)
+         WHEN memory_pending_at = ? THEN NULL
+         ELSE memory_pending_at END
+       WHERE id = ?`,
+    )
+    .bind(suspended ? 1 : 0, Date.now(), row.memory_pending_at ?? -1, userId)
+    .run();
 }
 
 /** Lifts a suspension (sign-in of someone who is back in stem, or reconcile). */
 export async function restore(env: Env, userId: string): Promise<boolean> {
   const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NOT NULL").bind(Date.now(), userId).run();
   if (!res.meta.changes) return false;
-  await syncMemory(env, userId, false).catch((e: unknown) => console.error("resuming a memory failed:", String(e)));
+  await syncMemory(env, userId).catch((e: unknown) => console.error("resuming a memory failed:", String(e)));
   return true;
 }
 
@@ -130,7 +143,7 @@ async function suspend(env: Env, userId: string, now: number): Promise<void> {
     db.prepare("UPDATE users SET suspended_at = ?, stem_missing_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NULL").bind(now, Date.now(), userId),
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
   ]);
-  await syncMemory(env, userId, true).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
+  await syncMemory(env, userId).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
 }
 
 // ----------------------------------------------------------------- directory
@@ -276,11 +289,11 @@ export async function reconcile(env: Env, now = Date.now(), opts: ReconcileOptio
   // restored or created, and the memory has not answered since), so a pause or resume that failed earlier is
   // made again here; the operator's sync goes over everyone. The call is idempotent.
   const { results: states } = await db
-    .prepare(`SELECT id, suspended_at FROM users WHERE ${opts.everyone ? "stem_sub IS NOT NULL" : "memory_pending_at IS NOT NULL"}`)
-    .all<{ id: string; suspended_at: number | null }>();
+    .prepare(`SELECT id FROM users WHERE ${opts.everyone ? "stem_sub IS NOT NULL" : "memory_pending_at IS NOT NULL"}`)
+    .all<{ id: string }>();
   for (const u of states) {
     try {
-      await syncMemory(env, u.id, Boolean(u.suspended_at));
+      await syncMemory(env, u.id);
     } catch (e) {
       report.errors.push(`memory of ${u.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
