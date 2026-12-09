@@ -163,13 +163,40 @@ A thought is not handed to a dreamer whose context window is too small for it:
 `ceil((system.length + user.length) / 3) + max_tokens > context`. It waits for a
 bigger dreamer, or in `on` mode for patience.
 
+### Conversations are read one after another
+
+The prompt of an extraction is built when its thought is handed out, not when
+the conversation arrived. Until a dreamer visits, a conversation waits without a
+thought. So a backlog that piled up while no dreamer was connected (a first day,
+an import, a new project) is not read against the memory as the last visit left
+it: each conversation is shown what the ones before it brought, and can say
+itself which note it repeats or changes. From the hand-out on the prompt is
+fixed, as described above.
+
+Conversations of one scope are handed out one at a time, in the order they
+arrived: the next one waits until the one before it is done. The result does
+not depend on how many slots a dreamer has. Conversations of other scopes and
+other kinds of work (filing records) fill the free slots; a reflection and a
+dream pass start when the conversations this dreamer can read are done. A
+backlog of fifty conversations in one scope therefore costs fifty extraction
+thoughts in a row, however many slots there are. Handed out together they would
+be through sooner, but the ones in a batch would not see each other, and each
+change between them would cost a comparison thought on top.
+
+A conversation prompt that was handed out and came back unanswered (the lease
+ran out, the dreamer left or gave it back) is dropped at the next exchange and
+built again when it is handed out next. Nothing was answered, so nothing is
+lost. With `on`, the patience of a conversation counts from its arrival.
+
 ### Leases
 
 A thought handed to a dreamer is leased to it for 15 minutes. The dreamer renews
 the lease by naming the thought under `working` in a later exchange. When the
 lease runs out the thought goes back in the queue and another dreamer, or the
-same one, can take it. An answer that arrives after the lease ran out is still
-taken as long as nobody else holds the thought.
+same one, can take it (a conversation prompt is built again then, with a new
+id). An answer that arrives after the lease ran out is still taken as long as
+nobody else was handed the work, and naming the thought under `working` takes
+the lease up again.
 
 ## The exam
 
@@ -288,7 +315,8 @@ Request:
   model crashed, the run was cancelled). With `retry: false` this thought cannot
   be done by a dreamer: its job fails the normal way with `only`, and is taken by
   the instance's own model at its next alarm with `on`.
-- `working`: ids still being thought about, at most 64. Their leases are renewed.
+- `working`: ids still being thought about, at most 64. Their leases are renewed,
+  also one that ran out a moment ago if nobody else was handed the work.
 - `want`: how many new thoughts to take, 0 to `max_want`. 0 only hands in or
   renews.
 - `leaving: true`: every thought leased to this dreamer and not in `results`
@@ -319,7 +347,7 @@ Response 200:
   ],
   "ignored": ["th_zz"],
   "effects": [{ "class": "dream", "merged": 2, "superseded": 0, "rewritten": 1, "rollups": 0, "notes": 0, "records": 0 }],
-  "queue": { "jobs_waiting": 14, "open": 2, "by_class": { "extract": 3, "dream": 1 } },
+  "queue": { "jobs_waiting": 14, "open": 4, "by_class": { "extract": 3, "dream": 1 } },
   "exam": {
     "state": "partial",
     "classes": { "extract": true, "records": true, "reflect": false, "settle": true, "entities": true, "dream": true },
@@ -346,7 +374,8 @@ Response 200:
   at most one entry per class. Classes that changed nothing are left out. A job
   that needs more thoughts before it writes anything shows up in a later call.
 - `queue`: what is left. `jobs_waiting` counts parked jobs, `open` counts
-  thoughts that are waiting or leased, `by_class` splits `open`.
+  thoughts that are waiting or leased plus conversations that wait to be read
+  and have no thought yet (they count as `extract`), `by_class` splits `open`.
 - `exam.state`: `pending`, `passed` (every class), `partial` or `failed` (none).
 - `poll_seconds`: call again after this long if no result is ready sooner. 5
   while there is work, 60 when idle.
@@ -388,7 +417,8 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
   has connected.
 - `stuck`: jobs among them whose answers could not be used three times. They
   wait for a dreamer with another model or version.
-- `open`: thoughts that are waiting or leased.
+- `open`: thoughts that are waiting or leased, and conversations that wait to
+  be read and have no thought yet.
 - `dreamers[].thoughts_done`: every answer the dreamer handed in that was taken,
   the eight thoughts of each exam it sat included.
 - `unserved`: with `only`, kinds of work with open thoughts that none of the

@@ -2847,7 +2847,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (signal.thought === null) {
       if (signal.visit) {
         // Waits for a dreamer to come; with DREAMERS=on no longer than its patience.
-        keep(1, this.dreamers === "on" ? now + patienceMs(this.env) : Number(job.not_before), voided);
+        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : now) + patienceMs(this.env) : Number(job.not_before), voided);
         return "waiting";
       }
       keep(0, now, voided);
@@ -2867,7 +2867,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (voided > MAX_VOIDED) return new Error(`the prompt of model call ${slot} changed ${voided} times in a row while its answer was awaited`);
     // With DREAMERS=on the wait ends when the oldest open thought has used up the dreamer's patience.
     const oldest = this.sql.exec("SELECT MIN(created_at) AS t FROM thoughts WHERE job_seq = ? AND state IN ('pending', 'leased')", run.seq).toArray()[0]?.t;
-    keep(1, this.dreamers === "on" ? Number(oldest ?? now) + patienceMs(this.env) : Number(job.not_before), voided);
+    // A conversation's patience counts from its arrival: its thought is only made when a dreamer visits.
+    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
     return "waiting";
   }
 
@@ -2914,6 +2915,83 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * An extraction prompt that was handed out and came back unanswered (the lease ran out, the
+   * dreamer left or gave it back) is stale by the next hand-out. It is dropped, and its job
+   * waits without a thought again, so the next visit builds the prompt from memory as it is
+   * then. Called by an exchange after it took the results, so a late answer is still read.
+   * Nothing was answered, so nothing is wasted and no try is counted.
+   */
+  private unask(): void {
+    const back = this.sql
+      .exec(
+        `SELECT j.seq, j.memo FROM jobs j WHERE j.kind = 'extract' AND j.waiting = 1
+           AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state = 'pending' AND t.dreamer IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state IN ('leased', 'done', 'failed'))`,
+      )
+      .toArray();
+    for (const j of back) {
+      let memo: Record<string, unknown> = {};
+      try {
+        memo = JSON.parse(String(j.memo ?? "{}")) as Record<string, unknown>;
+      } catch {
+        // a broken memo starts the job over
+      }
+      delete memo.pins;
+      this.sql.exec("DELETE FROM thoughts WHERE job_seq = ? AND state = 'pending'", j.seq);
+      this.sql.exec("UPDATE jobs SET memo = ? WHERE seq = ?", JSON.stringify(memo), j.seq);
+    }
+  }
+
+  /**
+   * Conversations that wait to be read by a dreamer and have no thought yet (see `extract`).
+   * They are open work of the class "extract" wherever open work is counted.
+   */
+  private unasked(): number {
+    return Number(
+      this.sql
+        .exec(
+          `SELECT COUNT(*) AS n FROM jobs j WHERE j.kind = 'extract' AND j.attempts < ? AND (j.waiting = 1 OR ?)
+             AND json_extract(j.memo, '$.stuck') IS NULL AND json_extract(j.memo, '$.own') IS NULL
+             AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state != 'void')`,
+          MAX_JOB_ATTEMPTS, this.dreamers === "only" ? 1 : 0,
+        )
+        .toArray()[0]?.n ?? 0,
+    );
+  }
+
+  /**
+   * The next job an exchange may run: one job (`seq`), or the first that is due. By kind, then
+   * by age: what was said is read first, then filed, and only then does a reflection build its
+   * prompts, so the digests of this visit know today's conversations although the reflection
+   * was queued in the night before them. Dreaming comes last.
+   *
+   * A conversation or a reflection that waits for a visit without a thought is due here. A
+   * conversation whose prompt is not built yet is left out in two cases: the dreamer did not
+   * pass the exam for extraction, or an earlier conversation of the same scope is still out
+   * (it has a thought). The second keeps the result independent of how many slots a dreamer
+   * has: each conversation of a scope is read with what the one before it brought.
+   */
+  private dueJob(seq: number | null, exam: ExamResult, left: Set<number>): Row | undefined {
+    return this.sql
+      .exec(
+        `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ?1 AND (?3 IS NULL OR seq = ?3)
+           AND ((waiting = 0 AND not_before <= ?2)
+             OR (waiting = 1 AND ?3 IS NULL AND kind IN ('reflect', 'extract') AND json_extract(memo, '$.stuck') IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state IN ('pending', 'leased'))))
+           AND NOT (kind = 'extract' AND json_extract(memo, '$.own') IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state != 'void')
+                    AND (?4 = 0 OR EXISTS (
+                      SELECT 1 FROM jobs j2 JOIN episodes e2 ON e2.id = j2.ref JOIN episodes e1 ON e1.id = jobs.ref
+                      WHERE j2.kind = 'extract' AND j2.seq < jobs.seq AND e2.scope = e1.scope
+                        AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j2.seq AND t.state != 'void'))))
+         ORDER BY CASE kind WHEN 'purge' THEN 0 WHEN 'extract' THEN 1 WHEN 'type' THEN 2 WHEN 'reflect' THEN 3 ELSE 4 END, seq LIMIT 20`,
+        MAX_JOB_ATTEMPTS, Date.now(), seq, exam.classes.extract ? 1 : 0,
+      )
+      .toArray()
+      .find((j) => !left.has(Number(j.seq)));
+  }
+
+  /**
    * Jobs that wait for a dreamer. With DREAMERS=only that is every job that needs a model,
    * parked already or not: a conversation that came in a second ago waits for one just the same.
    */
@@ -2939,7 +3017,7 @@ export class MemoryObject extends DurableObject<Env> {
       const lately = Date.now() - EXAM_PRESENT_MS;
       const open = this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam' GROUP BY class").toArray();
       for (const cls of WORK_CLASSES) {
-        const n = Number(open.find((r) => r.class === cls)?.n ?? 0);
+        const n = Number(open.find((r) => r.class === cls)?.n ?? 0) + (cls === "extract" ? this.unasked() : 0);
         const exams = dreamers.map((d) => ({ name: String(d.name), seen: Number(d.last_seen), exam: examOf(d) }));
         if (!n || exams.some((d) => (d.exam.state === "pending" ? d.seen >= lately : d.exam.classes[cls]))) continue;
         const why = exams.map((d) => {
@@ -2955,7 +3033,8 @@ export class MemoryObject extends DurableObject<Env> {
       jobs_waiting: this.jobsWaiting(),
       // Jobs whose answers could not be used after DREAMER_TRIES tries: they wait for another model or dreamer version.
       stuck: one("SELECT COUNT(*) AS n FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL AND attempts < " + MAX_JOB_ATTEMPTS),
-      open: one("SELECT COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam'"),
+      // Thoughts that are out or ready, and conversations whose thought is made when a dreamer visits.
+      open: one("SELECT COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam'") + this.unasked(),
       unserved,
       dreamers: dreamers
         .map((d) => ({
@@ -3029,9 +3108,15 @@ export class MemoryObject extends DurableObject<Env> {
 
     // 2. Leases: renewed for what is still being thought about, given back when the dreamer leaves.
     for (const id of req.working) {
-      this.sql.exec("UPDATE thoughts SET leased_until = ? WHERE id = ? AND state = 'leased' AND dreamer = ?", now + LEASE_SECONDS * 1000, id, me.id);
+      // Also one whose lease ran out a moment ago and that nobody else took: the dreamer is still at it.
+      this.sql.exec(
+        "UPDATE thoughts SET state = 'leased', leased_until = ? WHERE id = ? AND dreamer = ? AND (state = 'leased' OR (state = 'pending' AND class != 'exam'))",
+        now + LEASE_SECONDS * 1000, id, me.id,
+      );
     }
     if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", me.id);
+
+    this.unask();
 
     // 3. The exam, 4. the jobs, 5. the next thoughts.
     const exam = this.examine(me, now, req.retakeExam === true);
@@ -3040,12 +3125,16 @@ export class MemoryObject extends DurableObject<Env> {
 
     const byClass: Record<string, number> = {};
     for (const r of this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') GROUP BY class").toArray()) byClass[String(r.class)] = Number(r.n);
+    const unasked = this.unasked();
+    if (unasked) byClass.extract = (byClass.extract ?? 0) + unasked;
     const mine =
       Number(this.sql.exec("SELECT COUNT(*) AS n FROM thoughts WHERE state = 'leased' AND dreamer = ?", me.id).toArray()[0]?.n ?? 0) + this.leasable(me, exam, 1).length;
     const soon = this.sql
       .exec("SELECT 1 FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before <= ? AND kind != 'purge' LIMIT 1", MAX_JOB_ATTEMPTS, Date.now() + 60_000)
       .toArray().length;
-    const done = pumped && mine === 0 && soon === 0 && exam.state !== "pending";
+    // A conversation this dreamer could be handed next (the visit ran out of time before it was reached).
+    const more = exam.state !== "pending" && !req.leaving && this.dueJob(null, exam, new Set()) !== undefined;
+    const done = pumped && mine === 0 && soon === 0 && !more && exam.state !== "pending";
 
     // What is due and not waiting is the alarm's from here on.
     const pendingVectors = this.sql.exec("SELECT 1 FROM outbox WHERE attempts < ? LIMIT 1", OUTBOX_MAX_ATTEMPTS).toArray().length;
@@ -3187,21 +3276,7 @@ export class MemoryObject extends DurableObject<Env> {
       const deadline = Date.now() + PUMP_MS;
       const first = [...answered];
       const left = new Set<number>();
-      // By kind, then by age: what was said is read first, then filed, and only then does a
-      // reflection build its prompts, so the digests of this visit know today's conversations
-      // although the reflection was queued in the night before them. Dreaming comes last.
-      const due = (seq: number | null) =>
-        this.sql
-          .exec(
-            `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ?1 AND (?3 IS NULL OR seq = ?3)
-               AND ((waiting = 0 AND not_before <= ?2)
-                 OR (waiting = 1 AND ?3 IS NULL AND kind = 'reflect' AND json_extract(memo, '$.stuck') IS NULL
-                     AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state IN ('pending', 'leased'))))
-             ORDER BY CASE kind WHEN 'purge' THEN 0 WHEN 'extract' THEN 1 WHEN 'type' THEN 2 WHEN 'reflect' THEN 3 ELSE 4 END, seq LIMIT 20`,
-            MAX_JOB_ATTEMPTS, Date.now(), seq,
-          )
-          .toArray()
-          .find((j) => !left.has(Number(j.seq)));
+      const due = (seq: number | null) => this.dueJob(seq, exam, left);
       // The thoughts that go out before those of a job of this kind. While the dreamer can be handed
       // enough of them, the job need not start yet; a job of an earlier kind still does.
       const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream };
@@ -3213,6 +3288,10 @@ export class MemoryObject extends DurableObject<Env> {
         if (!job) {
           job = due(null);
           if (this.leasable(me, exam, want, job ? (ahead[String(job.kind)] ?? 0) : 9).length >= want) break;
+          // Conversations that this dreamer will read are still waiting for the one before them.
+          // A reflection or a dream pass does not start ahead of them: it would write its digests
+          // and merges without what they bring. Filing records goes on.
+          if ((!job || job.kind === "reflect" || job.kind === "dream") && exam.classes.extract && this.unasked() > 0) break;
         }
         if (!job) {
           // Nothing else to run: dreaming takes what is left of the dreamer's time.
@@ -3350,6 +3429,12 @@ export class MemoryObject extends DurableObject<Env> {
       .exec("SELECT 1 FROM audit WHERE action IN ('extract', 'extract.none') AND json_extract(detail, '$.episodeId') = ? LIMIT 1", episodeId)
       .toArray().length;
     if (done) return;
+    // With a dreamer to read it, the prompt is built when its thought is handed out, not when the
+    // conversation arrived: a backlog stored while no dreamer was there would otherwise be read
+    // against memory as the last visit left it, each conversation blind to the ones before it.
+    // Until a dreamer comes the job waits without a thought (see `pump`). With DREAMERS=on that
+    // is no longer than the patience, counted from the conversation's arrival.
+    if (this.run && !this.run.exchange && this.viaDreamer("extract") && !this.pinned("extract")) throw new Waiting(null, 0, true);
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
     const raw = (await obj.json()) as { messages?: { role: string; content: string }[] | null; text?: string | null };
