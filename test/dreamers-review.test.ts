@@ -167,6 +167,43 @@ describe("a dreamer that left during its exam", () => {
   });
 });
 
+describe("work that no dreamer of the person can do", () => {
+  it("only: the compute block names the kind of work and why it waits", async () => {
+    const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });
+    await tea(w);
+    await settle(w, 3);
+    expect(w.mo.stats(agent).compute).toMatchObject({ jobs_waiting: 1, open: 1, unserved: [{ class: "extract", open: 1, why: "no dreamer has connected yet" }] });
+
+    // A dreamer comes whose model makes facts out of small talk: it fails the exam for extraction.
+    const fresh = { ...DREAMER, id: "dr_fresh0001", name: "fresh" };
+    const chatty = JSON.stringify({ facts: [{ statement: "The user said hi and bye today.", kind: "fact" }], entities: [] });
+    let res = await w.mo.exchange(thinker, ask({ want: 8 }, fresh));
+    // While it sits the exam it may still turn out to be able to.
+    expect(w.mo.stats(agent).compute!.unserved).toEqual([]);
+    res = await w.mo.exchange(thinker, ask({ results: res.thoughts.map((t) => ({ id: t.id, text: /are you there/.test(t.user) ? chatty : examAnswer(t)! })), want: 8 }, fresh));
+    expect(res.exam).toMatchObject({ state: "partial", classes: { extract: false } });
+    expect(res.thoughts).toEqual([]);
+    expect(w.mo.stats(agent).compute).toMatchObject({
+      jobs_waiting: 1,
+      unserved: [{ class: "extract", open: 1, why: "fresh: made 1 facts out of small talk" }],
+      dreamers: [{ name: "fresh", exam: "partial" }],
+    });
+
+    // One that passed takes it, and the list is empty again.
+    examined(w.db);
+    expect(w.mo.stats(agent).compute!.unserved).toEqual([]);
+  });
+
+  it("on: nothing is listed, because the instance's own model does that work", async () => {
+    const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "on" });
+    examined(w.db, DREAMER, { extract: false });
+    await tea(w);
+    await settle(w, 3);
+    expect(w.mo.stats(agent).compute).toMatchObject({ mode: "on", jobs_waiting: 0, unserved: [] });
+    expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
+  });
+});
+
 describe("an exam result", () => {
   const bad = (t: { system: string; user: string }) => (t.system === PROFILE_PROMPT ? "" : examAnswer(t)!);
   /** Sits the exam until it is graded. */

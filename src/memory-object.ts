@@ -2916,15 +2916,33 @@ export class MemoryObject extends DurableObject<Env> {
   /** The `compute` block of stats: what waits for a dreamer, and the person's dreamers. */
   private computeStats() {
     const one = (q: string) => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
+    const dreamers = this.sql.exec("SELECT name, model, version, exam, last_seen, thoughts_done FROM dreamers ORDER BY last_seen DESC, id").toArray();
+    // With DREAMERS=only, a kind of work that no dreamer of the person passed the exam for waits
+    // for good. The person has to see that, and why: the reason is the exam's note for the class.
+    const unserved: { class: string; open: number; why: string }[] = [];
+    if (this.dreamers === "only") {
+      const lately = Date.now() - EXAM_PRESENT_MS;
+      const open = this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam' GROUP BY class").toArray();
+      for (const cls of WORK_CLASSES) {
+        const n = Number(open.find((r) => r.class === cls)?.n ?? 0);
+        const exams = dreamers.map((d) => ({ name: String(d.name), seen: Number(d.last_seen), exam: examOf(d) }));
+        if (!n || exams.some((d) => (d.exam.state === "pending" ? d.seen >= lately : d.exam.classes[cls]))) continue;
+        const why = exams.map((d) => {
+          if (d.exam.state === "pending") return `${d.name}: has not finished its exam`;
+          const reason = (d.exam.note ?? "").split("; ").find((part) => part.startsWith(`${cls}: `));
+          return `${d.name}: ${reason ? reason.slice(cls.length + 2) : "did not pass the exam for it"}`;
+        });
+        unserved.push({ class: cls, open: n, why: why.length ? why.join("; ") : "no dreamer has connected yet" });
+      }
+    }
     return {
       mode: this.dreamers,
       jobs_waiting: this.jobsWaiting(),
       // Jobs whose answers could not be used after DREAMER_TRIES tries: they wait for another model or dreamer version.
       stuck: one("SELECT COUNT(*) AS n FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL AND attempts < " + MAX_JOB_ATTEMPTS),
       open: one("SELECT COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam'"),
-      dreamers: this.sql
-        .exec("SELECT name, model, version, exam, last_seen, thoughts_done FROM dreamers ORDER BY last_seen DESC, id")
-        .toArray()
+      unserved,
+      dreamers: dreamers
         .map((d) => ({
           name: String(d.name), model: d.model == null ? null : String(d.model), version: d.version == null ? null : String(d.version),
           last_seen: iso(d.last_seen), exam: examOf(d).state, thoughts_done: Number(d.thoughts_done),

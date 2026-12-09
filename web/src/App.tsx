@@ -269,6 +269,8 @@ export function App() {
             <p className="muted">
               {stats.compute.jobs_waiting} background {stats.compute.jobs_waiting === 1 ? "job waits" : "jobs wait"} for a dreamer
               {stats.compute.dreamers.length ? "" : ". None has connected yet"}.
+              {stats.compute.dreamers.length > 0 && stats.compute.unserved.map((u) => ` No dreamer of yours can do ${u.class} (${u.why}).`).join("")}
+              {stats.compute.stuck > 0 && ` ${stats.compute.stuck} could not be read by the dreamer's model and ${stats.compute.stuck === 1 ? "waits" : "wait"} for another model or version.`}
             </p>
           </section>
         )}
