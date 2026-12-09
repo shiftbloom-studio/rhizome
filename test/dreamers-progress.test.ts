@@ -7,7 +7,7 @@ import { DREAM_PROMPT } from "../src/dreaming";
 import { NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
 import { DREAMER_EXTRACTION_PROMPT, type WireThought } from "../src/thoughts";
-import { agent, ask, DREAMER, examined, isExtraction, thinker, world, type Script, type World } from "./support/dreamers";
+import { agent, byText, ask, DREAMER, examined, isExtraction, thinker, world, type Script, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
 let now = T;
@@ -39,7 +39,7 @@ const fact = (statement: string, more: Record<string, unknown> = {}) => ({ state
 const talk = (w: World, text: string, t: string) =>
   w.mo.addEpisode(agent, { scope: "profile", tEvent: day(t), messages: [{ role: "user", content: text }, { role: "assistant", content: "Noted, I will keep that in mind." }] });
 const said = (w: World, content: string, t: string) => w.mo.addNote(agent, { scope: "profile", content, kind: "fact", trust: "user_explicit", tEvent: day(t) });
-const current = (w: World) => rows(w, "SELECT content FROM items WHERE kind = 'note' AND status IN ('active', 'disputed')").map((r) => String(r.content)).sort();
+const current = (w: World) => rows(w, "SELECT content FROM items WHERE kind = 'note' AND status IN ('active', 'disputed')").map((r) => String(r.content)).sort(byText);
 const note = (w: World, like: string) => rows(w, `SELECT id, content, status, superseded_by FROM items WHERE kind = 'note' AND content LIKE '%${like}%'`)[0]!;
 const asks = (w: World) => rows(w, "SELECT class, state, system, user FROM thoughts WHERE class != 'exam' ORDER BY created_at, id");
 
@@ -151,7 +151,7 @@ describe("twelve conversations on overlapping topics, worked through at the same
       expect(compared).toBeGreaterThan(0);
       expect(thoughts).toBe(12 + compared + rebuilt);
       // Whatever the order: every statement is in memory once.
-      expect(current(w)).toEqual([...new Set(FACTS)].sort());
+      expect(current(w)).toEqual([...new Set(FACTS)].sort(byText));
       expect(done.reduce((n, d) => n + d.same, 0)).toBe(1);
       expect(w.chats()).toBe(0);
     });
@@ -234,7 +234,7 @@ describe("a backlog of conversations on one topic that was stored before a dream
     const done = rows(w, "SELECT detail FROM audit WHERE action = 'extract' ORDER BY seq").map((a) => JSON.parse(String(a.detail)) as Record<string, number>);
     expect(done.map((d) => [d.related, d.labelled, d.resolved, d.update])).toEqual([[0, 0, 0, 0], [1, 1, 0, 1], [1, 0, 0, 0]]);
     expect(note(w, "40 euros")).toMatchObject({ status: "superseded", superseded_by: note(w, "55 euros").id });
-    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(current(w)).toEqual([WINDOW, RENT55].sort(byText));
     expect(rows(w, "SELECT id FROM thoughts WHERE state = 'void'")).toEqual([]);
     expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
     expect(w.chats()).toBe(0);
@@ -247,7 +247,7 @@ describe("a backlog of conversations on one topic that was stored before a dream
     examined(w.db);
     const first = await w.mo.exchange(thinker, ask({ want: 4 }));
     // One conversation per scope is out; the free slots are not filled with prompts that could not see each other.
-    expect(first.thoughts.map((t) => /(40 euros|55 euros|north window|cargo bike)/.exec(t.user)![1]).sort()).toEqual(["40 euros", "cargo bike"]);
+    expect(first.thoughts.map((t) => /(40 euros|55 euros|north window|cargo bike)/.exec(t.user)![1]).sort(byText)).toEqual(["40 euros", "cargo bike"]);
     // What still waits is counted although it has no thought yet.
     expect(first.queue).toMatchObject({ jobs_waiting: 4, open: 4, by_class: { extract: 4 } });
     expect(first.done).toBe(false);
@@ -264,7 +264,7 @@ describe("a backlog of conversations on one topic that was stored before a dream
     expect(seen).toHaveLength(4);
     expect(seen.every((t) => t.system === DREAMER_EXTRACTION_PROMPT)).toBe(true);
     expect(related(seen[2]!.user).map(shown)).toEqual([RENT40]);
-    expect(current(w)).toEqual([BIKE, WINDOW, RENT55].sort());
+    expect(current(w)).toEqual([BIKE, WINDOW, RENT55].sort(byText));
     expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
   });
 
@@ -325,7 +325,7 @@ describe("a backlog of conversations on one topic that was stored before a dream
     now = T + 24 * 60 * MINUTE + 5 * MINUTE;
     await settle(w, 6);
     expect(w.chats()).toBe(3);
-    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(current(w)).toEqual([WINDOW, RENT55].sort(byText));
     expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
   });
 });
@@ -364,7 +364,7 @@ describe("only a conversation that is being read right now holds back the ones b
     }
     // The long one was never handed to it. The two behind it were, and are in memory.
     expect(seen.map(subject)).toEqual(["55 euros", "north window"]);
-    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(current(w)).toEqual([WINDOW, RENT55].sort(byText));
     // It waits with its prompt, unleased, and costs no try.
     expect(rows(w, "SELECT state, dreamer FROM thoughts WHERE class != 'exam'")).toEqual([{ state: "pending", dreamer: null }]);
     expect(rows(w, "SELECT waiting, attempts, voided FROM jobs")).toEqual([{ waiting: 1, attempts: 0, voided: 0 }]);
@@ -382,7 +382,7 @@ describe("only a conversation that is being read right now holds back the ones b
     expect(w.mo.stats(agent).compute!.unserved).toEqual([]);
     results = big.thoughts.map(reads);
     for (let i = 0; i < 6 && results.length; i++) results = (await w.mo.exchange(thinker, ask({ results }))).thoughts.map(reads);
-    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(current(w)).toEqual([WINDOW, RENT55].sort(byText));
     expect(note(w, "40 euros")).toMatchObject({ status: "superseded", superseded_by: note(w, "55 euros").id });
     expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
   });
@@ -412,7 +412,7 @@ describe("only a conversation that is being read right now holds back the ones b
     }
     expect(w.mo.stats(agent).compute).toMatchObject({ stuck: 1, jobs_waiting: 1 });
     expect(rows(w, "SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
-    expect(current(w)).toEqual([WINDOW, RENT55].sort());
+    expect(current(w)).toEqual([WINDOW, RENT55].sort(byText));
   });
 
   it("it used up its tries: the ones behind it are read", async () => {
@@ -660,7 +660,7 @@ describe("answers of the other jobs while memory is written", () => {
     expect(res.ignored).toEqual([]);
     expect(wasted(w)).toEqual([]);
     // The answer was used for the two notes that are still what it read.
-    expect(rows(w, "SELECT i.content FROM records r JOIN items i ON i.id = r.item_id WHERE r.type = 'state'").map((r) => r.content).sort()).toEqual([HABITS[0], HABITS[2]].sort());
+    expect(rows(w, "SELECT i.content FROM records r JOIN items i ON i.id = r.item_id WHERE r.type = 'state'").map((r) => r.content).sort(byText)).toEqual([HABITS[0], HABITS[2]].sort(byText));
     // The one new thought is the next run, for the note that came since.
     expect(res.thoughts.map((x) => x.user.split("Notes:\n")[1])).toEqual(["0. (2026-11-04) The user repots the plants every spring."]);
   });
@@ -779,7 +779,7 @@ describe("a hand-out can be kept alive for an hour, counted from when it was han
     // lease is over although it kept calling, and the other dreamer reads both and writes the digest.
     expect(got.filter((g) => g.what === "extract")).toEqual([{ at: 70, what: "extract" }, { at: 80, what: "extract" }]);
     expect(got.map((g) => g.what)).toContain("digest");
-    expect(current(w)).toEqual([...HABITS, "The user likes green tea.", "The user likes oolong tea."].sort());
+    expect(current(w)).toEqual([...HABITS, "The user likes green tea.", "The user likes oolong tea."].sort(byText));
     expect(rows(w, "SELECT 1 FROM blocks WHERE label = 'distilled-profile'")).toHaveLength(1);
     expect(rows(w, "SELECT kind FROM jobs")).toEqual([]);
     expect(dreamer(w, "hung")).toMatchObject({ holding: 0, holding_since: null, timed_out: 1 });

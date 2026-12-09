@@ -7,7 +7,7 @@ import { DREAM_PROMPT } from "../src/dreaming";
 import { DISPUTE_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
 import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, examAsked, type WireThought } from "../src/thoughts";
-import { agent, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, isExtraction, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
+import { agent, byText, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, isExtraction, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
 let now = T;
@@ -69,7 +69,7 @@ function dreamAnswer(user: string): string {
   const weddings = find(/wedding/i).filter((i) => !/ROLLUP/.test(line(i))).sort((a, b) => date(a).localeCompare(date(b)));
   const rollup = find(/ROLLUP/);
   const tea = find(/green tea/).sort((a, b) => Number(/user_explicit/.test(lines[b]!)) - Number(/user_explicit/.test(lines[a]!)));
-  const listed = [...new Set([...weddings.map(date), ...rollup.flatMap((i) => [...line(i).slice(30).matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => m[0]))])].sort();
+  const listed = [...new Set([...weddings.map(date), ...rollup.flatMap((i) => [...line(i).slice(30).matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => m[0]))])].sort(byText);
   const job = find(/works as a nurse|new job as a nurse/).sort((a, b) => date(a).localeCompare(date(b)));
   return JSON.stringify({
     merge: tea.length === 2 ? [{ keep: tea[0], drop: [tea[1]] }] : [],
@@ -231,7 +231,7 @@ describe("the same memory through thoughts as on the instance's own model", () =
       const a = await own(scenario);
       const { w, thoughts } = await dreamt(scenario);
       expect(a.chats()).toBeGreaterThan(0);
-      expect([...new Set(thoughts.map((t) => t.class))].sort()).toEqual([...classes].sort());
+      expect([...new Set(thoughts.map((t) => t.class))].sort(byText)).toEqual([...classes].sort(byText));
       expect(picture(w.db, scenario.shows)).toEqual(picture(a.db, scenario.shows));
       // The instance's chat model was never asked; its embedding model was.
       expect(w.chats()).toBe(scenario.prepare ? (await prepared(scenario)).chats() : 0);
