@@ -13,6 +13,7 @@
 // Agents never use this: they authenticate with API keys or OAuth tokens.
 
 import type { Env } from "./env";
+import { oneLine } from "./logline";
 import { sha256Hex } from "./ids";
 import { decodeIdToken, stemClient, stemProblem, StemGrantError } from "./stem";
 
@@ -281,7 +282,7 @@ async function keepHonest(env: Env, req: Request, hash: string, row: SessionRow,
     return "ok";
   } catch (e) {
     if (e instanceof StemGrantError) return end();
-    console.error("stem check failed, the session stays for now:", e instanceof Error ? e.message : String(e));
+    console.error("stem check failed, the session stays for now:", oneLine(e));
     await db.prepare("UPDATE sessions SET checking_until = ? WHERE id_hash = ?").bind(Date.now() + OUTAGE_BACKOFF, hash).run();
     return now - row.checked_at < OUTAGE_GRACE ? "ok" : "stem-unreachable";
   }

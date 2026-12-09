@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type { Env } from "../env";
 import { signInProblem } from "../identity";
+import { oneLine } from "../logline";
 import { reconcile } from "../people";
 import { stemProblem } from "../stem";
 import worker, { MemoryObject } from "../index";
@@ -174,9 +175,9 @@ async function runReconcile() {
   if (stemProblem(env)) return;
   try {
     const r = await reconcile(env);
-    console.log(`reconcile: ${r.created} created, ${r.linked} linked, ${r.suspended} suspended, ${r.restored} restored${r.heldBack ? `; ${r.heldBack}` : ""}${r.errors.length ? `; ${r.errors.length} error(s): ${r.errors[0]}` : ""}`);
+    console.log(`reconcile: ${r.created} created, ${r.linked} linked, ${r.suspended} suspended, ${r.restored} restored${r.heldBack ? `; ${oneLine(r.heldBack)}` : ""}${r.errors.length ? `; ${r.errors.length} error(s): ${oneLine(r.errors[0])}` : ""}`);
   } catch (e) {
-    console.error("reconcile failed:", e instanceof Error ? e.message : String(e));
+    console.error("reconcile failed:", oneLine(e));
   }
 }
 setTimeout(runReconcile, 5_000).unref();
