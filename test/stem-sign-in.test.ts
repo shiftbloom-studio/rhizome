@@ -8,6 +8,7 @@ import { SESSION_TTL } from "../src/identity";
 import { provision, reconcile, restore } from "../src/people";
 import { decodeIdToken, resetStemCaches, stemClient, StemUnavailable } from "../src/stem";
 import { safeNext } from "../src/signin";
+import { byText } from "./support/dreamers";
 import { fakeD1 } from "./support/fake-d1";
 import { fakeStem, idToken, ISSUER, CLIENT_ID, memoryNamespace, stemEnv, type FakeStem } from "./support/fake-stem";
 
@@ -559,7 +560,7 @@ describe("reconcile", () => {
     await reconcile(env as never);
     stem.removeMember("org-1", BOB.id);
     expect(await (await call("/v1/admin/stem/sync", { method: "POST", headers: admin, body: JSON.stringify({ suspendNow: true }) })).json()).toMatchObject({ suspended: 1 });
-    expect(suspended().sort()).toEqual([ADA.id, BOB.id]);
+    expect(suspended().sort(byText)).toEqual([ADA.id, BOB.id]);
   });
 
   it("brings a memory in line again after a pause or resume that failed", async () => {
@@ -609,7 +610,7 @@ describe("reconcile", () => {
     const sync = await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" } });
     expect(sync.status).toBe(200);
     const ids = rows<{ id: string }>("SELECT id FROM users").map((r) => `user:${r.id}`);
-    expect(calls.mock.calls.map((c) => c[0]).sort()).toEqual(ids.sort());
+    expect(calls.mock.calls.map((c) => c[0]).sort(byText)).toEqual(ids.sort(byText));
     // A suspension marks the row until its memory answered.
     calls.mockClear();
     stem.removeMember("org-1", BOB.id);
