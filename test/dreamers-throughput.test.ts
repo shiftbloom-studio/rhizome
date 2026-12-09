@@ -5,7 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_PROMPT } from "../src/dreaming";
 import { RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
-import { EXAM_CASES, type WireThought } from "../src/thoughts";
+import { EXAM_CASES, examAsked, type WireThought } from "../src/thoughts";
 import { agent, ask, byText, DREAMER, examined, isExtraction, thinker, world, type Script, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
@@ -32,6 +32,9 @@ const talk = (w: World, text: string, t: string) =>
 const fact = (statement: string) => ({ statement, kind: "fact", scope: "profile", trust: "user_explicit", entities: [] });
 
 // ------------------------------------------- records and the resolver
+
+/** The exam's records question as it was before this branch (name, revision, fingerprint). */
+const RECORDS_ASKED = "records:0:f9c927a60195a9cf";
 
 /** Reads one conversation about a bike that is close to a stored note, and files records. */
 const BIKES: Script = (system, user) => {
@@ -78,7 +81,7 @@ async function drain(w: World, script: Script, want = 1): Promise<WireThought[]>
 }
 
 describe("records and the resolver, asked of a dreamer", () => {
-  it("go out without thinking and with the room their answers need", async () => {
+  it("the resolver goes out without thinking and with the room its answer needs; records go out as they always did", async () => {
     const { w, inputs } = await bikes("only");
     const thoughts = await drain(w, BIKES);
     const resolver = thoughts.filter((t) => t.system === RESOLVER_PROMPT);
@@ -86,7 +89,8 @@ describe("records and the resolver, asked of a dreamer", () => {
     expect(resolver.length).toBeGreaterThan(0);
     expect(records.length).toBeGreaterThan(0);
     for (const t of resolver) expect(t).toMatchObject({ class: "extract", thinking: false, json: true, max_tokens: 400 });
-    for (const t of records) expect(t).toMatchObject({ class: "records", thinking: false, json: true, max_tokens: 1200 });
+    // Measured without thinking, one records thought in 18 was cut off and the filing got coarser.
+    for (const t of records) expect(t).toMatchObject({ class: "records", thinking: true, json: true, max_tokens: 2000 });
     // The answers were used: the red bike is replaced, and the notes are filed.
     expect(rows(w, "SELECT status FROM items WHERE content LIKE '%red gravel%'")).toEqual([{ status: "superseded" }]);
     expect(rows(w, "SELECT 1 FROM records").length).toBeGreaterThan(0);
@@ -128,9 +132,10 @@ describe("records and the resolver, asked of a dreamer", () => {
   it("the exam asks them the way the work does", () => {
     const of = (name: string) => EXAM_CASES.find((c) => c.name === name)!;
     expect(of("extract.resolve")).toMatchObject({ thinking: false, maxTokens: 400 });
-    expect(of("records")).toMatchObject({ thinking: false, maxTokens: 1200 });
-    // What still thinks: the digests of a reflection.
+    expect(of("records")).toMatchObject({ thinking: true, maxTokens: 2000 });
     expect(of("reflect").thinking).toBe(true);
+    // The records question is the one dreamers answered before records were tried without thinking.
+    expect(examAsked().find((a) => a.startsWith("records:"))).toBe(RECORDS_ASKED);
   });
 });
 
