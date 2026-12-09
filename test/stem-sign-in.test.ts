@@ -632,7 +632,7 @@ describe("operator helpers", () => {
     stem.addMember("org-1", ADA);
     const put = (sub: string) => admin("/v1/admin/users/old/stem", { method: "PUT", body: JSON.stringify({ sub }) });
     expect((await put("sub-nobody")).status).toBe(400);
-    expect(await (await put(ADA.id)).json()).toEqual({ id: "old", stemSub: ADA.id, previous: null, sessionsEnded: 0, connectionsEnded: 0 });
+    expect(await (await put(ADA.id)).json()).toEqual({ id: "old", stemSub: ADA.id, previous: null, sessionsEnded: 0, connectionsEnded: 0, movedFrom: null });
     expect((await admin("/v1/admin/users/missing/stem", { method: "PUT", body: JSON.stringify({ sub: ADA.id }) })).status).toBe(404);
     const sync = await admin("/v1/admin/stem/sync", { method: "POST" });
     expect(await sync.json()).toMatchObject({ created: 0, linked: 0, suspended: 0, restored: 0 });
@@ -670,5 +670,57 @@ describe("operator helpers", () => {
     // However a row got there: a session of sub-ada on a person linked to someone else is refused.
     d1.db.exec("UPDATE users SET stem_sub = 'sub-someone-else'");
     expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+  });
+
+  it("gives a person with a re-made stem account a new memory, and lets the operator move that account back to the old one", async () => {
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    const x = rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", ADA.id)[0]!.id;
+    // Ada's stem account is deleted and she is added again by address: a new account, unverified for now.
+    stem.removeMember("org-1", ADA.id);
+    stem.users.delete(ADA.id);
+    const ADA2 = { id: "sub-ada-2", email: "ada@example.com", name: "Ada", email_verified: false };
+    stem.addMember("org-1", ADA2);
+    expect(await reconcile(env as never)).toMatchObject({ taken: 1, created: 0 });
+
+    // Preflight names the case.
+    const p = (await (await admin("/v1/admin/stem/preflight")).json()) as { newInstances: { sub: string; outcome: string; addressOf?: string }[] };
+    expect(p.newInstances).toEqual([expect.objectContaining({ sub: ADA2.id, outcome: "address-taken", addressOf: x })]);
+
+    // The page tells both ways out.
+    const first = await signIn(ADA2.id);
+    expect(first.res.status).toBe(403);
+    const html = await first.res.text();
+    expect(html).toContain("a new, empty memory");
+    expect(html).toContain("earlier stem account");
+
+    // She confirms the address in stem: an address never hands over an existing memory, so she gets a new one.
+    stem.users.set(ADA2.id, { ...ADA2, email_verified: true });
+    const second = await signIn(ADA2.id);
+    const fresh = ((await (await call("/ui/api/me", asNow(pair(second.session)))).json()) as { userId: string }).userId;
+    expect(fresh).not.toBe(x);
+    const { tokens, reg } = await connectClaude(pair(second.session));
+
+    // The operator moves her stem account back to her memory. Without the flag that is refused, with a hint.
+    const put = (body: object) => admin(`/v1/admin/users/${x}/stem`, { method: "PUT", body: JSON.stringify(body) });
+    const refused = await put({ sub: ADA2.id });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain('"move": true');
+    expect(await (await put({ sub: ADA2.id, move: true })).json()).toMatchObject({
+      id: x,
+      stemSub: ADA2.id,
+      previous: ADA.id,
+      movedFrom: { id: fresh, sessionsEnded: 1, connectionsEnded: 1 },
+    });
+    // The new row keeps its memory, without a stem account or the address; its way in is gone.
+    expect(rows("SELECT stem_sub, email FROM users WHERE id = ?", fresh)).toEqual([{ stem_sub: null, email: null }]);
+    expect((await call("/ui/api/me", asNow(pair(second.session)))).status).toBe(401);
+    expect((await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: reg.client_id }))).status).toBe(400);
+    // Her next sign-in opens her old memory, with her address, and no run suspends it.
+    const back = await signIn(ADA2.id);
+    expect(await (await call("/ui/api/me", asNow(pair(back.session)))).json()).toMatchObject({ userId: x, email: "ada@example.com" });
+    await reconcile(env as never);
+    await reconcile(env as never, Date.now() + 20 * 60_000);
+    expect(rows("SELECT suspended_at FROM users WHERE id = ?", x)).toEqual([{ suspended_at: null }]);
   });
 });

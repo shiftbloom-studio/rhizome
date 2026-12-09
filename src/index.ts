@@ -238,12 +238,12 @@ admin.post("/stem/sync", async (c) => {
 
 /** Links a person to a stem account by hand, for an address that differs between the two. */
 admin.put("/users/:id/stem", async (c) => {
-  const b = await body<{ sub?: string }>(c);
+  const b = await body<{ sub?: string; move?: unknown }>(c);
   const sub = str(b.sub, "sub", 255)?.trim();
   if (!sub) throw new HttpError(400, "sub is required: the person's stem user id");
-  const res = await linkByHand(c.env, c.req.param("id"), sub);
+  const res = await linkByHand(c.env, c.req.param("id"), sub, b.move === true);
   if (res === "unknown user") throw new HttpError(404, res);
-  if (res === "taken") throw new HttpError(400, "another person here is linked to this stem account already");
+  if (res === "taken") throw new HttpError(400, 'another person here is linked to this stem account already; send "move": true to move it to this person (the other one keeps their memory, without the account)');
   if (res === "not a member") throw new HttpError(400, "this stem account must be in one of rhizome's organizations in stem");
   return c.json(res);
 });
