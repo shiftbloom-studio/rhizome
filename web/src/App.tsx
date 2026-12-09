@@ -270,6 +270,10 @@ export function App() {
               {stats.compute.jobs_waiting} background {stats.compute.jobs_waiting === 1 ? "job waits" : "jobs wait"} for a dreamer
               {stats.compute.dreamers.length ? "" : ". None has connected yet"}.
               {stats.compute.dreamers.length > 0 && stats.compute.unserved.map((u) => (u.needs_context ? ` ${u.open} ${u.class} ${u.open === 1 ? "thought is" : "thoughts are"} too large for your dreamers (${u.why}).` : ` No dreamer of yours can do ${u.class} (${u.why}).`)).join("")}
+              {stats.compute.dreamers
+                .filter((d) => d.holding > 0 && d.holding_since && Date.now() - Date.parse(d.holding_since) > 30 * 60_000)
+                .map((d) => ` ${d.name} has held ${d.holding} ${d.holding === 1 ? "thought" : "thoughts"} for more than half an hour without an answer.`)
+                .join("")}
               {stats.compute.stuck > 0 && ` ${stats.compute.stuck} could not be read by the dreamer's model and ${stats.compute.stuck === 1 ? "waits" : "wait"} for another model or version.`}
             </p>
           </section>

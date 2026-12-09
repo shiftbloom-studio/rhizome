@@ -8,7 +8,7 @@
 import { Hono, type Context } from "hono";
 import { authenticate } from "./auth";
 import type { Env } from "./env";
-import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_RESULT_BYTES, MAX_WANT, OTHER_KEY, PROTOCOL, dreamersMode, parseExchange } from "./thoughts";
+import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_HOLD_SECONDS, MAX_RESULT_BYTES, MAX_WANT, OTHER_KEY, PROTOCOL, dreamersMode, parseExchange } from "./thoughts";
 
 /** The OAuth scope a dreamer asks for (src/oauth.ts). */
 export const COMPUTE_SCOPE = "compute";
@@ -65,7 +65,7 @@ compute.get("/info", (c) =>
       name: "rhizome",
       dreamers: dreamersMode(c.env),
       auth: { oauth: { scope: COMPUTE_SCOPE, authorization_server: new URL(c.req.url).origin }, key: true },
-      limits: { max_want: MAX_WANT, lease_seconds: LEASE_SECONDS, max_result_bytes: MAX_RESULT_BYTES },
+      limits: { max_want: MAX_WANT, lease_seconds: LEASE_SECONDS, max_hold_seconds: MAX_HOLD_SECONDS, max_result_bytes: MAX_RESULT_BYTES },
     },
     200,
     { "cache-control": "no-store" },

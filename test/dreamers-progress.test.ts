@@ -728,3 +728,145 @@ describe("answers of the other jobs while memory is written", () => {
     expect(rows(w, "SELECT id FROM thoughts WHERE id = ?".replace("?", `'${t.id}'`)).length + res.thoughts.filter((x) => x.id === t.id).length).toBeLessThanOrEqual(1);
   });
 });
+
+// ------------------------------------------- a hand-out that is kept alive
+
+describe("a hand-out can be kept alive for an hour, counted from when it was handed out", () => {
+  const TEAS: Script = (system, user) => {
+    if (isExtraction(system)) return JSON.stringify({ facts: [fact(/oolong/.test(user) ? "The user likes oolong tea." : "The user likes green tea.")], entities: [] });
+    if (system === RESOLVER_PROMPT) return JSON.stringify({ results: user.split("\n\n").map((_, pair) => ({ pair, relation: "new" })) });
+    return quiet(system, user);
+  };
+  const HUNG = { ...DREAMER, id: "dr_hung00001", name: "hung" };
+  const GOOD = { ...DREAMER, id: "dr_good00001", name: "good" };
+  const kind = (t: WireThought) => (isExtraction(t.system) ? "extract" : t.system === RESOLVER_PROMPT ? "compare" : t.system === PROFILE_PROMPT ? "digest" : t.class);
+  const dreamer = (w: World, name: string) => w.mo.stats(agent).compute!.dreamers.find((d) => d.name === name)!;
+
+  /** Three notes for a digest, then two conversations in one scope, with dreamers only. */
+  async function teas(): Promise<World> {
+    const w = world(TEAS, { RECORDS: "off", DREAMING: "off" });
+    for (const h of HABITS) await said(w, h, "2026-11-03");
+    await settle(w);
+    w.env.DREAMERS = "only";
+    examined(w.db, HUNG);
+    examined(w.db, GOOD);
+    await talk(w, "I really like green tea in the morning, please remember.", "2026-11-20");
+    await talk(w, "I also like oolong tea, please remember.", "2026-11-21");
+    await settle(w, 3);
+    return w;
+  }
+
+  it("a dreamer that only ever sends `working` holds its scope for an hour, not for as long as it calls", async () => {
+    const w = await teas();
+    const t0 = now;
+    const held = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
+    await w.mo.requestReflection(agent);
+    const got: { at: number; what: string }[] = [];
+    for (let i = 0; i < 6 * 48; i++) {
+      now += 10 * MINUTE;
+      await w.mo.alarm();
+      await w.mo.exchange(thinker, ask({ working: [held.id], want: 0 }, HUNG));
+      if (now - t0 === 30 * MINUTE) {
+        // While it holds the work the person can see who does, and since when.
+        expect(dreamer(w, "hung")).toMatchObject({ holding: 1, holding_since: new Date(t0).toISOString(), timed_out: 0 });
+        expect(dreamer(w, "good")).toMatchObject({ holding: 0, holding_since: null, timed_out: 0 });
+      }
+      const r = await w.mo.exchange(thinker, ask({ want: 4 }, GOOD));
+      got.push(...r.thoughts.map((t) => ({ at: (now - t0) / MINUTE, what: kind(t) })));
+      if (r.thoughts.length) await w.mo.exchange(thinker, ask({ results: r.thoughts.map((t) => ({ id: t.id, text: TEAS(t.system, t.user) })), want: 0 }, GOOD));
+    }
+    // For the first hour the conversation is the hung dreamer's and the one behind it waits. Then the
+    // lease is over although it kept calling, and the other dreamer reads both and writes the digest.
+    expect(got.filter((g) => g.what === "extract")).toEqual([{ at: 70, what: "extract" }, { at: 80, what: "extract" }]);
+    expect(got.map((g) => g.what)).toContain("digest");
+    expect(current(w)).toEqual([...HABITS, "The user likes green tea.", "The user likes oolong tea."].sort());
+    expect(rows(w, "SELECT 1 FROM blocks WHERE label = 'distilled-profile'")).toHaveLength(1);
+    expect(rows(w, "SELECT kind FROM jobs")).toEqual([]);
+    expect(dreamer(w, "hung")).toMatchObject({ holding: 0, holding_since: null, timed_out: 1 });
+    // Its answer, when it comes at last, is to an id that is gone.
+    expect((await w.mo.exchange(thinker, ask({ results: [{ id: held.id, text: TEAS(held.system, held.user) }], want: 0 }, HUNG))).ignored).toEqual([held.id]);
+    expect(rows(w, "SELECT attempts FROM jobs WHERE attempts > 0")).toEqual([]);
+  });
+
+  it("control: a dreamer that goes quiet holds it for one lease time", async () => {
+    const w = await teas();
+    const t0 = now;
+    await w.mo.exchange(thinker, ask({ want: 1 }, HUNG));
+    const got: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      now += 10 * MINUTE;
+      const r = await w.mo.exchange(thinker, ask({ want: 4 }, GOOD));
+      got.push(...r.thoughts.filter((t) => isExtraction(t.system)).map(() => (now - t0) / MINUTE));
+      if (r.thoughts.length) await w.mo.exchange(thinker, ask({ results: r.thoughts.map((t) => ({ id: t.id, text: TEAS(t.system, t.user) })), want: 0 }, GOOD));
+    }
+    expect(got).toEqual([20, 30]);
+    // A lease that simply ran out is not one that was kept alive to the end.
+    expect(dreamer(w, "hung")).toMatchObject({ timed_out: 0 });
+  });
+
+  it("a slow dreamer that is alone loses nothing: its answer after the hour is taken while nobody else asked for the work", async () => {
+    const w = await teas();
+    const held = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
+    for (let i = 0; i < 9; i++) {
+      now += 10 * MINUTE;
+      await w.mo.alarm();
+      await w.mo.exchange(thinker, ask({ working: [held.id], want: 0 }, HUNG));
+    }
+    // Ninety minutes: the lease is over and is not taken up again, but the prompt is still there.
+    expect(rows(w, "SELECT state FROM thoughts WHERE id = '" + held.id + "'")).toEqual([{ state: "pending" }]);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: held.id, text: TEAS(held.system, held.user) }], want: 1 }, HUNG));
+    expect(res.ignored).toEqual([]);
+    expect(current(w)).toContain("The user likes green tea.");
+    expect(res.thoughts.map(kind)).toEqual(["extract"]);
+    expect(dreamer(w, "hung")).toMatchObject({ timed_out: 1 });
+  });
+
+  it("the same dreamer asks for more after the hour: the conversation is built again for its free slot", async () => {
+    const w = await teas();
+    const held = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
+    let again: WireThought[] = [];
+    for (let i = 0; i < 7 && !again.length; i++) {
+      now += 10 * MINUTE;
+      again = (await w.mo.exchange(thinker, ask({ working: [held.id], want: 1 }, HUNG))).thoughts;
+      if (i < 6) expect(again).toEqual([]);
+    }
+    expect(again).toHaveLength(1);
+    expect(again[0]!.id).not.toBe(held.id);
+    expect(again[0]!.user).toBe(held.user);
+    expect((await w.mo.exchange(thinker, ask({ results: [{ id: held.id, text: "{}" }], working: [again[0]!.id], want: 0 }, HUNG))).ignored).toEqual([held.id]);
+  });
+
+  it("holds for the other kinds of work too: a digest that is renewed for ever goes to the next dreamer after the hour", async () => {
+    const w = await habits({ RECORDS: "off", DREAMING: "off" });
+    examined(w.db, GOOD);
+    await w.mo.requestReflection(agent);
+    const t = await until(w, PROFILE_PROMPT);
+    const t0 = now;
+    const got: number[] = [];
+    for (let i = 0; i < 8 && !got.length; i++) {
+      now += 10 * MINUTE;
+      await w.mo.exchange(thinker, ask({ working: [t.id], want: 0 }));
+      const r = await w.mo.exchange(thinker, ask({ want: 1 }, GOOD));
+      got.push(...r.thoughts.filter((x) => x.id === t.id).map(() => (now - t0) / MINUTE));
+    }
+    expect(got).toEqual([70]);
+    expect((await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: quiet(t.system, t.user) }], working: [t.id], want: 0 }))).ignored).toEqual([t.id]);
+    expect(rows(w, "SELECT 1 FROM blocks WHERE label = 'distilled-profile'")).toEqual([]);
+  });
+
+  it("is counted from the hand-out: a thought handed out again has its hour again", async () => {
+    const w = await teas();
+    const first = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
+    now += 50 * MINUTE;
+    await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }, HUNG));
+    const second = (await w.mo.exchange(thinker, ask({ want: 1 }, GOOD))).thoughts[0]!;
+    expect(second.id).not.toBe(first.id);
+    for (let i = 0; i < 5; i++) {
+      now += 10 * MINUTE;
+      await w.mo.exchange(thinker, ask({ working: [second.id], want: 0 }, GOOD));
+    }
+    // Fifty minutes after its own hand-out it is still held.
+    expect(rows(w, "SELECT state FROM thoughts WHERE id = '" + second.id + "'")).toEqual([{ state: "leased" }]);
+    expect(dreamer(w, "good")).toMatchObject({ holding: 1, timed_out: 0 });
+  });
+});

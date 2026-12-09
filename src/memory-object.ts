@@ -19,6 +19,7 @@ import {
   EXAM_CASES,
   EXAM_PRESENT_MS,
   LEASE_SECONDS,
+  MAX_HOLD_SECONDS,
   MAX_VOIDED,
   OTHER_KEY,
   PRIORITY,
@@ -2905,6 +2906,15 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("DELETE FROM thoughts");
       return;
     }
+    // A lease that was kept alive until its hand-out's time was up (see the renewal in `exchange`)
+    // is counted for the dreamer that held it, so the person can see one that holds work and does
+    // not answer. It counts for nothing else: no try of the job, and the dreamer is handed work as before.
+    const over = `t.state = 'leased' AND t.leased_until < ?1 AND t.leased_until >= COALESCE(t.leased_at, t.created_at) + ${MAX_HOLD_SECONDS * 1000}`;
+    this.sql.exec(
+      `UPDATE dreamers SET timed_out = timed_out + (SELECT COUNT(*) FROM thoughts t WHERE t.dreamer = dreamers.id AND ${over})
+       WHERE EXISTS (SELECT 1 FROM thoughts t WHERE t.dreamer = dreamers.id AND ${over})`,
+      now,
+    );
     this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND leased_until < ?", now);
     this.sql.exec("DELETE FROM thoughts WHERE job_seq IS NOT NULL AND job_seq NOT IN (SELECT seq FROM jobs)");
     // Not exam rows: an exam can pause for longer than a day (a laptop closed overnight), and its
@@ -2935,13 +2945,20 @@ export class MemoryObject extends DurableObject<Env> {
    * waits without a thought again, so the next visit builds the prompt from memory as it is
    * then. Called by an exchange after it took the results, so a late answer is still read.
    * Nothing was answered, so nothing is wasted and no try is counted.
+   *
+   * One prompt is left alone: the one the asking dreamer held, still names under `working` and
+   * asks nothing new next to (`want` 0). Its lease is over (the hand-out's time was up), but it is
+   * a slow machine still at it, and nobody else has asked for the work: its answer is taken when
+   * it comes. The next dreamer that asks for work, or this one when it does, gets the prompt built again.
    */
-  private unask(): void {
+  private unask(me: DreamerInfo, req: ExchangeRequest): void {
     const back = this.sql
       .exec(
         `SELECT j.seq, j.memo FROM jobs j WHERE j.kind = 'extract' AND j.waiting = 1
-           AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state = 'pending' AND t.dreamer IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state = 'pending' AND t.dreamer IS NOT NULL
+                         AND NOT (?3 = 0 AND t.dreamer = ?1 AND t.id IN (SELECT value FROM json_each(?2))))
            AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state IN ('leased', 'done', 'failed'))`,
+        me.id, JSON.stringify(req.working), req.want,
       )
       .toArray();
     for (const j of back) {
@@ -2989,7 +3006,7 @@ export class MemoryObject extends DurableObject<Env> {
    * "Being read right now" is narrow on purpose, so that a conversation nobody can take never
    * stops its scope. The earlier one holds the later one only while
    * - a thought of it is leased and the lease still runs (at most LEASE_SECONDS after the last
-   *   renewal), or
+   *   renewal, and at most MAX_HOLD_SECONDS after it was handed out, however often it is renewed), or
    * - a thought of it is ready and fits the asking dreamer's context window: it is what this
    *   dreamer is handed next, and only waits for a free slot, or
    * - its answers are in and it is due to run.
@@ -3043,7 +3060,14 @@ export class MemoryObject extends DurableObject<Env> {
   /** The `compute` block of stats: what waits for a dreamer, and the person's dreamers. */
   private computeStats() {
     const one = (q: string) => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
-    const dreamers = this.sql.exec("SELECT name, model, version, exam, last_seen, thoughts_done, context FROM dreamers ORDER BY last_seen DESC, id").toArray();
+    const dreamers = this.sql
+      .exec(
+        `SELECT d.name, d.model, d.version, d.exam, d.last_seen, d.thoughts_done, d.context, d.timed_out,
+                (SELECT COUNT(*) FROM thoughts t WHERE t.dreamer = d.id AND t.state = 'leased') AS holding,
+                (SELECT MIN(COALESCE(t.leased_at, t.created_at)) FROM thoughts t WHERE t.dreamer = d.id AND t.state = 'leased') AS holding_since
+         FROM dreamers d ORDER BY d.last_seen DESC, d.id`,
+      )
+      .toArray();
     // With DREAMERS=only, a kind of work that no dreamer of the person passed the exam for waits
     // for good. The person has to see that, and why: the reason is the exam's note for the class.
     const unserved: { class: string; open: number; why: string; needs_context?: number; largest_context?: number }[] = [];
@@ -3095,6 +3119,8 @@ export class MemoryObject extends DurableObject<Env> {
         .map((d) => ({
           name: String(d.name), model: d.model == null ? null : String(d.model), version: d.version == null ? null : String(d.version),
           last_seen: iso(d.last_seen), exam: examOf(d).state, thoughts_done: Number(d.thoughts_done),
+          // What it holds right now and since when, and how many hand-outs it kept alive to the end without answering.
+          holding: Number(d.holding), holding_since: d.holding_since == null ? null : iso(d.holding_since), timed_out: Number(d.timed_out),
         })),
     };
   }
@@ -3164,14 +3190,17 @@ export class MemoryObject extends DurableObject<Env> {
     // 2. Leases: renewed for what is still being thought about, given back when the dreamer leaves.
     for (const id of req.working) {
       // Also one whose lease ran out a moment ago and that nobody else took: the dreamer is still at it.
+      // Only within the time one hand-out can be kept alive, counted from the hand-out: after
+      // that the lease ends where it is and is not taken up again (MAX_HOLD_SECONDS).
       this.sql.exec(
-        "UPDATE thoughts SET state = 'leased', leased_until = ? WHERE id = ? AND dreamer = ? AND (state = 'leased' OR (state = 'pending' AND class != 'exam'))",
-        now + LEASE_SECONDS * 1000, id, me.id,
+        `UPDATE thoughts SET state = 'leased', leased_until = MIN(?1 + ?4, COALESCE(leased_at, created_at) + ?5)
+         WHERE id = ?2 AND dreamer = ?3 AND (state = 'leased' OR (state = 'pending' AND class != 'exam')) AND COALESCE(leased_at, created_at) + ?5 > ?1`,
+        now, id, me.id, LEASE_SECONDS * 1000, MAX_HOLD_SECONDS * 1000,
       );
     }
     if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", me.id);
 
-    this.unask();
+    this.unask(me, req);
 
     // 3. The exam, 4. the jobs, 5. the next thoughts.
     const exam = this.examine(me, now, req.retakeExam === true);
@@ -3316,10 +3345,11 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Leases up to `want` thoughts to a dreamer. */
   private lease(me: DreamerInfo, exam: ExamResult, want: number): WireThought[] {
-    const until = Date.now() + LEASE_SECONDS * 1000;
+    const now = Date.now();
+    const until = now + LEASE_SECONDS * 1000;
     return this.leasable(me, exam, want).map(({ id }) => {
       const t = this.sql
-        .exec("UPDATE thoughts SET state = 'leased', dreamer = ?, leased_until = ? WHERE id = ? RETURNING id, class, system, user, max_tokens, extra", me.id, until, id)
+        .exec("UPDATE thoughts SET state = 'leased', dreamer = ?, leased_until = ?, leased_at = ? WHERE id = ? RETURNING id, class, system, user, max_tokens, extra", me.id, until, now, id)
         .toArray()[0]!;
       const extra = JSON.parse(String(t.extra ?? "{}")) as Partial<ThoughtExtra>;
       return {
