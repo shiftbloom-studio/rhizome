@@ -9,8 +9,16 @@ None of that has to be fast, and none of it has to run where rhizome runs.
 
 A dreamer is a small program on your own machine that does this background work
 with a local model. It connects to your rhizome, is handed one prompt after the
-other, and sends back what its model answered. rhizome checks every answer with
-the same guards it uses for its own models and applies it to your memory.
+other, and sends back what its model answered.
+
+What a dreamer answers is written into your memory. Its answers become notes,
+records, the profile and project digests that every agent loads, and the merges
+and replacements of a dream pass. rhizome checks each answer with the same guards
+it uses for its own models, and those guards check shape and consistency, not
+truth. So a dreamer, and whoever holds its key, can put text into your memory in
+the same way a model on the instance can. Connect only a program and a model you
+trust with that. What a dreamer's answer wrote names the dreamer's model: in the
+`model` field of the notes and records, and in the activity log.
 
 This page describes the server side. The dreamer program itself lives in its own
 repository (`rhizome-dreamer`); anything that speaks the protocol below works.
@@ -34,8 +42,11 @@ Set `DREAMERS` as a Worker variable in `wrangler.jsonc`, or in `.env` on Node.
 
 A person has a dreamer from its first exchange until it has stayed away for 30
 days. With `on`, a kind of work waits only if one of the person's dreamers passed
-the exam for it or is still sitting the exam; the rest goes to the instance's
-own model.
+the exam for it, or is sitting the exam right now; the rest goes to the
+instance's own model. A dreamer whose exam is still open counts only while it
+was seen in the last 30 minutes (two lease times: a dreamer at work calls at
+least once per lease). One that left in the middle of its exam does not make the
+person's jobs wait.
 
 ### What stays on the instance's own model
 
@@ -63,17 +74,51 @@ In dreamer mode a model call inside a background job works like a lookup:
 2. If the job already has an answered thought with that key, the call returns
    the answer.
 3. If not, the thought is stored and the job is parked. Parking uses no retry
-   attempt and sets no alarm.
-4. When a dreamer hands in the answer, the job runs again from the top. It
-   builds the same prompt, finds the answer, goes on, and parks again at its
-   next call.
+   attempt and sets no alarm, with one exception: with `on`, the alarm is set
+   for the end of the dreamer's patience, when the instance's own model takes
+   the job.
+4. When a dreamer hands in the answer, the job runs again from the top, finds
+   the answer, goes on, and parks again at its next call.
 
-An answer can therefore only be read by the exact prompt that asked for it. If
-your memory changed while the dreamer was thinking (a note was added, merged or
-forgotten), the job builds a different prompt, finds nothing under the new key
-and asks again. The old answer is dropped unread. A job whose prompt changes more
-than five times in a row without one answer being read fails like any other job,
-with attempts and backoff.
+An answer can only be read by the prompt that asked for it. And a finished
+answer is not thrown away because other jobs wrote in the meantime: a prompt is
+fixed when it is first asked. The job keeps the id of the thought and, for each
+note the prompt showed, the note's id and a checksum (no text), and a later run
+asks with the prompt of that thought instead of building a new one. What the
+answer says about a note is used only while that note is still what the prompt
+showed: there, current, in the same scope, with the same text.
+
+- Extraction: a label that points at a note that moved is dropped, and that
+  fact alone is compared with memory as it is now. The comparison call is fixed
+  in the same way. A fact whose note moved while its comparison was out is asked
+  once more; if the note moves again, the fact is kept as a new note and
+  dreaming reads its neighbourhood later. A conversation costs at most three
+  model calls, whatever else is written while it waits, and a run after a wait
+  does not embed the conversation again.
+- Records, disputes and entity tagging: a batch stays the batch that was asked.
+  A note that moved is skipped and read again by the next run.
+- Digests and dream neighbourhoods: the answer is used as asked unless one of
+  the notes it was written from is no longer current. Then it is asked again.
+
+A job whose notes are rewritten under it more than five times in a row without
+one answer being read fails like any other job, with attempts and backoff.
+
+An update follows the time things were said, not the order in which
+conversations are read. When a fact is older than the note it would replace, the
+note stays current and the fact is stored as the replaced one, with its validity
+closed where the note's starts.
+
+### Answers that cannot be used
+
+A try that fails because of the dreamer's answer (no valid JSON, also not when
+asked again, or a thought the dreamer reported it cannot do) drops the job's
+thoughts, so the next try asks again instead of reading the same answer.
+
+- With `on`, the next try is the instance's own model.
+- With `only`, the next try asks at temperature 0.3 and the one after at 0.6: at
+  0 a model gives the same answer to the same question. After three tries the
+  job waits for a dreamer with another model or another version, and the
+  `compute` block of stats counts it under `stuck`.
 
 A job remembers the time of its first run and uses it on every later run, so
 prompts that depend on "now" stay the same. Counters it has built up (how many
@@ -100,7 +145,15 @@ deleted when the job is done. Logs carry thought ids and counts only.
 | `entities` | tagging older notes with entities | 5 |
 | `dream` | dreaming | 6 |
 
-Lower numbers go first, then older thoughts. When a dreamer asks for work and
+Lower numbers go first, then older thoughts. Within one exchange, jobs start in
+the same order: conversations are read first, then notes are filed, then the
+reflection asks, then dreaming. A reflection is queued at night and a dreamer may
+come hours later, so a reflection that the alarm runs does its model-free steps
+and then waits without a thought; its questions are built when a dreamer is
+there, after the day's conversations were read. While it waits, importance,
+decay, archiving and the merging of duplicates still run every night.
+
+When a dreamer asks for work and
 nothing else is left, rhizome starts a dream pass for it right away instead of
 waiting for ten quiet minutes, unless the pass is finished and no note has
 arrived since.
@@ -119,17 +172,25 @@ taken as long as nobody else holds the thought.
 
 ## The exam
 
-A dreamer that shows up with a model this memory has not seen from it gets eight
-exam thoughts first. They use the real system prompts with made-up input, so no
-personal data is in them. rhizome grades the answers with the validators the jobs
-use, plus a few expectations: two notes that repeat each other must be merged, a
-statement and its negation must not be, small talk must produce no facts, a
-digest must keep the rules it was given.
+A dreamer that shows up with a model or a version this memory has not seen from
+it gets eight exam thoughts first. They use the real system prompts with made-up
+input, so no personal data is in them. rhizome grades the answers with the
+validators the jobs use, plus a few expectations: two notes that repeat each
+other must be merged, a statement and its negation must not be, small talk must
+produce no facts, a digest must keep the rules it was given.
 
-The result is kept per dreamer and model. A dreamer gets only thoughts of the
-classes it passed, and the `exam` object of every exchange says which those are
-and why the others failed. Switching the model starts a new exam; switching back
-reuses the earlier result.
+The result is kept per dreamer, model and version of the dreamer program
+(`dreamer.version`). A dreamer gets only thoughts of the classes it passed, and
+the `exam` object of every exchange says which those are and why the others
+failed. A new model or a new version starts a new exam; going back reuses the
+earlier result. To sit the exam again with the same model and version (after a
+change to the model server, say), the dreamer sends `"retake_exam": true` in one
+exchange. An exam can pause: questions that were answered stay answered until
+the dreamer comes back, for up to 30 days.
+
+With `only`, a kind of work that none of your dreamers passed the exam for
+waits until one can do it. The `compute` block of stats lists such kinds under
+`unserved`, with the reason from the exam, and the explorer shows them.
 
 The exam saves you from spending hours of GPU time on a model that cannot do the
 work. It is not a trust boundary: the guards check every later answer as well.
@@ -213,7 +274,8 @@ Request:
   ],
   "working": ["th_a3"],
   "want": 1,
-  "leaving": false
+  "leaving": false,
+  "retake_exam": false
 }
 ```
 
@@ -230,6 +292,11 @@ Request:
   renews.
 - `leaving: true`: every thought leased to this dreamer and not in `results`
   goes back in the queue now.
+- `retake_exam: true` (optional): the exam result for the model and version this
+  dreamer runs now is dropped and the exam starts again in this exchange. Send
+  it once, not with every call.
+- A `dreamer.id` belongs to the key or OAuth client that first used it. Another
+  client of the same person that names it gets 403.
 
 Response 200:
 
@@ -263,8 +330,15 @@ Response 200:
 ```
 
 - `thoughts`: leased to this dreamer. `json: true` asks for one JSON object as
-  the whole answer, so constrain decoding if the model server can. `thinking:
-  false` asks for no reasoning text. Strip any `<think>` block either way.
+  the whole answer, so constrain decoding if the model server can.
+- `max_tokens` is the room for the answer. Reasoning does not count against it:
+  a model server that counts reasoning tokens against its limit needs a higher
+  limit from the dreamer.
+- `thinking: true` allows reasoning before the answer; a dreamer may leave it
+  out. `thinking: false` asks for none. Reasoning text never comes back either
+  way: `text` is the answer alone, without a `<think>` block.
+- `temperature` is 0 as a rule. A thought that is asked again after an answer
+  could not be used carries 0.3, then 0.6. Pass it on to the model.
 - `ignored`: result ids that were not taken: unknown, deleted, void, or leased to
   another dreamer by now.
 - `effects`: what the answers taken in this call changed in memory, as counts,
@@ -284,11 +358,11 @@ chat model.
 
 | Status | Meaning |
 | --- | --- |
-| 400 | malformed body |
+| 400 | malformed body, including a `protocol` that is missing or not a number |
 | 401 | missing or invalid key |
-| 403 | `this key may not think for a memory` |
+| 403 | `this key may not think for a memory`, or `this dreamer id belongs to another key` |
 | 404 | dreamers are off |
-| 409 | `{ "error": "protocol", "supported": [1] }` |
+| 409 | `{ "error": "protocol", "supported": [1] }`: a protocol number this instance does not speak |
 | 413 | a result or the body is too large |
 | 429 | `slow down` (the instance's rate limiter, per client) |
 
@@ -301,10 +375,21 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
 "compute": {
   "mode": "only",
   "jobs_waiting": 14,
+  "stuck": 0,
   "open": 2,
-  "dreamers": [{ "name": "attic", "model": "example-model-Q4_K_M.gguf", "last_seen": "2026-12-09T09:30:00.000Z", "exam": "passed", "thoughts_done": 812 }]
+  "unserved": [{ "class": "reflect", "open": 1, "why": "attic: wrote nothing" }],
+  "dreamers": [{ "name": "attic", "model": "example-model-Q4_K_M.gguf", "version": "0.1.0", "last_seen": "2026-12-09T09:30:00.000Z", "exam": "partial", "thoughts_done": 812 }]
 }
 ```
+
+- `jobs_waiting`: background jobs that wait for a dreamer. With `only` this
+  includes jobs that have not run yet, so it is right before the first dreamer
+  has connected.
+- `stuck`: jobs among them whose answers could not be used three times. They
+  wait for a dreamer with another model or version.
+- `open`: thoughts that are waiting or leased.
+- `unserved`: with `only`, kinds of work with open thoughts that none of the
+  person's dreamers can do, and why. Empty with `on`.
 
 The explorer shows one line in its side panel while jobs wait for a dreamer.
 
@@ -342,7 +427,7 @@ chat model is not needed.
      -H "Authorization: Bearer $AGENT_KEY" -H "content-type: application/json" \
      -d '{"messages":[{"role":"user","content":"I only drink espresso in the morning."},{"role":"assistant","content":"Noted."}]}'
    curl http://localhost:8787/v1/memory/stats -H "Authorization: Bearer $AGENT_KEY"
-   # … "compute": { "mode": "only", "jobs_waiting": 1, "open": 1, "dreamers": [] }
+   # … "compute": { "mode": "only", "jobs_waiting": 1, "stuck": 0, "open": 1, "unserved": [{ "class": "extract", "open": 1, "why": "no dreamer has connected yet" }], "dreamers": [] }
    ```
 
 4. Point a dreamer at `http://localhost:8787` with the dreamer's key. To see the
