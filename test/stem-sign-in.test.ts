@@ -183,6 +183,35 @@ describe("sign-in", () => {
     expect(rows("SELECT name, email FROM users")).toEqual([{ name: "Ada", email: "ada@example.com" }]);
   });
 
+  it("gives a verified address back to its new owner when a suspended person's row still holds it", async () => {
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    stem.removeMember("org-1", ADA.id);
+    await reconcile(env as never); // Ada suspended; her row keeps ada@example.com
+    stem.users.set(ADA.id, { ...ADA, email: "ada@private.example" }); // she changed her address in stem
+    const NEW = { id: "sub-new", email: "ada@example.com", name: "New hire", email_verified: true };
+    stem.addMember("org-1", NEW);
+    expect(await reconcile(env as never)).toMatchObject({ created: 1, waiting: 0, taken: 0 });
+    const { res } = await signIn(NEW.id);
+    expect(res.status).toBe(303);
+    expect(rows("SELECT email FROM users WHERE stem_sub = ?", NEW.id)).toEqual([{ email: "ada@example.com" }]);
+    expect(rows("SELECT email FROM users WHERE stem_sub = ?", ADA.id)).toEqual([{ email: null }]);
+  });
+
+  it("tells an unconfirmed address that is linked to another stem account here what it is, and what to do", async () => {
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    const OTHER = { id: "sub-other", email: "ada@example.com", name: "Someone", email_verified: false };
+    stem.addMember("org-1", OTHER);
+    expect(await reconcile(env as never)).toMatchObject({ created: 0, waiting: 0, taken: 1 });
+    const { res } = await signIn(OTHER.id);
+    expect(res.status).toBe(403);
+    const html = await res.text();
+    expect(html).toContain("This address belongs to another stem account here");
+    expect(html).not.toContain("hasn't confirmed that address");
+    expect(rows("SELECT id FROM users WHERE stem_sub = ?", OTHER.id)).toHaveLength(0);
+  });
+
   it("follows a changed address at stem by stem_sub", async () => {
     stem.addMember("org-1", ADA);
     await signIn(ADA.id);
