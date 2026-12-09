@@ -6,7 +6,7 @@
 // checks who is asking and how much they send.
 
 import { Hono, type Context } from "hono";
-import { authenticate } from "./auth";
+import { authenticate, SuspendedError } from "./auth";
 import type { Env } from "./env";
 import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_RESULT_BYTES, MAX_WANT, OTHER_KEY, PROTOCOL, dreamersMode, parseExchange } from "./thoughts";
 
@@ -37,17 +37,8 @@ type Ctx = Context<{ Bindings: Env }>;
 const fail = (c: Ctx, status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500, code: ComputeErrorCode, error: string, more: Record<string, unknown> = {}) =>
   c.json({ error, code, ...more }, status);
 
-/**
- * A person who lost access: authenticate() says so by throwing (SuspendedError, src/auth.ts).
- *
- * SEAM, to be replaced at the merge with the sign-in branch: SuspendedError does not exist on
- * this branch, so the error is told by its class name (or a status of 403 on it). Once
- * src/auth.ts exports the class, this becomes `err instanceof SuspendedError` with an import
- * from "./auth". The name check breaks in a build that minifies class names: the answer would
- * be 500 `internal` instead of 403 `suspended`.
- */
-const suspended = (err: unknown): err is Error =>
-  err instanceof Error && (err.constructor.name === "SuspendedError" || err.name === "SuspendedError" || (err as { status?: unknown }).status === 403);
+/** A person who lost access in stem: authenticate() says so by throwing SuspendedError (src/auth.ts). */
+const suspended = (err: unknown): err is SuspendedError => err instanceof SuspendedError;
 
 export const compute = new Hono<{ Bindings: Env }>();
 
