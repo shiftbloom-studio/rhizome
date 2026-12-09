@@ -14,6 +14,7 @@ import { can, type Client } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
 import { newId } from "./ids";
 import {
+  DREAMER_TRIES,
   DREAMER_TTL_MS,
   EXAM_CASES,
   LEASE_SECONDS,
@@ -21,9 +22,12 @@ import {
   PRIORITY,
   PROTOCOL,
   PUMP_MS,
+  RETRY_TEMPERATURES,
+  UNUSABLE_ANSWER,
   Waiting,
   WORK_CLASSES,
   classOfPrompt,
+  dreamerMark,
   dreamersMode,
   examResult,
   fitsContext,
@@ -2569,6 +2573,10 @@ export class MemoryObject extends DurableObject<Env> {
       return null;
     }
     const slot = run.slot++;
+    // A try after answers that could not be used asks at a higher temperature: at 0 the same
+    // model would give the same answer again.
+    const tries = Number(run.memo.tries ?? 0);
+    if (tries > 0) extra = { ...extra, temperature: RETRY_TEMPERATURES[Math.min(tries, RETRY_TEMPERATURES.length) - 1]! };
     const key = await thoughtKey(cls, system, user, maxTokens, extra);
     const now = Date.now();
     const t = this.sql
@@ -2702,8 +2710,11 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const run: Run = {
       seq, kind, at: job.pinned_at == null ? Date.now() : Number(job.pinned_at), resumed: job.pinned_at != null, slot: 0, touched: new Set(),
-      own: how.own === true, exchange: how.exchange === true, memo, forgets: this.forgets, moved: false,
+      own: how.own === true || memo.own === true, exchange: how.exchange === true, memo, forgets: this.forgets, moved: false,
     };
+    // The dreamer's answers could not be used and the instance's own model is to try (DREAMERS=on):
+    // that is the alarm's to do, never an exchange's.
+    if (memo.own === true && how.exchange) return "again";
     this.run = run;
     try {
       if (kind === "extract" && memo.unpaid && !this.viaDreamer("extract")) {
@@ -2741,11 +2752,48 @@ export class MemoryObject extends DurableObject<Env> {
         String(err).slice(0, 500),
         job.seq,
       );
-      if (this.dreamers !== "off") this.sql.exec("UPDATE jobs SET waiting = 0, voided = 0 WHERE seq = ?", seq);
+      if (this.dreamers !== "off") {
+        this.sql.exec("UPDATE jobs SET waiting = 0, voided = 0 WHERE seq = ?", seq);
+        if (UNUSABLE_ANSWER.test(String(err))) this.unusable(seq, memo);
+      }
       console.error(`job ${job.kind} ${job.ref} failed`, String(err));
       return "failed";
     } finally {
       this.run = null;
+    }
+  }
+
+  /**
+   * A try failed because the dreamer's answers could not be used. Its thoughts are dropped, so
+   * the next try asks again instead of reading the same answers. With DREAMERS=on the next try
+   * is the instance's own model. With "only" the next tries ask at a higher temperature, and
+   * after DREAMER_TRIES of them the job waits (`stuck` in its memo and in the compute block of
+   * stats) until a dreamer with another model or version comes: asking the same one again
+   * would only burn its time.
+   */
+  private unusable(seq: number, memo: Record<string, unknown>): void {
+    const by = this.sql
+      .exec("SELECT DISTINCT t.model AS model, d.version AS version FROM thoughts t LEFT JOIN dreamers d ON d.id = t.dreamer WHERE t.job_seq = ? AND t.dreamer IS NOT NULL", seq)
+      .toArray()
+      .map((r) => dreamerMark(r.model, r.version));
+    this.sql.exec("DELETE FROM thoughts WHERE job_seq = ?", seq);
+    delete memo.pins;
+    memo.tries = Number(memo.tries ?? 0) + 1;
+    memo.tried = [...new Set([...((memo.tried as string[] | undefined) ?? []), ...by])];
+    if (this.dreamers === "on") memo.own = true;
+    else if (Number(memo.tries) >= DREAMER_TRIES) memo.stuck = memo.tried;
+    this.sql.exec("UPDATE jobs SET memo = ?, waiting = ? WHERE seq = ?", JSON.stringify(memo), memo.stuck ? 1 : 0, seq);
+  }
+
+  /** Jobs that wait for another model (see `unusable`) run again when a dreamer comes that has not tried them. */
+  private unstick(me: DreamerInfo, now: number): void {
+    const mark = dreamerMark(me.model, me.version);
+    for (const j of this.sql.exec("SELECT seq, memo FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL").toArray()) {
+      const memo = JSON.parse(String(j.memo)) as Record<string, unknown>;
+      if ((memo.stuck as string[]).includes(mark)) continue;
+      delete memo.stuck;
+      memo.tries = 0;
+      this.sql.exec("UPDATE jobs SET waiting = 0, not_before = ?, memo = ? WHERE seq = ?", now, JSON.stringify(memo), j.seq);
     }
   }
 
@@ -2860,6 +2908,8 @@ export class MemoryObject extends DurableObject<Env> {
     return {
       mode: this.dreamers,
       jobs_waiting: this.jobsWaiting(),
+      // Jobs whose answers could not be used after DREAMER_TRIES tries: they wait for another model or dreamer version.
+      stuck: one("SELECT COUNT(*) AS n FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL AND attempts < " + MAX_JOB_ATTEMPTS),
       open: one("SELECT COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam'"),
       dreamers: this.sql
         .exec("SELECT name, model, exam, last_seen, thoughts_done FROM dreamers ORDER BY last_seen DESC, id")
@@ -2887,6 +2937,7 @@ export class MemoryObject extends DurableObject<Env> {
          context = excluded.context, capacity = excluded.capacity, tps = COALESCE(excluded.tps, tps), last_seen = excluded.last_seen`,
       me.id, client.id, me.name, me.version, me.model, me.context, me.capacity, me.tokensPerSecond, now,
     );
+    this.unstick(me, now);
     const logged = Number(this.sql.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM audit").toArray()[0]?.n ?? 0);
 
     // 1. What the dreamer hands in. A thought is taken from the dreamer that holds it, or while
@@ -3079,7 +3130,8 @@ export class MemoryObject extends DurableObject<Env> {
           .exec(
             `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ?1 AND (?3 IS NULL OR seq = ?3)
                AND ((waiting = 0 AND not_before <= ?2)
-                 OR (waiting = 1 AND ?3 IS NULL AND kind = 'reflect' AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state IN ('pending', 'leased'))))
+                 OR (waiting = 1 AND ?3 IS NULL AND kind = 'reflect' AND json_extract(memo, '$.stuck') IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state IN ('pending', 'leased'))))
              ORDER BY CASE kind WHEN 'purge' THEN 0 WHEN 'extract' THEN 1 WHEN 'type' THEN 2 WHEN 'reflect' THEN 3 ELSE 4 END, seq LIMIT 20`,
             MAX_JOB_ATTEMPTS, Date.now(), seq,
           )

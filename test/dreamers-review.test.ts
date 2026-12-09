@@ -41,6 +41,90 @@ async function oneEpisode(mode: string, env: Record<string, string> = {}): Promi
 void oneEpisode;
 void HOUR;
 
+describe("an extraction answer that cannot be used", () => {
+  /** Takes the open extraction thought and answers it and its "answer again" follow-up with text that is no JSON. */
+  async function spoil(w: World, dreamer = DREAMER) {
+    const first = (await w.mo.exchange(thinker, ask({}, dreamer))).thoughts[0]!;
+    const again = (await w.mo.exchange(thinker, ask({ results: [{ id: first.id, text: "not json at all" }] }, dreamer))).thoughts[0]!;
+    expect(again.user).toContain("Your previous answer could not be used");
+    await w.mo.exchange(thinker, ask({ results: [{ id: again.id, text: "still not json" }], want: 0 }, dreamer));
+    return first;
+  }
+  const wait = async (w: World, hours: number, dreamer = DREAMER) => {
+    let leased = 0;
+    for (let i = 0; i < hours * 4; i++) {
+      now += 15 * MINUTE;
+      await w.mo.alarm();
+      if (i % 4 === 0) leased += (await w.mo.exchange(thinker, ask({ want: 0 }, dreamer))).thoughts.length;
+    }
+    return leased;
+  };
+
+  it("only: is asked again with a rising temperature, then waits for another model or version where the person can see it", async () => {
+    const w = await oneEpisode("only");
+    const temperatures: number[] = [];
+    for (let round = 0; round < 3; round++) {
+      const t = await spoil(w);
+      temperatures.push(t.temperature);
+      // The failed try dropped its thoughts: nothing is read a second time.
+      expect(rows(w, "SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+      expect(rows(w, "SELECT attempts FROM jobs")).toEqual([{ attempts: round + 1 }]);
+      if (round < 2) await wait(w, 1);
+    }
+    expect(temperatures).toEqual([0, 0.3, 0.6]);
+
+    // Three tries with this dreamer's model were enough: days pass, and it is not asked again.
+    expect(w.mo.stats(agent).compute).toMatchObject({ jobs_waiting: 1, open: 0, stuck: 1 });
+    let leased = 0;
+    for (let i = 0; i < 100; i++) {
+      now += HOUR;
+      await w.mo.alarm();
+      leased += (await w.mo.exchange(thinker, ask({ want: 8 }))).thoughts.length;
+    }
+    expect(leased).toBe(0);
+    expect(rows(w, "SELECT attempts, waiting FROM jobs")).toEqual([{ attempts: 3, waiting: 1 }]);
+    expect(String(rows(w, "SELECT last_error FROM jobs")[0]!.last_error)).toMatch(/model output invalid twice/);
+    expect(w.chats()).toBe(0);
+
+    // A new version of the dreamer (or another model) gets the conversation again, from the start.
+    const fixed = { ...DREAMER, version: "0.2.0" };
+    examined(w.db, fixed);
+    const t = (await w.mo.exchange(thinker, ask({}, fixed))).thoughts[0]!;
+    expect(t).toMatchObject({ class: "extract", temperature: 0 });
+    await w.mo.exchange(thinker, ask({ results: [{ id: t.id, text: TEA }], want: 0 }, fixed));
+    expect(rows(w, "SELECT content FROM items WHERE kind = 'note'")).toEqual([{ content: "The user likes green tea." }]);
+    expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
+    expect(w.mo.stats(agent).compute).toMatchObject({ jobs_waiting: 0, stuck: 0 });
+  });
+
+  it("on: the next try is the instance's own model", async () => {
+    const w = await oneEpisode("on");
+    await spoil(w);
+    expect(rows(w, "SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+    expect(w.chats()).toBe(0);
+    // An exchange never calls the instance's model, and the dreamer is not asked the same again.
+    expect((await w.mo.exchange(thinker, ask({ want: 8 }))).thoughts).toEqual([]);
+    expect(w.chats()).toBe(0);
+    await wait(w, 1);
+    expect(w.chats()).toBe(1);
+    expect(rows(w, "SELECT content FROM items WHERE kind = 'note'")).toEqual([{ content: "The user likes green tea." }]);
+    expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
+  });
+
+  it("only: a thought the dreamer could not do at all is not read again on the next try either", async () => {
+    const w = await oneEpisode("only");
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    await w.mo.exchange(thinker, ask({ results: [{ id: t.id, error: "prompt does not fit the context window", retry: false }], want: 0 }));
+    expect(rows(w, "SELECT attempts FROM jobs")).toEqual([{ attempts: 1 }]);
+    expect(rows(w, "SELECT 1 FROM thoughts WHERE class != 'exam'")).toEqual([]);
+    await wait(w, 1);
+    const again = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    expect(again.id).not.toBe(t.id);
+    await w.mo.exchange(thinker, ask({ results: [{ id: again.id, text: TEA }], want: 0 }));
+    expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
+  });
+});
+
 describe("an exam that is interrupted", () => {
   it("goes on where it stopped when the dreamer comes back a day later", async () => {
     const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });

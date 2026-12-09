@@ -61,6 +61,19 @@ export const PUMP_MS = 8_000;
  * not be used. A job whose notes are rewritten under it again and again stops here.
  */
 export const MAX_VOIDED = 5;
+/**
+ * Tries of one job whose dreamer answers could not be used (no valid JSON twice, or a thought
+ * the dreamer could not do) before the job stops asking the same models. A model at
+ * temperature 0 gives the same answer to the same question, so each further try asks at a
+ * higher temperature (RETRY_TEMPERATURES); the temperature is part of a thought and of its
+ * key. After the last try the job waits for a dreamer with another model or version.
+ */
+export const DREAMER_TRIES = 3;
+export const RETRY_TEMPERATURES = [0.3, 0.6];
+/** Failures that are the answer's fault, not the instance's (an embedding outage is not). */
+export const UNUSABLE_ANSWER = /model output invalid twice|could not be done by the dreamer/;
+/** What did the thinking: a dreamer's model and the version of the dreamer program. */
+export const dreamerMark = (model: unknown, version: unknown): string => `${model ?? ""}@${version ?? ""}`;
 /** A dreamer that has not been seen for this long is forgotten, so its person is served by the instance again. */
 export const DREAMER_TTL_MS = 30 * 86_400_000;
 
