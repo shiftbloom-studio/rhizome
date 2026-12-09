@@ -361,6 +361,80 @@ describe("keeping a session honest", () => {
   });
 });
 
+describe("stem's discovery document", () => {
+  const EVIL = "https://evil.example.com";
+  const login = () => call("/auth/login");
+
+  it("signs in with the normal document, and every request goes to stem's own host", async () => {
+    stem.addMember("org-1", ADA);
+    const { res, authorize } = await signIn(ADA.id);
+    expect(res.status).toBe(303);
+    expect(new URL(authorize).origin).toBe(ISSUER);
+    expect(new Set(stem.hosts)).toEqual(new Set([new URL(ISSUER).host]));
+  });
+
+  it("refuses a token endpoint on another host: the callback answers as for a stem that cannot be reached, and nothing goes there", async () => {
+    stem.addMember("org-1", ADA);
+    const start = await login();
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    resetStemCaches();
+    stem.discoveryOverride = { token_endpoint: `${EVIL}/api/auth/oauth2/token` };
+    const res = await call(`/auth/callback?code=code-1&state=${state}&iss=${encodeURIComponent(ISSUER)}`, { headers: { cookie: pair(cookieOf(start, "__Host-rz_signin")) } });
+    expect(res.status).toBe(503);
+    const html = await res.text();
+    expect(html).toContain("stem is not reachable");
+    expect(html).toContain("token_endpoint");
+    expect(html).toContain("check STEM_ISSUER");
+    expect(stem.hosts).not.toContain(new URL(EVIL).host);
+    expect(stem.calls.token).toEqual([]);
+    expect(cookieOf(res, "__Host-rz_session")).toBeUndefined();
+  });
+
+  it("refuses an authorization endpoint on another host: no redirect there, and nothing is cached", async () => {
+    stem.discoveryOverride = { authorization_endpoint: `${EVIL}/authorize` };
+    const res = await login();
+    expect(res.status).toBe(503);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.text()).toContain("authorization_endpoint");
+    // Once stem's document is right again, sign-in works without waiting for a cache to run out.
+    stem.discoveryOverride = {};
+    expect(new URL((await login()).headers.get("location")!).origin).toBe(ISSUER);
+  });
+
+  it("refuses an end-session endpoint on another host: the logout ends the session here and sends nobody there", async () => {
+    stem.addMember("org-1", ADA);
+    const { session } = await signIn(ADA.id);
+    resetStemCaches();
+    stem.discoveryOverride = { end_session_endpoint: `${EVIL}/end-session` };
+    const res = await call("/auth/logout", { method: "POST", headers: { cookie: pair(session), "sec-fetch-site": "same-origin", origin: HOST } });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/");
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+    expect(stem.hosts).not.toContain(new URL(EVIL).host);
+  });
+
+  it("builds every address from the issuer's origin, also over HTTPS without the binding", async () => {
+    const seen: string[] = [];
+    const real = stem.fetch.bind(stem);
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input as RequestInfo, init);
+      seen.push(new URL(req.url).host);
+      return real(req);
+    });
+    try {
+      delete env.STEM;
+      stem.discoveryOverride = { authorization_endpoint: `${ISSUER}:8443/authorize` };
+      expect((await login()).status).toBe(503);
+      resetStemCaches();
+      stem.discoveryOverride = {};
+      expect(new URL((await login()).headers.get("location")!).origin).toBe(ISSUER);
+      expect(new Set(seen)).toEqual(new Set([new URL(ISSUER).host]));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("sign-out", () => {
   it("is same-origin only, ends the session here and sends the browser to stem", async () => {
     stem.addMember("org-1", ADA);

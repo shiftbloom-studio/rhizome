@@ -138,8 +138,27 @@ export function stemClient(env: Env): Stem | null {
     if (!doc || typeof doc.authorization_endpoint !== "string" || typeof doc.token_endpoint !== "string") throw new StemUnavailable("stem discovery is incomplete");
     // OpenID Connect Discovery 4.3: the document must name the issuer it was fetched from.
     if (doc.issuer !== issuer) throw new StemUnavailable(`stem names itself ${doc.issuer}, not ${issuer}: check STEM_ISSUER`);
-    discoveries.set(issuer, { at: Date.now(), value: doc });
-    return doc;
+    // Every address rhizome sends a request or a person to is on the issuer's origin, and is built from that
+    // origin: the host never comes out of the document (a stem taken over, or a proxy in front of it).
+    const own = new URL(issuer).origin;
+    const onIssuer = (name: keyof Discovery, value: unknown): string => {
+      let u: URL | null = null;
+      try {
+        u = typeof value === "string" ? new URL(value) : null;
+      } catch {
+        u = null;
+      }
+      if (!u || u.origin !== own) throw new StemUnavailable(`stem's ${name} is not on ${own}: check STEM_ISSUER`);
+      return `${own}${u.pathname}${u.search}`;
+    };
+    const value: Discovery = {
+      issuer: doc.issuer,
+      authorization_endpoint: onIssuer("authorization_endpoint", doc.authorization_endpoint),
+      token_endpoint: onIssuer("token_endpoint", doc.token_endpoint),
+      ...(doc.end_session_endpoint === undefined ? {} : { end_session_endpoint: onIssuer("end_session_endpoint", doc.end_session_endpoint) }),
+    };
+    discoveries.set(issuer, { at: Date.now(), value });
+    return value;
   };
 
   const token = async (params: Record<string, string>, clientIp?: string): Promise<TokenResponse> => {
