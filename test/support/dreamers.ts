@@ -167,12 +167,16 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     return out;
   };
   const sorted = <T>(rows: T[]) => rows.map((r) => JSON.stringify(r)).sort();
+  // Who did the thinking is the one thing that differs between the two worlds: what a dreamer's
+  // answer wrote names the dreamer's model, the rest the instance's setting.
+  const model = (m: unknown) => (m == null ? null : String(m).endsWith("#failed") ? "(model)#failed" : "(model)");
+  const named = (s: string) => s.replace(/,?"model":"[^"]*"/g, "");
   const state = all(db, "SELECT value FROM meta WHERE key = 'dream_state'")[0];
   const walk = state ? (JSON.parse(String(state.value)) as Record<string, unknown>) : null;
   return {
     items: sorted(
       all(db, "SELECT * FROM items ORDER BY rowid").map((i) => ({
-        is: of(i.id), scope: i.scope, kind: i.note_kind, trust: i.trust, agent: i.agent, provider: i.provider, model: i.model, tEvent: i.t_event,
+        is: of(i.id), scope: i.scope, kind: i.note_kind, trust: i.trust, agent: i.agent, provider: i.provider, model: model(i.model), tEvent: i.t_event,
         status: i.status, origin: i.origin, confirmations: i.confirmations, by: of(i.superseded_by), ...(opts.validity === false ? {} : { from: i.valid_from, to: i.valid_to }),
         episode: of(i.episode_id), ...(opts.importance && i.status !== "superseded" ? { importance: Math.round(Number(i.importance) * 1e6) / 1e6 } : {}),
       })),
@@ -180,11 +184,11 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     links: sorted(all(db, "SELECT src, dst, kind, weight FROM links").map((l) => [of(l.src), l.kind, of(l.dst), l.weight])),
     entities: sorted(all(db, "SELECT key, name, type, mentions FROM entities")),
     mentions: sorted(all(db, "SELECT ref, entity_id FROM mentions").map((m) => [of(m.ref), of(m.entity_id)])),
-    records: sorted(all(db, "SELECT * FROM records").map((r) => ({ of: of(r.item_id), type: r.type, category: r.category, tags: r.tags, quantity: r.quantity, unit: r.unit, at: r.occurred_at, model: r.model }))),
+    records: sorted(all(db, "SELECT * FROM records").map((r) => ({ of: of(r.item_id), type: r.type, category: r.category, tags: r.tags, quantity: r.quantity, unit: r.unit, at: r.occurred_at, model: model(r.model) }))),
     tags: sorted(all(db, "SELECT label, item_id FROM record_tags").map((t) => [t.label, of(t.item_id)])),
     blocks: sorted(all(db, "SELECT scope, label, value, version, updated_by FROM blocks")),
     held: sorted(all(db, "SELECT item_id, from_scope, to_scope, via FROM promotions").map((h) => [of(h.item_id), h.from_scope, h.to_scope, h.via])),
-    audit: all(db, "SELECT client_id, action, detail FROM audit WHERE client_id LIKE 'system:%' ORDER BY seq").map((a) => `${a.client_id} ${a.action} ${text(a.detail)}`),
+    audit: all(db, "SELECT client_id, action, detail FROM audit WHERE client_id LIKE 'system:%' ORDER BY seq").map((a) => `${a.client_id} ${a.action} ${named(text(a.detail))}`),
     walk: walk && { id: of(walk.id), visited: (walk.visited as string[]).map(of), passes: walk.passes, done: walk.doneAt !== undefined, retry: walk.retry ? text(JSON.stringify(walk.retry)) : null, skipped: ((walk.skipped as string[]) ?? []).map(of) },
     late: text(all(db, "SELECT value FROM meta WHERE key = 'dream_late'")[0]?.value ?? ""),
     digests: sorted(all(db, "SELECT key, value FROM meta WHERE key LIKE 'digest:%'")),

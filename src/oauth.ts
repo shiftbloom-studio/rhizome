@@ -241,8 +241,9 @@ oauth.get("/oauth/authorize", async (c) => {
     // A dreamer: its own consent text, and no names to choose. It is always the client dreamer / local.
     return page(
       `Let ${esc(client.name)} think for your memory?`,
-      `<p><b>${esc(client.name)}</b> wants to lend your memory the computing power of the machine it runs on, as <b>${esc(user.email)}</b>. It is a dreamer: rhizome sends it the text it is to think about, parts of your conversations and notes, and it sends its answers back.</p>
-<p>That text is all it gets. It cannot search your memory, read anything it was not sent, or write to your memory by itself.</p>
+      `<p><b>${esc(client.name)}</b> wants to lend your memory the computing power of the machine it runs on, as <b>${esc(user.email)}</b>. It is a dreamer: rhizome sends it parts of your conversations and notes to think about, and it sends its answers back.</p>
+<p>What it answers is written into your memory. Its answers become notes, records and the summaries of your profile and projects, after the same checks as the answers of rhizome's own model. Allow it only for a program and a model you trust with that.</p>
+<p>It cannot search your memory or read anything it was not sent.</p>
 <p class="${known ? "muted" : "warn"}">After you allow it, you go back to <b>${esc(where)}</b>.${known ? "" : " rhizome does not know this address. Allow it only if you started this connection yourself."}</p>
 <form method="post" action="/oauth/authorize">${hidden}
 <div class="actions"><button name="decision" value="allow" class="btn">Allow</button><button name="decision" value="deny" class="btn ghost">Cancel</button></div>
