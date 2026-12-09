@@ -458,6 +458,40 @@ describe("reconcile", () => {
     expect(await reconcile(env as never)).toMatchObject({ suspended: 3, heldBack: null });
   });
 
+  it("brings a memory in line again after a pause or resume that failed", async () => {
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    const id = rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", ADA.id)[0]!.id;
+    const obj = mem.get(`user:${id}`) as unknown as { provision: (u: string, s?: boolean) => Promise<unknown>; meta: (k: string) => string | null };
+    const real = obj.provision.bind(obj);
+    let failures = 0;
+    obj.provision = async (u: string, s = false) => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("Durable Object reset");
+      }
+      return real(u, s);
+    };
+
+    // The pause fails: the person is suspended here, and the next run pauses the memory.
+    stem.removeMember("org-1", ADA.id);
+    failures = 2; // the pause itself, and the check at the end of the same run
+    await reconcile(env as never);
+    expect(rows<{ s: number | null }>("SELECT suspended_at AS s FROM users WHERE id = ?", id)[0]!.s).not.toBeNull();
+    expect(obj.meta("suspended")).not.toBe("1");
+    await reconcile(env as never);
+    expect(obj.meta("suspended")).toBe("1");
+
+    // The resume fails: the next run resumes it.
+    stem.addMember("org-1", ADA);
+    failures = 2; // the resume itself, and the check at the end of the same run
+    expect(await reconcile(env as never)).toMatchObject({ restored: 1 });
+    expect(obj.meta("suspended")).toBe("1");
+    await reconcile(env as never);
+    expect(obj.meta("suspended")).toBe("0");
+    expect(rows<{ s: number | null }>("SELECT suspended_at AS s FROM users WHERE id = ?", id)[0]!.s).toBeNull();
+  });
+
   it("deletes expired sessions", async () => {
     stem.addMember("org-1", ADA);
     await signIn(ADA.id);

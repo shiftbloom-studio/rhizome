@@ -229,6 +229,17 @@ export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileRe
 
   const expired = await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run();
   report.sessionsDeleted = expired.meta.changes ?? 0;
+
+  // Every linked person's memory follows the control database, on every run. The call is idempotent, so a
+  // pause or resume that failed earlier (the object was being reset) is simply made again here.
+  const { results: states } = await db.prepare("SELECT id, suspended_at FROM users WHERE stem_sub IS NOT NULL").all<{ id: string; suspended_at: number | null }>();
+  for (const u of states) {
+    try {
+      await memory(env, u.id).provision(u.id, Boolean(u.suspended_at));
+    } catch (e) {
+      report.errors.push(`memory of ${u.id}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   return report;
 }
 
