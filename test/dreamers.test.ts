@@ -4,10 +4,10 @@
 // the instance's own model (test/support/dreamers.ts holds the two worlds).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_PROMPT } from "../src/dreaming";
-import { DISPUTE_PROMPT, EXTRACTION_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
+import { DISPUTE_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
 import { RECORDS_PROMPT } from "../src/records";
-import { EXAM_CASES, type WireThought } from "../src/thoughts";
-import { agent, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
+import { DREAMER_EXTRACTION_PROMPT, EXAM_CASES, type WireThought } from "../src/thoughts";
+import { agent, ask, DREAMER, EXAM_ANSWERS, examAnswer, examined, isExtraction, picture, play, thinker, world, type Play, type Script, type Session, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
 let now = T;
@@ -82,7 +82,7 @@ function dreamAnswer(user: string): string {
 
 /** One model for both worlds. It answers by prompt alone, so the same question always gets the same answer. */
 const model: Script = (system, user) => {
-  if (system === EXTRACTION_PROMPT) {
+  if (isExtraction(system)) {
     const episode = user.split("\n\nRelated memory:")[0]!;
     const key = Object.keys(EXTRACTIONS).find((k) => episode.includes(k)) ?? "SMALLTALK";
     return "```json\n" + JSON.stringify(EXTRACTIONS[key]!(related(user))) + "\n```";
@@ -329,7 +329,7 @@ describe("a job that waits for a thought", () => {
     const first = await w.mo.exchange(thinker, ask());
     expect(first).toMatchObject({ protocol: 1, ignored: [], effects: [], done: false, poll_seconds: 5, exam: { state: "passed" }, queue: { jobs_waiting: 1, open: 1, by_class: { extract: 1 } } });
     const t = first.thoughts[0]!;
-    expect(t).toMatchObject({ class: "extract", system: EXTRACTION_PROMPT, max_tokens: 3000, temperature: 0, json: true, thinking: false, lease_seconds: 900 });
+    expect(t).toMatchObject({ class: "extract", system: DREAMER_EXTRACTION_PROMPT, max_tokens: 3000, temperature: 0, json: true, thinking: false, lease_seconds: 900 });
     expect(rows(w, "SELECT class, state, slot, max_tokens, extra FROM thoughts")).toEqual([
       { class: "extract", state: "leased", slot: 0, max_tokens: 3000, extra: JSON.stringify({ json: true, thinking: false, temperature: 0 }) },
     ]);
@@ -762,7 +762,7 @@ describe("the exam", () => {
 
   it("asks for what happened: an expense and a dated event are facts, the small talk around them is not", async () => {
     const events = EXAM_CASES.find((c) => c.name === "extract.events")!;
-    expect(events).toMatchObject({ cls: "extract", system: EXTRACTION_PROMPT, json: true });
+    expect(events).toMatchObject({ cls: "extract", system: DREAMER_EXTRACTION_PROMPT, json: true });
     // No related memory in it: the first conversation about something is where a model drops such things.
     expect(events.user).not.toContain("Related memory");
     const f = (statement: string) => ({ statement, kind: "fact", scope: "profile", trust: "user_explicit", entities: [] });

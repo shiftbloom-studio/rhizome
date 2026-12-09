@@ -165,6 +165,16 @@ bigger dreamer, or in `on` mode for patience. While it waits it holds nothing
 back, and with `only` the `compute` block of stats lists it under `unserved`
 with the window it needs and the windows your dreamers offer.
 
+### The extraction prompt of a dreamer
+
+A dreamer's extraction thoughts carry the instance's extraction prompt with one
+more rule: what happened in the person's life (a purchase, an expense, a visit,
+a deadline, a milestone) is a fact when it comes with a date or an amount. A
+small local model otherwise reads such things as one-off details and returns
+nothing for the first conversation about them. The instance's own model keeps
+its prompt unchanged in every mode, also when it takes a conversation over
+after the patience with `on`.
+
 ### Conversations are read one after another
 
 The prompt of an extraction is built when its thought is handed out, not when
