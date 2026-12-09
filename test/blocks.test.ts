@@ -130,8 +130,9 @@ describe("schema migration 12", () => {
     db.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '11'), ('user_id', 'u1')");
     db.exec("INSERT INTO blocks (scope, label, value, char_limit, version, updated_at, updated_by) VALUES ('profile', 'working-style', 'old', 2000, 4, 0, 'c1')");
     const mo = new MemoryObject(state as never, fakeEnv(() => "").env as never);
-    expect(MIGRATIONS).toHaveLength(12);
-    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: "12" });
+    // Later migrations run too: the object ends at the newest version.
+    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(12);
+    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
     db.exec("UPDATE blocks SET value = 'new', version = 5");
     expect(mo.blockVersions(claude, ["profile"], "working-style")).toMatchObject([{ version: 4, value: "old" }]);
   });

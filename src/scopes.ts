@@ -16,6 +16,8 @@ export type Access = "read" | "write";
 export interface Grants {
   read: string[];
   write: string[];
+  /** A dreamer's grant (src/thoughts.ts): it may think for this memory and nothing else, so both lists are empty. */
+  compute?: boolean;
 }
 
 export interface Client {
