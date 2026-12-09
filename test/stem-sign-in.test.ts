@@ -401,6 +401,17 @@ describe("stem's discovery document", () => {
     expect(new URL((await login()).headers.get("location")!).origin).toBe(ISSUER);
   });
 
+  it("takes an end-session endpoint given as null like a missing one: sign-in works, the logout ends the session here", async () => {
+    stem.addMember("org-1", ADA);
+    stem.discoveryOverride = { end_session_endpoint: null as unknown as string };
+    const { res, session } = await signIn(ADA.id);
+    expect(res.status).toBe(303);
+    const out = await call("/auth/logout", { method: "POST", headers: { cookie: pair(session), "sec-fetch-site": "same-origin", origin: HOST } });
+    expect(out.status).toBe(303);
+    expect(out.headers.get("location")).toBe("/");
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+  });
+
   it("refuses an end-session endpoint on another host: the logout ends the session here and sends nobody there", async () => {
     stem.addMember("org-1", ADA);
     const { session } = await signIn(ADA.id);

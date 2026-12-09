@@ -155,7 +155,7 @@ export function stemClient(env: Env): Stem | null {
       issuer: doc.issuer,
       authorization_endpoint: onIssuer("authorization_endpoint", doc.authorization_endpoint),
       token_endpoint: onIssuer("token_endpoint", doc.token_endpoint),
-      ...(doc.end_session_endpoint === undefined ? {} : { end_session_endpoint: onIssuer("end_session_endpoint", doc.end_session_endpoint) }),
+      ...(doc.end_session_endpoint == null ? {} : { end_session_endpoint: onIssuer("end_session_endpoint", doc.end_session_endpoint) }),
     };
     discoveries.set(issuer, { at: Date.now(), value });
     return value;
