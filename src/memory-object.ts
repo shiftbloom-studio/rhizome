@@ -2305,7 +2305,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Once per OUTBOX_REQUEUE_MS: rows that were set aside get one more try each, and
    * items without a vector of the current embedding model (their row was lost, or the model
-   * changed) are queued again. Archived items stay out: recall never returns them.
+   * changed) are queued again. Archived items and the earlier wordings of rewritten notes
+   * stay out: recall never returns them.
    */
   private requeueOutbox(): void {
     const now = Date.now();
@@ -2316,6 +2317,7 @@ export class MemoryObject extends DurableObject<Env> {
       `INSERT INTO outbox (op, item_id, created_at)
        SELECT 'upsert', i.id, 0 FROM items i
        WHERE i.status != 'archived'
+         AND NOT EXISTS (SELECT 1 FROM links l WHERE l.dst = i.id AND l.kind = 'reworded_from')
          AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = i.id AND e.model = ?)
          AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.item_id = i.id AND o.op = 'upsert')
        LIMIT ?`,
@@ -3129,23 +3131,34 @@ export class MemoryObject extends DurableObject<Env> {
     const since = Number(this.meta("last_reflection_at") ?? 0);
     const report: Record<string, unknown> = {};
 
-    // 1. importance and decay, archive stale chunks
+    // 1. importance and decay, archive stale chunks. A chunk archived under a rule it no longer
+    // meets (it was confirmed since, or was archived by event time alone) is recalled again.
     let archived = 0;
+    let restored = 0;
     this.ctx.storage.transactionSync(() => {
       for (const r of this.sql
-        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, updated_at, last_accessed, status FROM items WHERE status != 'superseded'")
+        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, created_at, updated_at, last_accessed, status FROM items WHERE status != 'superseded'")
         .toArray()) {
         const input = {
           trust: String(r.trust), kind: r.kind as "chunk" | "note", confirmations: Number(r.confirmations), accessCount: Number(r.access_count),
           lastTouched: Math.max(Number(r.t_event), Number(r.updated_at ?? 0), Number(r.last_accessed ?? 0)),
         };
         const value = importance(input, now);
-        const archive = r.status === "active" && shouldArchive({ ...input, importance: value }, now);
-        if (archive) archived++;
-        this.sql.exec("UPDATE items SET importance = ?, status = CASE WHEN ? THEN 'archived' ELSE status END WHERE id = ?", value, archive ? 1 : 0, r.id);
+        const stale = shouldArchive({ ...input, importance: value, storedAt: Number(r.created_at) }, now);
+        const status = r.status === "active" && stale ? "archived" : r.status === "archived" && r.kind === "chunk" && !stale ? "active" : String(r.status);
+        if (status !== r.status) {
+          if (status === "archived") archived++;
+          else {
+            restored++;
+            // The index may have dropped the vector while the chunk was archived: write it again.
+            this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", r.id, Date.now());
+          }
+        }
+        this.sql.exec("UPDATE items SET importance = ?, status = ? WHERE id = ?", value, status, r.id);
       }
     });
     report.archived = archived;
+    report.restored = restored;
     // Ledger rows that were told long ago, or whose connector stopped asking for the memory.
     this.sql.exec("DELETE FROM deliveries WHERE corrected_at < ? OR (corrected_at IS NULL AND last_at < ?)", now - TOLD_TTL_MS, now - UNTOLD_TTL_MS);
 
@@ -3788,13 +3801,25 @@ export class MemoryObject extends DurableObject<Env> {
       }
       for (const w of plan.rewrite) {
         if (!this.isActive(w.id)) continue;
+        // The note keeps its id, so what agents and links hold stays valid. Its earlier wording
+        // stays as a row of its own, like a merged duplicate: replaced by the note, no end of
+        // validity, never recalled, and reachable from the note over a reworded_from edge.
+        const before = newId();
+        this.sql.exec(
+          `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at)
+           SELECT ?, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ? FROM items WHERE id = ?`,
+          before, now, now, w.id,
+        );
+        this.link(w.id, before, "reworded_from", 1, now);
         this.sql.exec("UPDATE items SET content = ?, updated_at = ? WHERE id = ?", w.content, now, w.id);
         // New wording, new embedding: the outbox embeds it again and updates the index.
         this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", w.id);
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
         this.refreshFactKeys(w.id);
         // Ids only: the log outlives forget, so it never holds memory text.
-        log("dream.rewrite", { id: w.id });
+        log("dream.rewrite", { id: w.id, before });
         done.rewritten++;
       }
       for (const k of plan.kind) {

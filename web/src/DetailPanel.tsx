@@ -7,6 +7,7 @@ import type { Detail, Neighbour } from "./types";
 const RELATION: Record<string, { out: string; in: string }> = {
   supersedes: { out: "replaces", in: "replaced by" },
   merged_into: { out: "merged into", in: "absorbed" },
+  reworded_from: { out: "reworded from", in: "earlier wording of" },
   contradicts: { out: "contradicts", in: "contradicted by" },
   similar: { out: "similar to", in: "similar to" },
   derived_from: { out: "learned from", in: "taught" },
