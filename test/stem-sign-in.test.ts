@@ -40,6 +40,8 @@ const call = (path: string, init: RequestInit = {}, host = HOST) => worker.fetch
 const rows = <T>(q: string, ...p: unknown[]) => d1.db.prepare(q).all(...(p as never[])) as T[];
 const cookieOf = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
 const pair = (c: string | undefined) => c!.split(";")[0]!;
+/** A time this many minutes from now: a later reconcile run. */
+const later = (minutes: number) => Date.now() + minutes * 60_000;
 
 /** Runs the whole browser flow for a stem user and returns the session cookie (name=value). */
 async function signIn(sub: string, next = "/", extra: Record<string, unknown> = {}) {
@@ -446,7 +448,19 @@ describe("reconcile", () => {
     stem.failMembersOf = null;
     // The failed runs marked nobody: the first complete run marks Ada, the next one suspends her.
     expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 1 });
-    expect(await reconcile(env as never)).toMatchObject({ suspended: 1 });
+    expect(await reconcile(env as never, later(10))).toMatchObject({ suspended: 1 });
+  });
+
+  it("suspends nobody at once on an incomplete directory, even when the operator asks for it", async () => {
+    stem.orgs.push({ id: "org-2", name: "Second", app: "rhizome" });
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    stem.removeMember("org-1", ADA.id);
+    stem.failMembersOf = "org-2";
+    const res = await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" }, body: JSON.stringify({ suspendNow: true }) });
+    const r = (await res.json()) as { suspended: number; heldBack: string | null };
+    expect(r.suspended).toBe(0);
+    expect(r.heldBack).toMatch(/directory call failed/);
   });
 
   it("does not take a directory without any organization for STEM_APP as complete", async () => {
@@ -489,7 +503,7 @@ describe("reconcile", () => {
     // Exactly half is a decision, not a fault: four of eight go.
     stem.members.set("org-1", people.slice(0, 4).map((p) => p.id));
     await reconcile(env as never);
-    await reconcile(env as never);
+    await reconcile(env as never, later(10));
     expect(rows("SELECT * FROM users WHERE suspended_at IS NOT NULL")).toHaveLength(4);
   });
 
@@ -499,10 +513,10 @@ describe("reconcile", () => {
     await reconcile(env as never);
     stem.members.set("org-1", []);
     expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 3, heldBack: null });
-    expect(await reconcile(env as never)).toMatchObject({ suspended: 3, heldBack: null });
+    expect(await reconcile(env as never, later(10))).toMatchObject({ suspended: 3, heldBack: null });
   });
 
-  it("suspends nobody in a single run: missing twice in a row, or the operator's explicit sync", async () => {
+  it("suspends nobody in a single run: missing in two runs at least five minutes apart, or the operator's explicit sync", async () => {
     stem.addMember("org-1", ADA);
     stem.addMember("org-1", BOB);
     await reconcile(env as never);
@@ -517,8 +531,15 @@ describe("reconcile", () => {
     expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 0 });
     stem.removeMember("org-1", ADA.id);
     expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 1 });
-    // Missing in the next run as well: suspended.
-    expect(await reconcile(env as never)).toMatchObject({ suspended: 1, missing: 0 });
+    // Two reads seconds apart are one look at stem: still nobody suspended, and the mark keeps its time.
+    const mark = rows<{ m: number }>("SELECT stem_missing_at AS m FROM users WHERE stem_sub = ?", ADA.id)[0]!.m;
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 1 });
+    expect(await (await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" } })).json()).toMatchObject({ suspended: 0, missing: 1 });
+    expect(await reconcile(env as never, mark + 4 * 60_000)).toMatchObject({ suspended: 0, missing: 1 });
+    expect(rows<{ m: number }>("SELECT stem_missing_at AS m FROM users WHERE stem_sub = ?", ADA.id)[0]!.m).toBe(mark);
+    expect(suspended()).toEqual([]);
+    // Still missing once the mark is five minutes old: suspended.
+    expect(await reconcile(env as never, mark + 5 * 60_000)).toMatchObject({ suspended: 1, missing: 0 });
     expect(suspended()).toEqual([ADA.id]);
 
     // The operator's sync suspends at once only when asked to.
