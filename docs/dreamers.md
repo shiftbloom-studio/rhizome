@@ -238,9 +238,11 @@ What happens after the hour:
 - The same dreamer asks for more work (`want` above 0): it is handed the work
   again as a new hand-out with a new hour. For a conversation that is a new id,
   and an answer to the old id is in `ignored`.
-- Nobody asks, and the dreamer goes on naming the id under `working` with
-  `want` 0: the thought stays as it is, and its answer is taken when it comes.
-  A slow machine that is alone loses nothing.
+- Nobody asks for work, and the dreamer goes on naming the id under `working`
+  with `want` 0: the thought stays as it is, and its answer is taken when it
+  comes. An exchange with `want` 0 asks for no work, whoever sends it: a busy
+  dreamer that hands in its own results next to a slow one takes nothing away
+  from it.
 
 A hand-out that ran into the bound uses no try of its job and is not held
 against the dreamer. It is counted for the person to see: `timed_out` of the

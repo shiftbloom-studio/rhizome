@@ -821,6 +821,37 @@ describe("a hand-out can be kept alive for an hour, counted from when it was han
     expect(dreamer(w, "hung")).toMatchObject({ timed_out: 1 });
   });
 
+  it("a second dreamer that only hands in results (want 0) takes nothing away from the slow one", async () => {
+    const w = await teas();
+    const held = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
+    for (let i = 0; i < 8; i++) {
+      now += 10 * MINUTE;
+      await w.mo.alarm();
+      await w.mo.exchange(thinker, ask({ working: [held.id], want: 0 }, HUNG));
+      // The busy one calls too, with nothing to take: it asks for no work.
+      expect((await w.mo.exchange(thinker, ask({ want: 0 }, GOOD))).thoughts).toEqual([]);
+    }
+    expect(rows(w, "SELECT state FROM thoughts WHERE id = '" + held.id + "'")).toEqual([{ state: "pending" }]);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: held.id, text: TEAS(held.system, held.user) }], want: 0 }, HUNG));
+    expect(res.ignored).toEqual([]);
+    expect(current(w)).toContain("The user likes green tea.");
+    expect(dreamer(w, "hung")).toMatchObject({ timed_out: 1 });
+  });
+
+  it("and the first dreamer that does ask for work after the hour gets it", async () => {
+    const w = await teas();
+    const held = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
+    for (let i = 0; i < 8; i++) {
+      now += 10 * MINUTE;
+      await w.mo.exchange(thinker, ask({ working: [held.id], want: 0 }, HUNG));
+      await w.mo.exchange(thinker, ask({ want: 0 }, GOOD));
+    }
+    const taken = (await w.mo.exchange(thinker, ask({ want: 1 }, GOOD))).thoughts;
+    expect(taken.map(kind)).toEqual(["extract"]);
+    expect(taken[0]!.id).not.toBe(held.id);
+    expect((await w.mo.exchange(thinker, ask({ results: [{ id: held.id, text: "{}" }], want: 0 }, HUNG))).ignored).toEqual([held.id]);
+  });
+
   it("the same dreamer asks for more after the hour: the conversation is built again for its free slot", async () => {
     const w = await teas();
     const held = (await w.mo.exchange(thinker, ask({ want: 1 }, HUNG))).thoughts[0]!;
