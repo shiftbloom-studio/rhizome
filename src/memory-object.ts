@@ -2948,7 +2948,10 @@ export class MemoryObject extends DurableObject<Env> {
       now,
     );
     this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND leased_until < ?", now);
-    this.sql.exec("DELETE FROM thoughts WHERE job_seq IS NOT NULL AND job_seq NOT IN (SELECT seq FROM jobs)");
+    // Also the thoughts of a job that used up its tries: it never runs again, so nobody would
+    // read their answers. Without this they could still be handed out and answered for nothing
+    // (a dream pass has up to DREAM_FLYING of them). An answer that comes now is in `ignored`.
+    this.sql.exec("DELETE FROM thoughts WHERE job_seq IS NOT NULL AND job_seq NOT IN (SELECT seq FROM jobs WHERE attempts < ?)", MAX_JOB_ATTEMPTS);
     // Not exam rows: an exam can pause for longer than a day (a laptop closed overnight), and its
     // rows go when it is graded or when the dreamer is forgotten.
     this.sql.exec("DELETE FROM thoughts WHERE state IN ('failed', 'void') AND class != 'exam' AND COALESCE(done_at, created_at) < ?", now - DAY_MS);
@@ -3383,8 +3386,9 @@ export class MemoryObject extends DurableObject<Env> {
         `SELECT id FROM thoughts
          WHERE state = 'pending' AND class IN (SELECT value FROM json_each(?1)) AND (class != 'exam' OR dreamer = ?2)
            AND (?3 IS NULL OR (length(system) + length(user) + 2) / 3 + max_tokens <= ?3)
+           AND (job_seq IS NULL OR job_seq IN (SELECT seq FROM jobs WHERE attempts < ?5))
          ORDER BY CASE class ${order} ELSE 9 END, (dreamer IS ?2) DESC, created_at, id LIMIT ?4`,
-        JSON.stringify(classes), me.id, me.context, limit,
+        JSON.stringify(classes), me.id, me.context, limit, MAX_JOB_ATTEMPTS,
       )
       .toArray();
   }

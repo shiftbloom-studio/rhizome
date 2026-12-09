@@ -132,7 +132,9 @@ with what memory holds now, and a late answer to a deleted thought is ignored.
 
 Thoughts hold parts of your conversations and notes for as long as their job is
 unfinished. They live in the same per-person store as the memory itself and are
-deleted when the job is done. Logs carry thought ids and counts only.
+deleted when the job is done, or when it has used up its tries and will not run
+again: such a thought is no longer handed out, and a late answer to it is in
+`ignored`. Logs carry thought ids and counts only.
 
 ### Order of work
 
