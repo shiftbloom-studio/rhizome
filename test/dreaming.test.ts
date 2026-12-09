@@ -3,7 +3,7 @@
 // pass in the MemoryObject (cursor, budget, idle wait, audit, rollups, forget).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, numbers, planDream, type DreamNote } from "../src/dreaming";
-import { MemoryObject } from "../src/memory-object";
+import { DREAM_LATE, MemoryObject } from "../src/memory-object";
 import type { Client } from "../src/scopes";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
@@ -404,6 +404,85 @@ describe("dreaming in the MemoryObject", () => {
     await settle();
     expect(dreamInputs).toHaveLength(first + 1);
     expect(dreamInputs.at(-1)).toMatch(/Tom and Ana/);
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  const meta = (key: string) => (db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+  const idOf = (like: string) => (db.prepare("SELECT id FROM items WHERE content LIKE ?").get(like) as { id: string }).id;
+
+  it("reads a given-up neighbourhood again in the next pass", async () => {
+    failing = (user) => user.includes("wedding");
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(dreamLog("dream.skipped").length).toBeGreaterThan(0);
+    // The weddings it did not read wait for the next pass; the cursor has moved past them.
+    const skipped = (JSON.parse(meta("dream_state")!) as { skipped: string[] }).skipped;
+    expect(skipped).toEqual(expect.arrayContaining([idOf("%Rachel%"), idOf("%Emily%"), idOf("%Jenna%")]));
+    failing = null;
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(db.prepare("SELECT content FROM items WHERE origin = 'reflection' AND status = 'active'").all()).toEqual([
+      { content: "Weddings attended:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14" },
+    ]);
+    expect(meta("dream_late")).toBeUndefined();
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("starts over from the first note when too many notes wait in line", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    // As after an embedding model change: the line is full, and one more note was embedded behind the cursor.
+    db.prepare("INSERT INTO meta (key, value) VALUES ('dream_late', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
+      JSON.stringify(Array.from({ length: DREAM_LATE }, (_, i) => `gone-${i}`)),
+    );
+    const jenna = idOf("%Jenna%");
+    db.prepare("DELETE FROM embeddings WHERE item_id = ?").run(jenna);
+    db.prepare("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)").run(jenna, now);
+    await settle();
+    expect(meta("dream_late")).toBeUndefined();
+    expect(dreamLog("dream.restart")).toEqual([{ late: DREAM_LATE + 1 }]);
+    expect(JSON.parse(meta("dream_state")!)).toMatchObject({ at: 0, id: "" });
+    // The walk reads every note again.
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs.length).toBeGreaterThan(first);
+    expect(dreamLog("dream").at(-1)).toMatchObject({ done: true });
+  });
+
+  it("keeps notes embedded behind the cursor while dreaming is off, and reads them once it is on", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    const env = (mo as unknown as { env: Record<string, string> }).env;
+    env.DREAMING = "off";
+    // A note behind the cursor gets a new embedding, e.g. after its outbox row was set aside.
+    const jenna = idOf("%Jenna%");
+    db.prepare("DELETE FROM embeddings WHERE item_id = ?").run(jenna);
+    db.prepare("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)").run(jenna, now);
+    await settle();
+    expect(JSON.parse(meta("dream_late")!)).toEqual([jenna]);
+    expect(dreamInputs).toHaveLength(first);
+    env.DREAMING = "on";
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first + 1);
+    expect(dreamInputs.at(-1)).toMatch(/Jenna/);
+    expect(meta("dream_late")).toBeUndefined();
+  });
+
+  it("drops a note in line that was forgotten meanwhile", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    const tea = idOf("The user drinks green tea every single%");
+    db.prepare("INSERT INTO meta (key, value) VALUES ('dream_late', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(JSON.stringify([tea]));
+    await mo.forget(claude, tea);
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    expect(meta("dream_late")).toBeUndefined();
+    expect(dreamLog("dream").at(-1)).toMatchObject({ done: true });
     expect(mo.stats(claude).pendingJobs).toBe(0);
   });
 
