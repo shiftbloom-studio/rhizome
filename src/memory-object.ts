@@ -5024,9 +5024,10 @@ export class MemoryObject extends DurableObject<Env> {
       const r = byId.get(id);
       if (!r) return [];
       const of = this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'rolls_up'", id).toArray().map((l) => String(l.dst));
+      const from = this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from'", id).toArray().map((l) => String(l.dst));
       return [{
         id, content: String(r.content), kind: String(r.note_kind ?? "note"), trust: String(r.trust), t: Number(r.t_event),
-        vec: decodeVector(r.vec as ArrayBuffer), ...(of.length ? { rollupOf: of } : {}),
+        vec: decodeVector(r.vec as ArrayBuffer), ...(of.length ? { rollupOf: of } : {}), ...(from.length ? { from } : {}),
       }];
     });
   }

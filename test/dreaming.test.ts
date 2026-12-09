@@ -45,6 +45,19 @@ describe("planDream guards", () => {
     expect(plan.rejected).toEqual([]);
   });
 
+  it("never replaces a note by another note from the same conversation", () => {
+    // What one conversation says is one account: one sentence of it does not outdate another.
+    const moved = note("m", "The user moved their studio to Plagwitz last week.", "2026-11-18", { vec: [0.7, 0.7, 0], from: ["s5"] });
+    const shared = note("p", "The user's studio in Plagwitz is a shared space with two other illustrators.", "2026-11-25", { vec: [0.7, 0.7, 0], from: ["s5", "s9"] });
+    const later = note("q", "The user moved their studio from Plagwitz to Lindenau.", "2026-12-20", { vec: [0.7, 0.7, 0], from: ["s11"] });
+    const plan = planDream({ supersede: [{ old: 0, new: 1 }] }, [moved, shared, later]);
+    expect(plan.supersede).toEqual([]);
+    expect(plan.rejected).toEqual(["supersede m by p: both come from the same conversation"]);
+    // A note from a later conversation replaces it as before, and so do notes nobody extracted.
+    expect(planDream({ supersede: [{ old: 0, new: 2 }] }, [moved, shared, later]).supersede).toEqual([{ old: "m", new: "q" }]);
+    expect(planDream({ supersede: [{ old: 3, new: 4 }] }, group).supersede).toEqual([{ old: "d", new: "e" }]);
+  });
+
   it("turns down merges of distant notes, merges that lose a number, and notes used twice", () => {
     const plan = planDream({ merge: [{ keep: 0, drop: [6] }, { keep: 1, drop: [5] }, { keep: 1, drop: [2] }, { keep: 2, drop: [0] }] }, group);
     expect(plan.merge).toEqual([{ keep: "b", drop: ["c"] }]);
@@ -318,6 +331,20 @@ describe("dreaming in the MemoryObject", () => {
     const after = db.prepare("SELECT content FROM items WHERE status = 'active' AND origin = 'reflection'").all() as { content: string }[];
     expect(after).toHaveLength(1);
     expect(after[0]!.content.split("\n")).toHaveLength(5);
+  });
+
+  it("leaves both notes of one conversation current when the model wants one to replace the other", async () => {
+    // Both nurse notes were taken from the same conversation.
+    for (const r of db.prepare("SELECT id FROM items WHERE content LIKE '%nurse%'").all() as { id: string }[]) {
+      db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES (?, 'episode-s5', 'derived_from', 1, ?)").run(r.id, now);
+    }
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(active().filter((c) => c.includes("nurse"))).toHaveLength(2);
+    const rejected = (db.prepare("SELECT detail FROM audit WHERE action = 'dream.rejected'").all() as { detail: string }[]).flatMap((r) => JSON.parse(r.detail) as string[]);
+    expect(rejected).toEqual([expect.stringMatching(/^supersede \S+ by \S+: both come from the same conversation$/)]);
+    // The rest of the pass is as before.
+    expect(active().filter((c) => c.includes("green tea"))).toHaveLength(1);
   });
 
   it("keeps the earlier wording of a rewritten note, out of recall", async () => {
