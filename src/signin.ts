@@ -156,10 +156,18 @@ signin.get("/auth/callback", async (c) => {
   }
   if (!user) {
     const who = claims.email ? ` (<b>${esc(claims.email)}</b>)` : "";
+    // Signing out of stem first lets the person pick another stem account.
+    let other = "";
+    const end = (await stem.discovery().catch(() => null))?.end_session_endpoint;
+    if (end) {
+      const u = new URL(end);
+      u.search = new URLSearchParams({ id_token_hint: tokens.id_token, client_id: stem.clientId, post_logout_redirect_uri: `${origin(url)}/` }).toString();
+      other = `<a class="btn ghost" href="${esc(u.toString())}">Use another stem account</a>`;
+    }
     const res = page(
       "No access to rhizome yet",
       `<p>You signed in to stem${who}, but this stem account has no access to rhizome yet. ${whoGrants(env)}. Then sign in again.</p>
-<div class="actions"><a class="btn ghost" href="/auth/login">Sign in again</a></div>`,
+<div class="actions"><a class="btn" href="/auth/login">Sign in again</a>${other}</div>`,
       403,
     );
     res.headers.append("set-cookie", clearState);
