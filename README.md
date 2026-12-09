@@ -114,7 +114,7 @@ The web UI at `/` shows the memory as a 3D graph.
 
 People sign in with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service, using a passkey or an email code. There is no other way in. Who may use rhizome is decided in stem: everyone in an organization whose app is rhizome's (`STEM_APP`, default `rhizome`) gets a memory of their own, and nobody has to touch rhizome for that. A reconcile run reads stem's directory every 10 minutes and creates the memory before the person ever signs in; their first sign-in would create it too.
 
-When someone leaves rhizome's organizations, they are suspended once two reconcile runs in a row miss them, so a single odd answer from stem locks nobody out. They can't sign in, and their agents' keys, OAuth tokens and dreamers get 403. Nothing is deleted. Add them back and the next run (or their next sign-in) lifts the suspension.
+When someone leaves rhizome's organizations, they are suspended once two reconcile runs at least five minutes apart miss them, so a single odd answer from stem locks nobody out. They can't sign in, and their agents' keys, OAuth tokens and dreamers get 403. Nothing is deleted. Add them back and the next run (or their next sign-in) lifts the suspension.
 
 | Variable | Meaning |
 | --- | --- |
@@ -215,7 +215,7 @@ Admin endpoints take `Authorization: Bearer <ADMIN_TOKEN>` and are disabled when
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | `/v1/admin/stem/preflight` | Every person here and what sign-in with stem means for them: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification`, `not-a-member`; plus the stem members who would get a new memory, or whose address sits on a person linked to another stem account (`address-taken`). Reads only |
-| `POST` | `/v1/admin/stem/sync` | Runs reconcile now and answers its counts: `created`, `linked`, `missing`, `suspended`, `restored`. With `{"suspendNow": true}` people missing from stem are suspended at once instead of at the second run |
+| `POST` | `/v1/admin/stem/sync` | Runs reconcile now and answers its counts: `created`, `linked`, `missing`, `suspended`, `restored`. With `{"suspendNow": true}` people missing from stem are suspended at once instead of by a later run |
 | `PUT` | `/v1/admin/users/:id/stem` | `{"sub": "<stem user id>"}` links a person by hand, for an address that differs between the two. With `"move": true` it takes a stem account off another person here (a stem account made again), see [docs/stem.md](docs/stem.md) |
 
 ### API keys

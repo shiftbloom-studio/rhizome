@@ -12,6 +12,8 @@ import { stemClient, StemUnavailable, type Stem, type StemUser } from "./stem";
 
 /** Cron expression of the reconcile run (wrangler.jsonc; the Node build runs a timer instead). */
 export const RECONCILE_CRON = "*/10 * * * *";
+/** How long a person must have been missing from stem's directory (two looks at least this far apart) before a run suspends them. */
+export const MISSING_FOR = 5 * 60_000;
 const PAGE = 200;
 
 export interface StemPerson {
@@ -189,7 +191,7 @@ export interface ReconcileReport {
   complete: boolean;
   /** Set when suspensions were held back by one of the two safety rules. */
   heldBack: string | null;
-  /** People missing from the directory for the first time: marked, and suspended by the next run if still missing. */
+  /** People missing from the directory and marked, not suspended yet: a later run suspends them once the mark is five minutes old. */
   missing: number;
   errors: string[];
 }
@@ -203,8 +205,9 @@ export interface ReconcileOptions {
  * One reconcile run. Safety: it suspends nobody unless every directory call of the run succeeded, and
  * never more than half of the active linked people at once when that is more than three. A stem or
  * configuration fault must not look like a decision. Nobody is suspended by a single run either: the first
- * run that misses a person marks them, the next one suspends them if they are still missing (or the
- * operator asks for it with suspendNow).
+ * run that misses a person marks them, and a later run suspends them if they are still missing and the mark is
+ * at least MISSING_FOR old, so two reads of stem seconds apart count as one (or the operator asks for it with
+ * suspendNow).
  */
 export async function reconcile(env: Env, now = Date.now(), opts: ReconcileOptions = {}): Promise<ReconcileReport> {
   const stem = stemClient(env);
@@ -244,11 +247,12 @@ export async function reconcile(env: Env, now = Date.now(), opts: ReconcileOptio
       report.heldBack = `not suspending ${gone.length} of ${active} active people at once: check stem and STEM_APP`;
     } else {
       for (const u of gone) {
-        if (u.stem_missing_at || opts.suspendNow) {
+        if (opts.suspendNow || (u.stem_missing_at !== null && now - u.stem_missing_at >= MISSING_FOR)) {
           await suspend(env, u.id, now);
           report.suspended++;
         } else {
-          await db.prepare("UPDATE users SET stem_missing_at = ? WHERE id = ?").bind(now, u.id).run();
+          // Marked by this run, or by one too recent to count as a second look at stem: the mark keeps its time.
+          if (u.stem_missing_at === null) await db.prepare("UPDATE users SET stem_missing_at = ? WHERE id = ?").bind(now, u.id).run();
           report.missing++;
         }
       }
