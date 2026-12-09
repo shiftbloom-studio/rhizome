@@ -142,6 +142,30 @@ describe("a dreamer's id", () => {
   });
 });
 
+describe("a dreamer that left during its exam", () => {
+  it("on: counts as the person's dreamer only while it was seen lately, so jobs do not wait a whole patience for it", async () => {
+    const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "on" });
+    const fresh = { ...DREAMER, id: "dr_fresh0001", name: "fresh" };
+    expect((await w.mo.exchange(thinker, ask({ want: 2 }, fresh))).exam.state).toBe("pending");
+
+    // Ten minutes later it may still be thinking about its first questions: the conversation waits for it.
+    now += 10 * MINUTE;
+    await tea(w);
+    await settle(w, 3);
+    expect(rows(w, "SELECT waiting FROM jobs WHERE kind = 'extract'")).toEqual([{ waiting: 1 }]);
+    expect(w.chats()).toBe(0);
+
+    // It never came back. The next conversation is read by the instance's own model at once.
+    now += 31 * MINUTE;
+    await w.mo.addEpisode(agent, { scope: "profile", tEvent: day("2026-11-21"), messages: [{ role: "user", content: "And I like green tea in the afternoon as well, remember that too." }] });
+    await settle(w, 3);
+    expect(w.chats()).toBe(1);
+    expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
+    // The one that was already waiting keeps its patience, as documented.
+    expect(rows(w, "SELECT waiting FROM jobs WHERE kind = 'extract'")).toEqual([{ waiting: 1 }]);
+  });
+});
+
 describe("an exam that is interrupted", () => {
   it("goes on where it stopped when the dreamer comes back a day later", async () => {
     const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });

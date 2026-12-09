@@ -78,6 +78,12 @@ export const dreamerMark = (model: unknown, version: unknown): string => `${mode
 export const OTHER_KEY = "this dreamer id belongs to another key";
 /** A dreamer that has not been seen for this long is forgotten, so its person is served by the instance again. */
 export const DREAMER_TTL_MS = 30 * 86_400_000;
+/**
+ * How long a dreamer whose exam is still open counts as there. Two lease times: a dreamer that
+ * is at work calls at least once per lease, to hand in an answer or to renew, and polls every
+ * few seconds otherwise, so after two leases without a call it has gone.
+ */
+export const EXAM_PRESENT_MS = 2 * LEASE_SECONDS * 1000;
 
 export const WORK_CLASSES = ["extract", "records", "reflect", "settle", "entities", "dream"] as const;
 export type WorkClass = (typeof WORK_CLASSES)[number];
