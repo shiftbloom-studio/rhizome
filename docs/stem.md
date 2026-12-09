@@ -1,0 +1,108 @@
+<!-- SPDX-License-Identifier: LicenseRef-Proprietary -->
+
+# Signing in with stem
+
+People sign in to rhizome with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service. stem handles passkeys and email codes; rhizome only ever sees who someone is and whether they may use rhizome. There is no other way to sign in, so a self-hosted rhizome needs a stem of its own.
+
+Who may use rhizome is decided in stem. Everyone in an organization whose `app` is rhizome's app id (`STEM_APP`, default `rhizome`) gets a memory. Stem-wide teams don't count. Agents keep working as before: API keys, MCP over OAuth and the admin API don't involve stem.
+
+## 1. Register rhizome in stem
+
+The stem operator registers rhizome as a confidential client. The secret is shown once.
+
+```sh
+curl -X POST https://stem.example.com/api/v1/operator/clients \
+  -H "authorization: Bearer $OPERATOR_TOKEN" -H "content-type: application/json" \
+  -d '{
+    "app": "rhizome",
+    "name": "rhizome",
+    "uri": "https://memory.example.com",
+    "redirect_uris": ["https://memory.example.com/auth/callback"],
+    "post_logout_redirect_uris": ["https://memory.example.com/"],
+    "skip_consent": true
+  }'
+```
+
+Keep `client_id` and `client_secret` from the answer. stem accepts only `https` return addresses on a real hostname for web clients, so plain `http://localhost` doesn't work, not even for a test at home.
+
+## 2. Create the organization and add people
+
+```sh
+curl -X POST https://stem.example.com/api/v1/operator/orgs \
+  -H "authorization: Bearer $OPERATOR_TOKEN" -H "content-type: application/json" \
+  -d '{ "app": "rhizome", "name": "Example Studio", "slug": "example-studio", "owner_email": "owner@example.com" }'
+
+curl -X PUT https://stem.example.com/api/v1/operator/orgs/$ORG_ID/members \
+  -H "authorization: Bearer $OPERATOR_TOKEN" -H "content-type: application/json" \
+  -d '{ "email": "someone@example.com", "role": "member" }'
+```
+
+An address stem doesn't know yet gets an account that is confirmed at its first sign-in. Every role counts; rhizome doesn't look at roles.
+
+To take someone out, remove them through stem's directory API with rhizome's own credentials (the operator API has no removal):
+
+```sh
+TOKEN=$(curl -s -u "$CLIENT_ID:$CLIENT_SECRET" https://stem.example.com/api/auth/oauth2/token \
+  -d grant_type=client_credentials -d scope=directory -d resource=https://stem.example.com/api/v1 | jq -r .access_token)
+curl -X DELETE https://stem.example.com/api/v1/orgs/$ORG_ID/members/$STEM_USER_ID -H "authorization: Bearer $TOKEN"
+```
+
+## 3. Settings
+
+| Variable | Where | Meaning |
+| --- | --- | --- |
+| `STEM_ISSUER` | variable | stem's origin, e.g. `https://stem.example.com`. Plain http only for a stem on localhost |
+| `STEM_CLIENT_ID` | variable | `client_id` from step 1 |
+| `STEM_CLIENT_SECRET` | secret | `client_secret` from step 1 |
+| `STEM_APP` | variable | The `app` from step 1. Default `rhizome` |
+| `SESSION_SECRET` | secret | 32+ random characters. Protects the sign-in and encrypts the stem tokens kept for a session. Changing it ends every session at its next check |
+| `STEM_SERVICE` | deploy variable | Optional. The name of the stem Worker when both run on one Cloudflare account. `npm run config` then adds the service binding `STEM` to stem's `AppGateway` entrypoint with `props: { "app": STEM_APP }`, and rhizome talks to stem through it instead of over the internet |
+
+On Node, put them in `.env`. On Cloudflare, `STEM_ISSUER`, `STEM_CLIENT_ID`, `STEM_APP` and `STEM_SERVICE` are build variables (or `.env.deploy`) and the two secrets go in with `npx wrangler secret put`.
+
+## 4. Switching an existing rhizome over
+
+People who exist today have an email address and no stem account linked. They keep their memory: at their first sign-in, or in the first reconcile run, rhizome links them to the stem account with the same address, but only when stem says that address is verified. Signing in to stem once with an email code verifies it.
+
+In this order:
+
+1. `npm run migrate` applies `migrations/0005_stem.sql` (new columns `users.stem_sub` and `users.suspended_at`, a `sessions` table). It only adds; the code running now ignores it.
+2. Register rhizome in stem and add everyone who should keep access to rhizome's organization (steps 1 and 2).
+3. Set the variables and secrets (step 3) and deploy.
+4. Look at the preflight before anyone signs in:
+
+   ```sh
+   curl https://memory.example.com/v1/admin/stem/preflight -H "Authorization: Bearer $ADMIN_TOKEN"
+   ```
+
+   Every person here gets an outcome: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification` (same address, not verified in stem yet) or `not-a-member`. `newInstances` lists the stem members who get a new memory. For someone whose address differs between the two, link them by hand:
+
+   ```sh
+   curl -X PUT https://memory.example.com/v1/admin/users/$USER_ID/stem \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"sub":"<stem user id>"}'
+   ```
+
+5. Run reconcile once instead of waiting for the cron:
+
+   ```sh
+   curl -X POST https://memory.example.com/v1/admin/stem/sync -H "Authorization: Bearer $ADMIN_TOKEN"
+   ```
+
+6. If a Cloudflare Access application was in front of rhizome, delete it (and its Bypass application). rhizome does the sign-in itself now; Access in front would only ask for a second sign-in.
+
+People who are `not-a-member` keep their memory and their agents' keys, but can't sign in until they are added in stem. Reconcile leaves people without a stem account alone; it only suspends people it linked.
+
+## How it runs
+
+- **Sign-in.** `/auth/login` sends the browser to stem (authorization code with PKCE, `state`, `nonce`, scopes `openid profile email offline_access`). `/auth/callback` exchanges the code, checks the ID token and asks stem whether the person is in one of rhizome's organizations. If so, rhizome links or creates them and sets its session cookie, `__Host-rz_session` (`rz_session` on plain http). The cookie holds 32 random bytes; stem's tokens stay in D1, encrypted.
+- **Sessions.** 30 days at most. While a session is used, rhizome checks it with stem every 10 minutes: it redeems the refresh token (stem rotates them) and asks for the person. A refused refresh token (the person removed rhizome on their stem account page, deleted the account, or signed out at stem) or a lost membership ends the session. If stem can't be reached, the session keeps working for an hour after its last good check, then the person is asked to sign in again and sees that stem isn't reachable. Only one request per session does the check, so parallel requests never use up each other's refresh token.
+- **Reconcile** runs every 10 minutes (Cron Trigger on Cloudflare, a timer on Node) and on `POST /v1/admin/stem/sync`. It reads the members of rhizome's organizations, creates a memory for anyone new, links existing people by verified address, suspends linked people who are in no organization any more and lifts the suspension for those who are back. It suspends nobody when one of its directory calls failed, and never more than half of the active people at once when that is more than three; it logs an error instead, because that looks like a stem or configuration fault.
+- **Suspended** means: no sign-in, API keys and OAuth tokens answer 403, OAuth refresh tokens are refused without being used up, and the memory does no background work (no reflection, no dreaming). Nothing is deleted. Adding the person back in stem lifts it at the next run or their next sign-in.
+- **Sign-out** (`POST /auth/logout`) ends the session in rhizome, then sends the browser to stem's sign-out and back to rhizome's start page.
+
+## What people see
+
+- Opening rhizome while signed out goes straight to stem's sign-in page, and back to where they were afterwards.
+- A stem account that isn't in rhizome's organization gets a page saying it has no access to rhizome yet and who can grant it, with a link to sign in with another stem account.
+- A person who was removed is sent through stem's sign-in again and then sees that their access was removed in stem and that their memory is kept.
+- The explorer's footer links to the person's stem account page (passkeys, devices, apps with access) and has the sign-out.
