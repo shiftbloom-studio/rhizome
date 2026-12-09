@@ -136,6 +136,8 @@ async function readDirectory(stem: Stem): Promise<Directory> {
   } catch (e) {
     return { members, complete: false, errors: [e instanceof Error ? e.message : String(e)] };
   }
+  // No organization for the app is a configuration fault (STEM_APP, a recreated organization), not an empty memory list.
+  if (!orgs.length) return { members, complete: false, errors: [`stem lists no organization for the app ${stem.app}: check STEM_APP and the organization in stem`] };
   for (const org of orgs) {
     try {
       for (let offset = 0; ; offset += PAGE) {
@@ -213,7 +215,7 @@ export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileRe
   const active = linked.filter((u) => !u.suspended_at).length;
   if (gone.length) {
     if (!report.complete) {
-      report.heldBack = `not suspending ${gone.length} ${gone.length === 1 ? "person" : "people"}: a directory call failed`;
+      report.heldBack = `not suspending ${gone.length} ${gone.length === 1 ? "person" : "people"}: a directory call failed (${report.errors[0] ?? "unknown"})`;
     } else if (gone.length > 3 && gone.length > active / 2) {
       report.heldBack = `not suspending ${gone.length} of ${active} active people at once: check stem and STEM_APP`;
     } else {
