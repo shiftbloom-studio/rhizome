@@ -651,10 +651,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec("SELECT * FROM block_versions WHERE scope IN (SELECT value FROM json_each(?)) AND label = ? ORDER BY scope, version DESC", JSON.stringify(scopes), label)
       .toArray()
-      .map((r) => ({
-        scope: String(r.scope), label: String(r.label), value: String(r.value), description: (r.description as string | null) ?? null,
-        version: Number(r.version), updatedAt: iso(r.updated_at), updatedBy: String(r.updated_by),
-      }));
+      .map(toBlockVersion);
   }
 
   listBlocks(client: Client, scopes: string[]): Block[] {
@@ -1390,6 +1387,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropRollupsOf(d, now);
       this.dropDerived(d);
     }
+    this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
       const pid = String(p.id);
       if (next) {
@@ -1442,12 +1440,14 @@ export class MemoryObject extends DurableObject<Env> {
       .map(toItem);
     const next = items.length ? items[items.length - 1]!.id : null;
     const blocks = after === "" ? this.sql.exec("SELECT * FROM blocks").toArray().map(toBlock) : [];
+    const versions = after === "" ? this.sql.exec("SELECT * FROM block_versions ORDER BY scope, label, version DESC").toArray().map(toBlockVersion) : [];
     const loops = after === "" ? this.sql.exec("SELECT * FROM loops ORDER BY created_at").toArray().map(toLoop) : [];
     // Only what this client may read, e.g. another agent's private scope stays out.
     const readableLoops = loops.filter((l) => can(client, "read", l.scope));
     return {
       items: items.filter((i) => can(client, "read", i.scope)),
       blocks: blocks.filter((b) => can(client, "read", b.scope)),
+      blockVersions: versions.filter((v) => can(client, "read", v.scope)),
       ...(readableLoops.length ? { loops: readableLoops } : {}),
       next,
     };
@@ -3727,6 +3727,20 @@ export class MemoryObject extends DurableObject<Env> {
     return done;
   }
 
+  /**
+   * Deletes the blocks reflection wrote in these scopes and their earlier values: a digest quotes
+   * the notes it was written from. Blocks a person or an agent wrote stay. The next reflection
+   * writes the digest again from the notes that are left.
+   */
+  private dropDigestsIn(scopes: string[]): void {
+    for (const scope of scopes) {
+      this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND updated_by = ?", scope, SYSTEM_REFLECTION);
+      this.sql.exec("DELETE FROM blocks WHERE scope = ? AND updated_by = ?", scope, SYSTEM_REFLECTION);
+      const prefix = `digest:${scope}:`;
+      this.sql.exec("DELETE FROM meta WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
+    }
+  }
+
   /** Deletes the rollups that list a note (they quote it); older rollups they replaced become current again. */
   private dropRollupsOf(noteId: string, now: number): void {
     const rollups = this.sql.exec("SELECT src FROM links WHERE dst = ? AND kind = 'rolls_up'", noteId).toArray().map((r) => String(r.src));
@@ -3808,6 +3822,18 @@ function toItem(r: Row): MemoryItem {
     validFrom: r.valid_from == null ? null : iso(r.valid_from),
     validTo: r.valid_to == null ? null : iso(r.valid_to),
     expiredAt: r.expired_at == null ? null : iso(r.expired_at),
+  };
+}
+
+function toBlockVersion(r: Row): Omit<Block, "charLimit"> {
+  return {
+    scope: String(r.scope),
+    label: String(r.label),
+    value: String(r.value),
+    description: (r.description as string | null) ?? null,
+    version: Number(r.version),
+    updatedAt: iso(r.updated_at),
+    updatedBy: String(r.updated_by),
   };
 }
 
