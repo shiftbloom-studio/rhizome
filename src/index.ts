@@ -389,6 +389,15 @@ mem.put("/blocks/:label", async (c) => {
   return c.json(await memory(c).putBlock(client, { scope, label, value, description: str(b.description, "description", 500), charLimit, ifVersion }));
 });
 
+mem.delete("/blocks/:label", async (c) => {
+  const client = c.get("client");
+  const label = c.req.param("label");
+  if (!isValidSlug(label)) throw new HttpError(400, "label must be a lowercase slug, e.g. working-style");
+  const scope = writableScope(client, c.req.query("scope"));
+  if (!(await memory(c).deleteBlock(client, scope, label))) throw new HttpError(404, "block not found");
+  return c.json({ deleted: 1, scope, label });
+});
+
 mem.get("/blocks/:label/versions", async (c) => {
   const client = c.get("client");
   const label = c.req.param("label");
