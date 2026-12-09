@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Standing orders: rules the person stated once ("never close GitHub issues"),
 // kept as data and checked against an agent's tool call before it runs.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Minimal stand-in for the "cloudflare:workers" module in unit tests.
 export class DurableObject<Env = unknown> {
   constructor(

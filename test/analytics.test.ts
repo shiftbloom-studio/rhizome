@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import { describe, expect, it, vi } from "vitest";
 import { analyticsHost, buildBatch, conversationPseudonym, dailyPseudonym, sendStats, type McpStat } from "../src/analytics";
 import type { Env } from "../src/env";

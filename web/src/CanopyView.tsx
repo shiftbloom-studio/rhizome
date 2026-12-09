@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+//
+// The memory as a grove (webgl-voronoi3d): scopes are crowns in one canopy, topics are tufts, notes
+// are leaves, and what several scopes share runs below ground. No cell or label is ever hidden behind another.
+
+import { type CanopyHit, Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
+import { useEffect, useMemo, useState } from "react";
+import { toCanopy } from "./canopyData";
+import type { Graph } from "./types";
+
+interface Props {
+  graph: Graph;
+  /** Search hits with their scores: the regions with hits grow. */
+  highlight: Map<string, number> | null;
+  selected: string | null;
+  onSelect: (id: string | null) => void;
+  reducedMotion: boolean;
+  /** A panel covers the right side of the canvas. */
+  rightPanel: boolean;
+  depth: number;
+  onDepthChange: (depth: number) => void;
+  /** Time dial, ms; null shows everything. */
+  time: number | null;
+}
+
+/** What the bar and the panels cover, so the grove fits the rest (they float over the canvas). */
+function useInset(rightPanel: boolean) {
+  const [wide, setWide] = useState(() => typeof window === "undefined" || window.innerWidth > 900);
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth > 900);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
+}
+
+export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time }: Props) {
+  const data = useMemo(() => toCanopy(graph), [graph]);
+  const inset = useInset(rightPanel);
+  const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
+  const kinds = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n.type === "note" ? (n.kind ?? "note") : n.type === "episode" ? "conversation" : (n.kind ?? "entity")])), [graph]);
+
+  return (
+    <Voronoi3D
+      regions={data.regions}
+      nodes={data.nodes}
+      hubs={data.hubs}
+      links={data.links}
+      highlight={highlight}
+      selected={selected}
+      onSelect={(hit: CanopyHit | null) => {
+        // Regions open the lens inside the view; only notes, conversations and entities open the detail panel.
+        if (!hit) onSelect(null);
+        else if (hit.type !== "region") onSelect(hit.id);
+      }}
+      depth={depth}
+      onDepthChange={onDepthChange}
+      time={time}
+      inset={inset}
+      reducedMotion={reducedMotion}
+      strings={{ label: "Memory map" }}
+      renderTooltip={(hit) =>
+        hit.type === "region" ? null : (
+          <div className="canopy-tip">
+            <span className="label">{kinds.get(hit.id) ?? hit.type}</span>
+            <span>{labels.get(hit.id)}</span>
+          </div>
+        )
+      }
+    />
+  );
+}
