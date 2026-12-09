@@ -643,6 +643,24 @@ export class MemoryObject extends DurableObject<Env> {
     return this.listBlocks(client, [input.scope]).find((b) => b.label === input.label)!;
   }
 
+  /**
+   * Deletes a block and all its earlier values. For a reflection label the digest fingerprint
+   * goes too, so the next reflection writes it again. False when there was no such block.
+   */
+  deleteBlock(client: Client, scope: string, label: string): boolean {
+    this.userId(client);
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    let found = false;
+    this.ctx.storage.transactionSync(() => {
+      found = this.sql.exec("DELETE FROM blocks WHERE scope = ? AND label = ? RETURNING label", scope, label).toArray().length > 0;
+      if (!found) return;
+      this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND label = ?", scope, label);
+      this.sql.exec("DELETE FROM meta WHERE key = ?", `digest:${scope}:${label}`);
+      this.audit(client, "block.delete", { scope, label });
+    });
+    return found;
+  }
+
   // ----------------------------------------------------------------- reads
 
   /** Earlier values of one block, newest first. The current value is in listBlocks. */
@@ -3205,7 +3223,7 @@ export class MemoryObject extends DurableObject<Env> {
     const write = async (scope: string, label: string, prompt: string, description: string, charLimit: number) => {
       const notes = this.sql
         .exec(
-          `SELECT content, note_kind, trust, confirmations, t_event FROM items
+          `SELECT id, content, note_kind, trust, confirmations, t_event FROM items
            WHERE kind = 'note' AND status = 'active' AND scope = ? ORDER BY importance DESC LIMIT 200`,
           scope,
         )
@@ -3232,13 +3250,29 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (!text) return false;
       if (text.length > charLimit) text = text.slice(0, text.lastIndexOf("\n", charLimit) > 0 ? text.lastIndexOf("\n", charLimit) : charLimit);
-      this.sql.exec(
-        `INSERT INTO blocks (scope, label, value, description, char_limit, version, updated_at, updated_by)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-         ON CONFLICT (scope, label) DO UPDATE SET value = excluded.value, version = blocks.version + 1,
-           updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-        scope, label, text, description, charLimit, now, SYSTEM_REFLECTION,
+      // Other requests run during the model call. A note forgotten meanwhile must not end up
+      // in the digest, so the text is dropped unless every note it was written from is still active.
+      const ids = notes.map((n) => String(n.id));
+      const left = Number(
+        this.sql
+          .exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids))
+          .toArray()[0]?.n ?? 0,
       );
+      if (left !== ids.length) return false;
+      // A person or an agent may have written the label meanwhile: only a block reflection
+      // wrote is replaced, and a new one is only inserted when there is still none.
+      const written = this.sql
+        .exec(
+          `INSERT INTO blocks (scope, label, value, description, char_limit, version, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+           ON CONFLICT (scope, label) DO UPDATE SET value = excluded.value, version = blocks.version + 1,
+             updated_at = excluded.updated_at, updated_by = excluded.updated_by
+           WHERE blocks.updated_by = excluded.updated_by
+           RETURNING version`,
+          scope, label, text, description, charLimit, now, SYSTEM_REFLECTION,
+        )
+        .toArray();
+      if (written.length === 0) return false;
       this.setMeta(`digest:${scope}:${label}`, fingerprint);
       return true;
     };
@@ -3731,6 +3765,8 @@ export class MemoryObject extends DurableObject<Env> {
    * Deletes the blocks reflection wrote in these scopes and their earlier values: a digest quotes
    * the notes it was written from. Blocks a person or an agent wrote stay. The next reflection
    * writes the digest again from the notes that are left.
+   * Every reflection block in the scope goes, also digests the forgotten note was not part of:
+   * that is fine, since the next reflection rebuilds them.
    */
   private dropDigestsIn(scopes: string[]): void {
     for (const scope of scopes) {

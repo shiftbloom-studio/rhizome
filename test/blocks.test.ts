@@ -21,9 +21,15 @@ const web: Client = { id: "web:u1", userId: "u1", name: "explorer", agent: "web"
 
 // The profile digest names how many notes it was written from, so each rewrite differs.
 let reflections = 0;
+/** Runs while the model "thinks", e.g. to write the block or forget a note mid-call. */
+let duringCall: (() => void) | null = null;
 function generate(_model: string, system: string, user: string): string {
   if (system === PROFILE_PROMPT) {
     reflections++;
+    if (duringCall) {
+      duringCall();
+      duringCall = null;
+    }
     return `## Profile\n- written from ${user.split("\n").length} notes`;
   }
   return "{}";
@@ -191,6 +197,63 @@ describe("reflection and blocks", () => {
     expect(digest()).toMatchObject({ value: "## Profile\n- written from 3 notes", version: 1 });
     expect(mo.blockVersions(claude, ["profile"], "distilled-profile")).toEqual([]);
   });
+
+  it("keeps a block a person writes during the model call, new or replacing its digest", async () => {
+    let written: Promise<unknown> | undefined;
+    duringCall = () => void (written = put(mo, "Mine.", { label: "distilled-profile" }));
+    await reflect();
+    await written;
+    expect(reflections).toBe(1);
+    expect(digest()).toMatchObject({ value: "Mine.", version: 1, updated_by: "c1" });
+
+    await mo.deleteBlock(claude, "profile", "distilled-profile");
+    await reflect();
+    expect(digest()).toMatchObject({ updated_by: "system:reflection", version: 1 });
+    await note("The user drinks green tea every morning.");
+    duringCall = () => void (written = put(mo, "Mine again.", { label: "distilled-profile" }));
+    await reflect();
+    await written;
+    expect(digest()).toMatchObject({ value: "Mine again.", version: 2, updated_by: "c1" });
+    expect(mo.blockVersions(claude, ["profile"], "distilled-profile")).toMatchObject([{ version: 1, updatedBy: "system:reflection" }]);
+  });
+
+  it("drops a digest written from a note forgotten during the model call", async () => {
+    await reflect();
+    const tea = await note("The user drinks green tea every morning.");
+    let forgotten: Promise<unknown> | undefined;
+    duringCall = () => void (forgotten = mo.forget(claude, tea.id));
+    await reflect();
+    await forgotten;
+    expect(digest()).toBeUndefined();
+    expect(mo.blockVersions(claude, ["profile"], "distilled-profile")).toEqual([]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'digest:%'").get()).toEqual({ n: 0 });
+    // The next reflection writes it from the notes that are left.
+    await reflect();
+    expect(digest()).toMatchObject({ value: "## Profile\n- written from 3 notes", version: 1 });
+  });
+});
+
+describe("deleting a block", () => {
+  let mo: MemoryObject;
+  let db: ReturnType<typeof fakeState>["db"];
+  beforeEach(() => ({ mo, db } = setup()));
+
+  it("deletes the block and all its earlier values, and logs only scope and label", async () => {
+    await put(mo, "one");
+    await put(mo, "two");
+    await put(mo, "kept", { label: "other" });
+    expect(mo.deleteBlock(claude, "profile", "working-style")).toBe(true);
+    expect(mo.listBlocks(claude, ["profile"]).map((b) => b.label)).toEqual(["other"]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM block_versions WHERE label = 'working-style'").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT detail FROM audit WHERE action = 'block.delete'").get()).toEqual({ detail: JSON.stringify({ scope: "profile", label: "working-style" }) });
+    expect(mo.deleteBlock(claude, "profile", "working-style")).toBe(false);
+  });
+
+  it("refuses a scope the client cannot write", async () => {
+    await put(mo, "notes", { scope: "project:rhizome" });
+    expect(() => mo.deleteBlock(profileOnly, "project:rhizome", "working-style")).toThrow(/project:rhizome/);
+    expect(mo.listBlocks(claude, ["project:rhizome"])).toHaveLength(1);
+  });
 });
 
 describe("REST", () => {
@@ -230,5 +293,19 @@ describe("REST", () => {
     expect((await call("/v1/memory/blocks/Not_A_Slug/versions")).status).toBe(400);
     const exported = (await (await call("/v1/memory/export")).json()) as { blockVersions: unknown[] };
     expect(exported.blockVersions).toHaveLength(1);
+  });
+
+  it("deletes a block in a scope the key may write, 404 when absent, 403 elsewhere", async () => {
+    await putBlock("working-style", { scope: "project:rhizome", value: "one" });
+    await putBlock("working-style", { scope: "project:rhizome", value: "two" });
+    const del = (q: string) => call(`/v1/memory/blocks/working-style${q}`, { method: "DELETE" });
+    expect((await del("?scope=agent:someone-else")).status).toBe(403);
+    expect((await del("")).status).toBe(404);
+    const ok = await del("?scope=project:rhizome");
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ deleted: 1, scope: "project:rhizome", label: "working-style" });
+    expect(await (await call("/v1/memory/blocks/working-style/versions?scopes=project:rhizome")).json()).toEqual({ versions: [] });
+    expect((await del("?scope=project:rhizome")).status).toBe(404);
+    expect((await call("/v1/memory/blocks/Not_A_Slug?scope=profile", { method: "DELETE" })).status).toBe(400);
   });
 });
