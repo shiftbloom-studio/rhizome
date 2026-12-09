@@ -230,8 +230,11 @@ admin.use("/users/:id/stem", async (c, next) => {
 /** What the switch to stem would do to every person here. Reads only. */
 admin.get("/stem/preflight", async (c) => c.json(await preflight(c.env)));
 
-/** Reconcile with stem's directory now. */
-admin.post("/stem/sync", async (c) => c.json(await reconcile(c.env)));
+/** Reconcile with stem's directory now. `{"suspendNow": true}` suspends people missing from it at once, without waiting for a second run. */
+admin.post("/stem/sync", async (c) => {
+  const b = await body<{ suspendNow?: unknown }>(c);
+  return c.json(await reconcile(c.env, Date.now(), { suspendNow: b.suspendNow === true }));
+});
 
 /** Links a person to a stem account by hand, for an address that differs between the two. */
 admin.put("/users/:id/stem", async (c) => {

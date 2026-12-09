@@ -187,7 +187,7 @@ describe("sign-in", () => {
     stem.addMember("org-1", ADA);
     await reconcile(env as never);
     stem.removeMember("org-1", ADA.id);
-    await reconcile(env as never); // Ada suspended; her row keeps ada@example.com
+    await reconcile(env as never, Date.now(), { suspendNow: true }); // Ada suspended; her row keeps ada@example.com
     stem.users.set(ADA.id, { ...ADA, email: "ada@private.example" }); // she changed her address in stem
     const NEW = { id: "sub-new", email: "ada@example.com", name: "New hire", email_verified: true };
     stem.addMember("org-1", NEW);
@@ -397,7 +397,7 @@ describe("reconcile", () => {
     const { session } = await signIn(BOB.id);
 
     stem.removeMember("org-1", BOB.id);
-    expect(await reconcile(env as never)).toMatchObject({ suspended: 1, restored: 0 });
+    expect(await reconcile(env as never, Date.now(), { suspendNow: true })).toMatchObject({ suspended: 1, restored: 0 });
     const me = await call("/v1/memory/me", key);
     expect(me.status).toBe(403);
     expect(((await me.json()) as { error: string }).error).toMatch(/removed in stem/);
@@ -433,6 +433,8 @@ describe("reconcile", () => {
     expect(await reconcile(env as never)).toMatchObject({ suspended: 0, complete: false });
     stem.down = false;
     stem.failMembersOf = null;
+    // The failed runs marked nobody: the first complete run marks Ada, the next one suspends her.
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 1 });
     expect(await reconcile(env as never)).toMatchObject({ suspended: 1 });
   });
 
@@ -476,15 +478,47 @@ describe("reconcile", () => {
     // Exactly half is a decision, not a fault: four of eight go.
     stem.members.set("org-1", people.slice(0, 4).map((p) => p.id));
     await reconcile(env as never);
+    await reconcile(env as never);
     expect(rows("SELECT * FROM users WHERE suspended_at IS NOT NULL")).toHaveLength(4);
   });
 
-  it("suspends up to three people at once even when that is everyone", async () => {
+  it("suspends up to three people at once even when that is everyone, after two runs", async () => {
     const people = Array.from({ length: 3 }, (_, i) => ({ id: `sub-${i}`, email: `p${i}@example.com`, name: `P${i}`, email_verified: true }));
     for (const p of people) stem.addMember("org-1", p);
     await reconcile(env as never);
     stem.members.set("org-1", []);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 3, heldBack: null });
     expect(await reconcile(env as never)).toMatchObject({ suspended: 3, heldBack: null });
+  });
+
+  it("suspends nobody in a single run: missing twice in a row, or the operator's explicit sync", async () => {
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-1", BOB);
+    await reconcile(env as never);
+    const suspended = () => rows<{ stem_sub: string }>("SELECT stem_sub FROM users WHERE suspended_at IS NOT NULL").map((r) => r.stem_sub);
+
+    // One run that misses Ada (a hiccup) only marks her.
+    stem.removeMember("org-1", ADA.id);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 1 });
+    expect(suspended()).toEqual([]);
+    // She is back in the next run: the mark is gone, and a later single miss starts over.
+    stem.addMember("org-1", ADA);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 0 });
+    stem.removeMember("org-1", ADA.id);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, missing: 1 });
+    // Missing in the next run as well: suspended.
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 1, missing: 0 });
+    expect(suspended()).toEqual([ADA.id]);
+
+    // The operator's sync suspends at once only when asked to.
+    stem.removeMember("org-1", BOB.id);
+    const admin = { authorization: "Bearer admin-token" };
+    expect(await (await call("/v1/admin/stem/sync", { method: "POST", headers: admin })).json()).toMatchObject({ suspended: 0, missing: 1 });
+    stem.addMember("org-1", BOB);
+    await reconcile(env as never);
+    stem.removeMember("org-1", BOB.id);
+    expect(await (await call("/v1/admin/stem/sync", { method: "POST", headers: admin, body: JSON.stringify({ suspendNow: true }) })).json()).toMatchObject({ suspended: 1 });
+    expect(suspended().sort()).toEqual([ADA.id, BOB.id]);
   });
 
   it("brings a memory in line again after a pause or resume that failed", async () => {
@@ -505,7 +539,7 @@ describe("reconcile", () => {
     // The pause fails: the person is suspended here, and the next run pauses the memory.
     stem.removeMember("org-1", ADA.id);
     failures = 2; // the pause itself, and the check at the end of the same run
-    await reconcile(env as never);
+    await reconcile(env as never, Date.now(), { suspendNow: true });
     expect(rows<{ s: number | null }>("SELECT suspended_at AS s FROM users WHERE id = ?", id)[0]!.s).not.toBeNull();
     expect(obj.meta("suspended")).not.toBe("1");
     await reconcile(env as never);
@@ -549,7 +583,7 @@ describe("OAuth token endpoint", () => {
     const { tokens, reg } = await connectClaude(pair(session));
 
     stem.removeMember("org-1", ADA.id);
-    await reconcile(env as never);
+    await reconcile(env as never, Date.now(), { suspendNow: true });
     const refused = await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: reg.client_id }));
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ error: "access_denied" });
