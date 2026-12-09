@@ -14,6 +14,7 @@ import worker from "../src/index";
 import { MemoryObject } from "../src/memory-object";
 import { MAX_EXCHANGE_BYTES } from "../src/thoughts";
 import { fakeD1 } from "./support/fake-d1";
+import { byText } from "./support/dreamers";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
 const HOST = "https://memory.example.com";
@@ -248,8 +249,8 @@ describe("the error answers of the compute routes", () => {
     expect((await call("/v1/compute/info")).status).toBe(200);
 
     // The list is closed: every code that can be answered is in it, and every one in it was seen here.
-    expect([...new Set(seen.map(([, code]) => code))].sort()).toEqual([...COMPUTE_ERROR_CODES].sort());
-    expect([...COMPUTE_ERROR_CODES].sort()).toEqual(["bad_body", "bad_key", "dreamer_id_taken", "dreamers_off", "internal", "no_compute_grant", "not_found", "protocol", "slow_down", "suspended", "too_large"]);
+    expect([...new Set(seen.map(([, code]) => code))].sort(byText)).toEqual([...COMPUTE_ERROR_CODES].sort(byText));
+    expect([...COMPUTE_ERROR_CODES].sort(byText)).toEqual(["bad_body", "bad_key", "dreamer_id_taken", "dreamers_off", "internal", "no_compute_grant", "not_found", "protocol", "slow_down", "suspended", "too_large"]);
   });
 });
 
