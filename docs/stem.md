@@ -82,6 +82,8 @@ In this order:
      -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"sub":"<stem user id>"}'
    ```
 
+   If the person was linked to another stem account before, that account's way into the memory ends in the same step: its explorer sessions, and every OAuth connection approved on this memory (MCP clients and dreamers, with their tokens). The answer counts them (`sessionsEnded`, `connectionsEnded`); the right person approves their agents again. API keys made with the admin API stay, because they never went through the wrong account; look at `GET /v1/admin/users/$USER_ID/clients` if one may have been handed out to the wrong person.
+
 5. Run reconcile once instead of waiting for the cron:
 
    ```sh
