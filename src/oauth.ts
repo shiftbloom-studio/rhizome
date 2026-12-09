@@ -531,7 +531,8 @@ label{flex:1;min-width:10em;font:500 12px/1 "JetBrains Mono",ui-monospace,monosp
 input{font:15px/1.4 "JetBrains Mono",ui-monospace,monospace;color:var(--ink);padding:10px 12px;border:1px solid rgba(26,18,22,.16);border-radius:10px;background:var(--paper)}
 input:focus{outline:2px solid var(--bloom);outline-offset:1px}
 .actions{display:flex;gap:10px;margin-top:22px}
-.btn{font:600 15px/1 "General Sans",sans-serif;padding:13px 22px;border-radius:999px;border:0;background:var(--root);color:#fff;cursor:pointer}
+@media (max-width:480px){.actions{flex-direction:column}.actions .btn{width:100%}}
+.btn{font:600 15px/1 "General Sans",sans-serif;padding:13px 22px;border-radius:999px;border:0;background:var(--root);color:#fff;cursor:pointer;text-decoration:none;text-align:center;white-space:nowrap}
 .btn:hover{background:var(--bloom)}.btn.ghost{background:transparent;color:var(--ink);border:1px solid rgba(26,18,22,.16)}
 code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.9em}
 footer{margin-top:28px;font-size:13px;color:var(--ink60)}footer a{color:var(--ink60)}

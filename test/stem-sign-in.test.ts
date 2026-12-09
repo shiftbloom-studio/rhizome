@@ -179,6 +179,15 @@ describe("sign-in", () => {
     expect(await res.text()).toContain(`href="/auth/login?next=${encodeURIComponent(next).replace(/&/g, "&amp;")}"`);
   });
 
+  it("shows the refusal's actions as buttons, stacked at narrow widths so no label wraps", async () => {
+    stem.users.set(BOB.id, BOB);
+    const { res } = await signIn(BOB.id);
+    const css = (await res.text()).match(/<style>([\s\S]*?)<\/style>/)![1]!;
+    expect(css).toMatch(/\.btn\{[^}]*text-decoration:none/);
+    expect(css).toMatch(/\.btn\{[^}]*white-space:nowrap/);
+    expect(css).toMatch(/@media \(max-width:\s*\d+px\)\{\.actions\{[^}]*flex-direction:column/);
+  });
+
   it("links an existing person by a verified address only", async () => {
     d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('legacy', 'Ada (old)', 0, 'ada@example.com')");
     stem.addMember("org-1", { ...ADA, email: "Ada@Example.com", email_verified: false });
