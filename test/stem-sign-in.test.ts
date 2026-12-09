@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { SESSION_TTL } from "../src/identity";
-import { provision, reconcile } from "../src/people";
+import { provision, reconcile, restore } from "../src/people";
 import { decodeIdToken, resetStemCaches, stemClient, StemUnavailable } from "../src/stem";
 import { safeNext } from "../src/signin";
 import { fakeD1 } from "./support/fake-d1";
@@ -617,6 +617,80 @@ describe("reconcile", () => {
     const bob = rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", BOB.id)[0]!.id;
     expect(calls.mock.calls.map((c) => c[0])).toEqual([`user:${bob}`]);
     expect(rows("SELECT id FROM users WHERE memory_pending_at IS NOT NULL")).toHaveLength(0);
+  });
+
+  it("passes a memory the row's state at the moment of the call, so a restore during a run is not undone", async () => {
+    // M3 of the review: Ada's and Bob's pauses fail, so both rows stay marked. In the next scheduled run, while
+    // Bob's memory is called, Ada is back in stem and signs in (restore, as src/signin.ts does).
+    stem.addMember("org-1", BOB);
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    const id = (sub: string) => rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", sub)[0]!.id;
+    const [ada, bob] = [id(ADA.id), id(BOB.id)];
+    type Obj = { provision: (u: string, s?: boolean) => Promise<unknown>; meta: (k: string) => string | null };
+    const objA = mem.get(`user:${ada}`) as unknown as Obj;
+    const objB = mem.get(`user:${bob}`) as unknown as Obj;
+    const [realA, realB] = [objA.provision.bind(objA), objB.provision.bind(objB)];
+    let failing = true;
+    objA.provision = async (u, s = false) => (failing ? Promise.reject(new Error("reset")) : realA(u, s));
+    objB.provision = async (u, s = false) => (failing ? Promise.reject(new Error("reset")) : realB(u, s));
+    stem.removeMember("org-1", BOB.id);
+    stem.removeMember("org-1", ADA.id);
+    await reconcile(env as never, later(1));
+    await reconcile(env as never, later(11));
+    expect(rows("SELECT id FROM users WHERE memory_pending_at IS NOT NULL AND suspended_at IS NOT NULL")).toHaveLength(2);
+    failing = false;
+    let once = true;
+    objB.provision = async (u, s = false) => {
+      if (once) {
+        once = false;
+        stem.addMember("org-1", ADA);
+        await restore(env as never, ada);
+      }
+      return realB(u, s);
+    };
+    await reconcile(env as never, later(21));
+    await reconcile(env as never, later(31));
+    expect(rows("SELECT suspended_at, memory_pending_at FROM users WHERE id = ?", ada)).toEqual([{ suspended_at: null, memory_pending_at: null }]);
+    expect(objA.meta("suspended")).toBe("0");
+    expect(objB.meta("suspended")).toBe("1");
+  });
+
+  it("does not undo a suspension that lands while a run resumes a memory", async () => {
+    // The other side: Ada's resume failed, so her row is active and marked. In the next scheduled run, while
+    // Bob's memory is called, the operator removes her at once (a sync with suspendNow).
+    stem.addMember("org-1", BOB);
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    const id = (sub: string) => rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", sub)[0]!.id;
+    const [ada, bob] = [id(ADA.id), id(BOB.id)];
+    type Obj = { provision: (u: string, s?: boolean) => Promise<unknown>; meta: (k: string) => string | null };
+    const objA = mem.get(`user:${ada}`) as unknown as Obj;
+    const objB = mem.get(`user:${bob}`) as unknown as Obj;
+    const [realA, realB] = [objA.provision.bind(objA), objB.provision.bind(objB)];
+    stem.removeMember("org-1", ADA.id);
+    await reconcile(env as never, Date.now(), { suspendNow: true });
+    expect(objA.meta("suspended")).toBe("1");
+    // Back in stem; the resume fails twice (the restore and the check at the end of that run): still marked.
+    stem.addMember("org-1", ADA);
+    let failures = 2;
+    objA.provision = async (u, s = false) => (failures-- > 0 ? Promise.reject(new Error("reset")) : realA(u, s));
+    expect(await reconcile(env as never)).toMatchObject({ restored: 1 });
+    // Bob's memory is marked too, so it comes first in the next run, and the suspension lands during its call.
+    d1.db.prepare("UPDATE users SET memory_pending_at = 1 WHERE id = ?").run(bob);
+    let once = true;
+    objB.provision = async (u, s = false) => {
+      if (once) {
+        once = false;
+        stem.removeMember("org-1", ADA.id);
+        await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" }, body: JSON.stringify({ suspendNow: true }) });
+      }
+      return realB(u, s);
+    };
+    await reconcile(env as never, later(10));
+    await reconcile(env as never, later(20));
+    expect(rows<{ s: number | null }>("SELECT suspended_at AS s FROM users WHERE id = ?", ada)[0]!.s).not.toBeNull();
+    expect(objA.meta("suspended")).toBe("1");
   });
 
   it("deletes expired sessions", async () => {
