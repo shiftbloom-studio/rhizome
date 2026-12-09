@@ -15,19 +15,13 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import type { Graph, GraphEdge, GraphNode, NodeType } from "./types";
+import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
 
 /** Code-unit order, the same order as a plain .sort() on strings. */
 const byCodeUnit = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
 export const BG = "#FAF6F4";
-export const TRUST_COLOR: Record<string, string> = {
-  user_explicit: "#C81040",
-  user_confirmed: "#FF2E52",
-  agent_inference: "#FF8FAB",
-  tool: "#FFC2D3",
-};
-const EPISODE_COLOR = "#B9AEB2";
-const ENTITY_COLOR = "#1A1216";
+export { TRUST_COLOR } from "./colors";
 // Links are drawn as rose-tinted glass: a thin core inside a wide, faint halo, both translucent.
 // Plain links are Root Red faded far toward the paper, so they read as pale rose threads; stronger
 // similarity fades less. History links (supersedes and so on) keep a deep, nearly unfaded red.
