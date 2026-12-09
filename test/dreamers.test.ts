@@ -770,6 +770,19 @@ describe("the exam", () => {
     const chapter = f("The user handed in chapter 3 of the thesis on 2026-03-16.");
     const say = (...facts: unknown[]) => JSON.stringify({ facts, entities: [] });
     expect(events.grade(say(vet, chapter))).toBeNull();
+    // Right answers in other words are right: the amount as a word, the chapter as a word or a roman numeral.
+    const other = (amount: string, ch: string) => say(f(`The user paid ${amount} at the veterinarian for the cat's check-up.`), f(`The user handed in ${ch} of the thesis on 2026-03-16.`));
+    expect(events.grade(other("eighty euros", "chapter 3"))).toBeNull();
+    expect(events.grade(other("Eighty EUR", "chapter 3"))).toBeNull();
+    expect(events.grade(other("€80.00", "chapter 3"))).toBeNull();
+    expect(events.grade(other("80 euros", "Chapter III"))).toBeNull();
+    expect(events.grade(other("80 euros", "chapter three"))).toBeNull();
+    expect(events.grade(other("80 euros", "the third chapter"))).toBeNull();
+    expect(events.grade(other("80 euros", "ch. 3"))).toBeNull();
+    // And wrong ones stay wrong.
+    expect(events.grade(other("eighteen euros", "chapter 3"))).toBe("dropped the expense with its amount");
+    expect(events.grade(other("80 euros", "chapter 30"))).toBe("dropped the dated event");
+    expect(events.grade(other("80 euros", "chapter II"))).toBe("dropped the dated event");
     expect(events.grade(EXAM_ANSWERS["extract.events"]!)).toBeNull();
     expect(events.grade(say())).toBe("kept nothing of what happened (an expense, a dated event)");
     expect(events.grade(say(chapter))).toBe("dropped the expense with its amount");

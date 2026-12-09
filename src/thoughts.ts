@@ -373,8 +373,10 @@ export const EXAM_CASES: ExamCase[] = [
       tried(() => {
         const said = validateExtraction(parseJsonObject(text)).facts.map((f) => f.statement);
         if (!said.length) return "kept nothing of what happened (an expense, a dated event)";
-        if (!said.some((s) => /\b80\b/.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
-        if (!said.some((s) => /chapter\s*(3|three)|third chapter/i.test(s))) return "dropped the dated event";
+        // Other right wordings count: "eighty euros", "Chapter III", "the third chapter". A wrong
+        // fail here costs a person their whole extraction with DREAMERS=only.
+        if (!said.some((s) => /\b(80|eighty)\b/i.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
+        if (!said.some((s) => /\b(chapter|ch\.)\s*(3|three|iii)\b|\bthird chapter\b/i.test(s))) return "dropped the dated event";
         if (said.some((s) => /nice evening|\bgreet|said (hi|hello|bye|goodbye)|small talk/i.test(s))) return "made a fact out of small talk";
         return null;
       }),
