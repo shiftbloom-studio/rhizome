@@ -45,6 +45,15 @@ export function patienceMs(env: { DREAMER_PATIENCE_HOURS?: string }): number {
 export const PROTOCOL = 1;
 export const MAX_WANT = 8;
 export const LEASE_SECONDS = 900;
+/**
+ * How long one hand-out of a thought can be kept alive with `working`, counted from the moment
+ * it was handed out. After that the lease is neither renewed nor taken up again, and the work
+ * goes to whoever asks next. Four lease times, one hour. A machine without a GPU that writes
+ * 3000 tokens at two tokens a second needs 25 minutes for the answer and some more to read a
+ * long prompt: an hour leaves it about twice that. And a dreamer whose model server hangs while
+ * its loop goes on holds a scope, a reflection or a dream pass for an hour, not for ever.
+ */
+export const MAX_HOLD_SECONDS = 4 * LEASE_SECONDS;
 export const MAX_RESULT_BYTES = 200_000;
 export const MAX_RESULTS = 16;
 /** Ids a dreamer may list as still being thought about. */

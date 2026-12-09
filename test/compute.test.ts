@@ -72,7 +72,7 @@ describe("GET /v1/compute/info", () => {
       name: "rhizome",
       dreamers: "on",
       auth: { oauth: { scope: "compute", authorization_server: HOST }, key: true },
-      limits: { max_want: 8, lease_seconds: 900, max_result_bytes: 200000 },
+      limits: { max_want: 8, lease_seconds: 900, max_hold_seconds: 3600, max_result_bytes: 200000 },
     });
     start({ DREAMERS: "only" });
     expect(await (await call("/v1/compute/info")).json()).toMatchObject({ dreamers: "only" });

@@ -195,7 +195,9 @@ whose prompt is too large for that dreamer's context window, one that is stuck
 or between two tries, one whose tries are used up, one the instance's own model
 is to read. The ones behind it are read without it, and when it is read later
 its facts are placed by the time they were said. A dreamer that went away holds
-its scope for at most one lease time (15 minutes after its last call). The result does
+its scope for at most one lease time (15 minutes after its last call), and one
+that keeps renewing its lease without answering for at most an hour after the
+conversation was handed to it (see Leases). The result does
 not depend on how many slots a dreamer has. Conversations of other scopes and
 other kinds of work (filing records) fill the free slots; a reflection and a
 dream pass start when the conversations this dreamer can read are done. A
@@ -218,6 +220,31 @@ same one, can take it (a conversation prompt is built again then, with a new
 id). An answer that arrives after the lease ran out is still taken as long as
 nobody else was handed the work, and naming the thought under `working` takes
 the lease up again.
+
+One hand-out can be kept alive for at most an hour (`max_hold_seconds`, four
+lease times), counted from the moment the thought was handed out. After that
+`working` neither renews the lease nor takes it up again: the lease runs out
+where it is, and the work goes to whoever asks next. An hour is about twice
+what a machine without a GPU needs for one long answer (3000 tokens at two
+tokens a second are 25 minutes, plus reading the prompt). Without the bound, a
+dreamer whose model server hangs while its loop keeps calling would hold a
+whole scope, the reflection or the dream pass for as long as it runs.
+
+What happens after the hour:
+
+- Another dreamer asks for work: it gets it (a conversation with a prompt built
+  again and a new id; any other thought under its old id). A late answer from
+  the first dreamer is in `ignored`.
+- The same dreamer asks for more work (`want` above 0): it is handed the work
+  again as a new hand-out with a new hour. For a conversation that is a new id,
+  and an answer to the old id is in `ignored`.
+- Nobody asks, and the dreamer goes on naming the id under `working` with
+  `want` 0: the thought stays as it is, and its answer is taken when it comes.
+  A slow machine that is alone loses nothing.
+
+A hand-out that ran into the bound uses no try of its job and is not held
+against the dreamer. It is counted for the person to see: `timed_out` of the
+dreamer in the `compute` block of stats.
 
 ## The exam
 
@@ -294,7 +321,7 @@ No authentication.
     "oauth": { "scope": "compute", "authorization_server": "https://memory.example.com" },
     "key": true
   },
-  "limits": { "max_want": 8, "lease_seconds": 900, "max_result_bytes": 200000 }
+  "limits": { "max_want": 8, "lease_seconds": 900, "max_hold_seconds": 3600, "max_result_bytes": 200000 }
 }
 ```
 
@@ -343,7 +370,9 @@ Request:
   be done by a dreamer: its job fails the normal way with `only`, and is taken by
   the instance's own model at its next alarm with `on`.
 - `working`: ids still being thought about, at most 64. Their leases are renewed,
-  also one that ran out a moment ago if nobody else was handed the work.
+  also one that ran out a moment ago if nobody else was handed the work, for up
+  to `max_hold_seconds` after the thought was handed out. An id that is past
+  that is not an error and is not listed anywhere: it is simply not renewed.
 - `want`: how many new thoughts to take, 0 to `max_want`. 0 only hands in or
   renews.
 - `leaving: true`: every thought leased to this dreamer and not in `results`
@@ -449,7 +478,7 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
   "stuck": 0,
   "open": 2,
   "unserved": [{ "class": "reflect", "open": 1, "why": "attic: wrote nothing" }],
-  "dreamers": [{ "name": "attic", "model": "example-model-Q4_K_M.gguf", "version": "0.1.0", "last_seen": "2026-12-09T09:30:00.000Z", "exam": "partial", "thoughts_done": 812 }]
+  "dreamers": [{ "name": "attic", "model": "example-model-Q4_K_M.gguf", "version": "0.1.0", "last_seen": "2026-12-09T09:30:00.000Z", "exam": "partial", "thoughts_done": 812, "holding": 1, "holding_since": "2026-12-09T09:12:00.000Z", "timed_out": 0 }]
 }
 ```
 
@@ -462,6 +491,12 @@ With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
   be read and have no thought yet.
 - `dreamers[].thoughts_done`: every answer the dreamer handed in that was taken,
   the thoughts of each exam it sat included.
+- `dreamers[].holding`: thoughts leased to the dreamer right now, and
+  `holding_since`: when the oldest of them was handed out (null when it holds
+  none). A dreamer that holds work for a long time and hands nothing in has a
+  model server that hangs or is very slow.
+- `dreamers[].timed_out`: hand-outs the dreamer kept alive for the full hour
+  without answering.
 - `unserved`: with `only`, open work that none of the person's dreamers can
   take, at most one entry per class. Empty with `on`. Two cases:
   - No dreamer passed the exam for the class: `open` counts all its open
