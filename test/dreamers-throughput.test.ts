@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Dreamers at size: what a dreamer is asked without thinking, a dream pass that uses the
+// slots a dreamer has, and a dreamer whose process was stopped hard and started again.
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DREAM_PROMPT } from "../src/dreaming";
+import { RESOLVER_PROMPT } from "../src/intel";
+import { RECORDS_PROMPT } from "../src/records";
+import { EXAM_CASES, type WireThought } from "../src/thoughts";
+import { agent, ask, byText, DREAMER, examined, isExtraction, thinker, world, type Script, type World } from "./support/dreamers";
+
+const T = Date.UTC(2026, 10, 25, 12);
+let now = T;
+vi.spyOn(Date, "now").mockImplementation(() => now);
+vi.spyOn(console, "error").mockImplementation(() => {});
+afterAll(() => vi.restoreAllMocks());
+beforeEach(() => {
+  now = T;
+});
+
+const MINUTE = 60_000;
+const day = (s: string) => Date.parse(`${s}T12:00:00Z`);
+const rows = (w: World, q: string) => w.db.prepare(q).all() as Record<string, unknown>[];
+const settle = async (w: World, rounds = 10) => {
+  for (let i = 0; i < rounds; i++) {
+    now += 5_000;
+    await w.mo.alarm();
+  }
+};
+const said = (w: World, content: string, t: string) => w.mo.addNote(agent, { scope: "profile", content, kind: "fact", trust: "user_explicit", tEvent: day(t) });
+const talk = (w: World, text: string, t: string) =>
+  w.mo.addEpisode(agent, { scope: "profile", tEvent: day(t), messages: [{ role: "user", content: text }, { role: "assistant", content: "Noted, I will keep that in mind." }] });
+const fact = (statement: string) => ({ statement, kind: "fact", scope: "profile", trust: "user_explicit", entities: [] });
+
+// ------------------------------------------- records and the resolver
+
+/** Reads one conversation about a bike that is close to a stored note, and files records. */
+const BIKES: Script = (system, user) => {
+  if (isExtraction(system)) return JSON.stringify({ facts: [fact("The user rides the blue gravel bike to work every morning.")], entities: [] });
+  if (system === RESOLVER_PROMPT) return JSON.stringify({ results: user.split("\n\n").map((_, pair) => ({ pair, relation: "update" })) });
+  if (system === RECORDS_PROMPT) return JSON.stringify({ r: user.split("Notes:\n")[1]!.split("\n").map((_, i) => [i, "state", "bike", [], null, null, null]) });
+  return "{}";
+};
+
+/** A memory with one note, then a conversation that changes it. `mode` is DREAMERS, or null for unset. */
+async function bikes(mode: string | null) {
+  const w = world(BIKES, { RECORDS: "on", DREAMING: "off" });
+  await said(w, "The user rides the red gravel bike to work every morning.", "2026-11-01");
+  await settle(w);
+  const inputs: { system: string; max_tokens?: number; reasoning_effort?: string }[] = [];
+  const ai = w.env.AI as { run: (model: string, input: Record<string, unknown>) => Promise<unknown> };
+  const run = ai.run;
+  ai.run = async (model, input) => {
+    const messages = input.messages as { content: string }[] | undefined;
+    if (messages) inputs.push({ ...(input as { max_tokens?: number; reasoning_effort?: string }), system: messages[0]!.content });
+    return run(model, input);
+  };
+  if (mode) {
+    w.env.DREAMERS = mode;
+    examined(w.db);
+  }
+  await talk(w, "I ride the blue gravel bike to work now, every morning.", "2026-11-20");
+  return { w, inputs };
+}
+
+/** Plays a dreamer with one slot until nothing comes any more. */
+async function drain(w: World, script: Script, want = 1): Promise<WireThought[]> {
+  const out: WireThought[] = [];
+  let held: WireThought[] = [];
+  for (let i = 0, quiet = 0; i < 80 && quiet < 3; i++) {
+    now += 2_000;
+    await w.mo.alarm();
+    const res = await w.mo.exchange(thinker, ask({ results: held.map((t) => ({ id: t.id, text: script(t.system, t.user) })), want }));
+    quiet = res.thoughts.length || held.length ? 0 : quiet + 1;
+    held = res.thoughts;
+    out.push(...held);
+  }
+  return out;
+}
+
+describe("records and the resolver, asked of a dreamer", () => {
+  it("go out without thinking and with the room their answers need", async () => {
+    const { w, inputs } = await bikes("only");
+    const thoughts = await drain(w, BIKES);
+    const resolver = thoughts.filter((t) => t.system === RESOLVER_PROMPT);
+    const records = thoughts.filter((t) => t.system === RECORDS_PROMPT);
+    expect(resolver.length).toBeGreaterThan(0);
+    expect(records.length).toBeGreaterThan(0);
+    for (const t of resolver) expect(t).toMatchObject({ class: "extract", thinking: false, json: true, max_tokens: 400 });
+    for (const t of records) expect(t).toMatchObject({ class: "records", thinking: false, json: true, max_tokens: 1200 });
+    // The answers were used: the red bike is replaced, and the notes are filed.
+    expect(rows(w, "SELECT status FROM items WHERE content LIKE '%red gravel%'")).toEqual([{ status: "superseded" }]);
+    expect(rows(w, "SELECT 1 FROM records").length).toBeGreaterThan(0);
+    expect(inputs).toEqual([]);
+  });
+
+  const OWN = [
+    { system: RESOLVER_PROMPT, max_tokens: 1500, temperature: 0 },
+    { system: RECORDS_PROMPT, max_tokens: 2000, temperature: 0 },
+  ];
+  const own = (inputs: { system: string }[]) => inputs.filter((i) => i.system === RESOLVER_PROMPT || i.system === RECORDS_PROMPT).map(({ ...i }) => {
+    delete (i as { messages?: unknown }).messages;
+    return i;
+  });
+
+  it("the instance's own model keeps its calls as they are with DREAMERS unset", async () => {
+    const { w, inputs } = await bikes(null);
+    await settle(w, 20);
+    const calls = own(inputs);
+    expect(calls.filter((c) => c.system === RESOLVER_PROMPT)).toEqual([OWN[0]]);
+    expect(calls.filter((c) => c.system === RECORDS_PROMPT).length).toBeGreaterThan(0);
+    for (const c of calls.filter((x) => x.system === RECORDS_PROMPT)) expect(c).toEqual(OWN[1]);
+  });
+
+  it("and with DREAMERS=on when the patience is over and it does the work itself", async () => {
+    const { w, inputs } = await bikes("on");
+    await settle(w, 3);
+    expect(inputs).toEqual([]);
+    now += 25 * 60 * MINUTE;
+    await settle(w, 30);
+    now += 25 * 60 * MINUTE;
+    await settle(w, 30);
+    const calls = own(inputs);
+    expect(calls.filter((c) => c.system === RESOLVER_PROMPT)).toEqual([OWN[0]]);
+    expect(calls.filter((c) => c.system === RECORDS_PROMPT).length).toBeGreaterThan(0);
+    for (const c of calls.filter((x) => x.system === RECORDS_PROMPT)) expect(c).toEqual(OWN[1]);
+  });
+
+  it("the exam asks them the way the work does", () => {
+    const of = (name: string) => EXAM_CASES.find((c) => c.name === name)!;
+    expect(of("extract.resolve")).toMatchObject({ thinking: false, maxTokens: 400 });
+    expect(of("records")).toMatchObject({ thinking: false, maxTokens: 1200 });
+    // What still thinks: the digests of a reflection.
+    expect(of("reflect").thinking).toBe(true);
+  });
+});

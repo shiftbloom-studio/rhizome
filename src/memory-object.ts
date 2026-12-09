@@ -37,6 +37,7 @@ import {
   fitsContext,
   patienceMs,
   promptForDreamer,
+  callForDreamer,
   thoughtKey,
   type DreamerInfo,
   type DreamersMode,
@@ -2617,6 +2618,7 @@ export class MemoryObject extends DurableObject<Env> {
     // From here on the call is a dreamer's: it carries the prompt a dreamer is given. A null
     // from this function sends the caller to the instance's own model with its own prompt.
     system = promptForDreamer(system);
+    ({ maxTokens, extra } = callForDreamer(system, maxTokens, extra));
     const slot = run.slot++;
     // A try after answers that could not be used asks at a higher temperature: at 0 the same
     // model would give the same answer again.
