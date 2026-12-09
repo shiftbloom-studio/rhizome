@@ -1,0 +1,358 @@
+<!-- SPDX-License-Identifier: LicenseRef-Proprietary -->
+# Dreamers
+
+rhizome does two kinds of model work. Recall needs embeddings and a reranker inside
+the request, so those stay on the instance. Everything else happens in the
+background: turning conversations into notes, filing notes as records, settling
+disputes, tagging entities, writing the profile and project digests, and dreaming.
+None of that has to be fast, and none of it has to run where rhizome runs.
+
+A dreamer is a small program on your own machine that does this background work
+with a local model. It connects to your rhizome, is handed one prompt after the
+other, and sends back what its model answered. rhizome checks every answer with
+the same guards it uses for its own models and applies it to your memory.
+
+This page describes the server side. The dreamer program itself lives in its own
+repository (`rhizome-dreamer`); anything that speaks the protocol below works.
+
+## Words
+
+- A **thought** is one model call the memory wants done: a system prompt, a user
+  prompt and a token limit.
+- An **exchange** is the one API call of the protocol. The dreamer hands in the
+  thoughts it finished and takes new ones.
+
+## Modes
+
+Set `DREAMERS` as a Worker variable in `wrangler.jsonc`, or in `.env` on Node.
+
+| `DREAMERS` | What happens |
+| --- | --- |
+| unset or `off` | The default. There is no dreamer API (its routes answer 404) and every job calls the instance's own model, as before. |
+| `on` | Dreamers are welcome. For a person who has a dreamer, background jobs wait for it. A thought that has waited longer than `DREAMER_PATIENCE_HOURS` (default 24) is answered by the instance's own model instead. A person without a dreamer is served by the instance's own model. |
+| `only` | Dreamers do all the generative work, and the instance's chat models are never called. Work waits until a dreamer connects, however long that takes. |
+
+A person has a dreamer from its first exchange until it has stayed away for 30
+days. With `on`, a kind of work waits only if one of the person's dreamers passed
+the exam for it or is still sitting the exam; the rest goes to the instance's
+own model.
+
+### What stays on the instance's own model
+
+Embeddings and reranking, in every mode. Recall needs them while the agent waits,
+and stored text and the query must be embedded by the same model. On Cloudflare
+that means Workers AI still bills for embedding what you store and each query,
+and for one rerank call per recall; Vectorize, R2, D1 and the Durable Object cost
+what they did before. With `DREAMERS=only` the items the README lists as the
+bulk of active use (extraction, reflection, records, dreaming) no longer reach
+Workers AI. On Node, `DREAMERS=only` means the server needs an embedding model and
+no chat model.
+
+The daily caps (`EXTRACTION_DAILY_LIMIT`, `DREAM_DAILY_LIMIT`) limit what the
+instance's own model costs. A dreamer's thinking does not count against them. In
+`on` mode, an extraction that falls back to the instance after patience counts
+against the cap at that moment; if the cap is spent it waits for the next day or
+for a dreamer, whichever comes first.
+
+## How a job waits
+
+In dreamer mode a model call inside a background job works like a lookup:
+
+1. The call gets a key: the SHA-256 of the class, both prompts, the token limit
+   and the options.
+2. If the job already has an answered thought with that key, the call returns
+   the answer.
+3. If not, the thought is stored and the job is parked. Parking uses no retry
+   attempt and sets no alarm.
+4. When a dreamer hands in the answer, the job runs again from the top. It
+   builds the same prompt, finds the answer, goes on, and parks again at its
+   next call.
+
+An answer can therefore only be read by the exact prompt that asked for it. If
+your memory changed while the dreamer was thinking (a note was added, merged or
+forgotten), the job builds a different prompt, finds nothing under the new key
+and asks again. The old answer is dropped unread. A job whose prompt changes more
+than five times in a row without one answer being read fails like any other job,
+with attempts and backoff.
+
+A job remembers the time of its first run and uses it on every later run, so
+prompts that depend on "now" stay the same. Counters it has built up (how many
+notes a reflection archived, how many neighbourhoods a dream pass read) are kept
+with the job as numbers; no memory text is stored there.
+
+`forget` deletes every open and answered thought of the person, because a prompt
+or an answer may quote what was just forgotten. Jobs that were waiting ask again
+with what memory holds now, and a late answer to a deleted thought is ignored.
+
+Thoughts hold parts of your conversations and notes for as long as their job is
+unfinished. They live in the same per-person store as the memory itself and are
+deleted when the job is done. Logs carry thought ids and counts only.
+
+### Order of work
+
+| Class | Comes from | Priority |
+| --- | --- | --- |
+| `exam` | examining a new dreamer or model | 1 |
+| `extract` | conversation to notes, and the second call that compares facts | 2 |
+| `records` | filing notes as records | 3 |
+| `reflect` | profile and project digests | 4 |
+| `settle` | settling disputed notes | 4 |
+| `entities` | tagging older notes with entities | 5 |
+| `dream` | dreaming | 6 |
+
+Lower numbers go first, then older thoughts. When a dreamer asks for work and
+nothing else is left, rhizome starts a dream pass for it right away instead of
+waiting for ten quiet minutes, unless the pass is finished and no note has
+arrived since.
+
+A thought is not handed to a dreamer whose context window is too small for it:
+`ceil((system.length + user.length) / 3) + max_tokens > context`. It waits for a
+bigger dreamer, or in `on` mode for patience.
+
+### Leases
+
+A thought handed to a dreamer is leased to it for 15 minutes. The dreamer renews
+the lease by naming the thought under `working` in a later exchange. When the
+lease runs out the thought goes back in the queue and another dreamer, or the
+same one, can take it. An answer that arrives after the lease ran out is still
+taken as long as nobody else holds the thought.
+
+## The exam
+
+A dreamer that shows up with a model this memory has not seen from it gets eight
+exam thoughts first. They use the real system prompts with made-up input, so no
+personal data is in them. rhizome grades the answers with the validators the jobs
+use, plus a few expectations: two notes that repeat each other must be merged, a
+statement and its negation must not be, small talk must produce no facts, a
+digest must keep the rules it was given.
+
+The result is kept per dreamer and model. A dreamer gets only thoughts of the
+classes it passed, and the `exam` object of every exchange says which those are
+and why the others failed. Switching the model starts a new exam; switching back
+reuses the earlier result.
+
+The exam saves you from spending hours of GPU time on a model that cannot do the
+work. It is not a trust boundary: the guards check every later answer as well.
+
+## Signing in
+
+A dreamer acts for one person and needs a client with the compute grant:
+
+```json
+{ "read": [], "write": [], "compute": true }
+```
+
+A client with this grant can call the exchange and nothing else. The memory API
+and the MCP endpoint answer 403 to it. A client without it gets 403 from the
+exchange. Whatever scopes are sent along with `compute: true` are dropped.
+
+**OAuth.** With dreamers on, rhizome's authorization server lists a second scope,
+`compute`. Dynamic registration, PKCE and refresh work as for MCP clients. A
+request with exactly `scope=compute` shows its own consent page, which says what
+a dreamer is sent and what it cannot do, and has no agent or provider fields. On
+approval rhizome creates or reuses the person's client `dreamer` / `local`.
+`compute` cannot be combined with `memory`. `resource` may be the instance's
+origin or `<origin>/v1/compute`.
+
+**API key.** The admin API accepts the grant:
+
+```sh
+curl -X POST https://memory.example.com/v1/admin/clients \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" \
+  -d '{"userId":"<user id>","agent":"dreamer","provider":"local","grants":{"read":[],"write":[],"compute":true}}'
+```
+
+## Protocol (version 1)
+
+JSON over HTTPS, base path `/v1/compute`. Errors always have the body
+`{ "error": "…" }`.
+
+### `GET /v1/compute/info`
+
+No authentication.
+
+```json
+{
+  "protocol": 1,
+  "name": "rhizome",
+  "dreamers": "on",
+  "auth": {
+    "oauth": { "scope": "compute", "authorization_server": "https://memory.example.com" },
+    "key": true
+  },
+  "limits": { "max_want": 8, "lease_seconds": 900, "max_result_bytes": 200000 }
+}
+```
+
+`dreamers` is `off`, `on` or `only`. With `off`, every other compute route
+answers 404 `{ "error": "dreamers are off on this instance" }`. More entries may
+appear under `auth` later; ignore the ones you do not know.
+
+### `POST /v1/compute/exchange`
+
+`Authorization: Bearer <API key or OAuth access token>` of a client with the
+compute grant.
+
+Request:
+
+```json
+{
+  "protocol": 1,
+  "dreamer": {
+    "id": "dr_8f0c11aa",
+    "name": "attic",
+    "version": "0.1.0",
+    "model": "example-model-Q4_K_M.gguf",
+    "context": 32768,
+    "capacity": 1,
+    "tokens_per_second": 41.5
+  },
+  "results": [
+    { "id": "th_a1", "text": "{\"facts\":[]}", "usage": { "prompt_tokens": 1830, "completion_tokens": 212, "ms": 6120 } },
+    { "id": "th_a2", "error": "prompt does not fit the context window", "retry": false }
+  ],
+  "working": ["th_a3"],
+  "want": 1,
+  "leaving": false
+}
+```
+
+- `dreamer.id`: 8 to 64 characters of `a-z`, `0-9`, `_` and `-`, made once per
+  install and kept. `name` is shown to the person, at most 64 characters. The
+  other fields are optional; without `context` no thought is held back for size.
+- `results`: at most 16. Each has `text` (at most `max_result_bytes` bytes of
+  UTF-8) or `error`. With `retry: true` the thought goes back in the queue (the
+  model crashed, the run was cancelled). With `retry: false` this thought cannot
+  be done by a dreamer: its job fails the normal way with `only`, and is taken by
+  the instance's own model at its next alarm with `on`.
+- `working`: ids still being thought about, at most 64. Their leases are renewed.
+- `want`: how many new thoughts to take, 0 to `max_want`. 0 only hands in or
+  renews.
+- `leaving: true`: every thought leased to this dreamer and not in `results`
+  goes back in the queue now.
+
+Response 200:
+
+```json
+{
+  "protocol": 1,
+  "thoughts": [
+    {
+      "id": "th_b7",
+      "class": "extract",
+      "system": "…",
+      "user": "…",
+      "max_tokens": 3000,
+      "temperature": 0,
+      "json": true,
+      "thinking": false,
+      "lease_seconds": 900
+    }
+  ],
+  "ignored": ["th_zz"],
+  "effects": [{ "class": "dream", "merged": 2, "superseded": 0, "rewritten": 1, "rollups": 0, "notes": 0, "records": 0 }],
+  "queue": { "jobs_waiting": 14, "open": 2, "by_class": { "extract": 3, "dream": 1 } },
+  "exam": {
+    "state": "partial",
+    "classes": { "extract": true, "records": true, "reflect": false, "settle": true, "entities": true, "dream": true },
+    "note": "reflect: digest left out 2 of 5 required facts"
+  },
+  "poll_seconds": 5,
+  "done": false
+}
+```
+
+- `thoughts`: leased to this dreamer. `json: true` asks for one JSON object as
+  the whole answer, so constrain decoding if the model server can. `thinking:
+  false` asks for no reasoning text. Strip any `<think>` block either way.
+- `ignored`: result ids that were not taken: unknown, deleted, void, or leased to
+  another dreamer by now.
+- `effects`: what the answers taken in this call changed in memory, as counts,
+  at most one entry per class. Classes that changed nothing are left out. A job
+  that needs more thoughts before it writes anything shows up in a later call.
+- `queue`: what is left. `jobs_waiting` counts parked jobs, `open` counts
+  thoughts that are waiting or leased, `by_class` splits `open`.
+- `exam.state`: `pending`, `passed` (every class), `partial` or `failed` (none).
+- `poll_seconds`: call again after this long if no result is ready sooner. 5
+  while there is work, 60 when idle.
+- `done: true`: nothing is left for this dreamer right now.
+
+An exchange runs the person's background work for up to about 8 seconds: first
+the jobs whose answers just came in, then whatever else is due, until there are
+as many open thoughts as the dreamer asked for. It never calls the instance's
+chat model.
+
+| Status | Meaning |
+| --- | --- |
+| 400 | malformed body |
+| 401 | missing or invalid key |
+| 403 | `this key may not think for a memory` |
+| 404 | dreamers are off |
+| 409 | `{ "error": "protocol", "supported": [1] }` |
+| 413 | a result or the body is too large |
+| 429 | `slow down` (the instance's rate limiter, per client) |
+
+## What the person sees
+
+With dreamers on, `GET /v1/memory/stats` and the explorer's `/ui/api/me` carry a
+`compute` block:
+
+```json
+"compute": {
+  "mode": "only",
+  "jobs_waiting": 14,
+  "open": 2,
+  "dreamers": [{ "name": "attic", "model": "example-model-Q4_K_M.gguf", "last_seen": "2026-12-09T09:30:00.000Z", "exam": "passed", "thoughts_done": 812 }]
+}
+```
+
+The explorer shows one line in its side panel while jobs wait for a dreamer.
+
+## Try it on the Node build
+
+You need the Node setup from the README and a model server for embeddings. A
+chat model is not needed.
+
+1. In `.env`, set `DREAMERS=only`, keep `EMBEDDING_MODEL`, and remove
+   `EXTRACTION_MODEL` if you like. Set `ADMIN_TOKEN` to a long random string.
+   Then start the server with `npm run local`. It prints `dreamers only: …` on start.
+
+2. Make a person, a key for an agent and a key for the dreamer:
+
+   ```sh
+   curl -X POST http://localhost:8787/v1/admin/users \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"name":"me"}'
+   curl -X POST http://localhost:8787/v1/admin/clients \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" \
+     -d '{"userId":"<id from above>","agent":"claude-code","provider":"anthropic"}'
+   curl -X POST http://localhost:8787/v1/admin/clients \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" \
+     -d '{"userId":"<id from above>","agent":"dreamer","provider":"local","grants":{"read":[],"write":[],"compute":true}}'
+   ```
+
+   Each client response contains its `apiKey` once. If you signed in to the
+   explorer first, your user id is `userId` at `/ui/api/me` and you can skip the
+   first call.
+
+3. Store a conversation with the agent's key and look at the stats. The
+   extraction waits:
+
+   ```sh
+   curl -X POST http://localhost:8787/v1/memory/episodes \
+     -H "Authorization: Bearer $AGENT_KEY" -H "content-type: application/json" \
+     -d '{"messages":[{"role":"user","content":"I only drink espresso in the morning."},{"role":"assistant","content":"Noted."}]}'
+   curl http://localhost:8787/v1/memory/stats -H "Authorization: Bearer $AGENT_KEY"
+   # … "compute": { "mode": "only", "jobs_waiting": 1, "open": 1, "dreamers": [] }
+   ```
+
+4. Point a dreamer at `http://localhost:8787` with the dreamer's key. To see the
+   protocol by hand, send an exchange yourself:
+
+   ```sh
+   curl -X POST http://localhost:8787/v1/compute/exchange \
+     -H "Authorization: Bearer $DREAMER_KEY" -H "content-type: application/json" \
+     -d '{"protocol":1,"dreamer":{"id":"dr_by_hand_01","name":"by hand","model":"me","context":32768},"results":[],"working":[],"want":1,"leaving":false}'
+   ```
+
+   The first thoughts are the exam. Once the dreamer has passed and answered the
+   `extract` thought, the notes show up in recall and `jobs_waiting` is back at 0.

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Self-hosting without Cloudflare: the Node stand-ins for D1, Durable Objects, R2,
 // Vectorize and Workers AI, and the upgrade of a control database to stem sign-in.
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -108,6 +108,30 @@ describe("Node bindings", () => {
     await expect(b.put("../escape", "x")).rejects.toThrow(/invalid/);
     await b.delete("u1/e1.json");
     expect(await b.get("u1/e1.json")).toBeNull();
+  });
+
+  it("R2: a key with a scope like project:atlas is a file on every system, and files of earlier versions are still found", async () => {
+    const root = join(dir, "blobs-scope");
+    const b = new LocalBucket(root);
+    const key = "users/u1/project:atlas/episodes/2026-12/e1.json";
+    await b.put(key, JSON.stringify({ a: 1 }));
+    expect(await (await b.get(key))!.json()).toEqual({ a: 1 });
+    expect(existsSync(join(root, "users", "u1", "project%3Aatlas", "episodes", "2026-12", "e1.json"))).toBe(true);
+    // The escape character is encoded too, so two keys never share a file.
+    await b.put("users/u1/project%3Aatlas/x.json", "other");
+    expect(await (await b.get("users/u1/project%3Aatlas/x.json"))!.text()).toBe("other");
+    expect(await b.get("users/u1/project:atlas/x.json")).toBeNull();
+    await b.delete(key);
+    expect(await b.get(key)).toBeNull();
+    // Earlier versions wrote the key as it is. Windows never could, so there is nothing to find there.
+    if (process.platform !== "win32") {
+      const earlier = join(root, "users", "u1", "project:old", "e2.json");
+      mkdirSync(dirname(earlier), { recursive: true });
+      writeFileSync(earlier, "kept");
+      expect(await (await b.get("users/u1/project:old/e2.json"))!.text()).toBe("kept");
+      await b.delete("users/u1/project:old/e2.json");
+      expect(existsSync(earlier)).toBe(false);
+    }
   });
 
   it("Vectorize: cosine ranking within a namespace and scope filter", async () => {
