@@ -52,8 +52,10 @@ export interface Me {
   email: string;
   linked: boolean;
   userId?: string;
-  /** Set when rhizome's own sign-in is used: POST here to sign out. */
+  /** POST here to sign out (here and at stem). */
   signOut?: string | null;
+  /** The person's account page at stem: passkeys, devices, apps with access. */
+  account?: string | null;
   stats?: Stats;
   scopes?: string[];
 }

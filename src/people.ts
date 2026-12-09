@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+//
+// People come from stem. Whoever is in one of rhizome's organizations in stem (organizations whose app is
+// STEM_APP; stem-wide teams don't count) has a memory here, and gets one without anyone touching rhizome:
+// at the latest at their first sign-in, usually earlier through reconcile, which reads stem's directory
+// every 10 minutes. Losing the membership suspends the person (no sign-in, keys and tokens refused, no
+// background work); nothing is deleted, and getting it back lifts the suspension.
+
+import type { Env } from "./env";
+import { newId } from "./ids";
+import { stemClient, StemUnavailable, type Stem, type StemUser } from "./stem";
+
+/** Cron expression of the reconcile run (wrangler.jsonc; the Node build runs a timer instead). */
+export const RECONCILE_CRON = "*/10 * * * *";
+const PAGE = 200;
+
+export interface StemPerson {
+  sub: string;
+  email: string;
+  name: string | null;
+  /** From getUser. Undefined: not asked yet; provision asks stem only when it needs to know. */
+  emailVerified?: boolean;
+}
+
+export type Provisioned =
+  | { outcome: "existing" | "linked" | "created"; userId: string }
+  /** A person with this email exists, but stem has not confirmed the address yet: nothing is linked or created. */
+  | { outcome: "unverified"; userId: string };
+
+interface UserRow {
+  id: string;
+  name: string;
+  email: string | null;
+  stem_sub: string | null;
+  suspended_at: number | null;
+}
+
+const memory = (env: Env, userId: string) => env.MEMORY.get(env.MEMORY.idFromName(`user:${userId}`));
+const cleanEmail = (e: string | null | undefined) => (e ?? "").trim().toLowerCase();
+
+/**
+ * Links or creates the person for a stem account. Idempotent.
+ * 1. A person with this stem_sub: their email and name follow stem.
+ * 2. A person with this email and no stem_sub, and stem says the address is verified: linked. This is how
+ *    everyone from before stem keeps their memory. Never on an unverified address.
+ * 3. Otherwise a new person, whose memory object is set up at once.
+ * `verified` answers step 2 when emailVerified is unknown (reconcile asks stem only then).
+ */
+export async function provision(env: Env, p: StemPerson, verified?: () => Promise<boolean>): Promise<Provisioned> {
+  const db = env.CONTROL_DB;
+  const email = cleanEmail(p.email);
+  const name = (p.name ?? "").trim().slice(0, 120);
+
+  const bySub = await db.prepare("SELECT id, name, email, stem_sub, suspended_at FROM users WHERE stem_sub = ?").bind(p.sub).first<UserRow>();
+  if (bySub) {
+    const nextName = name || bySub.name;
+    const nextEmail = email || bySub.email;
+    if (nextName !== bySub.name || nextEmail !== bySub.email) {
+      try {
+        await db.prepare("UPDATE users SET name = ?, email = ? WHERE id = ?").bind(nextName, nextEmail, bySub.id).run();
+      } catch {
+        // The new address belongs to another person here (not linked yet): keep the old one, update the name.
+        await db.prepare("UPDATE users SET name = ? WHERE id = ?").bind(nextName, bySub.id).run();
+      }
+    }
+    return { outcome: "existing", userId: bySub.id };
+  }
+
+  if (email) {
+    const byEmail = await db.prepare("SELECT id, name, email, stem_sub, suspended_at FROM users WHERE email = ?").bind(email).first<UserRow>();
+    if (byEmail) {
+      // Linked to another stem account already: that account changed its address. Leave both alone.
+      if (byEmail.stem_sub) return { outcome: "unverified", userId: byEmail.id };
+      const ok = p.emailVerified ?? (verified ? await verified() : false);
+      if (!ok) return { outcome: "unverified", userId: byEmail.id };
+      const res = await db.prepare("UPDATE users SET stem_sub = ? WHERE id = ? AND stem_sub IS NULL").bind(p.sub, byEmail.id).run();
+      if (!res.meta.changes) return provision(env, p, verified); // linked by a parallel run in between
+      return { outcome: "linked", userId: byEmail.id };
+    }
+  }
+
+  const id = newId();
+  try {
+    await db
+      .prepare("INSERT INTO users (id, name, created_at, email, stem_sub) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, name || email.split("@")[0] || "person", Date.now(), email || null, p.sub)
+      .run();
+  } catch (e) {
+    // Created by a parallel run (sign-in and reconcile at once): take that one.
+    const again = await db.prepare("SELECT id FROM users WHERE stem_sub = ?").bind(p.sub).first<{ id: string }>();
+    if (again) return { outcome: "existing", userId: again.id };
+    throw e;
+  }
+  try {
+    await memory(env, id).provision(id);
+  } catch (e) {
+    // The memory ties itself to the person on first use anyway.
+    console.error("setting up the memory of a new person failed:", e instanceof Error ? e.message : String(e));
+  }
+  return { outcome: "created", userId: id };
+}
+
+/** Lifts a suspension (sign-in of someone who is back in stem, or reconcile). */
+export async function restore(env: Env, userId: string): Promise<boolean> {
+  const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL WHERE id = ? AND suspended_at IS NOT NULL").bind(userId).run();
+  if (!res.meta.changes) return false;
+  await memory(env, userId).provision(userId, false).catch((e: unknown) => console.error("resuming a memory failed:", String(e)));
+  return true;
+}
+
+async function suspend(env: Env, userId: string, now: number): Promise<void> {
+  const db = env.CONTROL_DB;
+  await db.batch([
+    db.prepare("UPDATE users SET suspended_at = ? WHERE id = ? AND suspended_at IS NULL").bind(now, userId),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
+  ]);
+  await memory(env, userId).provision(userId, true).catch((e: unknown) => console.error("pausing a memory failed:", String(e)));
+}
+
+// ----------------------------------------------------------------- directory
+
+interface Directory {
+  /** Members of the app's own organizations, by stem user id. */
+  members: Map<string, StemPerson>;
+  /** False when a directory call failed: the member list may be short, so nobody may be suspended. */
+  complete: boolean;
+  errors: string[];
+}
+
+async function readDirectory(stem: Stem): Promise<Directory> {
+  const members = new Map<string, StemPerson>();
+  const errors: string[] = [];
+  let orgs;
+  try {
+    orgs = (await stem.listOrgs()).filter((o) => o.app === stem.app && !o.stem_wide);
+  } catch (e) {
+    return { members, complete: false, errors: [e instanceof Error ? e.message : String(e)] };
+  }
+  for (const org of orgs) {
+    try {
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await stem.listMembers(org.id, { limit: PAGE, offset });
+        for (const m of page.data) {
+          if (m.user) members.set(m.user_id, { sub: m.user_id, email: m.user.email, name: m.user.name });
+          else errors.push(`a member of organization ${org.id} came without a profile`);
+        }
+        if (!page.data.length || offset + page.data.length >= page.total) break;
+      }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return { members, complete: errors.length === 0, errors };
+}
+
+/** Asks stem whether a person's address is verified. Unreachable counts as not verified, and as an error. */
+function verifier(stem: Stem, sub: string, errors: string[]): () => Promise<boolean> {
+  return async () => {
+    try {
+      const u: StemUser | null = await stem.getUser(sub);
+      return Boolean(u?.email_verified);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  };
+}
+
+export interface ReconcileReport {
+  created: number;
+  linked: number;
+  suspended: number;
+  restored: number;
+  /** Members whose address matches a person here but is not verified in stem yet. */
+  waiting: number;
+  sessionsDeleted: number;
+  /** Every directory call succeeded. */
+  complete: boolean;
+  /** Set when suspensions were held back by one of the two safety rules. */
+  heldBack: string | null;
+  errors: string[];
+}
+
+/**
+ * One reconcile run. Safety: it suspends nobody unless every directory call of the run succeeded, and
+ * never more than half of the active linked people at once when that is more than three. A stem or
+ * configuration fault must not look like a decision.
+ */
+export async function reconcile(env: Env, now = Date.now()): Promise<ReconcileReport> {
+  const stem = stemClient(env);
+  if (!stem) throw new StemUnavailable("stem is not configured");
+  const db = env.CONTROL_DB;
+  const dir = await readDirectory(stem);
+  const report: ReconcileReport = { created: 0, linked: 0, suspended: 0, restored: 0, waiting: 0, sessionsDeleted: 0, complete: dir.complete, heldBack: null, errors: dir.errors };
+
+  for (const person of dir.members.values()) {
+    try {
+      const r = await provision(env, person, verifier(stem, person.sub, report.errors));
+      if (r.outcome === "created") report.created++;
+      else if (r.outcome === "linked") report.linked++;
+      else if (r.outcome === "unverified") report.waiting++;
+    } catch (e) {
+      report.errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  if (report.errors.length) report.complete = false;
+
+  const { results: linked } = await db.prepare("SELECT id, stem_sub, suspended_at FROM users WHERE stem_sub IS NOT NULL").all<{ id: string; stem_sub: string; suspended_at: number | null }>();
+  for (const u of linked) {
+    if (u.suspended_at && dir.members.has(u.stem_sub) && (await restore(env, u.id))) report.restored++;
+  }
+  const gone = linked.filter((u) => !u.suspended_at && !dir.members.has(u.stem_sub));
+  const active = linked.filter((u) => !u.suspended_at).length;
+  if (gone.length) {
+    if (!report.complete) {
+      report.heldBack = `not suspending ${gone.length} ${gone.length === 1 ? "person" : "people"}: a directory call failed`;
+    } else if (gone.length > 3 && gone.length > active / 2) {
+      report.heldBack = `not suspending ${gone.length} of ${active} active people at once: check stem and STEM_APP`;
+    } else {
+      for (const u of gone) {
+        await suspend(env, u.id, now);
+        report.suspended++;
+      }
+    }
+    if (report.heldBack) console.error(`reconcile: ${report.heldBack}`);
+  }
+
+  const expired = await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run();
+  report.sessionsDeleted = expired.meta.changes ?? 0;
+  return report;
+}
+
+// ----------------------------------------------------------------- operators
+
+export type PreflightOutcome = "linked" | "will-link" | "waits-for-verification" | "not-a-member";
+
+/** What would happen at the switch, for every person here and every stem member. Reads only. */
+export async function preflight(env: Env) {
+  const stem = stemClient(env);
+  if (!stem) throw new StemUnavailable("stem is not configured");
+  const dir = await readDirectory(stem);
+  const { results: users } = await env.CONTROL_DB.prepare("SELECT id, name, email, stem_sub, suspended_at FROM users ORDER BY created_at").all<UserRow>();
+  const byEmail = new Map([...dir.members.values()].map((m) => [cleanEmail(m.email), m]));
+  const claimed = new Set<string>();
+  const people = [];
+  for (const u of users) {
+    let outcome: PreflightOutcome;
+    let sub: string | null = u.stem_sub;
+    if (u.stem_sub) {
+      outcome = "linked";
+      claimed.add(u.stem_sub);
+    } else {
+      const m = u.email ? byEmail.get(cleanEmail(u.email)) : undefined;
+      if (!m) outcome = "not-a-member";
+      else {
+        sub = m.sub;
+        claimed.add(m.sub);
+        outcome = (await verifier(stem, m.sub, dir.errors)()) ? "will-link" : "waits-for-verification";
+      }
+    }
+    people.push({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      stemSub: sub,
+      suspended: Boolean(u.suspended_at),
+      member: sub ? dir.members.has(sub) : false,
+      outcome,
+    });
+  }
+  const newInstances = [...dir.members.values()].filter((m) => !claimed.has(m.sub)).map((m) => ({ sub: m.sub, email: m.email, name: m.name }));
+  return { app: stem.app, complete: dir.complete && dir.errors.length === 0, errors: dir.errors, people, newInstances };
+}
+
+/** Links a person to a stem account by hand, for an address that differs between the two. */
+export async function linkByHand(env: Env, userId: string, sub: string): Promise<{ id: string; stemSub: string } | "unknown user" | "taken" | "not a member"> {
+  const db = env.CONTROL_DB;
+  const user = await db.prepare("SELECT id FROM users WHERE id = ?").bind(userId).first();
+  if (!user) return "unknown user";
+  const other = await db.prepare("SELECT id FROM users WHERE stem_sub = ? AND id != ?").bind(sub, userId).first();
+  if (other) return "taken";
+  const stem = stemClient(env);
+  if (!stem) throw new StemUnavailable("stem is not configured");
+  if (!(await stem.getUser(sub))) return "not a member";
+  await db.prepare("UPDATE users SET stem_sub = ? WHERE id = ?").bind(sub, userId).run();
+  return { id: userId, stemSub: sub };
+}

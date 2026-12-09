@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Sign-in with stem against a fake stem: the OpenID Connect flow, sessions kept honest with stem,
+// people linked or created, reconcile with its safety rules, suspension, operator helpers and logout.
+import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { SESSION_TTL } from "../src/identity";
+import { provision, reconcile } from "../src/people";
+import { decodeIdToken, resetStemCaches } from "../src/stem";
+import { safeNext } from "../src/signin";
+import { fakeD1 } from "./support/fake-d1";
+import { fakeStem, idToken, ISSUER, CLIENT_ID, memoryNamespace, stemEnv, type FakeStem } from "./support/fake-stem";
+
+const HOST = "https://memory.example.com";
+const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+
+let env: Record<string, unknown>;
+let d1: ReturnType<typeof fakeD1>;
+let stem: FakeStem;
+let mem: ReturnType<typeof memoryNamespace>;
+
+const ADA = { id: "sub-ada", email: "ada@example.com", name: "Ada", email_verified: true };
+const BOB = { id: "sub-bob", email: "bob@example.com", name: "Bob", email_verified: true };
+
+beforeEach(() => {
+  resetStemCaches();
+  d1 = fakeD1();
+  stem = fakeStem();
+  stem.orgs = [
+    { id: "org-1", name: "Studio", app: "rhizome" },
+    { id: "org-other", name: "Other app", app: "other" },
+    { id: "org-wide", name: "Everyone", app: null, stem_wide: true },
+  ];
+  env = { ...stemEnv(stem), CONTROL_DB: d1.binding, ADMIN_TOKEN: "admin-token" };
+  mem = memoryNamespace(() => env);
+  env.MEMORY = mem;
+});
+
+const call = (path: string, init: RequestInit = {}, host = HOST) => worker.fetch(new Request(host + path, init), env as never, ctx);
+const rows = <T>(q: string, ...p: unknown[]) => d1.db.prepare(q).all(...(p as never[])) as T[];
+const cookieOf = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
+const pair = (c: string | undefined) => c!.split(";")[0]!;
+
+/** Runs the whole browser flow for a stem user and returns the session cookie (name=value). */
+async function signIn(sub: string, next = "/", extra: Record<string, unknown> = {}) {
+  const login = await call(`/auth/login?next=${encodeURIComponent(next)}`);
+  expect(login.status).toBe(302);
+  const authorize = login.headers.get("location")!;
+  const state = new URL(authorize).searchParams.get("state")!;
+  const code = stem.authorize(sub, authorize, extra);
+  const res = await call(`/auth/callback?code=${code}&state=${state}&iss=${encodeURIComponent(ISSUER)}`, { headers: { cookie: pair(cookieOf(login, "__Host-rz_signin")) } });
+  return { res, session: cookieOf(res, "__Host-rz_session"), authorize };
+}
+
+const asNow = (cookie: string) => ({ headers: { cookie } });
+const ageSession = (ms: number) => d1.db.prepare("UPDATE sessions SET checked_at = checked_at - ?").run(ms);
+
+describe("sign-in", () => {
+  it("sends the browser to stem with state, nonce and PKCE, kept in an encrypted HttpOnly cookie", async () => {
+    const res = await call("/auth/login?next=/x");
+    const to = new URL(res.headers.get("location")!);
+    expect(to.origin + to.pathname).toBe(`${ISSUER}/api/auth/oauth2/authorize`);
+    const q = to.searchParams;
+    expect(q.get("client_id")).toBe(CLIENT_ID);
+    expect(q.get("redirect_uri")).toBe(`${HOST}/auth/callback`);
+    expect(q.get("scope")).toBe("openid profile email offline_access");
+    expect(q.get("code_challenge_method")).toBe("S256");
+    expect(q.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(q.get("nonce")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const c = cookieOf(res, "__Host-rz_signin")!;
+    expect(c).toMatch(/; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600; Secure$/);
+    expect(c).not.toContain(q.get("state")!);
+    expect(c).not.toContain(q.get("nonce")!);
+  });
+
+  it("signs a member in, creates their memory and keeps no token in the cookie", async () => {
+    stem.addMember("org-1", ADA);
+    const { res, session } = await signIn(ADA.id, "/ui/?q=1");
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/ui/?q=1");
+    expect(session).toMatch(/^__Host-rz_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
+    const users = rows<{ id: string; email: string; stem_sub: string; name: string }>("SELECT id, email, stem_sub, name FROM users");
+    expect(users).toMatchObject([{ email: "ada@example.com", stem_sub: ADA.id, name: "Ada" }]);
+    const s = rows<Record<string, unknown>>("SELECT * FROM sessions")[0]!;
+    const value = pair(session).split("=")[1]!;
+    expect(s.id_hash).toBe(createHash("sha256").update(value).digest("hex"));
+    expect(s).toMatchObject({ stem_sub: ADA.id, stem_sid: `sid-${ADA.id}`, auth_method: "email_code", signed_in_at: 1_700_000_000_000 });
+    expect(String(s.refresh_enc)).not.toMatch(/^rt-/);
+    expect(mem.objects.has(`user:${users[0]!.id}`)).toBe(true);
+
+    const me = await call("/ui/api/me", asNow(pair(session)));
+    expect(await me.json()).toMatchObject({ email: "ada@example.com", linked: true, userId: users[0]!.id, account: `${ISSUER}/account`, signOut: "/auth/logout" });
+    // Signing in again finds the same person.
+    await signIn(ADA.id);
+    expect(rows("SELECT id FROM users")).toHaveLength(1);
+  });
+
+  it("uses rz_session without Secure on plain http", async () => {
+    stem.addMember("org-1", ADA);
+    const login = await call("/auth/login", {}, "http://localhost:8795");
+    expect(cookieOf(login, "rz_signin")).not.toContain("Secure");
+    const authorize = login.headers.get("location")!;
+    const code = stem.authorize(ADA.id, authorize);
+    const res = await call(`/auth/callback?code=${code}&state=${new URL(authorize).searchParams.get("state")}`, { headers: { cookie: pair(cookieOf(login, "rz_signin")) } }, "http://localhost:8795");
+    const c = cookieOf(res, "rz_session")!;
+    expect(c).toMatch(/^rz_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
+  });
+
+  it("refuses a wrong or missing state, a wrong nonce, a reused code and a code from another PKCE verifier", async () => {
+    stem.addMember("org-1", ADA);
+    const login = await call("/auth/login");
+    const authorize = login.headers.get("location")!;
+    const state = new URL(authorize).searchParams.get("state")!;
+    const jar = { headers: { cookie: pair(cookieOf(login, "__Host-rz_signin")) } };
+    expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, authorize)}&state=other`, jar)).status).toBe(400);
+    expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, authorize)}&state=${state}`)).status).toBe(400);
+    expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, authorize)}&state=${state}&iss=https%3A%2F%2Fevil.example`, jar)).status).toBe(400);
+    const wrongNonce = await call(`/auth/callback?code=${stem.authorize(ADA.id, authorize, { nonce: "other" })}&state=${state}`, jar);
+    expect(wrongNonce.status).toBe(400);
+    expect(await wrongNonce.text()).toContain("nonce");
+    const other = new URL(authorize);
+    other.searchParams.set("code_challenge", "x".repeat(43));
+    expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, other.toString())}&state=${state}`, jar)).status).toBe(400);
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+    expect(rows("SELECT * FROM users")).toHaveLength(0);
+    // A tampered state cookie doesn't open.
+    const bad = pair(cookieOf(login, "__Host-rz_signin")).replace(/.$/, (ch) => (ch === "A" ? "B" : "A"));
+    expect((await call(`/auth/callback?code=${stem.authorize(ADA.id, authorize)}&state=${state}`, { headers: { cookie: bad } })).status).toBe(400);
+  });
+
+  it("only goes back to paths on this site", async () => {
+    stem.addMember("org-1", ADA);
+    for (const next of ["//evil.example/x", "https://evil.example", "/\\evil.example", "javascript:alert(1)", "/ok\\..\\x"]) {
+      expect((await signIn(ADA.id, next)).res.headers.get("location"), next).toBe("/");
+    }
+    expect(safeNext("/oauth/authorize?client_id=a&x=%2F")).toBe("/oauth/authorize?client_id=a&x=%2F");
+    expect(safeNext("/a b")).toBe("/");
+  });
+
+  it("refuses a stem account without access with a page that says why, and creates nothing", async () => {
+    stem.users.set(BOB.id, BOB);
+    stem.addMember("org-other", BOB);
+    const { res, session } = await signIn(BOB.id, "/", { email: BOB.email });
+    expect(res.status).toBe(403);
+    const html = await res.text();
+    expect(html).toContain("No access to rhizome yet");
+    expect(html).toContain("bob@example.com");
+    expect(session).toBeUndefined();
+    expect(rows("SELECT * FROM users")).toHaveLength(0);
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+  });
+
+  it("links an existing person by a verified address only", async () => {
+    d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('legacy', 'Ada (old)', 0, 'ada@example.com')");
+    stem.addMember("org-1", { ...ADA, email: "Ada@Example.com", email_verified: false });
+    const refused = await signIn(ADA.id);
+    expect(refused.res.status).toBe(403);
+    expect(await refused.res.text()).toContain("hasn't confirmed that address");
+    expect(rows("SELECT id, stem_sub FROM users")).toEqual([{ id: "legacy", stem_sub: null }]);
+
+    stem.users.set(ADA.id, { ...ADA, email_verified: true });
+    const ok = await signIn(ADA.id);
+    expect(ok.res.status).toBe(303);
+    expect(rows("SELECT id, stem_sub, name FROM users")).toEqual([{ id: "legacy", stem_sub: ADA.id, name: "Ada (old)" }]);
+    // From now on name and address follow stem.
+    await signIn(ADA.id);
+    expect(rows("SELECT name, email FROM users")).toEqual([{ name: "Ada", email: "ada@example.com" }]);
+  });
+
+  it("follows a changed address at stem by stem_sub", async () => {
+    stem.addMember("org-1", ADA);
+    await signIn(ADA.id);
+    stem.users.set(ADA.id, { ...ADA, email: "ada@new.example" });
+    await signIn(ADA.id);
+    expect(rows("SELECT email FROM users")).toEqual([{ email: "ada@new.example" }]);
+  });
+
+  it("sends a signed-out browser from the consent page to sign-in, and back", async () => {
+    const reg = (await (await call("/oauth/register", { method: "POST", body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/cb"] }) })).json()) as { client_id: string };
+    const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "https://claude.ai/cb", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
+    const res = await call(`/oauth/authorize?${q}`);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(`/auth/login?next=${encodeURIComponent(`/oauth/authorize?${q}`)}`);
+    stem.addMember("org-1", ADA);
+    const { res: back, session } = await signIn(ADA.id, `/oauth/authorize?${q}`);
+    expect(back.headers.get("location")).toBe(`/oauth/authorize?${q}`);
+    const consent = await call(`/oauth/authorize?${q}`, asNow(pair(session)));
+    expect(consent.status).toBe(200);
+    expect(await consent.text()).toContain("Connect Claude?");
+  });
+
+  it("explains a missing configuration instead of half working", async () => {
+    delete env.STEM_CLIENT_SECRET;
+    expect((await call("/auth/login")).status).toBe(503);
+    expect(((await (await call("/ui/api/me")).json()) as { error: string }).error).toMatch(/STEM_CLIENT_ID and STEM_CLIENT_SECRET/);
+    env.STEM_CLIENT_SECRET = "x";
+    env.STEM_ISSUER = "http://stem.example.com";
+    expect(((await (await call("/ui/api/me")).json()) as { error: string }).error).toMatch(/https/);
+  });
+});
+
+describe("ID token checks", () => {
+  const now = 1_800_000_000_000;
+  const base = { iss: ISSUER, aud: CLIENT_ID, sub: "s", exp: now / 1000 + 60, nonce: "n" };
+  const expect_ = { issuer: ISSUER, clientId: CLIENT_ID, nonce: "n" };
+  it("accepts a good token and refuses another issuer, audience, party, nonce or an expired one", () => {
+    expect(decodeIdToken(idToken(base), expect_, now).sub).toBe("s");
+    expect(decodeIdToken(idToken({ ...base, aud: [CLIENT_ID, "x"], azp: CLIENT_ID }), expect_, now).sub).toBe("s");
+    expect(() => decodeIdToken(idToken({ ...base, iss: "https://evil.example" }), expect_, now)).toThrow(/issuer/);
+    expect(() => decodeIdToken(idToken({ ...base, aud: "other" }), expect_, now)).toThrow(/client/);
+    expect(() => decodeIdToken(idToken({ ...base, aud: [CLIENT_ID, "x"] }), expect_, now)).toThrow(/party/);
+    expect(() => decodeIdToken(idToken({ ...base, nonce: "m" }), expect_, now)).toThrow(/nonce/);
+    expect(() => decodeIdToken(idToken({ ...base, exp: now / 1000 - 120 }), expect_, now)).toThrow(/expired/);
+    expect(() => decodeIdToken(idToken({ ...base, sub: "" }), expect_, now)).toThrow(/subject/);
+    expect(() => decodeIdToken("a.b", expect_, now)).toThrow();
+  });
+});
+
+describe("keeping a session honest", () => {
+  beforeEach(() => stem.addMember("org-1", ADA));
+
+  it("checks with stem every 10 minutes and stores the rotated refresh token", async () => {
+    const { session } = await signIn(ADA.id);
+    const first = rows<{ refresh_enc: string }>("SELECT refresh_enc FROM sessions")[0]!.refresh_enc;
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+    expect(stem.calls.token).toEqual(["authorization_code"]);
+    ageSession(11 * 60_000);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+    expect(stem.calls.token).toEqual(["authorization_code", "refresh_token"]);
+    expect(rows<{ refresh_enc: string }>("SELECT refresh_enc FROM sessions")[0]!.refresh_enc).not.toBe(first);
+    // The new token works for the next check; the old one is gone at stem.
+    ageSession(11 * 60_000);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+    expect(stem.refresh.size).toBe(1);
+  });
+
+  it("lets one of two parallel requests refresh, so a rotation never signs the person out", async () => {
+    const { session } = await signIn(ADA.id);
+    ageSession(11 * 60_000);
+    stem.refreshDelay = 50;
+    const [a, b, c] = await Promise.all([1, 2, 3].map(() => call("/ui/api/me", asNow(pair(session)))));
+    expect([a!.status, b!.status, c!.status]).toEqual([200, 200, 200]);
+    expect(stem.calls.token.filter((g) => g === "refresh_token")).toHaveLength(1);
+    ageSession(11 * 60_000);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+    expect(stem.calls.token.filter((g) => g === "refresh_token")).toHaveLength(2);
+  });
+
+  it("ends the session when stem refuses the refresh token or the person lost access", async () => {
+    const one = await signIn(ADA.id);
+    stem.refresh.clear(); // the person removed rhizome on their stem account page
+    ageSession(11 * 60_000);
+    const refused = await call("/ui/api/me", asNow(pair(one.session)));
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toMatchObject({ signIn: "/auth/login" });
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+
+    const two = await signIn(ADA.id);
+    stem.removeMember("org-1", ADA.id);
+    ageSession(11 * 60_000);
+    expect((await call("/ui/api/me", asNow(pair(two.session)))).status).toBe(401);
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+  });
+
+  it("keeps the session through a stem outage for an hour after the last good check", async () => {
+    const { session } = await signIn(ADA.id);
+    stem.down = true;
+    ageSession(20 * 60_000);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+    // Backing off: the next request inside the minute doesn't try again.
+    const tries = stem.calls.token.length;
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+    expect(stem.calls.token.length).toBe(tries);
+
+    d1.db.prepare("UPDATE sessions SET checked_at = ?, checking_until = NULL").run(Date.now() - 61 * 60_000);
+    const late = await call("/ui/api/me", asNow(pair(session)));
+    expect(late.status).toBe(401);
+    expect(((await late.json()) as { error: string }).error).toMatch(/stem can't be reached/);
+    resetStemCaches();
+    expect((await call("/auth/login")).status).toBe(503);
+    expect(rows("SELECT * FROM sessions")).toHaveLength(1);
+
+    stem.down = false;
+    d1.db.prepare("UPDATE sessions SET checking_until = NULL").run();
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(200);
+  });
+
+  it("ends a session after 30 days", async () => {
+    const { session } = await signIn(ADA.id);
+    d1.db.prepare("UPDATE sessions SET expires_at = ?").run(Date.now() - 1);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+    expect(SESSION_TTL).toBe(30 * 86_400_000);
+  });
+});
+
+describe("sign-out", () => {
+  it("is same-origin only, ends the session here and sends the browser to stem", async () => {
+    stem.addMember("org-1", ADA);
+    const { session } = await signIn(ADA.id);
+    expect((await call("/auth/logout", { method: "POST", headers: { cookie: pair(session), "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    expect((await call("/auth/logout", { method: "POST", headers: { cookie: pair(session), origin: "https://evil.example" } })).status).toBe(403);
+    expect(rows("SELECT * FROM sessions")).toHaveLength(1);
+
+    const res = await call("/auth/logout", { method: "POST", headers: { cookie: pair(session), "sec-fetch-site": "same-origin", origin: HOST } });
+    expect(res.status).toBe(303);
+    const to = new URL(res.headers.get("location")!);
+    expect(to.origin + to.pathname).toBe(`${ISSUER}/api/auth/oauth2/end-session`);
+    expect(to.searchParams.get("post_logout_redirect_uri")).toBe(`${HOST}/`);
+    expect(decodeIdToken(to.searchParams.get("id_token_hint")!, { issuer: ISSUER, clientId: CLIENT_ID }).sub).toBe(ADA.id);
+    expect(cookieOf(res, "__Host-rz_session")).toMatch(/^__Host-rz_session=; .*Max-Age=0/);
+    expect(rows("SELECT * FROM sessions")).toHaveLength(0);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+  });
+
+  it("answers the explorer's fetch with JSON, since its policy allows no forms", async () => {
+    stem.addMember("org-1", ADA);
+    const { session } = await signIn(ADA.id);
+    const res = await call("/auth/logout", { method: "POST", headers: { cookie: pair(session), "x-rhizome": "1", "sec-fetch-site": "same-origin" } });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { location: string }).location).toMatch(/^https:\/\/stem\.example\.com\/api\/auth\/oauth2\/end-session\?/);
+  });
+});
+
+describe("reconcile", () => {
+  it("creates instances ahead of the first sign-in, links legacy people by verified address and leaves the rest alone", async () => {
+    d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('legacy-ada', 'Ada', 0, 'ada@example.com'), ('legacy-eve', 'Eve', 0, 'eve@example.com'), ('agents-only', 'Bot', 0, NULL)");
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-1", BOB);
+    stem.addMember("org-wide", { id: "sub-eve", email: "eve@example.com", name: "Eve", email_verified: true });
+    const r = await reconcile(env as never);
+    expect(r).toMatchObject({ created: 1, linked: 1, suspended: 0, restored: 0, complete: true, heldBack: null });
+    const users = rows<{ id: string; stem_sub: string | null; suspended_at: number | null }>("SELECT id, stem_sub, suspended_at FROM users ORDER BY id");
+    expect(users.find((u) => u.id === "legacy-ada")!.stem_sub).toBe(ADA.id);
+    expect(users.find((u) => u.id === "legacy-eve")!.stem_sub).toBeNull(); // stem-wide teams don't count
+    expect(users.find((u) => u.id === "agents-only")!.stem_sub).toBeNull();
+    const bob = users.find((u) => u.stem_sub === BOB.id)!;
+    expect(mem.objects.has(`user:${bob.id}`)).toBe(true);
+    // getUser is asked only for the link by email.
+    expect(stem.calls.getUser).toEqual([ADA.id]);
+    expect(await reconcile(env as never)).toMatchObject({ created: 0, linked: 0, suspended: 0 });
+    expect(stem.calls.getUser).toEqual([ADA.id]);
+  });
+
+  it("suspends people who left, lifts it when they're back, and refuses their keys meanwhile", async () => {
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-1", BOB);
+    await reconcile(env as never);
+    const bobId = rows<{ id: string }>("SELECT id FROM users WHERE stem_sub = ?", BOB.id)[0]!.id;
+    const created = (await (await call("/v1/admin/clients", { method: "POST", headers: { authorization: "Bearer admin-token" }, body: JSON.stringify({ userId: bobId, agent: "claude", provider: "anthropic" }) })).json()) as { apiKey: string };
+    const key = { headers: { authorization: `Bearer ${created.apiKey}` } };
+    expect((await call("/v1/memory/me", key)).status).toBe(200);
+    const { session } = await signIn(BOB.id);
+
+    stem.removeMember("org-1", BOB.id);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 1, restored: 0 });
+    const me = await call("/v1/memory/me", key);
+    expect(me.status).toBe(403);
+    expect(((await me.json()) as { error: string }).error).toMatch(/removed in stem/);
+    const mcp = await call("/mcp", { method: "POST", headers: { ...key.headers, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) });
+    expect(mcp.status).toBe(403);
+    expect(rows("SELECT * FROM sessions WHERE user_id = ?", bobId)).toHaveLength(0);
+    expect((await call("/ui/api/me", asNow(pair(session)))).status).toBe(401);
+    // The admin API keeps working, and Ada is untouched.
+    expect((await call(`/v1/admin/users/${bobId}/clients`, { headers: { authorization: "Bearer admin-token" } })).status).toBe(200);
+    expect(rows<{ suspended_at: number | null }>("SELECT suspended_at FROM users WHERE stem_sub = ?", ADA.id)[0]!.suspended_at).toBeNull();
+
+    stem.addMember("org-1", BOB);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, restored: 1 });
+    expect((await call("/v1/memory/me", key)).status).toBe(200);
+  });
+
+  it("suspends nobody when a directory call failed", async () => {
+    stem.orgs.push({ id: "org-2", name: "Second", app: "rhizome" });
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-2", BOB);
+    await reconcile(env as never);
+    stem.removeMember("org-1", ADA.id);
+    stem.failMembersOf = "org-2";
+    const r = await reconcile(env as never);
+    expect(r).toMatchObject({ suspended: 0, complete: false });
+    expect(r.heldBack).toMatch(/directory call failed/);
+    expect(rows("SELECT * FROM users WHERE suspended_at IS NOT NULL")).toHaveLength(0);
+
+    stem.down = true;
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 0, complete: false });
+    stem.down = false;
+    stem.failMembersOf = null;
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 1 });
+  });
+
+  it("never suspends more than half of the active people at once when that is more than three", async () => {
+    const people = Array.from({ length: 8 }, (_, i) => ({ id: `sub-${i}`, email: `p${i}@example.com`, name: `P${i}`, email_verified: true }));
+    for (const p of people) stem.addMember("org-1", p);
+    await reconcile(env as never);
+    for (const p of people.slice(0, 5)) stem.removeMember("org-1", p.id);
+    const r = await reconcile(env as never);
+    expect(r).toMatchObject({ suspended: 0, complete: true });
+    expect(r.heldBack).toMatch(/5 of 8/);
+    // Exactly half is a decision, not a fault: four of eight go.
+    stem.members.set("org-1", people.slice(0, 4).map((p) => p.id));
+    await reconcile(env as never);
+    expect(rows("SELECT * FROM users WHERE suspended_at IS NOT NULL")).toHaveLength(4);
+  });
+
+  it("suspends up to three people at once even when that is everyone", async () => {
+    const people = Array.from({ length: 3 }, (_, i) => ({ id: `sub-${i}`, email: `p${i}@example.com`, name: `P${i}`, email_verified: true }));
+    for (const p of people) stem.addMember("org-1", p);
+    await reconcile(env as never);
+    stem.members.set("org-1", []);
+    expect(await reconcile(env as never)).toMatchObject({ suspended: 3, heldBack: null });
+  });
+
+  it("deletes expired sessions", async () => {
+    stem.addMember("org-1", ADA);
+    await signIn(ADA.id);
+    d1.db.prepare("UPDATE sessions SET expires_at = 1").run();
+    expect(await reconcile(env as never)).toMatchObject({ sessionsDeleted: 1 });
+  });
+
+  it("stops background work of a suspended memory and resumes it after", async () => {
+    stem.addMember("org-1", ADA);
+    const { userId } = await provision(env as never, { sub: ADA.id, email: ADA.email, name: ADA.name, emailVerified: true });
+    const obj = mem.get(`user:${userId}`);
+    await obj.provision(userId, true);
+    await obj.requestReflection();
+    const jobs = () => (obj as unknown as { sql: SqlStorage }).sql.exec("SELECT kind FROM jobs").toArray();
+    await obj.alarm();
+    expect(jobs()).toEqual([{ kind: "reflect" }]);
+    await obj.provision(userId, false);
+    await expect(obj.provision("someone-else")).rejects.toThrow(/another person/);
+  });
+});
+
+describe("OAuth token endpoint", () => {
+  it("refuses a suspended person's refresh token without using it up", async () => {
+    stem.addMember("org-1", ADA);
+    const { session } = await signIn(ADA.id);
+    const reg = (await (await call("/oauth/register", { method: "POST", body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/cb"], token_endpoint_auth_method: "none" }) })).json()) as { client_id: string };
+    const verifier = "v".repeat(64);
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const params = { client_id: reg.client_id, redirect_uri: "https://claude.ai/cb", state: "s", code_challenge: challenge, resource: "" };
+    const page = await (await call(`/oauth/authorize?${new URLSearchParams({ ...params, response_type: "code", code_challenge_method: "S256" })}`, asNow(pair(session)))).text();
+    const consent = /name="consent" value="([^"]+)"/.exec(page)![1]!;
+    const form = (o: Record<string, string>, extra: Record<string, string> = {}) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...extra }, body: new URLSearchParams(o).toString() });
+    const approve = await call("/oauth/authorize", form({ ...params, consent, agent: "claude", provider: "anthropic", decision: "allow" }, { cookie: pair(session), "sec-fetch-site": "same-origin" }));
+    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+    const tokens = (await (await call("/oauth/token", form({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: reg.client_id }))).json()) as { refresh_token: string; access_token: string };
+
+    stem.removeMember("org-1", ADA.id);
+    await reconcile(env as never);
+    const refused = await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: reg.client_id }));
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "access_denied" });
+    expect((await call("/mcp", { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}` }, body: "{}" })).status).toBe(403);
+
+    stem.addMember("org-1", ADA);
+    await reconcile(env as never);
+    expect((await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: reg.client_id }))).status).toBe(200);
+  });
+});
+
+describe("operator helpers", () => {
+  const admin = (path: string, init: RequestInit = {}) => call(path, { ...init, headers: { authorization: "Bearer admin-token", ...(init.headers ?? {}) } });
+
+  it("preflight shows what the switch would do, and changes nothing", async () => {
+    d1.db.exec(
+      "INSERT INTO users (id, name, created_at, email, stem_sub) VALUES ('a', 'Ada', 0, 'ada@example.com', NULL), ('c', 'Cy', 0, 'cy@example.com', NULL), ('d', 'Dee', 0, 'dee@example.com', 'sub-dee'), ('e', 'Eve', 0, 'eve@example.com', NULL)",
+    );
+    stem.addMember("org-1", ADA);
+    stem.addMember("org-1", { id: "sub-dee", email: "dee@example.com", name: "Dee", email_verified: true });
+    stem.addMember("org-1", { id: "sub-eve", email: "eve@example.com", name: "Eve", email_verified: false });
+    stem.addMember("org-1", BOB);
+    const res = await admin("/v1/admin/stem/preflight");
+    expect(res.status).toBe(200);
+    const p = (await res.json()) as { people: { id: string; outcome: string }[]; newInstances: { email: string }[]; complete: boolean };
+    expect(Object.fromEntries(p.people.map((x) => [x.id, x.outcome]))).toEqual({ a: "will-link", c: "not-a-member", d: "linked", e: "waits-for-verification" });
+    expect(p.newInstances.map((x) => x.email)).toEqual(["bob@example.com"]);
+    expect(p.complete).toBe(true);
+    expect(rows("SELECT id FROM users WHERE stem_sub IS NOT NULL")).toEqual([{ id: "d" }]);
+    expect((await call("/v1/admin/stem/preflight")).status).toBe(401);
+  });
+
+  it("sync runs reconcile and answers its counts; link by hand needs a member", async () => {
+    d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('old', 'Ada', 0, 'ada@work.example')");
+    stem.addMember("org-1", ADA);
+    const put = (sub: string) => admin("/v1/admin/users/old/stem", { method: "PUT", body: JSON.stringify({ sub }) });
+    expect((await put("sub-nobody")).status).toBe(400);
+    expect(await (await put(ADA.id)).json()).toEqual({ id: "old", stemSub: ADA.id });
+    expect((await admin("/v1/admin/users/missing/stem", { method: "PUT", body: JSON.stringify({ sub: ADA.id }) })).status).toBe(404);
+    const sync = await admin("/v1/admin/stem/sync", { method: "POST" });
+    expect(await sync.json()).toMatchObject({ created: 0, linked: 0, suspended: 0, restored: 0 });
+    // The address follows stem now.
+    expect(rows("SELECT email FROM users")).toEqual([{ email: "ada@example.com" }]);
+  });
+});
