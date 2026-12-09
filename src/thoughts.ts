@@ -170,6 +170,8 @@ export interface ExchangeRequest {
   working: string[];
   want: number;
   leaving: boolean;
+  /** `retake_exam` on the wire: forget the exam result of this dreamer's model and version and sit it again. */
+  retakeExam?: boolean;
 }
 
 export interface WireThought {
@@ -256,6 +258,7 @@ export function parseExchange(raw: unknown): ExchangeRequest | { status: 400 | 4
     working: working as string[],
     want,
     leaving: b.leaving === true,
+    ...(b.retake_exam === true ? { retakeExam: true } : {}),
   };
 }
 

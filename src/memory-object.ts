@@ -434,11 +434,15 @@ interface Run {
   moved: boolean;
 }
 
-/** The stored exam result of a dreamer row for the model it runs now; pending when it has none. */
+/**
+ * The exam result of a dreamer for what it runs now; pending when it has none. Results are kept
+ * per model and version of the dreamer program: a dreamer that was fixed sits the exam again
+ * although its model file is the same.
+ */
 function examOf(row: Record<string, SqlStorageValue> | undefined): ExamResult {
   try {
     const all = JSON.parse(String(row?.exam ?? "{}")) as Record<string, ExamResult | undefined>;
-    const result = all[String(row?.model ?? "")];
+    const result = all[dreamerMark(row?.model, row?.version)];
     if (result && result.classes && ["passed", "partial", "failed"].includes(result.state)) return result;
   } catch {
     // a broken record means a new exam
@@ -2919,9 +2923,12 @@ export class MemoryObject extends DurableObject<Env> {
       stuck: one("SELECT COUNT(*) AS n FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL AND attempts < " + MAX_JOB_ATTEMPTS),
       open: one("SELECT COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam'"),
       dreamers: this.sql
-        .exec("SELECT name, model, exam, last_seen, thoughts_done FROM dreamers ORDER BY last_seen DESC, id")
+        .exec("SELECT name, model, version, exam, last_seen, thoughts_done FROM dreamers ORDER BY last_seen DESC, id")
         .toArray()
-        .map((d) => ({ name: String(d.name), model: d.model == null ? null : String(d.model), last_seen: iso(d.last_seen), exam: examOf(d).state, thoughts_done: Number(d.thoughts_done) })),
+        .map((d) => ({
+          name: String(d.name), model: d.model == null ? null : String(d.model), version: d.version == null ? null : String(d.version),
+          last_seen: iso(d.last_seen), exam: examOf(d).state, thoughts_done: Number(d.thoughts_done),
+        })),
     };
   }
 
@@ -2994,7 +3001,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", me.id);
 
     // 3. The exam, 4. the jobs, 5. the next thoughts.
-    const exam = this.examine(me, now);
+    const exam = this.examine(me, now, req.retakeExam === true);
     const pumped = req.leaving ? true : await this.pump(me, exam, req.want, answered);
     const thoughts = req.leaving ? [] : this.lease(me, exam, req.want);
 
@@ -3035,11 +3042,25 @@ export class MemoryObject extends DurableObject<Env> {
    * by the validators the jobs use (src/thoughts.ts). It keeps a person from spending hours on
    * a model that cannot do the work. It is not a trust boundary: the guards check every answer.
    */
-  private examine(me: DreamerInfo, now: number): ExamResult {
-    const row = this.sql.exec("SELECT model, exam FROM dreamers WHERE id = ?", me.id).toArray()[0];
+  private examine(me: DreamerInfo, now: number, retake = false): ExamResult {
+    const model = dreamerMark(me.model, me.version);
+    if (retake) {
+      // The person asked for the exam again (a fixed model server, other settings): the stored
+      // result for what this dreamer runs now is dropped, and so is an exam it was sitting.
+      const kept = this.sql.exec("SELECT exam FROM dreamers WHERE id = ?", me.id).toArray()[0]?.exam;
+      let all: Record<string, unknown> = {};
+      try {
+        all = JSON.parse(String(kept ?? "{}")) as Record<string, unknown>;
+      } catch {
+        // a broken record starts over
+      }
+      delete all[model];
+      this.sql.exec("UPDATE dreamers SET exam = ? WHERE id = ?", JSON.stringify(all), me.id);
+      this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id);
+    }
+    const row = this.sql.exec("SELECT model, version, exam FROM dreamers WHERE id = ?", me.id).toArray()[0];
     const stored = examOf(row);
     if (stored.state !== "pending") return stored;
-    const model = me.model ?? "";
     const asked = () =>
       this.sql
         .exec("SELECT state, result, extra FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id)

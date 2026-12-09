@@ -3,6 +3,7 @@
 // interrupted, a dreamer that left during its exam, and one that names another's id.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXTRACTION_PROMPT, PROFILE_PROMPT } from "../src/intel";
+import { parseExchange } from "../src/thoughts";
 import { agent, ask, DREAMER, examAnswer, examined, thinker, world, type World } from "./support/dreamers";
 
 const T = Date.UTC(2026, 10, 25, 12);
@@ -163,6 +164,49 @@ describe("a dreamer that left during its exam", () => {
     expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
     // The one that was already waiting keeps its patience, as documented.
     expect(rows(w, "SELECT waiting FROM jobs WHERE kind = 'extract'")).toEqual([{ waiting: 1 }]);
+  });
+});
+
+describe("an exam result", () => {
+  const bad = (t: { system: string; user: string }) => (t.system === PROFILE_PROMPT ? "" : examAnswer(t)!);
+  /** Sits the exam until it is graded. */
+  async function sit(w: World, dreamer: typeof DREAMER, answer: (t: { system: string; user: string }) => string, first: Partial<Parameters<typeof ask>[0]> = {}) {
+    let res = await w.mo.exchange(thinker, ask({ want: 8, ...first }, dreamer));
+    for (let i = 0; i < 5 && res.exam.state === "pending"; i++) {
+      res = await w.mo.exchange(thinker, ask({ results: res.thoughts.map((t) => ({ id: t.id, text: answer(t) })), want: 8 }, dreamer));
+    }
+    return res;
+  }
+
+  it("is for a model and a version of the dreamer: a fixed dreamer sits the exam again with the same model file", async () => {
+    const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });
+    const old = { ...DREAMER, id: "dr_fresh0001", name: "fresh", version: "0.1.0" };
+    const partial = await sit(w, old, bad);
+    expect(partial.exam).toMatchObject({ state: "partial", classes: { reflect: false, extract: true } });
+    expect(partial.exam.note).toMatch(/reflect: /);
+    // The same program again: the result stands.
+    expect((await w.mo.exchange(thinker, ask({ want: 8 }, old))).exam.state).toBe("partial");
+
+    // The dreamer was fixed. Same id, same model file, new version: a new exam.
+    const fixed = { ...old, version: "0.1.1" };
+    const again = await w.mo.exchange(thinker, ask({ want: 8 }, fixed));
+    expect(again.exam.state).toBe("pending");
+    expect(again.thoughts.map((t) => t.class)).toEqual(Array(8).fill("exam"));
+    await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }, fixed));
+    expect((await sit(w, fixed, (t) => examAnswer(t)!)).exam.state).toBe("passed");
+    expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ name: "fresh", version: "0.1.1", exam: "passed" }]);
+  });
+
+  it("can be asked for again without changing model or version (retake_exam)", async () => {
+    const w = world(script, { RECORDS: "off", DREAMING: "off", DREAMERS: "only" });
+    const me = { ...DREAMER, id: "dr_fresh0001", name: "fresh" };
+    expect((await sit(w, me, bad)).exam.state).toBe("partial");
+    // The person changed a setting of the model server and asks for the exam again.
+    const res = await sit(w, me, (t) => examAnswer(t)!, { retakeExam: true });
+    expect(res.exam.state).toBe("passed");
+    // The wire name of the field.
+    expect(parseExchange({ protocol: 1, dreamer: { id: me.id, name: me.name }, retake_exam: true })).toMatchObject({ retakeExam: true });
+    expect(parseExchange({ protocol: 1, dreamer: { id: me.id, name: me.name } })).not.toHaveProperty("retakeExam");
   });
 });
 
