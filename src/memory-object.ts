@@ -2292,7 +2292,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Once per OUTBOX_REQUEUE_MS: rows that were set aside get one more try each, and
    * items without a vector of the current embedding model (their row was lost, or the model
-   * changed) are queued again. Archived items stay out: recall never returns them.
+   * changed) are queued again. Archived items and the earlier wordings of rewritten notes
+   * stay out: recall never returns them.
    */
   private requeueOutbox(): void {
     const now = Date.now();
@@ -2303,6 +2304,7 @@ export class MemoryObject extends DurableObject<Env> {
       `INSERT INTO outbox (op, item_id, created_at)
        SELECT 'upsert', i.id, 0 FROM items i
        WHERE i.status != 'archived'
+         AND NOT EXISTS (SELECT 1 FROM links l WHERE l.dst = i.id AND l.kind = 'reworded_from')
          AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = i.id AND e.model = ?)
          AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.item_id = i.id AND o.op = 'upsert')
        LIMIT ?`,

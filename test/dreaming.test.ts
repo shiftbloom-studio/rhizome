@@ -244,8 +244,34 @@ describe("dreaming in the MemoryObject", () => {
       expect(found).toContain("The garden wedding of Emily and Sarah cost 450 dollars.");
       expect(found).not.toContain("it cost 450 dollars, the wedding in the garden");
     }
-    // The earlier wording has no vector of its own.
+    // The earlier wording has no vector of its own, not even after the hourly requeue.
+    const embedded = () => db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE item_id = ?").get(String(before[0]!.id));
+    expect(embedded()).toEqual({ n: 0 });
     expect(fake.vectors.has(String(before[0]!.id))).toBe(false);
+    now += 2 * 3_600_000;
+    await settle();
+    expect(embedded()).toEqual({ n: 0 });
+    expect(fake.vectors.has(String(before[0]!.id))).toBe(false);
+  });
+
+  it("forgetting a rewritten note takes its earlier wording with it", async () => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const before = (db.prepare("SELECT dst FROM links WHERE src = ? AND kind = 'reworded_from'").get(id) as { dst: string }).dst;
+    await mo.forget(claude, id);
+    // No row holds either wording, and neither id keeps an embedding.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE content LIKE '%450 dollars%'").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE id IN (?, ?)").get(id, before)).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE item_id IN (?, ?)").get(id, before)).toEqual({ n: 0 });
+    // The index is told to drop both ids.
+    const deletes = (db.prepare("SELECT item_id FROM outbox WHERE op = 'delete'").all() as { item_id: string }[]).map((r) => r.item_id);
+    expect(deletes).toEqual(expect.arrayContaining([id, before]));
+    await settle();
+    expect(fake.vectors.has(id)).toBe(false);
+    expect(fake.vectors.has(before)).toBe(false);
   });
 
   it("logs rewrites by id only, so forget leaves no memory text behind", async () => {
