@@ -3218,6 +3218,15 @@ export class MemoryObject extends DurableObject<Env> {
         now, id, me.id, LEASE_SECONDS * 1000, MAX_HOLD_SECONDS * 1000,
       );
     }
+    // A thought leased to this dreamer that the exchange neither answered nor names is not being
+    // thought about: its process ended without a goodbye and a new one is asking. It goes back
+    // in the queue now instead of when its lease runs out, so a dreamer that was stopped hard
+    // goes on with its next exchange. It is handed out again like any other thought; a late
+    // answer to it is still taken while nobody else was handed the work.
+    this.sql.exec(
+      "UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
+      me.id, JSON.stringify(req.working),
+    );
     if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", me.id);
 
     this.unask(me, req);
@@ -3346,7 +3355,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Pending thoughts a dreamer may take, most urgent first: only classes it passed (while the
    * exam runs, only its exam questions), and only what fits its context window. A thought that
-   * fits no dreamer waits for a bigger one, or for the end of patience.
+   * fits no dreamer waits for a bigger one, or for the end of patience. Within a class, what
+   * this dreamer held last comes first: work it gave back goes to it again.
    */
   private leasable(me: DreamerInfo, exam: ExamResult, limit: number, upTo = 9): Row[] {
     if (limit <= 0) return [];
@@ -3357,7 +3367,7 @@ export class MemoryObject extends DurableObject<Env> {
         `SELECT id FROM thoughts
          WHERE state = 'pending' AND class IN (SELECT value FROM json_each(?1)) AND (class != 'exam' OR dreamer = ?2)
            AND (?3 IS NULL OR (length(system) + length(user) + 2) / 3 + max_tokens <= ?3)
-         ORDER BY CASE class ${order} ELSE 9 END, created_at, id LIMIT ?4`,
+         ORDER BY CASE class ${order} ELSE 9 END, (dreamer IS ?2) DESC, created_at, id LIMIT ?4`,
         JSON.stringify(classes), me.id, me.context, limit,
       )
       .toArray();

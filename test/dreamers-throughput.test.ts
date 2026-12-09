@@ -133,3 +133,90 @@ describe("records and the resolver, asked of a dreamer", () => {
     expect(of("reflect").thinking).toBe(true);
   });
 });
+
+// ------------------------------------------------------- a hard stop
+
+describe("a dreamer whose process was stopped hard and started again", () => {
+  const SECOND = { ...DREAMER, id: "dr_test0002", name: "attic" };
+  /** Notes that have a record, by a word of their text. */
+  const filed = (w: World) => rows(w, "SELECT i.content FROM records r JOIN items i ON i.id = r.item_id ORDER BY i.rowid").map((r) => String(r.content).split(" ")[3]);
+  const leased = (w: World) => rows(w, "SELECT id, class, dreamer FROM thoughts WHERE state = 'leased' ORDER BY class, id");
+  /** A memory where a records thought and a conversation are out with the dreamer. */
+  async function held() {
+    const { w } = await bikes("only");
+    await said(w, "The user waters the plants on the balcony every Sunday.", "2026-11-21");
+    await settle(w, 3);
+    const first = (await w.mo.exchange(thinker, ask({ want: 2 }))).thoughts;
+    expect(first.map((t) => t.class).sort(byText)).toEqual(["extract", "records"]);
+    return { w, extract: first.find((t) => t.class === "extract")!, records: first.find((t) => t.class === "records")! };
+  }
+
+  it("goes on with its next exchange: what it held and does not name comes back to it at once", async () => {
+    const { w, extract, records } = await held();
+    // The process ended without a goodbye. Three seconds later a new one of the same sign-in asks.
+    now += 3_000;
+    const res = await w.mo.exchange(thinker, ask({ working: [], want: 2 }));
+    expect(res.thoughts.map((t) => t.class).sort(byText)).toEqual(["extract", "records"]);
+    // The records thought is the same one. The conversation's prompt is built again, as after any hand-out that came back.
+    expect(res.thoughts.find((t) => t.class === "records")!.id).toBe(records.id);
+    const again = res.thoughts.find((t) => t.class === "extract")!;
+    expect(again.id).not.toBe(extract.id);
+    expect(again.user).toBe(extract.user);
+    expect(leased(w)).toHaveLength(2);
+    // It is no time-out, and no try of a job.
+    expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ holding: 2, timed_out: 0 }]);
+    expect(rows(w, "SELECT attempts FROM jobs")).toEqual([{ attempts: 0 }, { attempts: 0 }]);
+
+    // Nothing is read or written twice: the work ends as if nothing had happened.
+    await w.mo.exchange(thinker, ask({ results: res.thoughts.map((t) => ({ id: t.id, text: BIKES(t.system, t.user) })), want: 0 }));
+    await drain(w, BIKES);
+    expect(rows(w, "SELECT content, status FROM items WHERE kind = 'note' ORDER BY rowid")).toEqual([
+      { content: "The user rides the red gravel bike to work every morning.", status: "superseded" },
+      { content: "The user waters the plants on the balcony every Sunday.", status: "active" },
+      { content: "The user rides the blue gravel bike to work every morning.", status: "active" },
+    ]);
+    expect(filed(w)).toEqual(["the", "the", "the"]);
+    expect(rows(w, "SELECT 1 FROM jobs UNION ALL SELECT 1 FROM thoughts")).toEqual([]);
+  });
+
+  it("keeps what it names under working, and what it answers", async () => {
+    const { w, extract, records } = await held();
+    now += 3_000;
+    const res = await w.mo.exchange(thinker, ask({ working: [extract.id], results: [{ id: records.id, text: BIKES(records.system, records.user) }], want: 0 }));
+    expect(res.ignored).toEqual([]);
+    expect(leased(w)).toEqual([{ id: extract.id, class: "extract", dreamer: DREAMER.id }]);
+    expect(filed(w)).toEqual(["the", "the"]);
+  });
+
+  it("a late answer of the old process is taken while nobody was handed the work", async () => {
+    const { w, records } = await held();
+    now += 3_000;
+    // The new process asks for nothing yet (its model is still loading).
+    await w.mo.exchange(thinker, ask({ working: [], want: 0 }));
+    expect(leased(w)).toEqual([]);
+    const res = await w.mo.exchange(thinker, ask({ results: [{ id: records.id, text: BIKES(records.system, records.user) }], want: 0 }));
+    expect(res.ignored).toEqual([]);
+    expect(filed(w)).toEqual(["the", "the"]);
+  });
+
+  it("leaves the thoughts of another dreamer alone", async () => {
+    const { w, extract, records } = await held();
+    examined(w.db, SECOND);
+    now += 3_000;
+    const res = await w.mo.exchange(thinker, ask({ working: [], want: 2 }, SECOND));
+    expect(res.thoughts).toEqual([]);
+    expect(leased(w).map((t) => t.id).sort(byText)).toEqual([extract.id, records.id].sort(byText));
+  });
+
+  it("two processes on one sign-in take each other's work: the one that asks last holds it, and the first answer counts", async () => {
+    const { w, records } = await held();
+    // A second process with the same dreamer id asks, naming nothing: it is handed what the first one holds.
+    const other = (await w.mo.exchange(thinker, ask({ working: [], want: 2 }))).thoughts;
+    expect(other.find((t) => t.class === "records")!.id).toBe(records.id);
+    // Both answer the records thought. The first answer is taken, the second is in `ignored`.
+    const text = BIKES(records.system, records.user);
+    expect((await w.mo.exchange(thinker, ask({ working: other.map((t) => t.id), results: [{ id: records.id, text }], want: 0 }))).ignored).toEqual([]);
+    expect((await w.mo.exchange(thinker, ask({ working: other.map((t) => t.id), results: [{ id: records.id, text }], want: 0 }))).ignored).toEqual([records.id]);
+    expect(filed(w)).toEqual(["the", "the"]);
+  });
+});

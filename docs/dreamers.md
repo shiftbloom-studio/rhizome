@@ -229,8 +229,23 @@ lost. With `on`, the patience of a conversation counts from its arrival.
 ### Leases
 
 A thought handed to a dreamer is leased to it for 15 minutes. The dreamer renews
-the lease by naming the thought under `working` in a later exchange. When the
-lease runs out the thought goes back in the queue and another dreamer, or the
+the lease by naming the thought under `working` in a later exchange, and it
+names every thought it still holds in every exchange: a thought leased to a
+dreamer that an exchange of that dreamer neither answers nor names goes back in
+the queue at once, to that exchange first if it asks for work. So a dreamer
+whose process was stopped hard and started again goes on with its first
+exchange instead of waiting for its own leases to run out. Nothing is lost and
+nothing is done twice: a thought other than a conversation keeps its id, a
+conversation's prompt is built again, and no try of a job is used.
+
+Run one process per sign-in. Two processes that share a dreamer id take each
+other's work with every exchange, because neither names what the other holds:
+each thought is then thought about twice, the first answer is taken and the
+second is in `ignored`, and a conversation whose prompt was built again in
+between is read from the start. Memory stays right, but most of the thinking is
+wasted. A second machine signs in on its own and gets its own dreamer id.
+
+When a lease runs out the thought goes back in the queue and another dreamer, or the
 same one, can take it (a conversation prompt is built again then, with a new
 id). An answer that arrives after the lease ran out is still taken as long as
 nobody else was handed the work, and naming the thought under `working` takes
@@ -397,7 +412,9 @@ Request:
   model crashed, the run was cancelled). With `retry: false` this thought cannot
   be done by a dreamer: its job fails the normal way with `only`, and is taken by
   the instance's own model at its next alarm with `on`.
-- `working`: ids still being thought about, at most 64. Their leases are renewed,
+- `working`: every id still being thought about or held for later, at most 64.
+  A thought leased to this dreamer that is neither here nor in `results` goes
+  back in the queue with this exchange (see Leases). Their leases are renewed,
   also one that ran out a moment ago if nobody else was handed the work, for up
   to `max_hold_seconds` after the thought was handed out. An id that is past
   that is not an error and is not listed anywhere: it is simply not renewed.
