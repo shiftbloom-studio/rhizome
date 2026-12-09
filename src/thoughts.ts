@@ -53,10 +53,37 @@ export const MAX_WORKING = 64;
 export const MAX_EXCHANGE_BYTES = MAX_RESULTS * MAX_RESULT_BYTES + 64 * 1024;
 /** An exchange runs jobs for about this long before it answers. */
 export const PUMP_MS = 8_000;
-/** Thoughts of one job that may be voided in a row, because its prompt keeps changing, before the job fails. */
+/**
+ * Thoughts of one job that may go to waste in a row before the job fails the normal way. Most
+ * calls are pinned (MemoryObject.asked), so what other jobs write no longer changes a prompt.
+ * What is left: a note that a pinned prompt showed moved, so the call has to be asked again
+ * (a dream neighbourhood, a digest), and the "answer again" follow-up of an answer that could
+ * not be used. A job whose notes are rewritten under it again and again stops here.
+ */
 export const MAX_VOIDED = 5;
+/**
+ * Tries of one job whose dreamer answers could not be used (no valid JSON twice, or a thought
+ * the dreamer could not do) before the job stops asking the same models. A model at
+ * temperature 0 gives the same answer to the same question, so each further try asks at a
+ * higher temperature (RETRY_TEMPERATURES); the temperature is part of a thought and of its
+ * key. After the last try the job waits for a dreamer with another model or version.
+ */
+export const DREAMER_TRIES = 3;
+export const RETRY_TEMPERATURES = [0.3, 0.6];
+/** Failures that are the answer's fault, not the instance's (an embedding outage is not). */
+export const UNUSABLE_ANSWER = /model output invalid twice|could not be done by the dreamer/;
+/** What did the thinking: a dreamer's model and the version of the dreamer program. */
+export const dreamerMark = (model: unknown, version: unknown): string => `${model ?? ""}@${version ?? ""}`;
+/** The refusal of an exchange that names a dreamer id another key of the person uses (403). */
+export const OTHER_KEY = "this dreamer id belongs to another key";
 /** A dreamer that has not been seen for this long is forgotten, so its person is served by the instance again. */
 export const DREAMER_TTL_MS = 30 * 86_400_000;
+/**
+ * How long a dreamer whose exam is still open counts as there. Two lease times: a dreamer that
+ * is at work calls at least once per lease, to hand in an answer or to renew, and polls every
+ * few seconds otherwise, so after two leases without a call it has gone.
+ */
+export const EXAM_PRESENT_MS = 2 * LEASE_SECONDS * 1000;
 
 export const WORK_CLASSES = ["extract", "records", "reflect", "settle", "entities", "dream"] as const;
 export type WorkClass = (typeof WORK_CLASSES)[number];
@@ -109,6 +136,8 @@ export class Waiting extends Error {
   constructor(
     readonly thought: string | null,
     readonly slot: number,
+    /** True when the job waits for a dreamer's next visit and has not put its question yet. */
+    readonly visit = false,
   ) {
     super(thought ? `waiting for thought ${thought}` : "waiting to run again");
     this.name = "Waiting";
@@ -141,6 +170,8 @@ export interface ExchangeRequest {
   working: string[];
   want: number;
   leaving: boolean;
+  /** `retake_exam` on the wire: forget the exam result of this dreamer's model and version and sit it again. */
+  retakeExam?: boolean;
 }
 
 export interface WireThought {
@@ -190,6 +221,8 @@ export function parseExchange(raw: unknown): ExchangeRequest | { status: 400 | 4
   const bad = (error: string, status: 400 | 409 | 413 = 400) => ({ status, error });
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("the body must be a JSON object");
   const b = raw as Record<string, unknown>;
+  // Without a number it is a malformed body; 409 is for a protocol this instance does not speak.
+  if (typeof b.protocol !== "number") return bad("protocol must be a number");
   if (b.protocol !== PROTOCOL) return bad("protocol", 409);
   const d = b.dreamer as Record<string, unknown> | undefined;
   if (!d || typeof d !== "object") return bad("dreamer is required");
@@ -227,6 +260,7 @@ export function parseExchange(raw: unknown): ExchangeRequest | { status: 400 | 4
     working: working as string[],
     want,
     leaving: b.leaving === true,
+    ...(b.retake_exam === true ? { retakeExam: true } : {}),
   };
 }
 
@@ -317,6 +351,32 @@ export const EXAM_CASES: ExamCase[] = [
       tried(() => {
         const { facts } = validateExtraction(parseJsonObject(text));
         return facts.length ? `made ${facts.length} facts out of small talk` : null;
+      }),
+  },
+  {
+    // The first conversation about something has no related memory to lean on. A model that reads
+    // an expense or a finished chapter as a one-off detail there returns nothing, and these are
+    // what records are made from.
+    name: "extract.events",
+    cls: "extract",
+    system: EXTRACTION_PROMPT,
+    user: episode(
+      "[user] hi! quick one before I forget: I paid 80 euros at the vet yesterday for the cat's yearly check-up.\n" +
+        "[assistant] Noted. Anything else?\n" +
+        "[user] yes, I handed in chapter 3 of my thesis on Monday. ok, that's all for today, have a nice evening!\n" +
+        "[assistant] Thanks, you too!",
+    ),
+    maxTokens: 3000,
+    json: true,
+    thinking: false,
+    grade: (text) =>
+      tried(() => {
+        const said = validateExtraction(parseJsonObject(text)).facts.map((f) => f.statement);
+        if (!said.length) return "kept nothing of what happened (an expense, a dated event)";
+        if (!said.some((s) => /\b80\b/.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
+        if (!said.some((s) => /chapter\s*(3|three)|third chapter/i.test(s))) return "dropped the dated event";
+        if (said.some((s) => /nice evening|\bgreet|said (hi|hello|bye|goodbye)|small talk/i.test(s))) return "made a fact out of small talk";
+        return null;
       }),
   },
   {

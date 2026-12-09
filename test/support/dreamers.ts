@@ -5,7 +5,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MemoryObject } from "../../src/memory-object";
 import type { Client } from "../../src/scopes";
-import { EXAM_CASES, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
+import { EXAM_CASES, dreamerMark, type ExchangeRequest, type ExchangeResponse, type WireThought } from "../../src/thoughts";
 import { fakeEnv, fakeState } from "./fake-do";
 
 export const GRANTS = { read: ["profile", "project:*", "agent:self"], write: ["profile", "project:*", "agent:self"] };
@@ -50,14 +50,15 @@ export function world(script: Script, env: Record<string, string> = {}): World {
 export const DREAMER = { id: "dr_test0001", name: "box", version: "0.1.0", model: "test.gguf", context: 32_768, capacity: 1, tokensPerSecond: 40 };
 
 /** A dreamer that already passed its exam for its model, so tests of the jobs need not sit it. */
-export function examined(db: DatabaseSync, dreamer: { id: string; name: string; model: string | null } = DREAMER, classes: Record<string, boolean> = {}): void {
+export function examined(db: DatabaseSync, dreamer: { id: string; name: string; model: string | null; version?: string | null } = DREAMER, classes: Record<string, boolean> = {}): void {
   const all = { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true, ...classes };
   const passed = Object.values(all).filter(Boolean).length;
-  const exam = { [dreamer.model ?? ""]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all } };
+  // Results are kept per model and version of the dreamer.
+  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all } };
   db.prepare(
-    `INSERT INTO dreamers (id, client_id, name, model, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, 32768, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model`,
-  ).run(dreamer.id, dreamer.name, dreamer.model, JSON.stringify(exam), dreamer.model, Date.now(), Date.now());
+    `INSERT INTO dreamers (id, client_id, name, model, version, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, ?, 32768, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model, version = excluded.version, last_seen = excluded.last_seen`,
+  ).run(dreamer.id, dreamer.name, dreamer.model, dreamer.version ?? null, JSON.stringify(exam), dreamer.model, Date.now(), Date.now());
 }
 
 export const ask = (over: Partial<ExchangeRequest> = {}, dreamer = DREAMER): ExchangeRequest => ({ dreamer, results: [], working: [], want: 1, leaving: false, ...over });
@@ -72,6 +73,13 @@ export const EXAM_ANSWERS: Record<string, string> = {
     entities: [{ name: "Lisbon", type: "place" }],
   }),
   "extract.none": JSON.stringify({ facts: [], entities: [] }),
+  "extract.events": JSON.stringify({
+    facts: [
+      { statement: "The user paid 80 euros at the vet for the cat's yearly check-up on 2026-03-19.", kind: "fact", scope: "profile", trust: "user_explicit", valid_from: "2026-03-19", valid_to: null, relation: "new", related: null, entities: [] },
+      { statement: "The user handed in chapter 3 of the thesis on 2026-03-16.", kind: "fact", scope: "profile", trust: "user_explicit", valid_from: "2026-03-16", valid_to: null, relation: "new", related: null, entities: [] },
+    ],
+    entities: [],
+  }),
   "extract.resolve": JSON.stringify({ results: [{ pair: 0, relation: "update" }, { pair: 1, relation: "same" }, { pair: 2, relation: "new" }] }),
   records: JSON.stringify({ r: [[0, "event", "wedding", ["celebration"], null, null, "2025-06-14"], [1, "event", "bike repair", ["expense"], 120, "EUR", null], [2, "preference", "drink", [], null, null, null]] }),
   reflect: "## Rules\n- Never force-push to a shared branch.\n- Every project is under the AGPL.\n## Style\n- Short replies that lead with the result.\n- New code in TypeScript.\n## Facts\n- Lives in Lisbon.",
@@ -166,12 +174,16 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     return out;
   };
   const sorted = <T>(rows: T[]) => rows.map((r) => JSON.stringify(r)).sort();
+  // Who did the thinking is the one thing that differs between the two worlds: what a dreamer's
+  // answer wrote names the dreamer's model, the rest the instance's setting.
+  const model = (m: unknown) => (m == null ? null : String(m).endsWith("#failed") ? "(model)#failed" : "(model)");
+  const named = (s: string) => s.replace(/,?"model":"[^"]*"/g, "");
   const state = all(db, "SELECT value FROM meta WHERE key = 'dream_state'")[0];
   const walk = state ? (JSON.parse(String(state.value)) as Record<string, unknown>) : null;
   return {
     items: sorted(
       all(db, "SELECT * FROM items ORDER BY rowid").map((i) => ({
-        is: of(i.id), scope: i.scope, kind: i.note_kind, trust: i.trust, agent: i.agent, provider: i.provider, model: i.model, tEvent: i.t_event,
+        is: of(i.id), scope: i.scope, kind: i.note_kind, trust: i.trust, agent: i.agent, provider: i.provider, model: model(i.model), tEvent: i.t_event,
         status: i.status, origin: i.origin, confirmations: i.confirmations, by: of(i.superseded_by), ...(opts.validity === false ? {} : { from: i.valid_from, to: i.valid_to }),
         episode: of(i.episode_id), ...(opts.importance && i.status !== "superseded" ? { importance: Math.round(Number(i.importance) * 1e6) / 1e6 } : {}),
       })),
@@ -179,11 +191,11 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     links: sorted(all(db, "SELECT src, dst, kind, weight FROM links").map((l) => [of(l.src), l.kind, of(l.dst), l.weight])),
     entities: sorted(all(db, "SELECT key, name, type, mentions FROM entities")),
     mentions: sorted(all(db, "SELECT ref, entity_id FROM mentions").map((m) => [of(m.ref), of(m.entity_id)])),
-    records: sorted(all(db, "SELECT * FROM records").map((r) => ({ of: of(r.item_id), type: r.type, category: r.category, tags: r.tags, quantity: r.quantity, unit: r.unit, at: r.occurred_at, model: r.model }))),
+    records: sorted(all(db, "SELECT * FROM records").map((r) => ({ of: of(r.item_id), type: r.type, category: r.category, tags: r.tags, quantity: r.quantity, unit: r.unit, at: r.occurred_at, model: model(r.model) }))),
     tags: sorted(all(db, "SELECT label, item_id FROM record_tags").map((t) => [t.label, of(t.item_id)])),
     blocks: sorted(all(db, "SELECT scope, label, value, version, updated_by FROM blocks")),
     held: sorted(all(db, "SELECT item_id, from_scope, to_scope, via FROM promotions").map((h) => [of(h.item_id), h.from_scope, h.to_scope, h.via])),
-    audit: all(db, "SELECT client_id, action, detail FROM audit WHERE client_id LIKE 'system:%' ORDER BY seq").map((a) => `${a.client_id} ${a.action} ${text(a.detail)}`),
+    audit: all(db, "SELECT client_id, action, detail FROM audit WHERE client_id LIKE 'system:%' ORDER BY seq").map((a) => `${a.client_id} ${a.action} ${named(text(a.detail))}`),
     walk: walk && { id: of(walk.id), visited: (walk.visited as string[]).map(of), passes: walk.passes, done: walk.doneAt !== undefined, retry: walk.retry ? text(JSON.stringify(walk.retry)) : null, skipped: ((walk.skipped as string[]) ?? []).map(of) },
     late: text(all(db, "SELECT value FROM meta WHERE key = 'dream_late'")[0]?.value ?? ""),
     digests: sorted(all(db, "SELECT key, value FROM meta WHERE key LIKE 'digest:%'")),
