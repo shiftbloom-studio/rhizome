@@ -23,6 +23,7 @@ import { stemProblem, StemUnavailable } from "./stem";
 import { callFromHook, cwdFromHook, HOOK_FORMATS, hookOutput, ordersEnabled, projectFromPath, type HookFormat } from "./orders";
 
 import { FlagCache } from "./flags";
+import { compute } from "./compute";
 
 export { MemoryObject } from "./memory-object";
 
@@ -87,6 +88,8 @@ app.post("/mcp", async (c) => {
       },
     });
   }
+  // A dreamer's key thinks for a memory (src/compute.ts); it cannot read or write it.
+  if (client.grants.compute) return rpcError(null, -32000, "this key is for a dreamer and cannot use memory tools", 403);
   if (c.env.RATE_LIMITER) {
     const { success } = await c.env.RATE_LIMITER.limit({ key: client.id });
     if (!success) return rpcError(null, -32000, "rate limit exceeded", 429);
@@ -274,6 +277,8 @@ const mem = new Hono<App>();
 mem.use("*", async (c, next) => {
   const client = await authenticate(c.env, bearer(c), c.executionCtx);
   if (!client) throw new HttpError(401, "missing or invalid API key");
+  // A dreamer's key thinks for a memory (src/compute.ts); it cannot read or write it.
+  if (client.grants.compute) throw new HttpError(403, "this key is for a dreamer and cannot read or write memory");
   if (c.env.RATE_LIMITER) {
     const { success } = await c.env.RATE_LIMITER.limit({ key: client.id });
     if (!success) throw new HttpError(429, "rate limit exceeded");
@@ -545,6 +550,7 @@ mem.post("/orders/check", async (c) => {
 });
 
 app.route("/v1/memory", mem);
+app.route("/v1/compute", compute);
 
 /** The explorer's policy (also in web/public/_headers, which covers everything but the page itself). */
 const EXPLORER_CSP =
