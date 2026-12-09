@@ -59,6 +59,8 @@ export interface DreamNote {
   vec: ArrayLike<number>;
   /** Set for rollup notes: ids of the notes it lists. */
   rollupOf?: string[];
+  /** Ids of the conversations the note was taken from, when it was extracted. */
+  from?: string[];
 }
 
 export interface DreamPlan {
@@ -226,6 +228,12 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
     const old = at(s?.old);
     const next = at(s?.new);
     if (!old || !next || old === next || old.rollupOf || next.rollupOf || used.has(old.id)) continue;
+    // What one conversation says is one account: one sentence of it does not outdate another.
+    // If two of its facts cannot both be true, that is for the dispute path.
+    if (old.from?.some((id) => next.from?.includes(id))) {
+      reject(`supersede ${old.id} by ${next.id}: both come from the same conversation`);
+      continue;
+    }
     if (next.t < old.t) {
       reject(`supersede ${old.id} by ${next.id}: replacement is older`);
       continue;

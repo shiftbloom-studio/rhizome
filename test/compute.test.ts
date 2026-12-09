@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { COMPUTE_ERROR_CODES } from "../src/compute";
 import worker from "../src/index";
 import { SUSPENDED_MESSAGE } from "../src/auth";
 import { createSession } from "../src/identity";
@@ -85,7 +86,7 @@ describe("GET /v1/compute/info", () => {
     const { apiKey } = await key(COMPUTE);
     for (const res of [await call("/v1/compute/exchange", json(hello(), apiKey)), await call("/v1/compute/exchange", json(hello())), await call("/v1/compute/anything")]) {
       expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ error: "dreamers are off on this instance" });
+      expect(await res.json()).toEqual({ error: "dreamers are off on this instance", code: "dreamers_off" });
     }
   });
 });
@@ -125,7 +126,7 @@ describe("the compute grant", () => {
     const { apiKey } = await key();
     const res = await call("/v1/compute/exchange", json(hello(), apiKey));
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: "this key may not think for a memory" });
+    expect(await res.json()).toEqual({ error: "this key may not think for a memory", code: "no_compute_grant" });
     expect((await call("/v1/memory/me", { headers: { authorization: `Bearer ${apiKey}` } })).status).toBe(200);
   });
 
@@ -135,7 +136,7 @@ describe("the compute grant", () => {
     d1.db.exec("UPDATE users SET suspended_at = 1 WHERE id = 'u1'");
     const res = await call("/v1/compute/exchange", json(hello(), apiKey));
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: SUSPENDED_MESSAGE });
+    expect(await res.json()).toEqual({ error: SUSPENDED_MESSAGE, code: "suspended" });
     d1.db.exec("UPDATE users SET suspended_at = NULL WHERE id = 'u1'");
     expect((await call("/v1/compute/exchange", json(hello(), apiKey))).status).toBe(200);
   });
@@ -161,14 +162,27 @@ describe("POST /v1/compute/exchange", () => {
 
     const other = await call("/v1/compute/exchange", json(hello({ protocol: 2 }), apiKey));
     expect(other.status).toBe(409);
-    expect(await other.json()).toEqual({ error: "protocol", supported: [1] });
+    expect(await other.json()).toEqual({ error: "protocol", code: "protocol", supported: [1] });
+    // 409 is only for a number the instance does not speak: no protocol, or one that is no number, is a malformed body.
+    expect(await bad(hello({ protocol: undefined }))).toEqual([400, "protocol must be a number"]);
+    expect(await bad(hello({ protocol: "1" }))).toEqual([400, "protocol must be a number"]);
+  });
+
+  it("answers 403 to a key that names the dreamer id of another key", async () => {
+    const first = await key(COMPUTE);
+    const second = await key(COMPUTE);
+    expect((await call("/v1/compute/exchange", json(hello(), first.apiKey))).status).toBe(200);
+    const res = await call("/v1/compute/exchange", json(hello({ leaving: true }), second.apiKey));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "this dreamer id belongs to another key", code: "dreamer_id_taken" });
+    expect((await call("/v1/compute/exchange", json(hello({ dreamer: { id: "dr_another01", name: "other" } }), second.apiKey))).status).toBe(200);
   });
 
   it("answers 413 for a result or a body that is too large, and 429 when the key is too fast", async () => {
     const { apiKey } = await key(COMPUTE);
     const big = await call("/v1/compute/exchange", json(hello({ results: [{ id: "th_1", text: "x".repeat(200_001) }] }), apiKey));
     expect(big.status).toBe(413);
-    expect(await big.json()).toEqual({ error: "a result text is larger than 200000 bytes" });
+    expect(await big.json()).toEqual({ error: "a result text is larger than 200000 bytes", code: "too_large" });
     // Bytes, not characters.
     expect((await call("/v1/compute/exchange", json(hello({ results: [{ id: "th_1", text: "ü".repeat(100_001) }] }), apiKey))).status).toBe(413);
     expect((await call("/v1/compute/exchange", json(hello({ results: [{ id: "th_1", text: "x".repeat(200_000) }] }), apiKey))).status).toBe(200);
@@ -180,7 +194,75 @@ describe("POST /v1/compute/exchange", () => {
     expect((await call("/v1/compute/exchange", json(hello(), apiKey))).status).toBe(200);
     const fast = await call("/v1/compute/exchange", json(hello(), apiKey));
     expect(fast.status).toBe(429);
-    expect(await fast.json()).toEqual({ error: "slow down" });
+    expect(await fast.json()).toEqual({ error: "slow down", code: "slow_down" });
+  });
+});
+
+describe("the error answers of the compute routes", () => {
+  /** Status and code of an answer; the sentence next to it is for people and may be reworded. */
+  const said = async (res: Response) => {
+    const body = (await res.json()) as { error?: unknown; code?: unknown };
+    expect(typeof body.error).toBe("string");
+    return [res.status, body.code];
+  };
+
+  it("carry a code for every case a dreamer acts on differently, from a closed list", async () => {
+    const dreamer = await key(COMPUTE);
+    const other = await key(COMPUTE);
+    const memory = await key();
+    const exchange = (body: unknown, k?: string) => call("/v1/compute/exchange", json(body, k));
+    const seen: unknown[][] = [];
+    const see = async (res: Response) => {
+      const s = await said(res);
+      seen.push(s);
+      return s;
+    };
+
+    expect(await see(await exchange(hello()))).toEqual([401, "bad_key"]);
+    expect(await see(await exchange(hello(), "rz_not_a_key"))).toEqual([401, "bad_key"]);
+    expect(await see(await exchange(hello(), memory.apiKey))).toEqual([403, "no_compute_grant"]);
+    expect((await exchange(hello(), dreamer.apiKey)).status).toBe(200);
+    expect(await see(await exchange(hello(), other.apiKey))).toEqual([403, "dreamer_id_taken"]);
+    expect(await see(await exchange("{not json", dreamer.apiKey))).toEqual([400, "bad_body"]);
+    expect(await see(await exchange(hello({ want: 9 }), dreamer.apiKey))).toEqual([400, "bad_body"]);
+    expect(await see(await exchange(hello({ protocol: "1" }), dreamer.apiKey))).toEqual([400, "bad_body"]);
+    expect(await see(await exchange(hello({ protocol: 2 }), dreamer.apiKey))).toEqual([409, "protocol"]);
+    expect(await see(await exchange(hello({ results: [{ id: "th_1", text: "x".repeat(200_001) }] }), dreamer.apiKey))).toEqual([413, "too_large"]);
+    expect(await see(await exchange(" ".repeat(MAX_EXCHANGE_BYTES + 1), dreamer.apiKey))).toEqual([413, "too_large"]);
+    expect(await see(await call("/v1/compute/anything"))).toEqual([404, "not_found"]);
+    expect(await see(await call("/v1/compute/exchange"))).toEqual([404, "not_found"]);
+
+    env.RATE_LIMITER = { limit: async () => ({ success: false }) };
+    expect(await see(await exchange(hello(), dreamer.apiKey))).toEqual([429, "slow_down"]);
+    delete env.RATE_LIMITER;
+
+    // Something broke on the instance: nothing of it is told, and the dreamer tries again later.
+    const memoryOf = env.MEMORY;
+    env.MEMORY = { idFromName: (n: string) => n, get: () => ({ exchange: async () => Promise.reject(new Error("the store is on fire: secret detail")) }) };
+    const broken = await exchange(hello(), dreamer.apiKey);
+    expect(await broken.clone().json()).toEqual({ error: "internal error", code: "internal" });
+    expect(await see(broken)).toEqual([500, "internal"]);
+    env.MEMORY = memoryOf;
+
+    // The person lost access: made in authenticate() (it throws), told with its own code here.
+    class SuspendedError extends Error {}
+    const db = env.CONTROL_DB;
+    env.CONTROL_DB = { prepare: () => { throw new SuspendedError("access to this memory was removed"); } };
+    const gone = await exchange(hello(), dreamer.apiKey);
+    expect(await gone.clone().json()).toEqual({ error: "access to this memory was removed", code: "suspended" });
+    expect(await see(gone)).toEqual([403, "suspended"]);
+    env.CONTROL_DB = db;
+
+    start({});
+    const off = await key(COMPUTE);
+    expect(await see(await exchange(hello(), off.apiKey))).toEqual([404, "dreamers_off"]);
+    expect(await see(await call("/v1/compute/anything"))).toEqual([404, "dreamers_off"]);
+    // GET /v1/compute/info has no error answer: it says "off" with 200.
+    expect((await call("/v1/compute/info")).status).toBe(200);
+
+    // The list is closed: every code that can be answered is in it, and every one in it was seen here.
+    expect([...new Set(seen.map(([, code]) => code))].sort()).toEqual([...COMPUTE_ERROR_CODES].sort());
+    expect([...COMPUTE_ERROR_CODES].sort()).toEqual(["bad_body", "bad_key", "dreamer_id_taken", "dreamers_off", "internal", "no_compute_grant", "not_found", "protocol", "slow_down", "suspended", "too_large"]);
   });
 });
 
@@ -231,7 +313,10 @@ describe("OAuth for dreamers", () => {
   it("shows its own consent page, without names to choose, and issues a token that can only think", async () => {
     const { html, access_token, refresh_token, scope, client_id } = await connect();
     expect(html).toContain("Let rhizome dreamer think for your memory?");
-    expect(html).toContain("It cannot search your memory, read anything it was not sent, or write to your memory by itself.");
+    // The page says what is true: a dreamer's answers are written into memory.
+    expect(html).toContain("What it answers is written into your memory. Its answers become notes, records and the summaries of your profile and projects");
+    expect(html).toContain("It cannot search your memory or read anything it was not sent.");
+    expect(html).not.toMatch(/cannot[^.]*write/);
     expect(html).toContain("person@example.com");
     expect(html).not.toMatch(/name="agent"|name="provider"/);
     expect(scope).toBe("compute");
