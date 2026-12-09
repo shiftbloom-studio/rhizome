@@ -45,6 +45,15 @@ export function patienceMs(env: { DREAMER_PATIENCE_HOURS?: string }): number {
 export const PROTOCOL = 1;
 export const MAX_WANT = 8;
 export const LEASE_SECONDS = 900;
+/**
+ * How long one hand-out of a thought can be kept alive with `working`, counted from the moment
+ * it was handed out. After that the lease is neither renewed nor taken up again, and the work
+ * goes to whoever asks next. Four lease times, one hour. A machine without a GPU that writes
+ * 3000 tokens at two tokens a second needs 25 minutes for the answer and some more to read a
+ * long prompt: an hour leaves it about twice that. And a dreamer whose model server hangs while
+ * its loop goes on holds a scope, a reflection or a dream pass for an hour, not for ever.
+ */
+export const MAX_HOLD_SECONDS = 4 * LEASE_SECONDS;
 export const MAX_RESULT_BYTES = 200_000;
 export const MAX_RESULTS = 16;
 /** Ids a dreamer may list as still being thought about. */
@@ -92,8 +101,27 @@ export type ThoughtClass = WorkClass | "exam";
 /** Lower first: what keeps memory fresh goes before dreaming, which never really ends. */
 export const PRIORITY: Record<ThoughtClass, number> = { exam: 1, extract: 2, records: 3, reflect: 4, settle: 4, entities: 5, dream: 6 };
 
+/**
+ * The extraction prompt a dreamer is given: the instance's own (src/intel.ts) with one more
+ * rule. A small local model reads an expense or a finished chapter as a one-off task detail
+ * and returns nothing for it when no related memory is shown; the rule says that such things
+ * are facts. It is for dreamers only. The instance's own model keeps its prompt as it is in
+ * every mode: nobody measured what the rule does to it, and the extraction benchmark replays
+ * that model's answers from a cache keyed by the prompt.
+ */
+const EVENTS_RULE =
+  " What happened in the person's life is a fact about their world when it comes with a date or an amount (a purchase, an expense, a visit, a trip, a deadline, a milestone reached): keep it, with the amount and the date. Chatter about the task at hand still gives nothing.";
+const EVENTS_RULE_AFTER = 'Small talk, greetings and one-off task details give {"facts":[],"entities":[]}.';
+export const DREAMER_EXTRACTION_PROMPT = EXTRACTION_PROMPT.replace(EVENTS_RULE_AFTER, EVENTS_RULE_AFTER + EVENTS_RULE);
+
+/** The system prompt a thought carries for a call of a job: the dreamer's variant where there is one. */
+export function promptForDreamer(system: string): string {
+  return system === EXTRACTION_PROMPT ? DREAMER_EXTRACTION_PROMPT : system;
+}
+
 const CLASS_OF_PROMPT = new Map<string, WorkClass>([
   [EXTRACTION_PROMPT, "extract"],
+  [DREAMER_EXTRACTION_PROMPT, "extract"],
   [RESOLVER_PROMPT, "extract"],
   [RECORDS_PROMPT, "records"],
   [PROFILE_PROMPT, "reflect"],
@@ -323,7 +351,7 @@ export const EXAM_CASES: ExamCase[] = [
   {
     name: "extract.facts",
     cls: "extract",
-    system: EXTRACTION_PROMPT,
+    system: DREAMER_EXTRACTION_PROMPT,
     user: episode(
       "[user] I moved from Berlin to Lisbon last week. Also, please keep your answers short, I don't like long replies.\n" +
         "[assistant] Noted: you live in Lisbon now, and I will keep my answers short.",
@@ -342,7 +370,7 @@ export const EXAM_CASES: ExamCase[] = [
   {
     name: "extract.none",
     cls: "extract",
-    system: EXTRACTION_PROMPT,
+    system: DREAMER_EXTRACTION_PROMPT,
     user: episode("[user] hi, are you there?\n[assistant] Yes, I am here. How can I help?\n[user] never mind, thanks. Bye!"),
     maxTokens: 3000,
     json: true,
@@ -359,7 +387,7 @@ export const EXAM_CASES: ExamCase[] = [
     // what records are made from.
     name: "extract.events",
     cls: "extract",
-    system: EXTRACTION_PROMPT,
+    system: DREAMER_EXTRACTION_PROMPT,
     user: episode(
       "[user] hi! quick one before I forget: I paid 80 euros at the vet yesterday for the cat's yearly check-up.\n" +
         "[assistant] Noted. Anything else?\n" +
@@ -373,8 +401,10 @@ export const EXAM_CASES: ExamCase[] = [
       tried(() => {
         const said = validateExtraction(parseJsonObject(text)).facts.map((f) => f.statement);
         if (!said.length) return "kept nothing of what happened (an expense, a dated event)";
-        if (!said.some((s) => /\b80\b/.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
-        if (!said.some((s) => /chapter\s*(3|three)|third chapter/i.test(s))) return "dropped the dated event";
+        // Other right wordings count: "eighty euros", "Chapter III", "the third chapter". A wrong
+        // fail here costs a person their whole extraction with DREAMERS=only.
+        if (!said.some((s) => /\b(80|eighty)\b/i.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
+        if (!said.some((s) => /\b(chapter|ch\.)\s*(3|three|iii)\b|\bthird chapter\b/i.test(s))) return "dropped the dated event";
         if (said.some((s) => /nice evening|\bgreet|said (hi|hello|bye|goodbye)|small talk/i.test(s))) return "made a fact out of small talk";
         return null;
       }),
@@ -491,6 +521,12 @@ export const EXAM_CASES: ExamCase[] = [
       }),
   },
 ];
+
+/**
+ * The questions the exam asks now, by name. A stored result says which questions it answered;
+ * one that answered other questions is not a result for this exam.
+ */
+export const examAsked = (): string[] => EXAM_CASES.map((c) => c.name);
 
 /** The exam result from what each question got: null passed, a string says why not, undefined is still open. */
 export function examResult(reasons: Record<string, string | null | undefined>): ExamResult {
