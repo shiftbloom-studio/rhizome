@@ -3355,12 +3355,27 @@ export class MemoryObject extends DurableObject<Env> {
         let relation = p.relation;
         const target = p.target && there.has(p.target.id) ? p.target : undefined;
         if (!target) relation = "new";
+        // A fact that already ended before the episode ("used X until March") has an unknown start.
+        const endedBefore = p.fact.validFrom === null && p.fact.validTo !== null && p.fact.validTo <= tEvent;
+        const validFrom = endedBefore ? null : (p.fact.validFrom ?? tEvent);
+        const validTo = p.fact.validTo !== null && (validFrom === null || p.fact.validTo > validFrom) ? p.fact.validTo : null;
+        const tFact = p.fact.validFrom ?? tEvent;
+        // An update follows the time things were said, not the order in which conversations are read
+        // (a backlog, an import, two dreamer slots): when the fact is older than the note it would
+        // replace, the note stays current and the fact is the one that is replaced.
+        let earlier = false;
         if (target) {
           const newRank = TRUST_RANK[p.fact.trust] ?? 1;
           const oldRank = TRUST_RANK[target.trust] ?? 1;
-          // Trust ladder: a guess never replaces what the person said, and what the person said settles a dispute.
-          if (relation === "update" && newRank < oldRank) relation = "contradicts";
-          if (relation === "contradicts" && newRank > oldRank && newRank >= TRUST_RANK.user_confirmed!) relation = "update";
+          const said = this.sql.exec("SELECT t_event FROM items WHERE id = ?", target.id).toArray()[0]?.t_event;
+          earlier = relation === "update" && said != null && tFact < Number(said);
+          // Trust ladder: a guess never replaces what the person said, whichever of the two is the
+          // later one, and what the person said settles a dispute.
+          if (relation === "update" && (earlier ? oldRank < newRank : newRank < oldRank)) relation = "contradicts";
+          if (relation === "contradicts" && newRank > oldRank && newRank >= TRUST_RANK.user_confirmed!) {
+            relation = "update";
+            earlier = false;
+          }
         }
         counts[relation] = (counts[relation] ?? 0) + 1;
         if (relation === "same" && target) {
@@ -3380,11 +3395,6 @@ export class MemoryObject extends DurableObject<Env> {
         }
         const id = newId();
         created.push(id);
-        // A fact that already ended before the episode ("used X until March") has an unknown start.
-        const endedBefore = p.fact.validFrom === null && p.fact.validTo !== null && p.fact.validTo <= tEvent;
-        const validFrom = endedBefore ? null : (p.fact.validFrom ?? tEvent);
-        const validTo = p.fact.validTo !== null && (validFrom === null || p.fact.validTo > validFrom) ? p.fact.validTo : null;
-        const tFact = p.fact.validFrom ?? tEvent;
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, updated_at, status, valid_from, valid_to)
@@ -3402,7 +3412,11 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
         this.link(id, episodeId, "derived_from", 1, now);
         if (p.fact.heldFor) this.hold(id, p.fact.scope, p.fact.heldFor, "extraction", now);
-        if (relation === "update" && target) this.supersede(target.id, id, now);
+        if (relation === "update" && target) {
+          // The fact is the earlier one: it is stored with its history, replaced by the note that was already there.
+          if (earlier) this.supersede(id, target.id, now);
+          else this.supersede(target.id, id, now);
+        }
         if (relation === "contradicts" && target) this.link(id, target.id, "contradicts", p.similarity, now);
         for (const name of p.fact.entities) {
           const e = entityIds.get(entityKey(name));
