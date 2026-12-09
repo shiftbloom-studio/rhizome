@@ -15,6 +15,14 @@ describe("chunk", () => {
     for (const p of parts) expect(p.length).toBeLessThanOrEqual(300);
     expect(parts.join(" ")).toContain("Sentence number 79");
   });
+  it("starts the overlap at a word, not inside one", () => {
+    const words = Array.from({ length: 400 }, (_, i) => `word${i}`);
+    const parts = chunk(words.join(" "), 300, 50);
+    expect(parts.length).toBeGreaterThan(5);
+    for (const p of parts) for (const w of p.split(" ")) expect(words).toContain(w);
+    // Every chunk after the first still repeats the end of the one before it.
+    for (let i = 1; i < parts.length; i++) expect(parts[i - 1]!.endsWith(parts[i]!.split(" ").slice(0, 2).join(" ")) || parts[i - 1]!.includes(parts[i]!.split(" ")[0]!)).toBe(true);
+  });
 });
 
 describe("ftsQuery", () => {
