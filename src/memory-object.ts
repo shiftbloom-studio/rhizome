@@ -2908,7 +2908,9 @@ export class MemoryObject extends DurableObject<Env> {
   private dropThoughts(): void {
     this.forgets++;
     this.sql.exec("DELETE FROM thoughts WHERE class != 'exam'");
-    this.sql.exec("UPDATE jobs SET waiting = 0, not_before = ? WHERE waiting = 1", Date.now());
+    // Jobs that waited for an answer ask again. A stuck job (see `unusable`) stays where it is:
+    // it has no thought, and only another model or version lets it out.
+    this.sql.exec("UPDATE jobs SET waiting = 0, not_before = ? WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NULL", Date.now());
   }
 
   /**

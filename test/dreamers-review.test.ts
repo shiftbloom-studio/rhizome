@@ -98,6 +98,29 @@ describe("an extraction answer that cannot be used", () => {
     expect(w.mo.stats(agent).compute).toMatchObject({ jobs_waiting: 0, stuck: 0 });
   });
 
+  it("only: a forget does not let a stuck job out to ask the same model and version again", async () => {
+    const w = await oneEpisode("only");
+    for (let round = 0; round < 3; round++) {
+      await spoil(w);
+      if (round < 2) await wait(w, 1);
+    }
+    expect(w.mo.stats(agent).compute).toMatchObject({ jobs_waiting: 1, stuck: 1 });
+
+    // Something unrelated is forgotten. Jobs that wait for an answer ask again; the stuck one stays where it is.
+    const note = await w.mo.addNote(agent, { scope: "profile", content: "An unrelated note to forget.", kind: "fact", trust: "user_explicit" });
+    await w.mo.forget(agent, note.id);
+    expect(rows(w, "SELECT attempts, waiting FROM jobs WHERE kind = 'extract'")).toEqual([{ attempts: 3, waiting: 1 }]);
+    expect(w.mo.stats(agent).compute).toMatchObject({ stuck: 1 });
+    expect(await wait(w, 8)).toBe(0);
+    expect((await w.mo.exchange(thinker, ask({ want: 8 }))).thoughts).toEqual([]);
+    expect(rows(w, "SELECT attempts, waiting FROM jobs WHERE kind = 'extract'")).toEqual([{ attempts: 3, waiting: 1 }]);
+
+    // What releases it by design still does.
+    const fixed = { ...DREAMER, version: "0.2.0" };
+    examined(w.db, fixed);
+    expect((await w.mo.exchange(thinker, ask({}, fixed))).thoughts[0]).toMatchObject({ class: "extract", temperature: 0 });
+  });
+
   it("on: the next try is the instance's own model", async () => {
     const w = await oneEpisode("on");
     await spoil(w);
