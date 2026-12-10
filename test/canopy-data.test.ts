@@ -215,4 +215,17 @@ describe("toCanopy on a large memory", () => {
   it("gives the same city for the same graph", () => {
     expect(toCanopy(largeMemory())).toEqual(data);
   });
+
+  it("does not need Map.groupBy, which older Safari lacks, and gives the same city without it", () => {
+    const graph = largeMemory({ notes: 1500, entities: 300, scopes: 6 });
+    const withIt = toCanopy(graph);
+    const groupBy = Map.groupBy;
+    try {
+      // @ts-expect-error: removed for this test, as on Safari before 17.4
+      delete Map.groupBy;
+      expect(toCanopy(graph)).toEqual(withIt);
+    } finally {
+      Map.groupBy = groupBy;
+    }
+  });
 });
