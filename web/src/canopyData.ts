@@ -44,6 +44,18 @@ const UNSCOPED = "unscoped";
 
 const byCodeUnit = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
+/** Items by key, in order of first appearance; as `Map.groupBy`, which Safari has only from 17.4 on. */
+function groupBy<T, K>(items: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
+  const out = new Map<K, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const list = out.get(key);
+    if (list) list.push(item);
+    else out.set(key, [item]);
+  }
+  return out;
+}
+
 /** Scope name as shown on its region: without the `project:` / `agent:` prefix. */
 export function scopeLabel(scope: string): string {
   return scope.replace(/^(project|agent):/, "");
@@ -171,7 +183,7 @@ function preferredName(names: string[], { taken, echoes }: Naming): string {
  */
 export function mergeSameName(plans: Plan[], naming: Naming, total: number): Plan[] {
   const out: Plan[] = [];
-  for (const [name, group] of Map.groupBy(plans, (p) => preferredName(p.names, naming))) {
+  for (const [name, group] of groupBy(plans, (p) => preferredName(p.names, naming))) {
     const first = group[0]!;
     out.push(group.length === 1 ? first : { ...first, names: [name, ...first.names.filter((n) => n !== name)], members: group.flatMap((p) => p.members) });
   }
@@ -205,7 +217,7 @@ export function toCanopy(graph: Graph): CanopyData {
   );
   const territoryName = new Map(territories.map((t) => [t.id, t.name]));
 
-  const byScope = Map.groupBy(notes, scopeOf);
+  const byScope = groupBy(notes, scopeOf);
   const scopes = [...byScope.keys()].sort(byCodeUnit);
   const regions: RegionInput[] = [];
   const buildings = new Map<string, Building>();
@@ -231,7 +243,7 @@ export function toCanopy(graph: Graph): CanopyData {
       .slice(0, MAX_TOPICS);
     const topics = new Map<number, string>();
     const used = new Set<string>();
-    const membersOf = Map.groupBy(mine, (n) => territoryOf.get(n.id) ?? -1);
+    const membersOf = groupBy(mine, (n) => territoryOf.get(n.id) ?? -1);
     for (const [t] of kept) {
       let name = territoryName.get(t) ?? "";
       // A cluster without a naming entity is named after its scope; inside the scope that says nothing.
