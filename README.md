@@ -112,15 +112,23 @@ The web UI at `/` shows the memory as a 3D graph.
 
 In the grove view each scope is a crown and its topics are tufts on it. A topic with 12 or more notes and conversations can become a small city. rhizome splits it again by what its notes are about and puts up a building for each part with at least three notes and conversations, nine at most per topic. A building is named after the person, project or tool its notes mention often and the other parts of the topic rarely do; parts that would carry the same name share one building. When a topic has no such inner structure, its notes are grouped by kind and its conversations by the agent that had them; decisions get a tower, preferences a small house, and a long run of one agent's conversations a hall. A topic that splits neither way, for example one whose notes are all of one kind, stays a plain tuft. Notes that fit no building stay on the topic, and a small memory looks the same as before. The grove shows up to 2000 of the most important notes; the graph view keeps to 900, since it settles its layout before the first frame.
 
-The explorer opens the memory of the person whose email address matches the signed-in user. `AUTH_MODE` picks how people sign in:
+### Signing in
 
-| `AUTH_MODE` | Sign-in | Settings |
-| --- | --- | --- |
-| `access` (default) | [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) in front of rhizome. The app checks the Access token itself as well | `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN` |
-| `password` | rhizome's own sign-in page for one person, with a signed cookie that lasts a week. The person is created on the first sign-in | `LOGIN_EMAIL`, `LOGIN_PASSWORD` (12+ characters), `SESSION_SECRET` (32+ characters) |
-| `proxy` | A sign-in proxy you already run, such as Authelia, oauth2-proxy or Tailscale Serve, passes the email address in a header | `PROXY_AUTH_HEADER`, `SESSION_SECRET`, and `PROXY_AUTH_SECRET` (32+ characters, sent by the proxy as `x-rhizome-proxy-secret`) or, on Node only, `PROXY_TRUSTED_IPS` |
+People sign in with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service, using a passkey or an email code. There is no other way in. Who may use rhizome is decided in stem: everyone in an organization whose app is rhizome's (`STEM_APP`, default `rhizome`) gets a memory of their own, and nobody has to touch rhizome for that. A reconcile run reads stem's directory every 10 minutes and creates the memory before the person ever signs in; their first sign-in would create it too.
 
-Until the chosen mode is fully configured, the explorer API answers 404 and nobody can approve an OAuth connector. The same sign-in protects the OAuth consent page. In password mode, sign-in attempts are limited to 10 a minute per address, and changing `LOGIN_EMAIL`, `LOGIN_PASSWORD` or `SESSION_SECRET` signs every session out.
+When someone leaves rhizome's organizations, they are suspended once two reconcile runs at least five minutes apart miss them, so a single odd answer from stem locks nobody out. They can't sign in, and their agents' keys, OAuth tokens and dreamers get 403. Nothing is deleted. Add them back and the next run (or their next sign-in) lifts the suspension.
+
+| Variable | Meaning |
+| --- | --- |
+| `STEM_ISSUER` | stem's origin, e.g. `https://stem.example.com` |
+| `STEM_CLIENT_ID`, `STEM_CLIENT_SECRET` (secret) | rhizome's client in stem |
+| `STEM_APP` | rhizome's app id in stem. Default `rhizome` |
+| `SESSION_SECRET` (secret) | 32+ characters. Protects the sign-in and encrypts the stem tokens rhizome keeps for a session |
+| `STEM` (binding, optional) | Service binding to stem's `AppGateway` when both run on one Cloudflare account. Set `STEM_SERVICE` at deploy time to add it |
+
+Until these are set, the explorer API answers 404 and nobody can approve an OAuth connector. Sessions last 30 days. While a session is in use, rhizome checks with stem every 10 minutes that the person still has access, so a removal in stem ends it within minutes. If stem can't be reached, the session holds for an hour after its last good check. The cookie holds a random value only; stem's tokens stay on the server, encrypted.
+
+How to register rhizome in stem, move existing people over and what people see: [docs/stem.md](docs/stem.md). Self-hosting rhizome means running a stem as well.
 
 ## MCP
 
@@ -204,7 +212,13 @@ curl -X POST https://memory.example.com/v1/memory/recall \
   -d '{"query":"Which license should this repo use?","budgetTokens":800}'
 ```
 
-Admin endpoints (`/v1/admin/users`, `/v1/admin/clients`) create people and agent clients, and `PATCH /v1/admin/users/:id` with `{"email": "..."}` links a person to the address they sign in to the explorer with. They take `Authorization: Bearer <ADMIN_TOKEN>` and are disabled when no `ADMIN_TOKEN` secret is set.
+Admin endpoints take `Authorization: Bearer <ADMIN_TOKEN>` and are disabled when no `ADMIN_TOKEN` secret is set. `/v1/admin/clients` creates agent clients for a person. People normally come from stem; `/v1/admin/users` still creates a person by hand, for agents only, since nobody can sign in as them. For stem:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/v1/admin/stem/preflight` | Every person here and what sign-in with stem means for them: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification`, `not-a-member`; plus the stem members who would get a new memory, or whose address sits on a person linked to another stem account (`address-taken`). Reads only |
+| `POST` | `/v1/admin/stem/sync` | Runs reconcile now, brings every person's memory in line with their state, and answers its counts: `created`, `linked`, `missing`, `suspended`, `restored`. With `{"suspendNow": true}` people missing from stem are suspended at once instead of by a later run |
+| `PUT` | `/v1/admin/users/:id/stem` | `{"sub": "<stem user id>"}` links a person by hand, for an address that differs between the two. With `"move": true` it takes a stem account off another person here (a stem account made again), see [docs/stem.md](docs/stem.md) |
 
 ### API keys
 
@@ -248,7 +262,7 @@ You need Node 26 or Docker, and a model server for embeddings and extraction. Th
 **With Docker**
 
 ```sh
-cp .env.example .env          # set LOGIN_EMAIL, LOGIN_PASSWORD, SESSION_SECRET and ADMIN_TOKEN
+cp .env.example .env          # set the STEM_* settings, SESSION_SECRET and ADMIN_TOKEN
 docker compose up -d
 docker compose exec ollama ollama pull bge-m3
 docker compose exec ollama ollama pull qwen3:8b
@@ -263,7 +277,7 @@ npm run setup
 npm run local                 # builds the explorer and the server, then starts on http://localhost:8787
 ```
 
-Open http://localhost:8787 and sign in with `LOGIN_EMAIL` and `LOGIN_PASSWORD`. The first sign-in creates you as a person. To connect an agent, add `<PUBLIC_URL>/mcp` as an MCP server and approve it (OAuth), or create a client with an API key through the admin API as in step 4 below. Your user id for that is `userId` at http://localhost:8787/ui/api/me while you are signed in.
+Register rhizome in your stem first ([docs/stem.md](docs/stem.md)). stem only takes `https` return addresses on a real hostname, so rhizome needs its `PUBLIC_URL` behind TLS for sign-in, also at home (see below). Then open your `PUBLIC_URL` and sign in with stem. Your memory exists once you are in rhizome's organization in stem. To connect an agent, add `<PUBLIC_URL>/mcp` as an MCP server and approve it (OAuth), or create a client with an API key through the admin API as in step 5 below. Your user id for that is `userId` at `<PUBLIC_URL>/ui/api/me` while you are signed in. To do the background thinking on your own PC instead of the server, set `DREAMERS=only`, leave out the chat model, and point the dreamer program (`rhizome-dreamer`) at `PUBLIC_URL`: it shows a consent page you approve after signing in with stem ([docs/dreamers.md](docs/dreamers.md)).
 
 Things worth knowing:
 
@@ -271,7 +285,7 @@ Things worth knowing:
 * **Dreamers.** With `DREAMERS=only` the server starts without `EXTRACTION_MODEL` or any other chat model, since a dreamer does that work (see [docs/dreamers.md](docs/dreamers.md)). `EMBEDDING_MODEL` is still required.
 * **Reranking** is optional: point `AI_RERANK_URL` at a `/rerank` endpoint (llama.cpp with `--reranking`, vLLM, TEI or Infinity). Without it, recall keeps the fused order of vector and full-text search.
 * **Reachable from elsewhere.** rhizome listens on `127.0.0.1` unless you set `HOST`. Put a reverse proxy with TLS in front (Caddy, nginx, Traefik) and set `PUBLIC_URL` to its address, because OAuth for Claude and ChatGPT needs an `https` URL they can reach. With `TRUST_PROXY=true` rhizome takes the client address from the last `X-Forwarded-For` entry, the one your proxy added; only set it when the proxy is the only way in.
-* **Sign-in.** `AUTH_MODE=password` needs nothing else. With `proxy`, rhizome only believes the email header when the proxy also sends `PROXY_AUTH_SECRET`, or when the connection comes from an address in `PROXY_TRUSTED_IPS` (the TCP peer, never a header). Use the address list for proxies that can't add headers, such as Tailscale Serve. A Cloudflare Tunnel with Access works too: keep `AUTH_MODE=access`.
+* **Sign-in** needs a stem that rhizome reaches over HTTPS (plain http only for a stem on localhost). Reconcile runs in the process every 10 minutes, like the Worker's cron trigger.
 * **Backups.** Everything lives in `DATA_DIR`. Stop the server, or use `sqlite3 .backup`, and copy the folder.
 
 ### Run it on Cloudflare
@@ -291,7 +305,7 @@ You need a Cloudflare account with Workers Paid and a zone for the hostname.
    npx wrangler vectorize create-metadata-index rhizome-memory --propertyName=day --type=number
    ```
 
-2. **Fill in your settings.** `wrangler.jsonc` is a template with placeholders. Copy `.env.deploy.example` to `.env.deploy` and set your hostname and the D1 database id. Optional settings are the Access application of the explorer and the operator details for `/imprint` and `/privacy`; both pages answer 404 without them. `npm run deploy` renders everything into `wrangler.deploy.jsonc`, which is not committed. To deploy from Workers Builds instead, see [Deploy with Workers Builds](#deploy-with-workers-builds).
+2. **Fill in your settings.** `wrangler.jsonc` is a template with placeholders. Copy `.env.deploy.example` to `.env.deploy` and set your hostname and the D1 database id. Add `STEM_ISSUER`, `STEM_CLIENT_ID` and optionally `STEM_APP` and `STEM_SERVICE` for sign-in. The operator details for `/imprint` and `/privacy` are optional; both pages answer 404 without them. `npm run deploy` renders everything into `wrangler.deploy.jsonc`, which is not committed. To deploy from Workers Builds instead, see [Deploy with Workers Builds](#deploy-with-workers-builds).
 
 3. **Deploy**
 
@@ -299,22 +313,22 @@ You need a Cloudflare account with Workers Paid and a zone for the hostname.
    npm run setup
    npm run migrate
    npm run deploy
-   npx wrangler secret put ADMIN_TOKEN    # any long random string
+   npx wrangler secret put ADMIN_TOKEN          # any long random string
+   npx wrangler secret put STEM_CLIENT_SECRET   # from registering rhizome in stem
+   npx wrangler secret put SESSION_SECRET       # 32+ random characters
    ```
 
-4. **Create yourself and your agents**
+4. **Let people in.** Register rhizome in stem and create its organization, as [docs/stem.md](docs/stem.md) describes. Everyone you add there gets a memory within 10 minutes and signs in at your hostname.
+
+5. **Connect agents.** Approve an MCP client through OAuth (see [MCP](#mcp)), or create a client with an API key. Your user id is `userId` at `/ui/api/me` while you are signed in.
 
    ```sh
-   curl -X POST https://memory.example.com/v1/admin/users \
-     -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"name":"me"}'
    curl -X POST https://memory.example.com/v1/admin/clients \
      -H "Authorization: Bearer $ADMIN_TOKEN" \
-     -d '{"userId":"<id from above>","agent":"claude-code","provider":"anthropic"}'
+     -d '{"userId":"<your user id>","agent":"claude-code","provider":"anthropic"}'
    ```
 
    The response contains the client's API key once. Repeat for every agent.
-
-5. **Protect the explorer.** Without Cloudflare Access, set `AUTH_MODE=password` and `LOGIN_EMAIL` as build variables and `LOGIN_PASSWORD` and `SESSION_SECRET` as secrets, and skip the rest of this step. With Access, create a Cloudflare Access application for your hostname. Add a second one with a Bypass policy for `/v1/*`, `/mcp`, `/.well-known/*`, `/oauth/token`, `/oauth/register`, `/oauth/revoke`, `/privacy`, `/datenschutz`, `/imprint`, `/impressum`, `/fonts/*` and `/favicon.svg`, so agents, MCP clients and the legal pages stay reachable. Agents still need their API key or OAuth token. Leave `/oauth/authorize` behind Access: that is where you approve a connector. Then set `ACCESS_AUD` (the application's audience tag) and `ACCESS_TEAM_DOMAIN`.
 
 If your zone challenges bots, add a WAF skip rule for requests to your hostname that carry an `Authorization` header, otherwise agents get a challenge page instead of JSON.
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # rhizome with Ollama for embeddings and extraction, all on your machine.
-#   cp .env.example .env      # set LOGIN_PASSWORD, SESSION_SECRET, ADMIN_TOKEN
+#   cp .env.example .env      # set the STEM_* settings, SESSION_SECRET, ADMIN_TOKEN (docs/stem.md)
 #   docker compose up -d
 #   docker compose exec ollama ollama pull bge-m3
 #   docker compose exec ollama ollama pull qwen3:8b

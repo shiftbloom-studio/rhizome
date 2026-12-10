@@ -11,8 +11,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) {
-    // The session ended. With the built-in sign-in the server names its page; behind
-    // Cloudflare Access or a sign-in proxy, reloading goes through sign-in again.
+    // The session ended: the server names its sign-in page (stem), and the person comes back here after.
     const { signIn } = (await res.json().catch(() => ({}))) as { signIn?: string | null };
     const target = sameOriginSignIn(signIn, window.location.origin, window.location.pathname + window.location.search);
     if (target) window.location.assign(target);
