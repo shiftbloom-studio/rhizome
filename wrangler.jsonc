@@ -44,7 +44,9 @@
     "MCP_ANALYTICS": "<MCP_ANALYTICS?>",
     "POSTHOG_HOST": "<POSTHOG_HOST?>",
     // Feature flags from PostHog, off unless POSTHOG_FLAGS is "on" (src/flags.ts).
-    "POSTHOG_FLAGS": "<POSTHOG_FLAGS?>"
+    "POSTHOG_FLAGS": "<POSTHOG_FLAGS?>",
+    // Dreamers: "on" or "only" hands background model work to a dreamer on the person's own machine (docs/dreamers.md). Empty: off.
+    "DREAMERS": "<DREAMERS?>"
   },
   "ai": { "binding": "AI" },
   // Optional: the service binding STEM to stem's AppGateway entrypoint, when stem runs on the same account.
@@ -70,7 +72,7 @@
   // Optional var RECORDS ("off"): every note filed as a typed row for the recall step "records" and query_records. On by default. RECORDS_MODEL picks the model.
   // Optional var VECTOR_FILTERS ("on"): recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README).
   // Optional vars DREAMING ("off"), DREAM_MODEL, DREAM_DAILY_LIMIT: the care pass over all notes (see README). On by default.
-  // Optional vars DREAMERS ("on" or "only"), DREAMER_PATIENCE_HOURS: background model work done by a dreamer on the person's own machine, see docs/dreamers.md. Off by default.
+  // Optional var DREAMER_PATIENCE_HOURS: with DREAMERS=on, how long a thought waits for a dreamer before the instance's own model answers it (docs/dreamers.md). Default 24.
   // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING and RECORDS, when unset, follow PostHog flags with POSTHOG_FLAGS=on (src/flags.ts).
   // Placeholders ending in "?" are optional and become empty strings when unset.
 }
