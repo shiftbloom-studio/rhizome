@@ -603,3 +603,12 @@ export function examResult(reasons: Record<string, string | null | undefined>): 
 }
 
 export const EXAM_PENDING: ExamResult = examResult({});
+
+/**
+ * The exam of a dreamer that names no model (it signs in before it has one): not sat yet, no
+ * class of work, and the reason. `pending` is the state a dreamer already knows for "no work yet".
+ */
+export const EXAM_NO_MODEL: ExamResult = {
+  ...EXAM_PENDING,
+  note: "this dreamer names no model: it is given no work, and its exam starts with the first exchange that names one",
+};
