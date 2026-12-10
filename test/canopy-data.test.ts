@@ -122,6 +122,16 @@ describe("toCanopy buildings", () => {
     expect(names.sort()).toEqual(["atlas 2", "billing 2", "fact", "project:atlas 2"]);
   });
 
+  it("names a building after something other than its topic's own names when it can", () => {
+    const data = toCanopy(topicWithSubtopics(undefined, 8, 200, { stripe: "webhooks", invoices: "pdf", refunds: "chargebacks" }));
+    const topic = data.regions.find((r) => r.id === buildingsIn(data)[0]!.parent)!;
+    const parts = topic.label.split(" · ");
+    expect(parts.length).toBe(2);
+    const names = buildingsIn(data).map((b) => b.label);
+    expect(names.length).toBeGreaterThanOrEqual(2);
+    for (const p of parts) expect(names).not.toContain(p);
+  });
+
   it("gives a building a form where its content says something, and leaves the rest to its size", () => {
     const b = (over: Partial<Building>): Building => ({ topic: "t", by: "kind", notes: 4, conversations: 0, ...over });
     expect(buildingForm(b({ specific: "decision" }))).toBe("tower");

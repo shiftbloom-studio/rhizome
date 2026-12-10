@@ -219,11 +219,13 @@ export function toCanopy(graph: Graph): CanopyData {
       regions.push({ id, parent: regionId(scope), label: shown });
       topics.set(t, id);
 
-      // Buildings on the topic, named apart from each other, the topic and the scope.
+      // Buildings on the topic, named apart from each other, the topic and the scope, and where another name
+      // is at hand, not after an entity the topic is already named after.
       const taken = new Set([shown, scope, label]);
+      const echoes = new Set(shown.split(" · "));
       const city: string[] = [];
       for (const plan of cityOf(membersOf.get(t) ?? [], adj, byId)) {
-        const base = plan.names.find((n) => !taken.has(n)) ?? plan.names[0]!;
+        const base = plan.names.find((n) => !taken.has(n) && !echoes.has(n)) ?? plan.names.find((n) => !taken.has(n)) ?? plan.names[0]!;
         let building = base;
         for (let k = 2; taken.has(building); k++) building = `${base} ${k}`;
         taken.add(building);
