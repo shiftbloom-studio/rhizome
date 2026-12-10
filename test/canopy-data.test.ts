@@ -199,7 +199,8 @@ describe("toCanopy on a large memory", () => {
   const data = toCanopy(graph);
   const took = performance.now() - started;
 
-  it("lays out 5000 notes, 800 entities and 20 scopes in well under a second", () => {
+  // The bound guards against a blow-up on slow CI machines, not the budget: about 0.3 s on a desktop.
+  it("builds the city of 5000 notes, 800 entities and 20 scopes in under 3 seconds", () => {
     console.info(`toCanopy on ${graph.nodes.length} nodes and ${graph.edges.length} edges: ${took.toFixed(0)} ms, ${buildingsIn(data).length} buildings`);
     expect(buildingsIn(data).length).toBeGreaterThan(20);
     expect(took).toBeLessThan(3000);
