@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
-import { describeBuilding, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
+import { type Building, describeBuilding, formFor, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
 import { flatTopic, largeMemory, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
 describe("toCanopy", () => {
@@ -120,6 +120,20 @@ describe("toCanopy buildings", () => {
     const data = toCanopy(flatTopic(kinds({ billing: 4, atlas: 4, "project:atlas": 4, fact: 4 })));
     const names = buildingsIn(data).map((b) => b.label);
     expect(names.sort()).toEqual(["atlas 2", "billing 2", "fact", "project:atlas 2"]);
+  });
+
+  it("gives a building a form where its content says something, and leaves the rest to its size", () => {
+    const b = (over: Partial<Building>): Building => ({ topic: "t", by: "kind", notes: 4, conversations: 0, ...over });
+    expect(formFor(b({ specific: "decision" }))).toBe("tower");
+    expect(formFor(b({ specific: "preference" }))).toBe("house");
+    expect(formFor(b({ by: "agent", specific: "codex", notes: 0, conversations: 8 }))).toBe("hall");
+    expect(formFor(b({ by: "agent", specific: "codex", notes: 0, conversations: 5 }))).toBeUndefined();
+    expect(formFor(b({ specific: "fact" }))).toBeUndefined();
+    expect(formFor(b({ by: "topic", notes: 40 }))).toBeUndefined();
+    const data = toCanopy(flatTopic(kinds({ decision: 6, fact: 5, preference: 3 })));
+    const form = (label: string) => (buildingsIn(data).find((r) => r.label === label) as { form?: string } | undefined)?.form;
+    expect([form("decision"), form("preference"), form("fact")]).toEqual(["tower", "house", undefined]);
+    expect(buildingsIn(data).find((r) => r.label === "fact")).not.toHaveProperty("form");
   });
 
   it("describes a building for its tooltip", () => {
