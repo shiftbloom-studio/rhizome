@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
 import { regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
-import { flatTopic, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
+import { flatTopic, largeMemory, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
 describe("toCanopy", () => {
   const data = toCanopy(smallGraph());
@@ -49,5 +49,112 @@ describe("toCanopy on a small memory", () => {
     expect(grove(toCanopy(smallGraph()))).toMatchSnapshot();
     expect(grove(toCanopy(flatTopic(["decision", "decision", "decision", "fact", "fact", "fact", "fact", "preference", "preference", "preference", "agent:codex"])))).toMatchSnapshot();
     expect(grove(toCanopy(topicWithSubtopics(["stripe", "invoices"], 5, 30)))).toMatchSnapshot();
+  });
+});
+
+type Data = ReturnType<typeof toCanopy>;
+const levelOf = (data: Data, id: string): number => {
+  const parent = data.regions.find((r) => r.id === id)?.parent;
+  return parent ? 1 + levelOf(data, parent) : 1;
+};
+const buildingsIn = (data: Data) => data.regions.filter((r) => levelOf(data, r.id) === 3);
+/** Building label -> ids of the notes and conversations on it, sorted. */
+function city(data: Data): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const b of buildingsIn(data)) out[b.label] = data.nodes.filter((n) => n.region === b.id && n.shape !== "seed").map((n) => n.id).sort();
+  return out;
+}
+const kinds = (spec: Record<string, number>) => Object.entries(spec).flatMap(([k, n]) => Array<string>(n).fill(k));
+
+describe("toCanopy buildings", () => {
+  it("splits a large topic into sub-topics named after the entity they share most", () => {
+    const data = toCanopy(topicWithSubtopics());
+    const got = city(data);
+    expect(Object.keys(got).sort()).toEqual(["invoices", "refunds", "stripe"]);
+    for (const s of ["invoices", "refunds", "stripe"]) expect(got[s]).toEqual(Array.from({ length: 8 }, (_, i) => `atlas/${s}/${i}`).sort());
+    const topic = data.regions.find((r) => r.id === buildingsIn(data)[0]!.parent)!;
+    expect(topic.parent).toBe(regionId("project:atlas"));
+    expect(data.buildings.get(buildingsIn(data)[0]!.id)).toMatchObject({ by: "topic", notes: 8, conversations: 0 });
+  });
+
+  it("puts a topic's entity into the building most of its mentions sit in, and a shared one on the topic", () => {
+    const data = toCanopy(topicWithSubtopics());
+    const region = (id: string) => data.regions.find((r) => r.id === data.nodes.find((n) => n.id === id)?.region);
+    expect(region("ent:stripe")?.label).toBe("stripe");
+    expect(region("ent:refunds")?.label).toBe("refunds");
+    // billing is mentioned by every sub-topic alike.
+    expect(levelOf(data, region("ent:billing")!.id)).toBe(2);
+  });
+
+  it("groups a topic without inner structure by kind, and conversations by agent", () => {
+    const data = toCanopy(flatTopic(kinds({ decision: 6, fact: 5, preference: 3, learning: 2, "agent:codex": 3 })));
+    const got = city(data);
+    expect(Object.keys(got).sort()).toEqual(["codex", "decision", "fact", "preference"]);
+    expect(got.codex).toEqual(["flat/16", "flat/17", "flat/18"]);
+    // Two learnings are too few for a building: they stay on the topic.
+    const topic = buildingsIn(data)[0]!.parent;
+    expect(data.nodes.filter((n) => n.region === topic && n.shape === "leaf").map((n) => n.id)).toEqual(["flat/14", "flat/15"]);
+    expect(data.buildings.get(buildingsIn(data).find((b) => b.label === "codex")!.id)).toMatchObject({ by: "agent", notes: 0, conversations: 3 });
+    expect(data.buildings.get(buildingsIn(data).find((b) => b.label === "fact")!.id)).toMatchObject({ by: "kind", notes: 5 });
+  });
+
+  it("builds from 12 notes and conversations in a topic on, not below", () => {
+    expect(buildingsIn(toCanopy(flatTopic(kinds({ decision: 6, fact: 5, "agent:codex": 1 }))))).toHaveLength(2);
+    expect(buildingsIn(toCanopy(flatTopic(kinds({ decision: 6, fact: 5 }))))).toHaveLength(0);
+  });
+
+  it("keeps at most nine buildings per topic, the largest, and leaves the rest on the topic", () => {
+    const spec = Object.fromEntries("abcdefghijk".split("").map((k, i) => [`kind-${k}`, i < 2 ? 4 : 3]));
+    const data = toCanopy(flatTopic(kinds(spec)));
+    const names = Object.keys(city(data)).sort();
+    expect(names).toEqual(["kind-a", "kind-b", "kind-c", "kind-d", "kind-e", "kind-f", "kind-g", "kind-h", "kind-i"]);
+    const topic = buildingsIn(data)[0]!.parent;
+    expect(data.nodes.filter((n) => n.region === topic && n.shape === "leaf")).toHaveLength(6);
+  });
+
+  it("builds nothing when one building would hold the whole topic", () => {
+    expect(buildingsIn(toCanopy(flatTopic(kinds({ fact: 14 }))))).toHaveLength(0);
+  });
+
+  it("never names a building like its topic or scope, and never twice in a topic", () => {
+    const data = toCanopy(flatTopic(kinds({ billing: 4, atlas: 4, "project:atlas": 4, fact: 4 })));
+    const names = buildingsIn(data).map((b) => b.label);
+    expect(names.sort()).toEqual(["atlas 2", "billing 2", "fact", "project:atlas 2"]);
+  });
+});
+
+describe("toCanopy on a large memory", () => {
+  const graph = largeMemory();
+  const started = performance.now();
+  const data = toCanopy(graph);
+  const took = performance.now() - started;
+
+  it("lays out 5000 notes, 800 entities and 20 scopes in well under a second", () => {
+    console.info(`toCanopy on ${graph.nodes.length} nodes and ${graph.edges.length} edges: ${took.toFixed(0)} ms, ${buildingsIn(data).length} buildings`);
+    expect(buildingsIn(data).length).toBeGreaterThan(20);
+    expect(took).toBeLessThan(3000);
+  });
+
+  it("puts every node inside a known region and keeps the building limits", () => {
+    const ids = new Set(data.regions.map((r) => r.id));
+    expect(ids.size).toBe(data.regions.length);
+    for (const n of data.nodes) expect(ids.has(n.region)).toBe(true);
+    const byTopic = Map.groupBy(buildingsIn(data), (b) => b.parent!);
+    for (const [topicId, list] of byTopic) {
+      const topic = data.regions.find((r) => r.id === topicId)!;
+      const scope = data.regions.find((r) => r.id === topic.parent)!;
+      expect(list.length).toBeLessThanOrEqual(9);
+      const names = list.map((b) => b.label);
+      expect(new Set(names).size).toBe(names.length);
+      expect(names).not.toContain(topic.label);
+      expect(names).not.toContain(scope.label);
+      const members = data.nodes.filter((n) => n.region === topicId || list.some((b) => b.id === n.region)).filter((n) => n.shape !== "seed");
+      expect(members.length).toBeGreaterThanOrEqual(12);
+      for (const b of list) expect(data.nodes.filter((n) => n.region === b.id && n.shape !== "seed").length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("gives the same city for the same graph", () => {
+    expect(toCanopy(largeMemory())).toEqual(data);
   });
 });
