@@ -32,7 +32,7 @@ repository (`rhizome-dreamer`); anything that speaks the protocol below works.
 
 ## Modes
 
-Set `DREAMERS` as a Worker variable in `wrangler.jsonc`, or in `.env` on Node.
+On Cloudflare, set `DREAMERS` as a build variable (or in `.env.deploy`): `npm run config` writes it into the Worker's variables. On Node, set it in `.env`.
 
 | `DREAMERS` | What happens |
 | --- | --- |
