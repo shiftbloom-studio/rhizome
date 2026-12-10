@@ -53,9 +53,10 @@ export function flatTopic(kinds: string[], scope = "project:atlas"): Graph {
 
 /**
  * A `billing` topic in `project:atlas` made of sub-topics (8 notes each, around their own entity, loosely tied
- * to the others), next to a larger memory in other scopes, so the topic stays one tuft on the grove.
+ * to the others), next to a larger memory in other scopes, so the topic stays one tuft on the grove. `second`
+ * names an entity that all but one note of a sub-topic mention as well.
  */
-export function topicWithSubtopics(subs = ["stripe", "invoices", "refunds"], size = 8, background = 200): Graph {
+export function topicWithSubtopics(subs = ["stripe", "invoices", "refunds"], size = 8, background = 200, second: Record<string, string> = {}): Graph {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   subs.forEach((s, gi) => {
@@ -63,12 +64,13 @@ export function topicWithSubtopics(subs = ["stripe", "invoices", "refunds"], siz
       const id = `atlas/${s}/${i}`;
       nodes.push(node(id, { scope: "project:atlas", t: new Date(T0 + (gi * size + i) * 36e5).toISOString() }));
       edges.push(mention(id, s), mention(id, "billing"));
+      if (second[s] && i > 0) edges.push(mention(id, second[s]));
       if (i > 0) edges.push(similar(id, `atlas/${s}/${i - 1}`));
       if (i > 1) edges.push(similar(id, `atlas/${s}/${i - 2}`));
     }
     for (let k = 0; k < 2; k++) edges.push(similar(`atlas/${s}/${k}`, `atlas/${subs[(gi + 1) % subs.length]}/${(k * 3) % size}`));
   });
-  for (const e of [...subs, "billing"]) nodes.push(entity(e));
+  for (const e of [...subs, ...Object.values(second), "billing"]) nodes.push(entity(e));
   for (let b = 0; b < background; b++) {
     const id = `bg/${b}`;
     nodes.push(node(id, { scope: `project:bg${b % 5}` }));
