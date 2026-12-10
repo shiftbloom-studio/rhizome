@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
 import { type Building, describeBuilding, buildingForm, mergeSameName, type Plan, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
+import { toCanopy as toCanopyOnMain } from "./support/canopy-main";
 import { flatTopic, largeMemory, node, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
 describe("toCanopy", () => {
@@ -42,14 +43,25 @@ describe("toCanopy", () => {
 });
 
 describe("toCanopy on a small memory", () => {
-  // The snapshots were taken before buildings existed: below 12 notes in a topic nothing may change.
-  const grove = ({ regions, nodes, hubs, links, range }: ReturnType<typeof toCanopy>) => ({ regions, nodes, hubs, links, range });
+  // Below 12 notes and conversations in every topic nothing may change against origin/main's toCanopy
+  // (test/support/canopy-main.ts): the same regions, and every node in the same region.
+  const small = {
+    "two scopes": smallGraph(),
+    "eleven notes of three kinds": flatTopic(["decision", "decision", "decision", "fact", "fact", "fact", "fact", "preference", "preference", "preference", "agent:codex"]),
+    "two sub-topics of five": topicWithSubtopics(["stripe", "invoices"], 5, 30),
+  };
 
-  it("draws the grove exactly as before when no topic reaches 12 notes", () => {
-    expect(grove(toCanopy(smallGraph()))).toMatchSnapshot();
-    expect(grove(toCanopy(flatTopic(["decision", "decision", "decision", "fact", "fact", "fact", "fact", "preference", "preference", "preference", "agent:codex"])))).toMatchSnapshot();
-    expect(grove(toCanopy(topicWithSubtopics(["stripe", "invoices"], 5, 30)))).toMatchSnapshot();
-  });
+  for (const [name, graph] of Object.entries(small)) {
+    it(`has no buildings and places every region and node as before: ${name}`, () => {
+      const now = toCanopy(graph);
+      const before = toCanopyOnMain(graph);
+      expect(now.buildings.size).toBe(0);
+      expect(now.regions.filter((r) => levelOf(now, r.id) > 2)).toEqual([]);
+      expect(now.regions).toEqual(before.regions);
+      expect(new Map(now.nodes.map((n) => [n.id, n.region]))).toEqual(new Map(before.nodes.map((n) => [n.id, n.region])));
+      expect(now.hubs.map((h) => h.id)).toEqual(before.hubs.map((h) => h.id));
+    });
+  }
 });
 
 type Data = ReturnType<typeof toCanopy>;
