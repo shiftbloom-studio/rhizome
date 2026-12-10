@@ -334,8 +334,8 @@ describe("a job that waits for a thought", () => {
       { class: "extract", state: "leased", slot: 0, max_tokens: 3000, extra: JSON.stringify({ json: true, thinking: false, temperature: 0 }) },
     ]);
     expect(t.user).toContain("Related memory:\n0. The user wants the AGPL license for every project.");
-    // Leased: neither this dreamer nor another gets it again.
-    expect((await w.mo.exchange(thinker, ask())).thoughts).toEqual([]);
+    // Leased: neither this dreamer, which names it as in work, nor another gets it again.
+    expect((await w.mo.exchange(thinker, ask({ working: [t.id] }))).thoughts).toEqual([]);
     expect((await w.mo.exchange(thinker, ask({}, SECOND))).thoughts).toEqual([]);
 
     now += 10 * MINUTE;

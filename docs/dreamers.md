@@ -132,7 +132,9 @@ with what memory holds now, and a late answer to a deleted thought is ignored.
 
 Thoughts hold parts of your conversations and notes for as long as their job is
 unfinished. They live in the same per-person store as the memory itself and are
-deleted when the job is done. Logs carry thought ids and counts only.
+deleted when the job is done, or when it has used up its tries and will not run
+again: such a thought is no longer handed out, and a late answer to it is in
+`ignored`. Logs carry thought ids and counts only.
 
 ### Order of work
 
@@ -159,6 +161,33 @@ nothing else is left, rhizome starts a dream pass for it right away instead of
 waiting for ten quiet minutes, unless the pass is finished and no note has
 arrived since.
 
+### A dream pass uses the slots a dreamer has
+
+The instance's own model reads one neighbourhood of a dream pass after the
+other. For a dreamer, as many neighbourhoods are out at a time as its exchange
+asks for (`want`), at most 16 for a person, and the exchange that brings an
+answer is handed the next one. When the alarm starts the pass before a dreamer
+is there, one neighbourhood waits, and the pass widens with the dreamer's first
+answer.
+
+- No note is in two neighbourhoods that are out together. A note close to two
+  of them is shown in the one that went out first; the other is built without
+  it. The notes an existing rollup lists count as part of the neighbourhood that
+  shows the rollup.
+- A neighbourhood sees memory as it was when it was handed out. A rollup or a
+  rewording that another answer writes meanwhile is not in it. It is embedded
+  in the same exchange and shown to the neighbourhoods built after it; notes of
+  the same kind that were already out meet it in the next pass.
+- Each answer goes through the same guards as before and is applied only while
+  every note it was shown is unchanged. Otherwise that one neighbourhood is
+  asked again, first in line; the others are not touched.
+- An answer that cannot be used is asked again after one minute and after five,
+  then given up for this pass (`dream.skipped`), as on the instance's own model.
+  While one neighbourhood is in its tries, new ones go out one at a time.
+- A pass that stops in the middle (the dreamer leaves, is stopped, or a lease
+  runs out) goes on where it stopped: what was out is handed out again as it
+  was asked, and the walk behind it is kept.
+
 A thought is not handed to a dreamer whose context window is too small for it:
 `ceil((system.length + user.length) / 3) + max_tokens > context`. It waits for a
 bigger dreamer, or in `on` mode for patience. While it waits it holds nothing
@@ -174,6 +203,23 @@ small local model otherwise reads such things as one-off details and returns
 nothing for the first conversation about them. The instance's own model keeps
 its prompt unchanged in every mode, also when it takes a conversation over
 after the patience with `on`.
+
+### What a dreamer is asked without thinking
+
+The comparison of an extraction (the second thought of a conversation, which
+says whether a new fact repeats, replaces or contradicts a stored one) goes out
+with `thinking: false` and a smaller `max_tokens` (400). Its answer is one
+verdict per pair, and on a small local model nearly all of what this thought
+wrote was reasoning; without it the model decided the same in half a second.
+Extraction, dreaming, settling and tagging never asked for thinking. Filing
+records and the digests of a reflection do (`thinking: true`): without it a
+small model filed the same notes more coarsely, and one records answer in 18
+did not fit its token limit. The instance's own model keeps its calls unchanged
+in every mode.
+
+The exam asks the comparison the same way. Since a result belongs to the
+questions as they were sent, every dreamer sits the exam once more at its first
+exchange after an update that changes one.
 
 ### Conversations are read one after another
 
@@ -214,8 +260,23 @@ lost. With `on`, the patience of a conversation counts from its arrival.
 ### Leases
 
 A thought handed to a dreamer is leased to it for 15 minutes. The dreamer renews
-the lease by naming the thought under `working` in a later exchange. When the
-lease runs out the thought goes back in the queue and another dreamer, or the
+the lease by naming the thought under `working` in a later exchange, and it
+names every thought it still holds in every exchange: a thought leased to a
+dreamer that an exchange of that dreamer neither answers nor names goes back in
+the queue at once, to that exchange first if it asks for work. So a dreamer
+whose process was stopped hard and started again goes on with its first
+exchange instead of waiting for its own leases to run out. Nothing is lost and
+nothing is done twice: a thought other than a conversation keeps its id, a
+conversation's prompt is built again, and no try of a job is used.
+
+Run one process per sign-in. Two processes that share a dreamer id take each
+other's work with every exchange, because neither names what the other holds:
+each thought is then thought about twice, the first answer is taken and the
+second is in `ignored`, and a conversation whose prompt was built again in
+between is read from the start. Memory stays right, but most of the thinking is
+wasted. A second machine signs in on its own and gets its own dreamer id.
+
+When a lease runs out the thought goes back in the queue and another dreamer, or the
 same one, can take it (a conversation prompt is built again then, with a new
 id). An answer that arrives after the lease ran out is still taken as long as
 nobody else was handed the work, and naming the thought under `working` takes
@@ -382,7 +443,9 @@ Request:
   model crashed, the run was cancelled). With `retry: false` this thought cannot
   be done by a dreamer: its job fails the normal way with `only`, and is taken by
   the instance's own model at its next alarm with `on`.
-- `working`: ids still being thought about, at most 64. Their leases are renewed,
+- `working`: every id still being thought about or held for later, at most 64.
+  A thought leased to this dreamer that is neither here nor in `results` goes
+  back in the queue with this exchange (see Leases). Their leases are renewed,
   also one that ran out a moment ago if nobody else was handed the work, for up
   to `max_hold_seconds` after the thought was handed out. An id that is past
   that is not an error and is not listed anywhere: it is simply not renewed.
