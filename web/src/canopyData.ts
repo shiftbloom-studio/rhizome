@@ -6,7 +6,7 @@
 // A large topic grows a city: its sub-topics (or, without inner structure, its kinds of note and the
 // agents of its conversations) are buildings on the tuft.
 
-import { findTerritories, type HubInput, type LinkInput, type NodeInput, type RegionInput } from "@shiftbloom-studio/webgl-voronoi3d";
+import { type BuildingForm, findTerritories, type HubInput, type LinkInput, type NodeInput, type RegionInput } from "@shiftbloom-studio/webgl-voronoi3d";
 import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
 import type { Graph, GraphEdge, GraphNode } from "./types";
 
@@ -61,9 +61,6 @@ const otherEnd = (e: GraphEdge, id: string) => (e.source === id ? e.target : e.s
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Building forms of the grove library; without one, a building's form follows its size. */
-export type BuildingForm = "house" | "row" | "hall" | "stepped" | "tower";
-
 /** Conversations of one agent that make a busy thread: they meet in a hall. */
 const BUSY_THREAD = 8;
 
@@ -71,7 +68,7 @@ const BUSY_THREAD = 8;
  * The form a building gets for what it holds, where that says something: decisions stand tall, preferences
  * are homely, a busy run of conversations meets in a hall. Everything else is sized by its node count.
  */
-export function formFor(b: Building): BuildingForm | undefined {
+export function buildingForm(b: Building): BuildingForm | undefined {
   if (b.by === "kind" && b.specific === "decision") return "tower";
   if (b.by === "kind" && b.specific === "preference") return "house";
   if (b.by === "agent" && b.conversations >= BUSY_THREAD) return "hall";
@@ -233,7 +230,7 @@ export function toCanopy(graph: Graph): CanopyData {
         const bid = `${id}#${plan.key}`;
         const conversations = plan.members.filter((m) => m.type === "episode").length;
         const about: Building = { topic: id, by: plan.by, ...(plan.specific ? { specific: plan.specific } : {}), notes: plan.members.length - conversations, conversations };
-        const form = formFor(about);
+        const form = buildingForm(about);
         regions.push({ id: bid, parent: id, label: building, ...(form ? { form } : {}) });
         buildings.set(bid, about);
         for (const m of plan.members) buildingOf.set(m.id, bid);

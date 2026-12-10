@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
-import { type Building, describeBuilding, formFor, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
+import { type Building, describeBuilding, buildingForm, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
 import { flatTopic, largeMemory, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
 describe("toCanopy", () => {
@@ -124,14 +124,14 @@ describe("toCanopy buildings", () => {
 
   it("gives a building a form where its content says something, and leaves the rest to its size", () => {
     const b = (over: Partial<Building>): Building => ({ topic: "t", by: "kind", notes: 4, conversations: 0, ...over });
-    expect(formFor(b({ specific: "decision" }))).toBe("tower");
-    expect(formFor(b({ specific: "preference" }))).toBe("house");
-    expect(formFor(b({ by: "agent", specific: "codex", notes: 0, conversations: 8 }))).toBe("hall");
-    expect(formFor(b({ by: "agent", specific: "codex", notes: 0, conversations: 5 }))).toBeUndefined();
-    expect(formFor(b({ specific: "fact" }))).toBeUndefined();
-    expect(formFor(b({ by: "topic", notes: 40 }))).toBeUndefined();
+    expect(buildingForm(b({ specific: "decision" }))).toBe("tower");
+    expect(buildingForm(b({ specific: "preference" }))).toBe("house");
+    expect(buildingForm(b({ by: "agent", specific: "codex", notes: 0, conversations: 8 }))).toBe("hall");
+    expect(buildingForm(b({ by: "agent", specific: "codex", notes: 0, conversations: 5 }))).toBeUndefined();
+    expect(buildingForm(b({ specific: "fact" }))).toBeUndefined();
+    expect(buildingForm(b({ by: "topic", notes: 40 }))).toBeUndefined();
     const data = toCanopy(flatTopic(kinds({ decision: 6, fact: 5, preference: 3 })));
-    const form = (label: string) => (buildingsIn(data).find((r) => r.label === label) as { form?: string } | undefined)?.form;
+    const form = (label: string) => buildingsIn(data).find((r) => r.label === label)?.form;
     expect([form("decision"), form("preference"), form("fact")]).toEqual(["tower", "house", undefined]);
     expect(buildingsIn(data).find((r) => r.label === "fact")).not.toHaveProperty("form");
   });
