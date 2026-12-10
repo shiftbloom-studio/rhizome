@@ -17,6 +17,7 @@ import {
   DREAMER_TRIES,
   DREAMER_TTL_MS,
   EXAM_CASES,
+  EXAM_NO_MODEL,
   EXAM_PRESENT_MS,
   LEASE_SECONDS,
   MAX_HOLD_SECONDS,
@@ -2589,12 +2590,13 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * True when one of the person's dreamers can do a class: it passed the exam for it, or is
    * sitting the exam right now. A dreamer whose exam is open counts only while it was seen
-   * within EXAM_PRESENT_MS: one that left in the middle must not make every job wait.
+   * within EXAM_PRESENT_MS: one that left in the middle must not make every job wait. A row
+   * without a model is no dreamer (see `lookIn`; instances wrote such rows before).
    */
   private dreamerFor(cls: WorkClass): boolean {
     const lately = Date.now() - EXAM_PRESENT_MS;
     return this.sql
-      .exec("SELECT model, version, exam, last_seen FROM dreamers")
+      .exec("SELECT model, version, exam, last_seen FROM dreamers WHERE model IS NOT NULL")
       .toArray()
       .some((d) => {
         const exam = examOf(d);
@@ -2954,6 +2956,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM thoughts WHERE job_seq IS NOT NULL AND job_seq NOT IN (SELECT seq FROM jobs WHERE attempts < ?)", MAX_JOB_ATTEMPTS);
     // Not exam rows: an exam can pause for longer than a day (a laptop closed overnight), and its
     // rows go when it is graded or when the dreamer is forgotten.
+    // An exam that was opened for a dreamer without a model, before such a dreamer stopped getting one.
+    this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer IN (SELECT id FROM dreamers WHERE model IS NULL)");
     this.sql.exec("DELETE FROM thoughts WHERE state IN ('failed', 'void') AND class != 'exam' AND COALESCE(done_at, created_at) < ?", now - DAY_MS);
     this.sql.exec("DELETE FROM thoughts WHERE state = 'done' AND class != 'exam' AND job_seq IS NULL AND done_at < ?", now - DAY_MS);
     for (const d of this.sql.exec("DELETE FROM dreamers WHERE last_seen < ? RETURNING id", now - DREAMER_TTL_MS).toArray()) {
@@ -3102,7 +3106,7 @@ export class MemoryObject extends DurableObject<Env> {
         `SELECT d.name, d.model, d.version, d.exam, d.last_seen, d.thoughts_done, d.context, d.timed_out,
                 (SELECT COUNT(*) FROM thoughts t WHERE t.dreamer = d.id AND t.state = 'leased') AS holding,
                 (SELECT MIN(COALESCE(t.leased_at, t.created_at)) FROM thoughts t WHERE t.dreamer = d.id AND t.state = 'leased') AS holding_since
-         FROM dreamers d ORDER BY d.last_seen DESC, d.id`,
+         FROM dreamers d WHERE d.model IS NOT NULL ORDER BY d.last_seen DESC, d.id`,
       )
       .toArray();
     // With DREAMERS=only, a kind of work that no dreamer of the person passed the exam for waits
@@ -3178,6 +3182,7 @@ export class MemoryObject extends DurableObject<Env> {
     // renew or give back its leases, or take over its exam.
     const owner = this.sql.exec("SELECT client_id FROM dreamers WHERE id = ?", me.id).toArray()[0];
     if (owner && owner.client_id !== client.id) throw new Error(OTHER_KEY);
+    if (me.model === null) return this.lookIn(req);
     this.sql.exec(
       `INSERT INTO dreamers (id, client_id, name, version, model, context, capacity, tps, first_seen, last_seen)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
@@ -3287,6 +3292,36 @@ export class MemoryObject extends DurableObject<Env> {
       exam,
       poll_seconds: done ? 60 : 5,
       done,
+    };
+  }
+
+  /**
+   * The exchange of a dreamer that names no model. A dreamer signs in before it has one, to
+   * learn whether the sign-in works; fetching a model can then take long, or fail. Without a
+   * model it can do no work, so it is not one of the person's dreamers: nothing is written
+   * for it (no row, no exam), it is handed nothing, and no job is run or parked on its
+   * account. With DREAMERS=on the person's work goes on with the instance's own model as if
+   * it had not called. A dreamer of the same id that named a model before stays as it is.
+   *
+   * The answer is the usual one and true: what waits, no thoughts, and an exam that is not
+   * sat yet, with the reason. A result needs a model that wrote it, so every result is in
+   * `ignored`. `leaving` still gives back what the id holds.
+   */
+  private lookIn(req: ExchangeRequest): ExchangeResponse {
+    if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", req.dreamer.id);
+    const byClass: Record<string, number> = {};
+    for (const r of this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam' GROUP BY class").toArray()) byClass[String(r.class)] = Number(r.n);
+    const unasked = this.unasked();
+    if (unasked) byClass.extract = (byClass.extract ?? 0) + unasked;
+    return {
+      protocol: PROTOCOL,
+      thoughts: [],
+      ignored: req.results.map((r) => r.id),
+      effects: [],
+      queue: { jobs_waiting: this.jobsWaiting(), open: Object.values(byClass).reduce((a, b) => a + b, 0), by_class: byClass },
+      exam: EXAM_NO_MODEL,
+      poll_seconds: 60,
+      done: false,
     };
   }
 
