@@ -40,8 +40,10 @@ On Cloudflare, set `DREAMERS` as a build variable (or in `.env.deploy`): `npm ru
 | `on` | Dreamers are welcome. For a person who has a dreamer, background jobs wait for it. A thought that has waited longer than `DREAMER_PATIENCE_HOURS` (default 24) is answered by the instance's own model instead. A person without a dreamer is served by the instance's own model. |
 | `only` | Dreamers do all the generative work, and the instance's chat models are never called. Work waits until a dreamer connects, however long that takes. |
 
-A person has a dreamer from its first exchange until it has stayed away for 30
-days. With `on`, a kind of work waits only if one of the person's dreamers passed
+A person has a dreamer from its first exchange that names a model until it has
+stayed away for 30 days. A dreamer that names no model (one that signs in before
+it has fetched a model) can do no work and does not count: nothing waits for
+it, and it is not listed among the person's dreamers. With `on`, a kind of work waits only if one of the person's dreamers passed
 the exam for it, or is sitting the exam right now; the rest goes to the
 instance's own model. A dreamer whose exam is still open counts only while it
 was seen in the last 30 minutes (two lease times: a dreamer at work calls at
@@ -438,6 +440,15 @@ Request:
   and keeps it for as long as it uses that sign-in. `name` is shown to the
   person, at most 64 characters. The
   other fields are optional; without `context` no thought is held back for size.
+- An exchange without `dreamer.model` only looks in. It is answered like any
+  other, so a dreamer can check its sign-in before it has a model: `queue` says
+  what waits, `thoughts` is empty whatever `want` says, and `exam` is
+  `{"state": "pending", ...}` with every class `false` and a `note` that says
+  no model was named. Nothing is stored for it: no dreamer, no exam, and with
+  `on` the instance's own model goes on doing the person's work. Results in
+  such an exchange are in `ignored`, `working` renews nothing, and
+  `poll_seconds` is 60. The exam starts with the first exchange that names a
+  model. A dreamer of the same id that named a model earlier stays as it was.
 - `results`: at most 16. Each has `text` (at most `max_result_bytes` bytes of
   UTF-8) or `error`. With `retry: true` the thought goes back in the queue (the
   model crashed, the run was cancelled). With `retry: false` this thought cannot
@@ -509,6 +520,8 @@ Response 200:
   thoughts that are waiting or leased plus conversations that wait to be read
   and have no thought yet (they count as `extract`), `by_class` splits `open`.
 - `exam.state`: `pending`, `passed` (every class), `partial` or `failed` (none).
+  `pending` with a `note` means the exam has not started because the exchange
+  named no model.
 - `poll_seconds`: call again after this long if no result is ready sooner. 5
   while there is work, 60 when idle.
 - `done: true`: nothing is left for this dreamer right now.
