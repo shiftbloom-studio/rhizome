@@ -166,9 +166,8 @@ export function App() {
     return (
       <div className="center-message">
         <Wordmark />
-        <p>You're signed in as <strong>{me.email}</strong>, but no memory is linked to this address yet.</p>
-        <p className="muted">An administrator links it with <code>PATCH /v1/admin/users/&lt;id&gt;</code> and your email address.</p>
-        <Footer signOut={me.signOut} />
+        <p>You're signed in as <strong>{me.email}</strong>, but no memory belongs to this account yet.</p>
+        <Footer signOut={me.signOut} account={me.account} />
       </div>
     );
   }
@@ -305,7 +304,7 @@ export function App() {
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
-        <Footer signOut={me.signOut} />
+        <Footer signOut={me.signOut} account={me.account} />
       </aside>
 
       {result && !selected && (
@@ -358,14 +357,22 @@ function Wordmark() {
   );
 }
 
-function Footer({ signOut }: { signOut?: string | null }) {
+function Footer({ signOut, account }: { signOut?: string | null; account?: string | null }) {
+  // The page's policy allows no form posts: sign out with fetch, then follow the server to stem's sign-out.
   const leave = async () => {
-    await fetch(signOut!, { method: "POST", credentials: "same-origin" }).catch(() => undefined);
-    window.location.assign("/auth/login");
+    const res = await fetch(signOut!, { method: "POST", credentials: "same-origin", headers: { "x-rhizome": "1" } }).catch(() => null);
+    const { location } = ((await res?.json().catch(() => ({}))) ?? {}) as { location?: string };
+    window.location.assign(location && /^(https?:\/\/|\/(?![/\\]))/.test(location) ? location : "/");
   };
   return (
     <footer className="foot">
       <a href="/privacy">Privacy</a> · <a href="/imprint">Imprint</a> · <a href="https://github.com/shiftbloom-studio/rhizome">MIT</a>
+      {account && (
+        <>
+          {" · "}
+          <a href={account} rel="noreferrer">stem account</a>
+        </>
+      )}
       {signOut && (
         <>
           {" · "}

@@ -25,8 +25,36 @@ if (missing.length) {
 
 let config = readFileSync("wrangler.jsonc", "utf8");
 for (const k of Object.keys(KEYS)) config = config.replaceAll(`<${k}>`, JSON.stringify(env[k]).slice(1, -1));
-// Optional settings (<NAME?>): Cloudflare Access for the explorer, operator details for the legal pages.
+// Optional settings (<NAME?>): sign-in with stem, operator details for the legal pages.
+if (env.STEM_ISSUER) {
+  let ok = false;
+  try {
+    const u = new URL(env.STEM_ISSUER);
+    ok = u.protocol === "https:" && u.origin === env.STEM_ISSUER.replace(/\/$/, "");
+  } catch {}
+  if (!ok) {
+    console.error("STEM_ISSUER must be stem's https origin, e.g. https://stem.example.com");
+    process.exit(1);
+  }
+}
+if (env.STEM_APP && !/^[a-z][a-z0-9-]{1,39}$/.test(env.STEM_APP)) {
+  console.error("STEM_APP must be an app id: lowercase letters, digits and dashes");
+  process.exit(1);
+}
 config = config.replace(/<([A-Z0-9_]+)\?>/g, (_m, k) => JSON.stringify(env[k] ?? "").slice(1, -1));
+// STEM_SERVICE: name of the stem Worker on the same account. Adds the AppGateway binding STEM.
+if (env.STEM_SERVICE) {
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(env.STEM_SERVICE)) {
+    console.error("STEM_SERVICE must be the name of the stem Worker, e.g. stem");
+    process.exit(1);
+  }
+  const binding = { binding: "STEM", service: env.STEM_SERVICE, entrypoint: "AppGateway", props: { app: env.STEM_APP || "rhizome" } };
+  if (!config.includes('"services": [],')) {
+    console.error('wrangler.jsonc has no "services": [] to fill in');
+    process.exit(1);
+  }
+  config = config.replace('"services": [],', `"services": [${JSON.stringify(binding)}],`);
+}
 const left = config.replace(/^\s*\/\/.*$/gm, "").match(/<[A-Z0-9_]+>/);
 if (left) {
   console.error(`Unfilled placeholder ${left[0]} in wrangler.jsonc`);

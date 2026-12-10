@@ -4,7 +4,7 @@
 // MemoryObject. All memory logic lives in the Durable Object.
 
 import { Hono, type Context } from "hono";
-import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, validGrantPattern } from "./auth";
+import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import type { Env } from "./env";
 import { ForbiddenError, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
 import { can, isValidScope, isValidSlug, recallScopes, type Client, type Grants } from "./scopes";
@@ -17,11 +17,14 @@ import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
 import { mcpResponse, rpcError } from "./mcp";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
-import { login } from "./login";
+import { signin } from "./signin";
+import { linkByHand, preflight, reconcile, RECONCILE_CRON } from "./people";
+import { stemProblem, StemUnavailable } from "./stem";
 import { callFromHook, cwdFromHook, HOOK_FORMATS, hookOutput, ordersEnabled, projectFromPath, type HookFormat } from "./orders";
 
 import { FlagCache } from "./flags";
 import { compute } from "./compute";
+import { oneLine } from "./logline";
 
 export { MemoryObject } from "./memory-object";
 
@@ -39,6 +42,8 @@ class HttpError extends Error {
 app.onError((err, c) => {
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
   if (err instanceof ForbiddenError) return c.json({ error: err.message }, 403);
+  if (err instanceof SuspendedError) return c.json({ error: err.message }, 403);
+  if (err instanceof StemUnavailable) return c.json({ error: err.message }, 503);
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON body" }, 400);
   const message = err instanceof Error ? err.message : String(err);
   // Validation errors thrown inside the Durable Object arrive as plain errors.
@@ -60,16 +65,16 @@ app.use("*", async (c, next) => {
 
 app.get("/v1/health", (c) => c.json({ ok: true, version: VERSION }));
 
-// Public pages: imprint, privacy policy, fonts and icon (bypassed in Cloudflare Access).
+// Public pages: imprint, privacy policy, fonts and icon.
 for (const [path, kind] of Object.entries(LEGAL_PATHS)) app.get(path, (c) => legalPage(kind, c.env));
 app.get("/fonts/fonts.css", (c) => fontCss(c.executionCtx));
 app.get("/fonts/:host{fs|gs}/:path{.+}", (c) => fontFile(c.req.param("host"), c.req.param("path")));
 app.get("/favicon.svg", () => new Response(FAVICON, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=604800" } }));
 
-// Memory explorer API, for the signed-in person (Cloudflare Access, password or proxy, see identity.ts).
+// Memory explorer API, for the person signed in with stem (see identity.ts and signin.ts).
 app.route("/ui/api", explorer);
 app.route("/", oauth);
-app.route("/", login);
+app.route("/", signin);
 
 // ---------------------------------------------------------------------- mcp
 
@@ -210,6 +215,39 @@ admin.patch("/users/:id", async (c) => {
 });
 
 admin.get("/users/:id/clients", async (c) => c.json({ clients: await listClients(c.env, c.req.param("id")) }));
+
+// People from stem (src/people.ts, docs/stem.md).
+admin.use("/stem/*", async (c, next) => {
+  const problem = stemProblem(c.env);
+  if (problem) throw new HttpError(404, `stem is not configured (${problem})`);
+  await next();
+});
+admin.use("/users/:id/stem", async (c, next) => {
+  const problem = stemProblem(c.env);
+  if (problem) throw new HttpError(404, `stem is not configured (${problem})`);
+  await next();
+});
+
+/** What the switch to stem would do to every person here. Reads only. */
+admin.get("/stem/preflight", async (c) => c.json(await preflight(c.env)));
+
+/** Reconcile with stem's directory now, and bring every memory in line. `{"suspendNow": true}` suspends people missing from it at once, without waiting for a second run. */
+admin.post("/stem/sync", async (c) => {
+  const b = await body<{ suspendNow?: unknown }>(c);
+  return c.json(await reconcile(c.env, Date.now(), { suspendNow: b.suspendNow === true, everyone: true }));
+});
+
+/** Links a person to a stem account by hand, for an address that differs between the two. */
+admin.put("/users/:id/stem", async (c) => {
+  const b = await body<{ sub?: string; move?: unknown }>(c);
+  const sub = str(b.sub, "sub", 255)?.trim();
+  if (!sub) throw new HttpError(400, "sub is required: the person's stem user id");
+  const res = await linkByHand(c.env, c.req.param("id"), sub, b.move === true);
+  if (res === "unknown user") throw new HttpError(404, res);
+  if (res === "taken") throw new HttpError(400, 'another person here is linked to this stem account already; send "move": true to move it to this person (the other one keeps their memory, without the account)');
+  if (res === "not a member") throw new HttpError(400, "this stem account must be in one of rhizome's organizations in stem");
+  return c.json(res);
+});
 
 admin.post("/clients/:id/keys", async (c) => {
   const b = await body<{ label?: string; expiresAt?: number | string }>(c);
@@ -548,9 +586,19 @@ app.notFound(async (c) => {
 
 export default {
   fetch: app.fetch,
-  /** Nightly reflection for every person: consolidation, decay, profile distillation. */
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
-    const { results } = await env.CONTROL_DB.prepare("SELECT id FROM users").all<{ id: string }>();
+  /** Every 10 minutes: reconcile with stem. Nightly: reflection for every person (consolidation, decay, profile distillation). */
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (event.cron === RECONCILE_CRON) {
+      if (stemProblem(env)) return;
+      ctx.waitUntil(
+        reconcile(env).then(
+          (r) => console.log("reconcile", JSON.stringify({ ...r, errors: r.errors.length })),
+          (e) => console.error("reconcile failed:", oneLine(e)),
+        ),
+      );
+      return;
+    }
+    const { results } = await env.CONTROL_DB.prepare("SELECT id FROM users WHERE suspended_at IS NULL").all<{ id: string }>();
     ctx.waitUntil(
       Promise.allSettled([
         ...results.map((u) => env.MEMORY.get(env.MEMORY.idFromName(`user:${u.id}`)).requestReflection()),
