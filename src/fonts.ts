@@ -14,20 +14,28 @@ const FONT_CSS = [
 const FONT_HOSTS: Record<string, string> = { fs: "https://cdn.fontshare.com/", gs: "https://fonts.gstatic.com/" };
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
+/** The Node build has no Cache API: there the CSS is kept in the process instead. */
+let memo: string | null = null;
+
 export async function fontCss(ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
-  const cache = (caches as unknown as { default: Cache }).default;
+  const cache = (globalThis as { caches?: { default: Cache } }).caches?.default ?? null;
   const key = new Request("https://rhizome.internal/fonts.css?v=1");
-  const hit = await cache.match(key);
+  const hit = cache ? await cache.match(key) : null;
   if (hit) return hit;
-  const parts = await Promise.all(FONT_CSS.map((u) => fetch(u, { headers: { "user-agent": UA } }).then((r) => (r.ok ? r.text() : ""))));
+  const headers = { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=86400" };
+  if (!cache && memo) return new Response(memo, { headers });
+  const parts = await Promise.all(FONT_CSS.map((u) => fetch(u, { headers: { "user-agent": UA } }).then((r) => (r.ok ? r.text() : "")).catch(() => "")));
   const css = parts
     .join("\n")
     .replace(
       /url\((['"]?)(?:https?:)?\/\/(cdn\.fontshare\.com|fonts\.gstatic\.com)\/([^'")]+)\1\)/g,
       (_m, _q, host: string, path: string) => `url(/fonts/${host.startsWith("cdn") ? "fs" : "gs"}/${path})`,
     );
-  const res = new Response(css, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=86400" } });
-  if (css.length > 100) ctx.waitUntil(cache.put(key, res.clone()));
+  const res = new Response(css, { headers });
+  if (css.length > 100) {
+    if (cache) ctx.waitUntil(cache.put(key, res.clone()));
+    else memo = css;
+  }
   return res;
 }
 

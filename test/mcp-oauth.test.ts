@@ -1,38 +1,40 @@
 // SPDX-License-Identifier: MIT
 // The whole connector flow through the Worker: discovery, dynamic registration,
-// consent behind Access, code exchange with PKCE, refresh rotation, MCP tool calls
+// consent for a person signed in with stem, code exchange with PKCE, refresh rotation, MCP tool calls
 // with the issued token, revocation and the import endpoint.
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-vi.mock("../src/access", () => ({
-  verifyAccess: async (jwt: string | undefined) => (jwt === "good-jwt" ? { email: "person@example.com", sub: "s1" } : null),
-}));
+import { beforeEach, describe, expect, it } from "vitest";
 
 import worker from "../src/index";
+import { createSession } from "../src/identity";
 import { MemoryObject } from "../src/memory-object";
 import { fakeD1 } from "./support/fake-d1";
 import { fakeEnv, fakeState } from "./support/fake-do";
+import { fakeStem, stemEnv } from "./support/fake-stem";
 
 const HOST = "https://memory.example.com";
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 
 let env: Record<string, unknown>;
 let d1: ReturnType<typeof fakeD1>;
+/** The signed-in person's session cookie. */
+let signedIn: { cookie: string };
 
-beforeEach(() => {
+beforeEach(async () => {
   d1 = fakeD1();
-  d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('u1', 'Person', 0, 'person@example.com')");
+  d1.db.exec("INSERT INTO users (id, name, created_at, email, stem_sub) VALUES ('u1', 'Person', 0, 'person@example.com', 's1')");
   const fake = fakeEnv(() => JSON.stringify({ facts: [], entities: [] }));
   const s = fakeState();
   const mo = new MemoryObject(s.state as never, { ...fake.env, EXTRACTION: "off" } as never);
   env = {
     ...fake.env,
+    ...stemEnv(fakeStem()),
+    ...fake.env,
+    EXTRACTION: undefined,
     CONTROL_DB: d1.binding,
-    ACCESS_AUD: "aud",
-    ACCESS_TEAM_DOMAIN: "team.example.com",
     MEMORY: { idFromName: (n: string) => n, get: () => mo },
   };
+  signedIn = { cookie: `__Host-rz_session=${await createSession(env as never, { userId: "u1", sub: "s1" })}` };
 });
 
 const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
@@ -56,7 +58,7 @@ async function connect() {
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const q = new URLSearchParams({ response_type: "code", client_id, redirect_uri: REDIRECT, state: "xyz", code_challenge: challenge, code_challenge_method: "S256", scope: "memory", resource: `${HOST}/mcp` });
 
-  const consent = await call(`/oauth/authorize?${q}`, { headers: { "cf-access-jwt-assertion": "good-jwt" } });
+  const consent = await call(`/oauth/authorize?${q}`, { headers: signedIn });
   expect(consent.status).toBe(200);
   const html = await consent.text();
   expect(html).toContain("Connect Claude?");
@@ -69,8 +71,8 @@ async function connect() {
   const post = (extra: Record<string, string>, headers: Record<string, string> = {}) =>
     call("/oauth/authorize", {
       ...form({ ...fields, ...extra }),
-      // Browsers send Origin: null here when the page came through the Access sign-in redirects.
-      headers: { "content-type": "application/x-www-form-urlencoded", "cf-access-jwt-assertion": "good-jwt", origin: "null", "sec-fetch-site": "same-origin", ...headers },
+      // Browsers send Origin: null here when the page came through the sign-in redirects.
+      headers: { "content-type": "application/x-www-form-urlencoded", ...signedIn, origin: "null", "sec-fetch-site": "same-origin", ...headers },
     });
   expect((await post({})).status).toBe(403); // no consent token
   expect((await post({ consent: consentToken.replace(/.$/, (ch) => (ch === "0" ? "1" : "0")) })).status).toBe(403);
@@ -135,22 +137,22 @@ describe("OAuth", () => {
     expect((await rpc(fresh.access_token, "ping")).status).toBe(401);
   });
 
-  it("refuses a consent without Access, a cross-site approval, a wrong verifier and an unregistered redirect", async () => {
+  it("refuses a consent without sign-in, a cross-site approval, a wrong verifier and an unregistered redirect", async () => {
     const reg = (await (await call("/oauth/register", { method: "POST", body: JSON.stringify({ client_name: "Evil", redirect_uris: ["https://evil.example/cb"] }) })).json()) as { client_id: string };
     const q = (extra: Record<string, string> = {}) =>
       new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "https://evil.example/cb", code_challenge: "a".repeat(43), code_challenge_method: "S256", ...extra });
-    expect((await call(`/oauth/authorize?${q()}`)).status).toBe(401);
-    const page = await (await call(`/oauth/authorize?${q()}`, { headers: { "cf-access-jwt-assertion": "good-jwt" } })).text();
+    expect((await call(`/oauth/authorize?${q()}`)).status).toBe(302); // to sign-in with stem
+    const page = await (await call(`/oauth/authorize?${q()}`, { headers: signedIn })).text();
     expect(page).toContain("rhizome does not know this address");
-    expect((await call(`/oauth/authorize?${q({ redirect_uri: "https://other.example/cb" })}`, { headers: { "cf-access-jwt-assertion": "good-jwt" } })).status).toBe(400);
-    const plain = await call(`/oauth/authorize?${q({ code_challenge_method: "plain" })}`, { headers: { "cf-access-jwt-assertion": "good-jwt" } });
+    expect((await call(`/oauth/authorize?${q({ redirect_uri: "https://other.example/cb" })}`, { headers: signedIn })).status).toBe(400);
+    const plain = await call(`/oauth/authorize?${q({ code_challenge_method: "plain" })}`, { headers: signedIn });
     expect(new URL(plain.headers.get("location")!).searchParams.get("error")).toBe("invalid_request");
-    const lookalike = await call(`/oauth/authorize?${q({ resource: `${HOST}.evil.example/mcp` })}`, { headers: { "cf-access-jwt-assertion": "good-jwt" } });
+    const lookalike = await call(`/oauth/authorize?${q({ resource: `${HOST}.evil.example/mcp` })}`, { headers: signedIn });
     expect(new URL(lookalike.headers.get("location")!).searchParams.get("error")).toBe("invalid_target");
 
     const crossSite = await call("/oauth/authorize", {
       ...form({ client_id: reg.client_id, redirect_uri: "https://evil.example/cb", code_challenge: "a".repeat(43), agent: "x", provider: "y", decision: "allow" }),
-      headers: { "content-type": "application/x-www-form-urlencoded", "cf-access-jwt-assertion": "good-jwt", origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      headers: { "content-type": "application/x-www-form-urlencoded", ...signedIn, origin: "https://evil.example", "sec-fetch-site": "cross-site" },
     });
     expect(crossSite.status).toBe(403);
     expect(d1.db.prepare("SELECT count(*) AS n FROM oauth_grants").get()).toEqual({ n: 0 });

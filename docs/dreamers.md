@@ -32,7 +32,7 @@ repository (`rhizome-dreamer`); anything that speaks the protocol below works.
 
 ## Modes
 
-Set `DREAMERS` as a Worker variable in `wrangler.jsonc`, or in `.env` on Node.
+On Cloudflare, set `DREAMERS` as a build variable (or in `.env.deploy`): `npm run config` writes it into the Worker's variables. On Node, set it in `.env`.
 
 | `DREAMERS` | What happens |
 | --- | --- |
@@ -132,7 +132,9 @@ with what memory holds now, and a late answer to a deleted thought is ignored.
 
 Thoughts hold parts of your conversations and notes for as long as their job is
 unfinished. They live in the same per-person store as the memory itself and are
-deleted when the job is done. Logs carry thought ids and counts only.
+deleted when the job is done, or when it has used up its tries and will not run
+again: such a thought is no longer handed out, and a late answer to it is in
+`ignored`. Logs carry thought ids and counts only.
 
 ### Order of work
 
@@ -159,6 +161,33 @@ nothing else is left, rhizome starts a dream pass for it right away instead of
 waiting for ten quiet minutes, unless the pass is finished and no note has
 arrived since.
 
+### A dream pass uses the slots a dreamer has
+
+The instance's own model reads one neighbourhood of a dream pass after the
+other. For a dreamer, as many neighbourhoods are out at a time as its exchange
+asks for (`want`), at most 16 for a person, and the exchange that brings an
+answer is handed the next one. When the alarm starts the pass before a dreamer
+is there, one neighbourhood waits, and the pass widens with the dreamer's first
+answer.
+
+- No note is in two neighbourhoods that are out together. A note close to two
+  of them is shown in the one that went out first; the other is built without
+  it. The notes an existing rollup lists count as part of the neighbourhood that
+  shows the rollup.
+- A neighbourhood sees memory as it was when it was handed out. A rollup or a
+  rewording that another answer writes meanwhile is not in it. It is embedded
+  in the same exchange and shown to the neighbourhoods built after it; notes of
+  the same kind that were already out meet it in the next pass.
+- Each answer goes through the same guards as before and is applied only while
+  every note it was shown is unchanged. Otherwise that one neighbourhood is
+  asked again, first in line; the others are not touched.
+- An answer that cannot be used is asked again after one minute and after five,
+  then given up for this pass (`dream.skipped`), as on the instance's own model.
+  While one neighbourhood is in its tries, new ones go out one at a time.
+- A pass that stops in the middle (the dreamer leaves, is stopped, or a lease
+  runs out) goes on where it stopped: what was out is handed out again as it
+  was asked, and the walk behind it is kept.
+
 A thought is not handed to a dreamer whose context window is too small for it:
 `ceil((system.length + user.length) / 3) + max_tokens > context`. It waits for a
 bigger dreamer, or in `on` mode for patience. While it waits it holds nothing
@@ -174,6 +203,23 @@ small local model otherwise reads such things as one-off details and returns
 nothing for the first conversation about them. The instance's own model keeps
 its prompt unchanged in every mode, also when it takes a conversation over
 after the patience with `on`.
+
+### What a dreamer is asked without thinking
+
+The comparison of an extraction (the second thought of a conversation, which
+says whether a new fact repeats, replaces or contradicts a stored one) goes out
+with `thinking: false` and a smaller `max_tokens` (400). Its answer is one
+verdict per pair, and on a small local model nearly all of what this thought
+wrote was reasoning; without it the model decided the same in half a second.
+Extraction, dreaming, settling and tagging never asked for thinking. Filing
+records and the digests of a reflection do (`thinking: true`): without it a
+small model filed the same notes more coarsely, and one records answer in 18
+did not fit its token limit. The instance's own model keeps its calls unchanged
+in every mode.
+
+The exam asks the comparison the same way. Since a result belongs to the
+questions as they were sent, every dreamer sits the exam once more at its first
+exchange after an update that changes one.
 
 ### Conversations are read one after another
 
@@ -214,8 +260,23 @@ lost. With `on`, the patience of a conversation counts from its arrival.
 ### Leases
 
 A thought handed to a dreamer is leased to it for 15 minutes. The dreamer renews
-the lease by naming the thought under `working` in a later exchange. When the
-lease runs out the thought goes back in the queue and another dreamer, or the
+the lease by naming the thought under `working` in a later exchange, and it
+names every thought it still holds in every exchange: a thought leased to a
+dreamer that an exchange of that dreamer neither answers nor names goes back in
+the queue at once, to that exchange first if it asks for work. So a dreamer
+whose process was stopped hard and started again goes on with its first
+exchange instead of waiting for its own leases to run out. Nothing is lost and
+nothing is done twice: a thought other than a conversation keeps its id, a
+conversation's prompt is built again, and no try of a job is used.
+
+Run one process per sign-in. Two processes that share a dreamer id take each
+other's work with every exchange, because neither names what the other holds:
+each thought is then thought about twice, the first answer is taken and the
+second is in `ignored`, and a conversation whose prompt was built again in
+between is read from the start. Memory stays right, but most of the thinking is
+wasted. A second machine signs in on its own and gets its own dreamer id.
+
+When a lease runs out the thought goes back in the queue and another dreamer, or the
 same one, can take it (a conversation prompt is built again then, with a new
 id). An answer that arrives after the lease ran out is still taken as long as
 nobody else was handed the work, and naming the thought under `working` takes
@@ -294,8 +355,18 @@ exchange. Whatever scopes are sent along with `compute: true` are dropped.
 request with exactly `scope=compute` shows its own consent page, which says what
 a dreamer is sent and what it cannot do, and has no agent or provider fields. On
 approval rhizome creates or reuses the person's client `dreamer` / `local`.
+The consent page needs the person signed in, through stem like the explorer
+([stem.md](stem.md)); a stem account without access to rhizome is refused there.
 `compute` cannot be combined with `memory`. `resource` may be the instance's
 origin or `<origin>/v1/compute`.
+
+When the person is suspended in stem, the exchange answers 403 with the code
+`suspended` (`access to this memory was removed in stem; …`) and refresh tokens
+are refused without being used up. Once access is back, the same sign-in works
+again without a new consent. Revoking the refresh token (`/oauth/revoke`, which
+the dreamer's logout calls) ends the grant and its access tokens: they answer
+401 `bad_key` from then on. A person from before stem who is not linked to a
+stem account keeps working dreamers and keys, like their other agents.
 
 **API key.** The admin API accepts the grant:
 
@@ -329,7 +400,7 @@ No authentication.
 ```
 
 `dreamers` is `off`, `on` or `only`. With `off`, every other compute route
-answers 404 `{ "error": "dreamers are off on this instance" }`. More entries may
+answers 404 `{ "error": "dreamers are off on this instance", "code": "dreamers_off" }`. More entries may
 appear under `auth` later; ignore the ones you do not know.
 
 ### `POST /v1/compute/exchange`
@@ -372,7 +443,9 @@ Request:
   model crashed, the run was cancelled). With `retry: false` this thought cannot
   be done by a dreamer: its job fails the normal way with `only`, and is taken by
   the instance's own model at its next alarm with `on`.
-- `working`: ids still being thought about, at most 64. Their leases are renewed,
+- `working`: every id still being thought about or held for later, at most 64.
+  A thought leased to this dreamer that is neither here nor in `results` goes
+  back in the queue with this exchange (see Leases). Their leases are renewed,
   also one that ran out a moment ago if nobody else was handed the work, for up
   to `max_hold_seconds` after the thought was handed out. An id that is past
   that is not an error and is not listed anywhere: it is simply not renewed.
@@ -457,7 +530,7 @@ status alone when it does not know the code.
 | 400 | `bad_body` | The body is not JSON or not what the protocol asks for, including a `protocol` that is missing or not a number. | A fault in the dreamer: stop and report it. |
 | 401 | `bad_key` | No key, or one that is unknown, revoked or expired. | Refresh the OAuth token, or ask the person to sign in again. |
 | 403 | `no_compute_grant` | The key is a memory key, not a dreamer's. | Stop: the person has to make a dreamer's key or sign in with the scope `compute`. |
-| 403 | `suspended` | The person lost access to this instance. Nothing is deleted, and the key works again once access is back. | Stop working, try again much later. |
+| 403 | `suspended` | The person lost access to this instance (removed from rhizome's organizations in stem; `error` is `access to this memory was removed in stem; …`). Nothing is deleted, and the key works again once access is back. | Stop working, try again much later. |
 | 403 | `dreamer_id_taken` | The `dreamer.id` belongs to another key or OAuth client of the person. | Make a new id and call again. |
 | 404 | `dreamers_off` | This instance takes no dreamers (`DREAMERS` is unset or `off`). | Stop; `GET /v1/compute/info` says when that changes. |
 | 404 | `not_found` | No such compute route. | A fault in the dreamer: stop and report it. |
@@ -517,18 +590,19 @@ The explorer shows one line in its side panel while jobs wait for a dreamer.
 
 ## Try it on the Node build
 
-You need the Node setup from the README and a model server for embeddings. A
-chat model is not needed.
+You need the Node setup from the README (with stem for sign-in) and a model
+server for embeddings. A chat model is not needed.
 
 1. In `.env`, set `DREAMERS=only`, keep `EMBEDDING_MODEL`, and remove
    `EXTRACTION_MODEL` if you like. Set `ADMIN_TOKEN` to a long random string.
    Then start the server with `npm run local`. It prints `dreamers only: …` on start.
 
-2. Make a person, a key for an agent and a key for the dreamer:
+2. Your memory comes from stem: be in rhizome's organization there, then sign
+   in at your `PUBLIC_URL` (or run `POST /v1/admin/stem/sync`). Your user id is
+   `userId` at `/ui/api/me`, or your `id` in `GET /v1/admin/stem/preflight`.
+   Make a key for an agent and a key for the dreamer:
 
    ```sh
-   curl -X POST http://localhost:8787/v1/admin/users \
-     -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"name":"me"}'
    curl -X POST http://localhost:8787/v1/admin/clients \
      -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" \
      -d '{"userId":"<id from above>","agent":"claude-code","provider":"anthropic"}'
@@ -537,9 +611,8 @@ chat model is not needed.
      -d '{"userId":"<id from above>","agent":"dreamer","provider":"local","grants":{"read":[],"write":[],"compute":true}}'
    ```
 
-   Each client response contains its `apiKey` once. If you signed in to the
-   explorer first, your user id is `userId` at `/ui/api/me` and you can skip the
-   first call.
+   Each client response contains its `apiKey` once. The real dreamer program
+   can sign in over OAuth instead of using a key.
 
 3. Store a conversation with the agent's key and look at the stats. The
    extraction waits:
@@ -552,8 +625,11 @@ chat model is not needed.
    # … "compute": { "mode": "only", "jobs_waiting": 1, "stuck": 0, "open": 1, "unserved": [{ "class": "extract", "open": 1, "why": "no dreamer has connected yet" }], "dreamers": [] }
    ```
 
-4. Point a dreamer at `http://localhost:8787` with the dreamer's key. To see the
-   protocol by hand, send an exchange yourself:
+4. Point a dreamer at `http://localhost:8787` with the dreamer's key. The dreamer
+   program (`rhizome-dreamer`) can sign in over OAuth instead: give it your
+   `PUBLIC_URL` (the address behind TLS that stem sends you back to), approve it
+   on the consent page after signing in with stem, and it needs no key. To see
+   the protocol by hand, send an exchange yourself:
 
    ```sh
    curl -X POST http://localhost:8787/v1/compute/exchange \

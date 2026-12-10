@@ -114,6 +114,28 @@ const EVENTS_RULE =
 const EVENTS_RULE_AFTER = 'Small talk, greetings and one-off task details give {"facts":[],"entities":[]}.';
 export const DREAMER_EXTRACTION_PROMPT = EXTRACTION_PROMPT.replace(EVENTS_RULE_AFTER, EVENTS_RULE_AFTER + EVENTS_RULE);
 
+/**
+ * Calls a dreamer answers without thinking, and the room their answers get. Measured on a
+ * 9B model, the comparison of an extraction (the resolver) wrote about 1 700 tokens of which
+ * 98 % were reasoning; without it, it decided the same in half a second. Its answer is one
+ * verdict per pair for at most 12 facts. The instance's own model keeps its calls as they
+ * are in every mode; nobody measured what the change does to it.
+ *
+ * Filing records is not here, although 82 % of what it wrote was reasoning. Measured without
+ * thinking, one records thought in 18 ran into its token limit and left its 20 notes without
+ * a record, and the same conversations were filed more coarsely (twice the categories, half
+ * the tags, fewer dates). A records thought goes to a dreamer as the instance's own model
+ * is called.
+ */
+const RESOLVER_TOKENS = 400;
+const DREAMER_CALLS = new Map<string, number>([[RESOLVER_PROMPT, RESOLVER_TOKENS]]);
+
+/** A call of a job as a dreamer is asked it: for the calls above without thinking and with fewer tokens, else unchanged. */
+export function callForDreamer<T extends { thinking: boolean }>(system: string, maxTokens: number, extra: T): { maxTokens: number; extra: T } {
+  const room = DREAMER_CALLS.get(system);
+  return room === undefined ? { maxTokens, extra } : { maxTokens: room, extra: { ...extra, thinking: false } };
+}
+
 /** The system prompt a thought carries for a call of a job: the dreamer's variant where there is one. */
 export function promptForDreamer(system: string): string {
   return system === EXTRACTION_PROMPT ? DREAMER_EXTRACTION_PROMPT : system;
@@ -434,9 +456,9 @@ export const EXAM_CASES: ExamCase[] = [
       "Pair 1\nEXISTING: The user prefers short answers.\nNEW: The user likes brief replies.",
       "Pair 2\nEXISTING: The user owns a cat named Miso.\nNEW: The user rides a red road bike.",
     ].join("\n\n"),
-    maxTokens: 1500,
+    maxTokens: RESOLVER_TOKENS,
     json: true,
-    thinking: true,
+    thinking: false,
     grade: (text) =>
       tried(() => {
         const r = validateRelations(parseJsonObject(text), 3);
