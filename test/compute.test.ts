@@ -3,19 +3,18 @@
 // limits, the compute grant (a dreamer's key can do nothing else, a memory key
 // cannot think), the OAuth scope for dreamers and the compute block for the person.
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-vi.mock("../src/access", () => ({
-  verifyAccess: async (jwt: string | undefined) => (jwt === "good-jwt" ? { email: "person@example.com", sub: "s1" } : null),
-}));
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { COMPUTE_ERROR_CODES } from "../src/compute";
 import worker from "../src/index";
+import { SUSPENDED_MESSAGE } from "../src/auth";
+import { createSession } from "../src/identity";
 import { MemoryObject } from "../src/memory-object";
 import { MAX_EXCHANGE_BYTES } from "../src/thoughts";
 import { fakeD1 } from "./support/fake-d1";
 import { byText } from "./support/dreamers";
 import { fakeEnv, fakeState } from "./support/fake-do";
+import { fakeStem, stemEnv } from "./support/fake-stem";
 
 const HOST = "https://memory.example.com";
 const REDIRECT = "http://127.0.0.1:8793/callback";
@@ -23,14 +22,17 @@ const ADMIN = "admin-token-for-tests";
 
 let env: Record<string, unknown>;
 let d1: ReturnType<typeof fakeD1>;
+/** What the browser of the signed-in person sends: the session cookie and a same-origin form post. */
+let SIGNED_IN: Record<string, string>;
 
-function start(vars: Record<string, unknown> = { DREAMERS: "on" }) {
+async function start(vars: Record<string, unknown> = { DREAMERS: "on" }) {
   d1 = fakeD1();
-  d1.db.exec("INSERT INTO users (id, name, created_at, email) VALUES ('u1', 'Person', 0, 'person@example.com')");
+  d1.db.exec("INSERT INTO users (id, name, created_at, email, stem_sub) VALUES ('u1', 'Person', 0, 'person@example.com', 's1')");
   const fake = fakeEnv(() => JSON.stringify({ facts: [], entities: [] }));
-  env = { ...fake.env, CONTROL_DB: d1.binding, ACCESS_AUD: "aud", ACCESS_TEAM_DOMAIN: "team.example.com", ADMIN_TOKEN: ADMIN, EXTRACTION: "off", ...vars };
+  env = { ...stemEnv(fakeStem()), ...fake.env, CONTROL_DB: d1.binding, ADMIN_TOKEN: ADMIN, EXTRACTION: "off", ...vars };
   const mo = new MemoryObject(fakeState().state as never, env as never);
   env.MEMORY = { idFromName: (n: string) => n, get: () => mo };
+  SIGNED_IN = { cookie: `__Host-rz_session=${await createSession(env as never, { userId: "u1", sub: "s1" })}`, origin: "null", "sec-fetch-site": "same-origin" };
 }
 beforeEach(() => start());
 
@@ -75,12 +77,12 @@ describe("GET /v1/compute/info", () => {
       auth: { oauth: { scope: "compute", authorization_server: HOST }, key: true },
       limits: { max_want: 8, lease_seconds: 900, max_hold_seconds: 3600, max_result_bytes: 200000 },
     });
-    start({ DREAMERS: "only" });
+    await start({ DREAMERS: "only" });
     expect(await (await call("/v1/compute/info")).json()).toMatchObject({ dreamers: "only" });
   });
 
   it("says off by default, and every other compute route answers 404 then", async () => {
-    start({});
+    await start({});
     expect(await (await call("/v1/compute/info")).json()).toMatchObject({ protocol: 1, dreamers: "off" });
     const { apiKey } = await key(COMPUTE);
     for (const res of [await call("/v1/compute/exchange", json(hello(), apiKey)), await call("/v1/compute/exchange", json(hello())), await call("/v1/compute/anything")]) {
@@ -127,6 +129,17 @@ describe("the compute grant", () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: "this key may not think for a memory", code: "no_compute_grant" });
     expect((await call("/v1/memory/me", { headers: { authorization: `Bearer ${apiKey}` } })).status).toBe(200);
+  });
+
+  it("stops for a person whose access was removed in stem, and works again once it is back", async () => {
+    const { apiKey } = await key(COMPUTE);
+    expect((await call("/v1/compute/exchange", json(hello(), apiKey))).status).toBe(200);
+    d1.db.exec("UPDATE users SET suspended_at = 1 WHERE id = 'u1'");
+    const res = await call("/v1/compute/exchange", json(hello(), apiKey));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: SUSPENDED_MESSAGE, code: "suspended" });
+    d1.db.exec("UPDATE users SET suspended_at = NULL WHERE id = 'u1'");
+    expect((await call("/v1/compute/exchange", json(hello(), apiKey))).status).toBe(200);
   });
 });
 
@@ -232,14 +245,21 @@ describe("the error answers of the compute routes", () => {
     expect(await see(broken)).toEqual([500, "internal"]);
     env.MEMORY = memoryOf;
 
-    // The person lost access: made in authenticate() (it throws), told with its own code here.
+    // Only auth.ts's own SuspendedError means a suspended person: a look-alike by name or status is a fault.
     class SuspendedError extends Error {}
     const db = env.CONTROL_DB;
-    env.CONTROL_DB = { prepare: () => { throw new SuspendedError("access to this memory was removed"); } };
-    const gone = await exchange(hello(), dreamer.apiKey);
-    expect(await gone.clone().json()).toEqual({ error: "access to this memory was removed", code: "suspended" });
-    expect(await see(gone)).toEqual([403, "suspended"]);
+    for (const err of [new SuspendedError("look-alike"), Object.assign(new Error("a status of 403"), { status: 403 })]) {
+      env.CONTROL_DB = { prepare: () => { throw err; } };
+      expect(await said(await exchange(hello(), dreamer.apiKey))).toEqual([500, "internal"]);
+    }
     env.CONTROL_DB = db;
+
+    // The person lost access in stem: authenticate() throws, and the answer has its own code.
+    d1.db.exec("UPDATE users SET suspended_at = 1 WHERE id = 'u1'");
+    const gone = await exchange(hello(), dreamer.apiKey);
+    expect(await gone.clone().json()).toEqual({ error: SUSPENDED_MESSAGE, code: "suspended" });
+    expect(await see(gone)).toEqual([403, "suspended"]);
+    d1.db.exec("UPDATE users SET suspended_at = NULL WHERE id = 'u1'");
 
     start({});
     const off = await key(COMPUTE);
@@ -257,7 +277,6 @@ describe("the error answers of the compute routes", () => {
 // ------------------------------------------------------------------ OAuth
 
 const b64url = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const SIGNED_IN = { "cf-access-jwt-assertion": "good-jwt", origin: "null", "sec-fetch-site": "same-origin" };
 
 async function register(scope = "compute") {
   const reg = await call("/oauth/register", json({ client_name: "rhizome dreamer", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none", scope }));
@@ -294,7 +313,7 @@ describe("OAuth for dreamers", () => {
     for (const path of ["/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"]) {
       expect(await (await call(path)).json()).toMatchObject({ scopes_supported: ["memory", "compute"] });
     }
-    start({});
+    await start({});
     expect(await (await call("/.well-known/oauth-authorization-server")).json()).toMatchObject({ scopes_supported: ["memory"] });
     expect((await register()).scope).toBe("memory");
   });
@@ -366,7 +385,7 @@ describe("OAuth for dreamers", () => {
   });
 
   it("refuses the scope while dreamers are off", async () => {
-    start({});
+    await start({});
     const { client_id } = await register();
     const res = await call(authorizeUrl(client_id, pkce().challenge, "compute"), { headers: SIGNED_IN });
     expect(res.status).toBe(302);
@@ -376,17 +395,85 @@ describe("OAuth for dreamers", () => {
   });
 });
 
+describe("the sign-in side in front of the compute routes", () => {
+  const codeOf = async (res: Response) => {
+    const body = (await res.json()) as { error?: unknown; code?: string };
+    expect(typeof body.error).toBe("string");
+    expect(COMPUTE_ERROR_CODES as readonly string[]).toContain(body.code);
+    return [res.status, body.code];
+  };
+
+  it("answers every refusal of a key, a token or a person with a code of the list", async () => {
+    const exchange = (k?: string) => call("/v1/compute/exchange", json(hello(), k));
+    // The explorer's session is no way in: the routes take keys and tokens only.
+    expect(await codeOf(await call("/v1/compute/exchange", { method: "POST", headers: { "content-type": "application/json", cookie: SIGNED_IN.cookie! }, body: JSON.stringify(hello()) }))).toEqual([401, "bad_key"]);
+
+    // A memory connector's OAuth token has no scope compute.
+    const { client_id } = await register("memory");
+    const { verifier, challenge } = pkce();
+    const page = await (await call(authorizeUrl(client_id, challenge, "memory"), { headers: SIGNED_IN })).text();
+    const consent = /name="consent" value="([^"]+)"/.exec(page)![1]!;
+    const approve = await call("/oauth/authorize", form({ client_id, redirect_uri: REDIRECT, state: "xyz", code_challenge: challenge, resource: "", consent, decision: "allow", agent: "claude", provider: "anthropic" }, SIGNED_IN));
+    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+    const memoryToken = ((await (await call("/oauth/token", form({ grant_type: "authorization_code", code, code_verifier: verifier, client_id, redirect_uri: REDIRECT }))).json()) as { access_token: string }).access_token;
+    expect(await codeOf(await exchange(memoryToken))).toEqual([403, "no_compute_grant"]);
+
+    // A dreamer's token: expired, then revoked (the dreamer's logout).
+    const dreamer = await connect();
+    expect((await exchange(dreamer.access_token)).status).toBe(200);
+    d1.db.prepare("UPDATE api_keys SET expires_at = 1 WHERE label = 'oauth' AND client_id IN (SELECT id FROM clients WHERE agent = 'dreamer')").run();
+    expect(await codeOf(await exchange(dreamer.access_token))).toEqual([401, "bad_key"]);
+    const fresh = (await (await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: dreamer.refresh_token, client_id: dreamer.client_id }))).json()) as { access_token: string; refresh_token: string; scope: string };
+    expect(fresh.scope).toBe("compute");
+    expect((await exchange(fresh.access_token)).status).toBe(200);
+    expect((await call("/oauth/revoke", form({ token: fresh.refresh_token, client_id: dreamer.client_id }))).status).toBe(200);
+    expect(await codeOf(await exchange(fresh.access_token))).toEqual([401, "bad_key"]);
+
+    // A person who is not linked to a stem account (from before stem, say): their agents and dreamers are untouched.
+    d1.db.exec("UPDATE users SET stem_sub = NULL WHERE id = 'u1'");
+    const unlinked = hello({ dreamer: { ...hello().dreamer, id: "dr_unlinked01" } });
+    expect((await call("/v1/compute/exchange", json(unlinked, (await key(COMPUTE)).apiKey))).status).toBe(200);
+  });
+
+  it("stops a suspended person's dreamer with the code suspended, keeps everything, and lets the same sign-in work again", async () => {
+    const memory = await key();
+    const stored = await call("/v1/memory/episodes", json({ messages: [{ role: "user", content: "I keep bees on the roof." }] }, memory.apiKey));
+    expect(stored.status).toBe(201);
+    const items = async () => ((await (await call("/v1/memory/stats", { headers: { authorization: `Bearer ${memory.apiKey}` } })).json()) as { items: number }).items;
+    const before = await items();
+    const dreamer = await connect();
+    expect((await call("/v1/compute/exchange", json(hello(), dreamer.access_token))).status).toBe(200);
+
+    // Removed in stem: reconcile sets suspended_at (src/people.ts).
+    d1.db.exec("UPDATE users SET suspended_at = 1 WHERE id = 'u1'");
+    const res = await call("/v1/compute/exchange", json(hello(), dreamer.access_token));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: SUSPENDED_MESSAGE, code: "suspended" });
+    // The refresh is refused without being used up.
+    expect((await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: dreamer.refresh_token, client_id: dreamer.client_id }))).status).toBe(403);
+
+    // Back in stem: the same token and the same refresh token work, nothing was deleted, no new consent.
+    d1.db.exec("UPDATE users SET suspended_at = NULL WHERE id = 'u1'");
+    expect((await call("/v1/compute/exchange", json(hello(), dreamer.access_token))).status).toBe(200);
+    const again = await call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: dreamer.refresh_token, client_id: dreamer.client_id }));
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { scope: string }).scope).toBe("compute");
+    expect(await items()).toBe(before);
+    expect(before).toBeGreaterThan(0);
+  });
+});
+
 describe("what the person sees", () => {
   it("has the compute block in the explorer's /ui/api/me with dreamers on, and not without", async () => {
     const { apiKey } = await key(COMPUTE);
     await call("/v1/compute/exchange", json(hello(), apiKey));
-    const me = (await (await call("/ui/api/me", { headers: { "cf-access-jwt-assertion": "good-jwt" } })).json()) as { stats: { compute?: unknown } };
+    const me = (await (await call("/ui/api/me", { headers: { cookie: SIGNED_IN.cookie! } })).json()) as { stats: { compute?: unknown } };
     expect(me.stats.compute).toMatchObject({ mode: "on", jobs_waiting: 0, open: 0, dreamers: [{ name: "studio-pc", model: "test.gguf", exam: "pending", thoughts_done: 0 }] });
     const viaKey = (await (await call("/v1/memory/stats", { headers: { authorization: `Bearer ${(await key()).apiKey}` } })).json()) as { compute?: unknown };
     expect(viaKey.compute).toMatchObject({ mode: "on" });
 
-    start({});
-    const off = (await (await call("/ui/api/me", { headers: { "cf-access-jwt-assertion": "good-jwt" } })).json()) as { stats: Record<string, unknown> };
+    await start({});
+    const off = (await (await call("/ui/api/me", { headers: { cookie: SIGNED_IN.cookie! } })).json()) as { stats: Record<string, unknown> };
     expect(off.stats).not.toHaveProperty("compute");
   });
 });

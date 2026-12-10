@@ -294,8 +294,18 @@ exchange. Whatever scopes are sent along with `compute: true` are dropped.
 request with exactly `scope=compute` shows its own consent page, which says what
 a dreamer is sent and what it cannot do, and has no agent or provider fields. On
 approval rhizome creates or reuses the person's client `dreamer` / `local`.
+The consent page needs the person signed in, through stem like the explorer
+([stem.md](stem.md)); a stem account without access to rhizome is refused there.
 `compute` cannot be combined with `memory`. `resource` may be the instance's
 origin or `<origin>/v1/compute`.
+
+When the person is suspended in stem, the exchange answers 403 with the code
+`suspended` (`access to this memory was removed in stem; …`) and refresh tokens
+are refused without being used up. Once access is back, the same sign-in works
+again without a new consent. Revoking the refresh token (`/oauth/revoke`, which
+the dreamer's logout calls) ends the grant and its access tokens: they answer
+401 `bad_key` from then on. A person from before stem who is not linked to a
+stem account keeps working dreamers and keys, like their other agents.
 
 **API key.** The admin API accepts the grant:
 
@@ -329,7 +339,7 @@ No authentication.
 ```
 
 `dreamers` is `off`, `on` or `only`. With `off`, every other compute route
-answers 404 `{ "error": "dreamers are off on this instance" }`. More entries may
+answers 404 `{ "error": "dreamers are off on this instance", "code": "dreamers_off" }`. More entries may
 appear under `auth` later; ignore the ones you do not know.
 
 ### `POST /v1/compute/exchange`
@@ -457,7 +467,7 @@ status alone when it does not know the code.
 | 400 | `bad_body` | The body is not JSON or not what the protocol asks for, including a `protocol` that is missing or not a number. | A fault in the dreamer: stop and report it. |
 | 401 | `bad_key` | No key, or one that is unknown, revoked or expired. | Refresh the OAuth token, or ask the person to sign in again. |
 | 403 | `no_compute_grant` | The key is a memory key, not a dreamer's. | Stop: the person has to make a dreamer's key or sign in with the scope `compute`. |
-| 403 | `suspended` | The person lost access to this instance. Nothing is deleted, and the key works again once access is back. | Stop working, try again much later. |
+| 403 | `suspended` | The person lost access to this instance (removed from rhizome's organizations in stem; `error` is `access to this memory was removed in stem; …`). Nothing is deleted, and the key works again once access is back. | Stop working, try again much later. |
 | 403 | `dreamer_id_taken` | The `dreamer.id` belongs to another key or OAuth client of the person. | Make a new id and call again. |
 | 404 | `dreamers_off` | This instance takes no dreamers (`DREAMERS` is unset or `off`). | Stop; `GET /v1/compute/info` says when that changes. |
 | 404 | `not_found` | No such compute route. | A fault in the dreamer: stop and report it. |
@@ -517,18 +527,19 @@ The explorer shows one line in its side panel while jobs wait for a dreamer.
 
 ## Try it on the Node build
 
-You need the Node setup from the README and a model server for embeddings. A
-chat model is not needed.
+You need the Node setup from the README (with stem for sign-in) and a model
+server for embeddings. A chat model is not needed.
 
 1. In `.env`, set `DREAMERS=only`, keep `EMBEDDING_MODEL`, and remove
    `EXTRACTION_MODEL` if you like. Set `ADMIN_TOKEN` to a long random string.
    Then start the server with `npm run local`. It prints `dreamers only: …` on start.
 
-2. Make a person, a key for an agent and a key for the dreamer:
+2. Your memory comes from stem: be in rhizome's organization there, then sign
+   in at your `PUBLIC_URL` (or run `POST /v1/admin/stem/sync`). Your user id is
+   `userId` at `/ui/api/me`, or your `id` in `GET /v1/admin/stem/preflight`.
+   Make a key for an agent and a key for the dreamer:
 
    ```sh
-   curl -X POST http://localhost:8787/v1/admin/users \
-     -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"name":"me"}'
    curl -X POST http://localhost:8787/v1/admin/clients \
      -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" \
      -d '{"userId":"<id from above>","agent":"claude-code","provider":"anthropic"}'
@@ -537,9 +548,8 @@ chat model is not needed.
      -d '{"userId":"<id from above>","agent":"dreamer","provider":"local","grants":{"read":[],"write":[],"compute":true}}'
    ```
 
-   Each client response contains its `apiKey` once. If you signed in to the
-   explorer first, your user id is `userId` at `/ui/api/me` and you can skip the
-   first call.
+   Each client response contains its `apiKey` once. The real dreamer program
+   can sign in over OAuth instead of using a key.
 
 3. Store a conversation with the agent's key and look at the stats. The
    extraction waits:
@@ -552,8 +562,11 @@ chat model is not needed.
    # … "compute": { "mode": "only", "jobs_waiting": 1, "stuck": 0, "open": 1, "unserved": [{ "class": "extract", "open": 1, "why": "no dreamer has connected yet" }], "dreamers": [] }
    ```
 
-4. Point a dreamer at `http://localhost:8787` with the dreamer's key. To see the
-   protocol by hand, send an exchange yourself:
+4. Point a dreamer at `http://localhost:8787` with the dreamer's key. The dreamer
+   program (`rhizome-dreamer`) can sign in over OAuth instead: give it your
+   `PUBLIC_URL` (the address behind TLS that stem sends you back to), approve it
+   on the consent page after signing in with stem, and it needs no key. To see
+   the protocol by hand, send an exchange yourself:
 
    ```sh
    curl -X POST http://localhost:8787/v1/compute/exchange \

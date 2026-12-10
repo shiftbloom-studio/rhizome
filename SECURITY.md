@@ -14,17 +14,19 @@ rhizome stores what AI agents learn about a person, so it treats every memory as
 * **Vectorize namespaces.** Every vector query is pinned to the person's namespace and filtered by the allowed scopes.
 * **Admin API is off by default.** `/v1/admin/*` only exists when the `ADMIN_TOKEN` secret is set, and the token is compared in constant time.
 * **No second hostname.** `workers_dev` and preview URLs are disabled.
-* **Browser sign-in is checked by the app.** The explorer and the OAuth consent page verify the Cloudflare Access JWT, rhizome's own HMAC-signed session cookie (HttpOnly, SameSite=Lax, seven days) or the sign-in proxy's header, depending on `AUTH_MODE`. The consent form carries a CSRF token keyed with a value only that sign-in knows, and cross-site form posts are refused.
-* **Built-in password sign-in** compares hashes in constant time, allows 10 attempts a minute per client address and only redirects to paths on the same site.
+* **People sign in with stem only.** OpenID Connect with PKCE, `state` and `nonce`, as a confidential client. Tokens are taken only from stem's token endpoint over TLS or a service binding, and the ID token's issuer, audience, expiry and nonce are checked. The browser gets a `__Host-` session cookie (HttpOnly, Secure, SameSite=Lax) holding 32 random bytes; D1 keeps only their SHA-256, and stem's refresh token is stored encrypted with AES-GCM under a key derived from `SESSION_SECRET`. No token goes into a cookie.
+* **Sessions follow stem.** Every 10 minutes of use, one request per session redeems the rotating refresh token and asks stem whether the person still has access. A refused token or a lost membership ends the session. An unreachable stem doesn't, for up to an hour.
+* **Removing someone in stem locks them out.** Reconcile suspends people who are in none of rhizome's organizations any more: sign-in, API keys and OAuth tokens are refused with 403, and nothing is deleted. It suspends nobody when a directory call failed or stem lists no organization for the app, nobody who was missing in only one run or in runs less than five minutes apart (unless the operator's sync asks for it), and never more than half of the active people at once when that is more than three.
+* **Existing memories are linked only on a verified address.** A person from before stem is linked to a stem account only when stem says that account's address is verified.
+* **Same-site only.** Sign-in returns only to paths on this site. The consent form carries a CSRF token keyed with the session's secret value, and cross-site form posts and sign-outs are refused.
 * **Memories are data, not instructions.** Recall results carry their scope, source agent and trust level. Clients should present them to their model as quoted data.
 * **Forget means delete.** `DELETE /v1/memory/items/:id` removes the item from SQLite, the full-text index, Vectorize and, for episodes, the raw copy in R2.
 
 ## Running it yourself on Node
 
 * rhizome listens on `127.0.0.1` by default. Expose it through a reverse proxy with TLS, not directly.
-* With `AUTH_MODE=proxy` rhizome only accepts the email header together with `PROXY_AUTH_SECRET` (32+ characters), or from a TCP peer in `PROXY_TRUSTED_IPS`. Without either, proxy mode stays off.
 * Only set `TRUST_PROXY=true` when a proxy is the only way in. rhizome then takes the client address from the last `X-Forwarded-For` entry, which is the one the proxy added.
-* Sessions are bound to `LOGIN_EMAIL`, `LOGIN_PASSWORD` and `SESSION_SECRET`: changing any of them signs everyone out. Sign-out only clears the cookie in that browser.
+* Changing `SESSION_SECRET` ends every session at its next check with stem, because the stored refresh tokens can't be opened any more. Sign-out ends the session here and at stem.
 * `DATA_DIR` holds every memory in plain SQLite files and JSON. Protect it like a password store and encrypt its backups.
 
 ## Installation-specific values
