@@ -15,6 +15,8 @@ export interface Building {
   /** The topic region it stands on. */
   topic: string;
   by: "topic" | "kind" | "agent";
+  /** The kind of its notes or the agent of its conversations; absent on a sub-topic. */
+  specific?: string;
   notes: number;
   conversations: number;
 }
@@ -59,6 +61,23 @@ const otherEnd = (e: GraphEdge, id: string) => (e.source === id ? e.target : e.s
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** Building forms of the grove library; without one, a building's form follows its size. */
+export type BuildingForm = "house" | "row" | "hall" | "stepped" | "tower";
+
+/** Conversations of one agent that make a busy thread: they meet in a hall. */
+const BUSY_THREAD = 8;
+
+/**
+ * The form a building gets for what it holds, where that says something: decisions stand tall, preferences
+ * are homely, a busy run of conversations meets in a hall. Everything else is sized by its node count.
+ */
+export function formFor(b: Building): BuildingForm | undefined {
+  if (b.by === "kind" && b.specific === "decision") return "tower";
+  if (b.by === "kind" && b.specific === "preference") return "house";
+  if (b.by === "agent" && b.conversations >= BUSY_THREAD) return "hall";
+  return undefined;
+}
+
 /** What a building is and holds, in words for its tooltip. */
 export function describeBuilding(b: Building): { what: string; count: string } {
   const what = b.by === "topic" ? "sub-topic" : b.by === "kind" ? "notes of one kind" : "conversations of one agent";
@@ -71,6 +90,7 @@ interface Plan {
   key: string;
   names: string[];
   by: Building["by"];
+  specific?: string;
   members: GraphNode[];
 }
 
@@ -129,7 +149,7 @@ function specifics(members: GraphNode[]): Plan[] {
     const by = m.type === "episode" ? "agent" : "kind";
     const name = m.type === "episode" ? (m.agent ?? m.provider ?? "conversations") : (m.kind ?? "note");
     const key = `${by}:${name}`;
-    const g = groups.get(key) ?? groups.set(key, { key, names: [name], by, members: [] }).get(key)!;
+    const g = groups.get(key) ?? groups.set(key, { key, names: [name], by, specific: name, members: [] }).get(key)!;
     g.members.push(m);
   }
   return [...groups.values()];
@@ -211,9 +231,11 @@ export function toCanopy(graph: Graph): CanopyData {
         for (let k = 2; taken.has(building); k++) building = `${base} ${k}`;
         taken.add(building);
         const bid = `${id}#${plan.key}`;
-        regions.push({ id: bid, parent: id, label: building });
         const conversations = plan.members.filter((m) => m.type === "episode").length;
-        buildings.set(bid, { topic: id, by: plan.by, notes: plan.members.length - conversations, conversations });
+        const about: Building = { topic: id, by: plan.by, ...(plan.specific ? { specific: plan.specific } : {}), notes: plan.members.length - conversations, conversations };
+        const form = formFor(about);
+        regions.push({ id: bid, parent: id, label: building, ...(form ? { form } : {}) });
+        buildings.set(bid, about);
         for (const m of plan.members) buildingOf.set(m.id, bid);
         city.push(bid);
       }
