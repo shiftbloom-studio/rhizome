@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
-import { regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
+import { describeBuilding, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
 import { flatTopic, largeMemory, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
 describe("toCanopy", () => {
@@ -120,6 +120,13 @@ describe("toCanopy buildings", () => {
     const data = toCanopy(flatTopic(kinds({ billing: 4, atlas: 4, "project:atlas": 4, fact: 4 })));
     const names = buildingsIn(data).map((b) => b.label);
     expect(names.sort()).toEqual(["atlas 2", "billing 2", "fact", "project:atlas 2"]);
+  });
+
+  it("describes a building for its tooltip", () => {
+    expect(describeBuilding({ topic: "t", by: "topic", notes: 8, conversations: 0 })).toEqual({ what: "sub-topic", count: "8 notes" });
+    expect(describeBuilding({ topic: "t", by: "kind", notes: 1, conversations: 0 })).toEqual({ what: "notes of one kind", count: "1 note" });
+    expect(describeBuilding({ topic: "t", by: "agent", notes: 0, conversations: 3 })).toEqual({ what: "conversations of one agent", count: "3 conversations" });
+    expect(describeBuilding({ topic: "t", by: "topic", notes: 5, conversations: 1 }).count).toBe("5 notes, 1 conversation");
   });
 });
 

@@ -57,6 +57,15 @@ function time(n: GraphNode): number | undefined {
 
 const otherEnd = (e: GraphEdge, id: string) => (e.source === id ? e.target : e.source);
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** What a building is and holds, in words for its tooltip. */
+export function describeBuilding(b: Building): { what: string; count: string } {
+  const what = b.by === "topic" ? "sub-topic" : b.by === "kind" ? "notes of one kind" : "conversations of one agent";
+  const parts = [b.notes ? plural(b.notes, "note", "notes") : "", b.conversations ? plural(b.conversations, "conversation", "conversations") : ""].filter(Boolean);
+  return { what, count: parts.join(", ") || "empty" };
+}
+
 /** A building to be: its members and the names it could carry, best first. */
 interface Plan {
   key: string;
