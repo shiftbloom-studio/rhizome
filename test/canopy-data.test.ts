@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
-import { type Building, describeBuilding, buildingForm, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
-import { flatTopic, largeMemory, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
+import { type Building, describeBuilding, buildingForm, mergeSameName, type Plan, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
+import { flatTopic, largeMemory, node, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
 describe("toCanopy", () => {
   const data = toCanopy(smallGraph());
@@ -130,6 +130,33 @@ describe("toCanopy buildings", () => {
     const names = buildingsIn(data).map((b) => b.label);
     expect(names.length).toBeGreaterThanOrEqual(2);
     for (const p of parts) expect(names).not.toContain(p);
+  });
+
+  it("makes sibling sub-topics with the same name one building instead of numbering them", () => {
+    const plan = (key: string, names: string[], size: number): Plan => ({ key, names, by: "topic", members: Array.from({ length: size }, (_, i) => node(`${key}/${i}`)) });
+    const naming = { taken: new Set(["cloudflare · dns", "project:atlas", "atlas"]), echoes: new Set(["cloudflare", "dns"]) };
+    const merged = mergeSameName([plan("0", ["cloudflare", "dns"], 5), plan("1", ["tls", "cloudflare"], 4), plan("2", ["cloudflare", "dns"], 3), plan("3", ["cloudflare"], 3), plan("4", ["dns"], 3)], naming, 23);
+    // 0, 2 and 3 have only the topic's own names and would all be called "cloudflare"; 1 avoids them with "tls".
+    expect(merged.map((p) => [p.key, p.names[0], p.members.length])).toEqual([
+      ["0", "cloudflare", 11],
+      ["1", "tls", 4],
+      ["4", "dns", 3],
+    ]);
+    // Merged into one building of the whole topic, the siblings say nothing: the topic has no sub-topics.
+    expect(mergeSameName([plan("0", ["cloudflare"], 6), plan("1", ["cloudflare", "dns"], 6)], naming, 12)).toEqual([]);
+    expect(mergeSameName([plan("0", ["cloudflare"], 6), plan("1", ["cloudflare", "dns"], 6)], naming, 14)).toHaveLength(1);
+  });
+
+  it("numbers no building whose siblings share its name", () => {
+    // Two sub-topics that mention the same entity: one name, so no "billing 2"; all facts, so no kind buildings either.
+    const same = toCanopy(topicWithSubtopics(["stripe", "stripe2"], 8, 200, {}, { stripe2: "stripe" }));
+    expect(buildingsIn(same).filter((b) => b.parent?.startsWith(regionId("project:atlas")))).toEqual([]);
+    // And as an invariant on the large memory (whose sub-topics have names of their own, so it held before too).
+    const data = toCanopy(largeMemory());
+    for (const b of buildingsIn(data)) {
+      const base = b.label.replace(/ \d+$/, "");
+      if (base !== b.label) expect(buildingsIn(data).some((o) => o.parent === b.parent && o.label === base)).toBe(false);
+    }
   });
 
   it("gives a building a form where its content says something, and leaves the rest to its size", () => {

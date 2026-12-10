@@ -83,7 +83,7 @@ export function describeBuilding(b: Building): { what: string; count: string } {
 }
 
 /** A building to be: its members and the names it could carry, best first. */
-interface Plan {
+export interface Plan {
   key: string;
   names: string[];
   by: Building["by"];
@@ -154,11 +154,35 @@ function specifics(members: GraphNode[]): Plan[] {
 
 const largestFirst = (a: Plan, b: Plan) => b.members.length - a.members.length || byCodeUnit(a.key, b.key);
 
+/** Names a building may not carry, and names it avoids where it has another: those of its topic and scope. */
+interface Naming {
+  taken: Set<string>;
+  echoes: Set<string>;
+}
+
+/** The name a building takes when nothing else on its topic is named yet. */
+function preferredName(names: string[], { taken, echoes }: Naming): string {
+  return names.find((n) => !taken.has(n) && !echoes.has(n)) ?? names.find((n) => !taken.has(n)) ?? names[0]!;
+}
+
+/**
+ * Sibling sub-topics that would carry the same name are one building, not "x" and "x 2". When that would make
+ * one building of the whole topic (all `total` notes), the topic has no inner structure: no sub-topics at all.
+ */
+export function mergeSameName(plans: Plan[], naming: Naming, total: number): Plan[] {
+  const out: Plan[] = [];
+  for (const [name, group] of Map.groupBy(plans, (p) => preferredName(p.names, naming))) {
+    const first = group[0]!;
+    out.push(group.length === 1 ? first : { ...first, names: [name, ...first.names.filter((n) => n !== name)], members: group.flatMap((p) => p.members) });
+  }
+  return out.length === 1 && out[0]!.members.length >= total ? [] : out;
+}
+
 /** The buildings of one topic: at least two sub-topics, else its specifics, else none. */
-function cityOf(members: GraphNode[], adj: Map<string, GraphEdge[]>, byId: Map<string, GraphNode>): Plan[] {
+function cityOf(members: GraphNode[], adj: Map<string, GraphEdge[]>, byId: Map<string, GraphNode>, naming: Naming): Plan[] {
   if (members.length < MIN_CITY) return [];
   const big = (plans: Plan[]) => plans.filter((p) => p.members.length >= MIN_BUILDING).sort(largestFirst).slice(0, MAX_BUILDINGS);
-  const topics = big(subTopics(members, adj, byId));
+  const topics = big(mergeSameName(subTopics(members, adj, byId), naming, members.length));
   if (topics.length >= 2) return topics;
   const kinds = big(specifics(members));
   // One building that holds the whole topic says nothing the topic does not.
@@ -224,8 +248,8 @@ export function toCanopy(graph: Graph): CanopyData {
       const taken = new Set([shown, scope, label]);
       const echoes = new Set(shown.split(" · "));
       const city: string[] = [];
-      for (const plan of cityOf(membersOf.get(t) ?? [], adj, byId)) {
-        const base = plan.names.find((n) => !taken.has(n) && !echoes.has(n)) ?? plan.names.find((n) => !taken.has(n)) ?? plan.names[0]!;
+      for (const plan of cityOf(membersOf.get(t) ?? [], adj, byId, { taken: new Set(taken), echoes })) {
+        const base = preferredName(plan.names, { taken, echoes });
         let building = base;
         for (let k = 2; taken.has(building); k++) building = `${base} ${k}`;
         taken.add(building);
