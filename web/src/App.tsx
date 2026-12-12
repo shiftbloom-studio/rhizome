@@ -4,6 +4,7 @@ import { api } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
+import { forceGraphSlice } from "./forceGraphSlice";
 import type { Graph, Me, SearchResult } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
@@ -114,6 +115,9 @@ export function App() {
     }
     return { ...graph, nodes: graph.nodes.filter((n) => keep.has(n.id)), edges: graph.edges.filter((e) => keep.has(e.source) && keep.has(e.target)) };
   }, [graph, reviewOnly]);
+  // The force graph settles with synchronous ticks; it draws the most important part, the grove all of it.
+  const forceGraph = useMemo(() => (visible ? forceGraphSlice(visible) : visible), [visible]);
+  const drawn = view === "graph" ? forceGraph : graph;
 
   // Search hits with their best score: the grove grows the scopes with hits, the graph only lights them.
   const hits = useMemo(() => {
@@ -191,9 +195,9 @@ export function App() {
             time={time}
           />
         )}
-        {visible && visible.nodes.length > 0 && view === "graph" && (
+        {forceGraph && forceGraph.nodes.length > 0 && view === "graph" && (
           <Suspense fallback={<p className="center-message label">loading graph</p>}>
-            <MemoryGraph graph={visible} highlight={highlight} selected={selected} onSelect={setSelected} reducedMotion={reducedMotion} rightPanel={Boolean(selected || result)} />
+            <MemoryGraph graph={forceGraph} highlight={highlight} selected={selected} onSelect={setSelected} reducedMotion={reducedMotion} rightPanel={Boolean(selected || result)} />
           </Suspense>
         )}
         {empty && (
@@ -342,7 +346,7 @@ export function App() {
         />
       )}
 
-      {graph?.truncated && <p className="truncated label">showing the {graph.nodes.filter((n) => n.type === "note").length} most important notes</p>}
+      {drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
   );

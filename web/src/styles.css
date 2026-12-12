@@ -45,6 +45,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .app { position: relative; height: 100%; }
 .stage { position: absolute; inset: 0; }
 .stage canvas { display: block; }
+.graph-layer { position: absolute; inset: 0; }
 
 .bar { position: absolute; top: 16px; left: 16px; right: 16px; display: flex; align-items: center; gap: 20px; padding: 10px 12px 10px 20px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; z-index: 30; }
 .search { flex: 1; display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto; background: var(--panel); border-radius: 999px; padding: 4px 4px 4px 18px; border: 1px solid transparent; transition: border-color 240ms var(--ease); }

@@ -8,7 +8,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, forceZ, type SimNode } from "d3-force-3d";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
@@ -96,7 +96,30 @@ function baseColor(n: GraphNode): THREE.Color {
   return c;
 }
 
+/**
+ * The element every label of the graph is placed in. It is created once with the view, so drei's `Html`
+ * never moves its labels to another parent: a move unmounts their React roots while React is rendering,
+ * and switching back to the grove then fails with "removeChild ... not a child of this node".
+ */
+const LabelLayer = createContext<React.RefObject<HTMLDivElement | null> | null>(null);
+
 export function MemoryGraph(props: Props) {
+  const layer = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={layer} className="graph-layer">
+      <LabelLayer.Provider value={layer}>
+        <GraphCanvas {...props} />
+      </LabelLayer.Provider>
+    </div>
+  );
+}
+
+/** The label layer, as the ref drei's `Html` takes for `portal`. */
+function useLabelLayer() {
+  return (useContext(LabelLayer) ?? undefined) as React.RefObject<HTMLElement> | undefined;
+}
+
+function GraphCanvas(props: Props) {
   return (
     <Canvas
       camera={{ position: [0, 40, 260], fov: 42, near: 1, far: 2000 }}
@@ -672,6 +695,7 @@ function Scene({ graph, highlight, selected, onSelect, reducedMotion, rightPanel
 /** A scope's name, floating above the middle of its notes. */
 function ScopeLabel({ nodes, faded, children }: { nodes: Node3[]; faded: boolean; children: React.ReactNode }) {
   const group = useRef<THREE.Group>(null);
+  const layer = useLabelLayer();
   useFrame(() => {
     if (!group.current || nodes.length === 0) return;
     let x = 0, y = -Infinity, z = 0;
@@ -685,7 +709,7 @@ function ScopeLabel({ nodes, faded, children }: { nodes: Node3[]; faded: boolean
   if (nodes.length === 0) return null;
   return (
     <group ref={group}>
-      <Html center zIndexRange={[15, 0]} style={{ pointerEvents: "none" }}>
+      <Html center zIndexRange={[15, 0]} style={{ pointerEvents: "none" }} portal={layer}>
         <span className={`scope-label${faded ? " faded" : ""}`}>{children}</span>
       </Html>
     </group>
@@ -695,10 +719,11 @@ function ScopeLabel({ nodes, faded, children }: { nodes: Node3[]; faded: boolean
 /** HTML that follows a node while the simulation moves it. */
 function Follow({ node, children }: { node: Node3; children: React.ReactNode }) {
   const group = useRef<THREE.Group>(null);
+  const layer = useLabelLayer();
   useFrame(() => group.current?.position.set(node.x, node.y, node.z));
   return (
     <group ref={group} position={[node.x, node.y, node.z]}>
-      <Html center zIndexRange={[20, 0]} style={{ pointerEvents: "none" }}>
+      <Html center zIndexRange={[20, 0]} style={{ pointerEvents: "none" }} portal={layer}>
         {children}
       </Html>
     </group>

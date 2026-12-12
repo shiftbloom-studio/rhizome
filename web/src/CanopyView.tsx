@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //
 // The memory as a grove (webgl-voronoi3d): scopes are crowns in one canopy, topics are tufts, notes
-// are leaves, and what several scopes share runs below ground. No cell or label is ever hidden behind another.
+// are leaves, the sub-topics of a large topic are buildings on its tuft, and what several scopes share
+// runs below ground. No cell or label is ever hidden behind another.
 
 import { type CanopyHit, Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useState } from "react";
-import { toCanopy } from "./canopyData";
+import { describeBuilding, toCanopy } from "./canopyData";
 import type { Graph } from "./types";
 
 interface Props {
@@ -38,6 +39,7 @@ export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion
   const data = useMemo(() => toCanopy(graph), [graph]);
   const inset = useInset(rightPanel);
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
+  const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
   const kinds = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n.type === "note" ? (n.kind ?? "note") : n.type === "episode" ? "conversation" : (n.kind ?? "entity")])), [graph]);
 
   return (
@@ -49,9 +51,9 @@ export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion
       highlight={highlight}
       selected={selected}
       onSelect={(hit: CanopyHit | null) => {
-        // Regions open the lens inside the view; only notes, conversations and entities open the detail panel.
+        // Regions and buildings open the lens inside the view; only notes, conversations and entities open the detail panel.
         if (!hit) onSelect(null);
-        else if (hit.type !== "region") onSelect(hit.id);
+        else if (hit.type === "node" || hit.type === "hub") onSelect(hit.id);
       }}
       depth={depth}
       onDepthChange={onDepthChange}
@@ -59,14 +61,25 @@ export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion
       inset={inset}
       reducedMotion={reducedMotion}
       strings={{ label: "Memory map" }}
-      renderTooltip={(hit) =>
-        hit.type === "region" ? null : (
+      renderTooltip={(hit) => {
+        const building = hit.type === "node" || hit.type === "hub" ? undefined : data.buildings.get(hit.id);
+        if (building) {
+          const { what, count } = describeBuilding(building);
+          return (
+            <div className="canopy-tip">
+              <span className="label">{what}</span>
+              <span>{names.get(hit.id)}</span>
+              <span>{count}</span>
+            </div>
+          );
+        }
+        return hit.type === "region" ? null : (
           <div className="canopy-tip">
             <span className="label">{kinds.get(hit.id) ?? hit.type}</span>
             <span>{labels.get(hit.id)}</span>
           </div>
-        )
-      }
+        );
+      }}
     />
   );
 }

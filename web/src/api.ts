@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import type { Block, Detail, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
 
@@ -24,7 +25,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   me: () => call<Me>("GET", "/me"),
-  graph: (scopes?: string[]) => call<Graph>("GET", `/graph${scopes?.length ? `?scopes=${encodeURIComponent(scopes.join(","))}` : ""}`),
+  graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),
