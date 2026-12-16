@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Sign-in with stem against a fake stem: the OpenID Connect flow, sessions kept honest with stem,
 // people linked or created, reconcile with its safety rules, suspension, operator helpers and logout.
 import { createHash } from "node:crypto";

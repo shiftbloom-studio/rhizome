@@ -16,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type { Env } from "../env";
-import { signInProblem } from "../identity";
+import { authMode, setPeerAddress, signInProblem } from "../identity";
 import { oneLine } from "../logline";
 import { reconcile } from "../people";
 import { stemProblem } from "../stem";
@@ -112,6 +112,7 @@ env = {
   VECTORS: vectors as unknown as VectorizeIndex,
   AI: new LocalAi(ai) as unknown as Ai,
   RATE_LIMITER: rateLimiter(Number(vars.RATE_LIMIT ?? 120), 60_000) as unknown as RateLimit,
+  LOGIN_RATE_LIMITER: rateLimiter(Number(vars.LOGIN_RATE_LIMIT ?? 10), 60_000) as unknown as RateLimit,
   ASSETS: (await localAssets(join(appRoot, "web", "dist"))) as unknown as Fetcher,
 };
 
@@ -141,7 +142,10 @@ function incoming(req: Request, remote: string | undefined): Request {
   // The Worker reads the client address from cf-connecting-ip. Never take it from the client.
   headers.set("cf-connecting-ip", (trustProxy && forwarded) || remote || "unknown");
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  return new Request(url, { method: req.method, headers, body: hasBody ? req.body : undefined, duplex: "half", redirect: "manual" } as RequestInit);
+  const out = new Request(url, { method: req.method, headers, body: hasBody ? req.body : undefined, duplex: "half", redirect: "manual" } as RequestInit);
+  // AUTH_MODE=proxy with PROXY_TRUSTED_IPS checks the TCP peer, which no header can fake.
+  if (remote) setPeerAddress(out, remote);
+  return out;
 }
 
 const server = serve({
@@ -172,7 +176,7 @@ scheduleReflection();
 
 /** Reconcile with stem every 10 minutes, like the Worker's cron trigger, and once shortly after start. */
 async function runReconcile() {
-  if (stemProblem(env)) return;
+  if (authMode(env) !== "stem" || stemProblem(env)) return;
   try {
     const r = await reconcile(env);
     console.log(`reconcile: ${r.created} created, ${r.linked} linked, ${r.suspended} suspended, ${r.restored} restored${r.heldBack ? `; ${oneLine(r.heldBack)}` : ""}${r.errors.length ? `; ${r.errors.length} error(s): ${oneLine(r.errors[0])}` : ""}`);
@@ -190,8 +194,14 @@ console.log(`rhizome listening on http://${host}:${port}${publicUrl ? ` (public 
 console.log(`data in ${dataDir}, ${resumed} memory store(s), AI via ${provider === "openai" ? ai.baseUrl : "Workers AI REST"}`);
 if (vars.DREAMERS) console.log(dreamersOnly ? "dreamers only: generative work waits for a dreamer, no chat model is called" : `dreamers: ${vars.DREAMERS}`);
 const problem = signInProblem(env);
-console.log(problem ? `explorer and OAuth consent are off until sign-in with stem is set up: ${problem}` : `explorer sign-in: stem at ${env.STEM_ISSUER}`);
-if (!users && problem) console.log("no people yet: people come from stem (STEM_ISSUER, STEM_CLIENT_ID, STEM_CLIENT_SECRET, SESSION_SECRET), see docs/stem.md");
+const mode = authMode(env);
+if (mode === "stem") {
+  console.log(problem ? `explorer and OAuth consent are off until sign-in is set up: ${problem}. Without a stem, set AUTH_MODE=password, proxy or access (README, "Sign-in")` : `explorer sign-in: stem at ${env.STEM_ISSUER}`);
+  if (!users && problem) console.log("no people yet: with stem they come from stem (docs/stem.md); with AUTH_MODE=password you are created at your first sign-in");
+} else {
+  console.log(problem ? `explorer and OAuth consent are off: ${problem}` : `explorer sign-in: ${mode}`);
+  if (!users && !vars.ADMIN_TOKEN && mode !== "password") console.log("no people yet: set ADMIN_TOKEN to use /v1/admin, or AUTH_MODE=password to create yourself on first sign-in");
+}
 
 function shutdown() {
   server.close();

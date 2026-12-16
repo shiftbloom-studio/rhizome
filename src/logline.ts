@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 //
 // Text that came from outside (an error's message, an answer of stem, a value from the directory) goes
 // into a log line only through oneLine(): line breaks and other control characters become a space, so

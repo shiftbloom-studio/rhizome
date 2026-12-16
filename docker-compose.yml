@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 # rhizome with Ollama for embeddings and extraction, all on your machine.
-#   cp .env.example .env      # set the STEM_* settings, SESSION_SECRET, ADMIN_TOKEN (docs/stem.md)
+#   cp .env.example .env      # set LOGIN_EMAIL, LOGIN_PASSWORD, SESSION_SECRET, ADMIN_TOKEN
 #   docker compose up -d
 #   docker compose exec ollama ollama pull bge-m3
 #   docker compose exec ollama ollama pull qwen3:8b
-# Then open http://localhost:8787. Already running Ollama or another AI server? Remove the
+# Then open http://localhost:8787 and sign in. Already running Ollama or another AI server? Remove the
 # ollama service and set AI_BASE_URL below to its address.
 services:
   rhizome:
