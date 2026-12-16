@@ -2,8 +2,8 @@
 // Dreaming: the guards on what the model proposes (src/dreaming.ts) and the care
 // pass in the MemoryObject (cursor, budget, idle wait, audit, rollups, forget).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, numbers, planDream, type DreamNote } from "../src/dreaming";
-import { MemoryObject } from "../src/memory-object";
+import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, names, negated, numbers, planDream, type DreamNote } from "../src/dreaming";
+import { DREAM_LATE, MemoryObject } from "../src/memory-object";
 import type { Client } from "../src/scopes";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
@@ -43,6 +43,19 @@ describe("planDream guards", () => {
     // The earlier rollup is replaced, and its members outside the group stay listed.
     expect(plan.rollups).toEqual([{ members: ["a", "b", "x"], replaces: ["r"], content: expect.stringContaining("Emily"), t: day("2023-06-03") }]);
     expect(plan.rejected).toEqual([]);
+  });
+
+  it("never replaces a note by another note from the same conversation", () => {
+    // What one conversation says is one account: one sentence of it does not outdate another.
+    const moved = note("m", "The user moved their studio to Plagwitz last week.", "2026-11-18", { vec: [0.7, 0.7, 0], from: ["s5"] });
+    const shared = note("p", "The user's studio in Plagwitz is a shared space with two other illustrators.", "2026-11-25", { vec: [0.7, 0.7, 0], from: ["s5", "s9"] });
+    const later = note("q", "The user moved their studio from Plagwitz to Lindenau.", "2026-12-20", { vec: [0.7, 0.7, 0], from: ["s11"] });
+    const plan = planDream({ supersede: [{ old: 0, new: 1 }] }, [moved, shared, later]);
+    expect(plan.supersede).toEqual([]);
+    expect(plan.rejected).toEqual(["supersede m by p: both come from the same conversation"]);
+    // A note from a later conversation replaces it as before, and so do notes nobody extracted.
+    expect(planDream({ supersede: [{ old: 0, new: 2 }] }, [moved, shared, later]).supersede).toEqual([{ old: "m", new: "q" }]);
+    expect(planDream({ supersede: [{ old: 3, new: 4 }] }, group).supersede).toEqual([{ old: "d", new: "e" }]);
   });
 
   it("turns down merges of distant notes, merges that lose a number, and notes used twice", () => {
@@ -115,7 +128,99 @@ describe("planDream guards", () => {
 
   it("shows rollups with the numbers of their members", () => {
     expect(dreamInput(group).split("\n").at(-1)).toBe("7. (2023-03-12, ROLLUP of 0) Weddings attended: | - Rachel and Mike (2023-03-12)");
-    expect([...numbers("On 2023-03-12, 1,5 kg and 03")]).toEqual(["2023", "3", "12", "1.5"]);
+    // A full date is one value; other numbers lose leading zeros.
+    expect([...numbers("On 2023-03-12, 1,5 kg and 03")]).toEqual(["2023-03-12", "1.5", "3"]);
+  });
+
+  it("finds names and negations", () => {
+    expect([...names("The user attended Rachel and Mike's wedding. Emily was there too, I think.")]).toEqual(["rachel", "mike", "emily"]);
+    expect([...names("Trips:\n- Lisbon (2023-03-12)\n- took the Porto train")]).toEqual(["trips", "lisbon", "porto"]);
+    // A name can start a sentence; a common starter or a word also used in lowercase does not count.
+    expect([...names("Max is the user's beagle. It likes walks. Coffee is fine, coffee every day.")]).toEqual(["max"]);
+    // A title does not end the sentence.
+    expect([...names("Dr. Smith referred the user to Dr. Jones.")]).toEqual(["dr", "smith", "jones"]);
+    expect(negated("The user no longer prefers dark roast.")).toBe(true);
+    expect(negated("The user doesn't eat meat.")).toBe(true);
+    expect(negated("Der Nutzer trinkt keinen Kaffee.")).toBe(true);
+    expect(negated("The user prefers dark roast and knows a notary.")).toBe(false);
+  });
+
+  it("does not merge two instances of the same kind of thing, or a statement with its negation", () => {
+    const close = [
+      note("w1", "The user attended the wedding of Rachel and Mike.", "2023-03-12"),
+      note("w2", "The user attended the wedding of Emily and Sarah.", "2023-06-03"),
+      note("d1", "The user has a dog called Max.", "2023-01-01"),
+      note("d2", "The user has a dog called Bella.", "2023-01-01"),
+      note("c1", "The user prefers dark roast coffee.", "2023-01-01"),
+      note("c2", "The user no longer prefers dark roast coffee.", "2023-09-01"),
+      note("c3", "User prefers dark roast coffee.", "2023-02-01"),
+    ];
+    const plan = planDream({ merge: [{ keep: 0, drop: [1] }, { keep: 2, drop: [3] }, { keep: 4, drop: [5, 6] }] }, close);
+    expect(plan.merge).toEqual([{ keep: "c1", drop: ["c3"] }]);
+    expect(plan.rejected).toEqual([
+      "merge w2 into w1: names differ",
+      "merge d2 into d1: names differ",
+      "merge c2 into c1: one of them is negated",
+    ]);
+  });
+
+  it("rewrites keep every name, take new names only from the group and keep a negation", () => {
+    const loose = [
+      note("m", "The user does not eat meat and avoids fish.", "2023-01-10", { trust: "agent_inference" }),
+      note("w", "The user attended the wedding of Rachel and Mike.", "2023-03-12"),
+      note("p", "it was at Rachel's place", "2023-03-12", { trust: "agent_inference" }),
+    ];
+    const plan = planDream(
+      {
+        rewrite: [
+          { note: 0, text: "The user eats meat and fish." },
+          { note: 2, text: "The wedding was at her place." },
+          { note: 2, text: "The wedding was at Rachel's place in Lisbon." },
+          { note: 2, text: "The wedding of Rachel and Mike was at Rachel's place." },
+        ],
+      },
+      loose,
+    );
+    expect(plan.rewrite).toEqual([{ id: "p", content: "The wedding of Rachel and Mike was at Rachel's place." }]);
+    expect(plan.rejected).toEqual(["rewrite m: negation changed", "rewrite p: names changed", "rewrite p: names changed"]);
+  });
+
+  it("sees a name that starts a sentence, in merges and rewrites", () => {
+    const pets = [
+      note("p1", "Max is the user's beagle.", "2023-01-01"),
+      note("p2", "Bella is the user's beagle.", "2023-01-01"),
+      note("f", "it cost 450 dollars", "2023-06-03", { trust: "agent_inference" }),
+      note("c", "Anna called about the trip.", "2023-06-03", { trust: "agent_inference" }),
+    ];
+    const plan = planDream(
+      {
+        merge: [{ keep: 0, drop: [1] }],
+        rewrite: [
+          { note: 2, text: "Rachel's wedding cost 450 dollars." },
+          { note: 3, text: "Emily called about the trip." },
+        ],
+      },
+      pets,
+    );
+    expect(plan.merge).toEqual([]);
+    expect(plan.rewrite).toEqual([]);
+    expect(plan.rejected).toEqual(["merge p2 into p1: names differ", "rewrite f: names changed", "rewrite c: names changed"]);
+  });
+
+  it("does not let a rollup put the parts of two dates together", () => {
+    const text = (a: string, b: string, extra = "") => `Weddings attended${extra}:\n- Rachel and Mike (${a})\n- Emily and Sarah (${b})`;
+    const plan = planDream(
+      {
+        rollups: [
+          { members: [0, 1], text: text("2023-06-12", "2023-03-03") },
+          { members: [0, 1], text: text("2023-03-12", "2023-06-03") + "\n3 weddings in total" },
+          { members: [0, 1], text: text("2023-03-12", "2023-06-03", " in 2023") },
+        ],
+      },
+      group,
+    );
+    expect(plan.rollups.map((u) => u.content)).toEqual([text("2023-03-12", "2023-06-03", " in 2023")]);
+    expect(plan.rejected).toEqual(["rollup: 2 numbers not in its members", "rollup: 1 numbers not in its members"]);
   });
 });
 
@@ -129,12 +234,15 @@ vi.spyOn(Date, "now").mockImplementation(() => now);
 afterAll(() => vi.restoreAllMocks());
 
 let dreamInputs: string[] = [];
+/** Model calls for which the provider answers with an error. */
+let failing: ((user: string) => boolean) | null = null;
 /** Runs while the model "thinks", e.g. to forget a note mid-call. */
 let duringCall: (() => void) | null = null;
 /** The dreaming model: merges the two tea notes, replaces the old job, rolls up the weddings. */
 function generate(_model: string, system: string, user: string): string {
   if (system !== DREAM_PROMPT) return "{}";
   dreamInputs.push(user);
+  if (failing?.(user)) throw new Error("429: rate limited");
   if (duringCall && user.includes("Rachel")) {
     duringCall();
     duringCall = null;
@@ -186,6 +294,7 @@ describe("dreaming in the MemoryObject", () => {
 
   beforeEach(async () => {
     dreamInputs = [];
+    failing = null;
     make();
     await add("The user attended the wedding of Rachel and Mike in the garden.", "2023-03-12");
     await add("The user attended the wedding of Emily and Sarah in the garden.", "2023-06-03");
@@ -222,6 +331,70 @@ describe("dreaming in the MemoryObject", () => {
     const after = db.prepare("SELECT content FROM items WHERE status = 'active' AND origin = 'reflection'").all() as { content: string }[];
     expect(after).toHaveLength(1);
     expect(after[0]!.content.split("\n")).toHaveLength(5);
+  });
+
+  it("leaves both notes of one conversation current when the model wants one to replace the other", async () => {
+    // Both nurse notes were taken from the same conversation.
+    for (const r of db.prepare("SELECT id FROM items WHERE content LIKE '%nurse%'").all() as { id: string }[]) {
+      db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES (?, 'episode-s5', 'derived_from', 1, ?)").run(r.id, now);
+    }
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(active().filter((c) => c.includes("nurse"))).toHaveLength(2);
+    const rejected = (db.prepare("SELECT detail FROM audit WHERE action = 'dream.rejected'").all() as { detail: string }[]).flatMap((r) => JSON.parse(r.detail) as string[]);
+    expect(rejected).toEqual([expect.stringMatching(/^supersede \S+ by \S+: both come from the same conversation$/)]);
+    // The rest of the pass is as before.
+    expect(active().filter((c) => c.includes("green tea"))).toHaveLength(1);
+  });
+
+  it("keeps the earlier wording of a rewritten note, out of recall", async () => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    // Same id, new wording.
+    expect(db.prepare("SELECT content, status FROM items WHERE id = ?").get(id)).toEqual({ content: "The garden wedding of Emily and Sarah cost 450 dollars.", status: "active" });
+    const before = db.prepare("SELECT l.dst AS id, i.content, i.status, i.superseded_by, i.valid_to, i.expired_at FROM links l JOIN items i ON i.id = l.dst WHERE l.src = ? AND l.kind = 'reworded_from'").all(id) as Record<string, unknown>[];
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ content: "it cost 450 dollars, the wedding in the garden", status: "superseded", superseded_by: id, valid_to: null });
+    expect(before[0]!.expired_at).toBe(day("2023-11-01"));
+    const log = JSON.parse((db.prepare("SELECT detail FROM audit WHERE action = 'dream.rewrite'").get() as { detail: string }).detail);
+    expect(log).toEqual({ id, before: before[0]!.id });
+    // Recall returns the note in its new wording only, now and as of an earlier time.
+    for (const asOf of [undefined, day("2023-07-01")]) {
+      const found = (await mo.recall(claude, { query: "wedding garden cost 450 dollars", scopes: ["profile"], rerank: false, ...(asOf ? { asOf } : {}) })).items.map((i) => i.content);
+      expect(found).toContain("The garden wedding of Emily and Sarah cost 450 dollars.");
+      expect(found).not.toContain("it cost 450 dollars, the wedding in the garden");
+    }
+    // The earlier wording has no vector of its own, not even after the hourly requeue.
+    const embedded = () => db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE item_id = ?").get(String(before[0]!.id));
+    expect(embedded()).toEqual({ n: 0 });
+    expect(fake.vectors.has(String(before[0]!.id))).toBe(false);
+    now += 2 * 3_600_000;
+    await settle();
+    expect(embedded()).toEqual({ n: 0 });
+    expect(fake.vectors.has(String(before[0]!.id))).toBe(false);
+  });
+
+  it("forgetting a rewritten note takes its earlier wording with it", async () => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const before = (db.prepare("SELECT dst FROM links WHERE src = ? AND kind = 'reworded_from'").get(id) as { dst: string }).dst;
+    await mo.forget(claude, id);
+    // No row holds either wording, and neither id keeps an embedding.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE content LIKE '%450 dollars%'").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE id IN (?, ?)").get(id, before)).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE item_id IN (?, ?)").get(id, before)).toEqual({ n: 0 });
+    // The index is told to drop both ids.
+    const deletes = (db.prepare("SELECT item_id FROM outbox WHERE op = 'delete'").all() as { item_id: string }[]).map((r) => r.item_id);
+    expect(deletes).toEqual(expect.arrayContaining([id, before]));
+    await settle();
+    expect(fake.vectors.has(id)).toBe(false);
+    expect(fake.vectors.has(before)).toBe(false);
   });
 
   it("logs rewrites by id only, so forget leaves no memory text behind", async () => {
@@ -306,6 +479,205 @@ describe("dreaming in the MemoryObject", () => {
     await mo.requestReflection(claude, day("2023-11-02"));
     await settle();
     expect(dreamInputs).toHaveLength(2);
+  });
+
+  const dreamLog = (action: string) =>
+    (db.prepare("SELECT detail FROM audit WHERE action = ? ORDER BY rowid").all(action) as { detail: string }[]).map((r) => JSON.parse(r.detail));
+
+  it("asks a neighbourhood again when its model call failed, instead of skipping it for the pass", async () => {
+    // The provider turns down the first two calls that hold the weddings.
+    let left = 2;
+    failing = (user) => user.includes("wedding") && left-- > 0;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(left).toBeLessThanOrEqual(0);
+    // The weddings were rolled up after all, and nothing was given up.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE origin = 'reflection' AND status = 'active'").get()).toEqual({ n: 1 });
+    expect(dreamLog("dream.skipped")).toEqual([]);
+    const runs = dreamLog("dream");
+    expect(runs.reduce((n, r) => n + r.failed, 0)).toBe(2);
+    expect(runs.at(-1)).toMatchObject({ done: true, skipped: 0 });
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("gives a neighbourhood up after three failed calls, says so, and finishes the rest of the pass", async () => {
+    failing = (user) => user.includes("wedding");
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    await settle();
+    const skipped = dreamLog("dream.skipped");
+    expect(skipped.length).toBeGreaterThan(0);
+    expect(skipped[0]).toEqual({ seed: expect.any(String), tries: 3 });
+    // No memory text in the log.
+    expect(JSON.stringify(skipped)).not.toMatch(/wedding/);
+    // The other neighbourhoods were still tidied, and the pass ended.
+    expect(active().filter((c) => c.includes("green tea"))).toHaveLength(1);
+    expect(dreamLog("dream").at(-1)).toMatchObject({ done: true });
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("goes on from where the last pass ended instead of reading every note again", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    expect(first).toBeGreaterThan(0);
+    // A night without anything new: no model call.
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    // A new note about something else has no neighbours: still none.
+    await add("Kubernetes cluster upgrades happen quarterly.", "2023-11-02");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-03"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    // A new wedding is read once, together with the notes around it.
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-04"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first + 1);
+    expect(dreamInputs.at(-1)).toMatch(/Tom and Ana/);
+    // The earlier rollup shares no word with the new note in the test embedding, so it is not in the group.
+    // It lists only notes of the group, so the new rollup replaces it.
+    const rollups = db.prepare("SELECT content FROM items WHERE status = 'active' AND origin = 'reflection'").all();
+    expect(rollups).toEqual([{ content: "Weddings attended:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14\n- 2023-10-20" }]);
+  });
+
+  it("reads a note the walk passed while it had no embedding yet", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    // The new wedding cannot be embedded until its outbox row is set aside.
+    const run = fake.env.AI.run;
+    fake.env.AI.run = (async (model: string, input: { text?: string[]; messages?: { content: string }[]; contexts?: unknown[] }) => {
+      if (input.text?.some((t) => t.includes("Tom and Ana"))) throw new Error("embedding failed");
+      return run(model, input);
+    }) as typeof fake.env.AI.run;
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    for (let i = 0; i < 10; i++) {
+      now += 300_000;
+      await settle();
+    }
+    // A later note moves the cursor past it.
+    await add("Kubernetes cluster upgrades happen quarterly.", "2023-11-02");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    // The outbox tries again an hour later and the embedding works: the next pass reads the wedding.
+    fake.env.AI.run = run;
+    now += 3_600_000;
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-03"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first + 1);
+    expect(dreamInputs.at(-1)).toMatch(/Tom and Ana/);
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  const meta = (key: string) => (db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+  const idOf = (like: string) => (db.prepare("SELECT id FROM items WHERE content LIKE ?").get(like) as { id: string }).id;
+
+  it("reads a given-up neighbourhood again in the next pass", async () => {
+    failing = (user) => user.includes("wedding");
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(dreamLog("dream.skipped").length).toBeGreaterThan(0);
+    // The weddings it did not read wait for the next pass; the cursor has moved past them.
+    const skipped = (JSON.parse(meta("dream_state")!) as { skipped: string[] }).skipped;
+    expect(skipped).toEqual(expect.arrayContaining([idOf("%Rachel%"), idOf("%Emily%"), idOf("%Jenna%")]));
+    failing = null;
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(db.prepare("SELECT content FROM items WHERE origin = 'reflection' AND status = 'active'").all()).toEqual([
+      { content: "Weddings attended:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14" },
+    ]);
+    expect(meta("dream_late")).toBeUndefined();
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("starts over from the first note when too many notes wait in line", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    // As after an embedding model change: the line is full, and one more note was embedded behind the cursor.
+    db.prepare("INSERT INTO meta (key, value) VALUES ('dream_late', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
+      JSON.stringify(Array.from({ length: DREAM_LATE }, (_, i) => `gone-${i}`)),
+    );
+    const jenna = idOf("%Jenna%");
+    db.prepare("DELETE FROM embeddings WHERE item_id = ?").run(jenna);
+    db.prepare("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)").run(jenna, now);
+    await settle();
+    expect(meta("dream_late")).toBeUndefined();
+    expect(dreamLog("dream.restart")).toEqual([{ late: DREAM_LATE + 1 }]);
+    expect(JSON.parse(meta("dream_state")!)).toMatchObject({ at: 0, id: "" });
+    // The walk reads every note again.
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs.length).toBeGreaterThan(first);
+    expect(dreamLog("dream").at(-1)).toMatchObject({ done: true });
+  });
+
+  it("keeps notes embedded behind the cursor while dreaming is off, and reads them once it is on", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    const env = (mo as unknown as { env: Record<string, string> }).env;
+    env.DREAMING = "off";
+    // A note behind the cursor gets a new embedding, e.g. after its outbox row was set aside.
+    const jenna = idOf("%Jenna%");
+    db.prepare("DELETE FROM embeddings WHERE item_id = ?").run(jenna);
+    db.prepare("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)").run(jenna, now);
+    await settle();
+    expect(JSON.parse(meta("dream_late")!)).toEqual([jenna]);
+    expect(dreamInputs).toHaveLength(first);
+    env.DREAMING = "on";
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first + 1);
+    expect(dreamInputs.at(-1)).toMatch(/Jenna/);
+    expect(meta("dream_late")).toBeUndefined();
+  });
+
+  it("drops a note in line that was forgotten meanwhile", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const first = dreamInputs.length;
+    const tea = idOf("The user drinks green tea every single%");
+    db.prepare("INSERT INTO meta (key, value) VALUES ('dream_late', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(JSON.stringify([tea]));
+    await mo.forget(claude, tea);
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs).toHaveLength(first);
+    expect(meta("dream_late")).toBeUndefined();
+    expect(dreamLog("dream").at(-1)).toMatchObject({ done: true });
+    expect(mo.stats(claude).pendingJobs).toBe(0);
+  });
+
+  it("logs what the guards turned down even when nothing else was proposed", async () => {
+    make();
+    await add("The user paid 200 dollars for the dress in the shop.", "2023-06-03");
+    await add("The user paid 250 dollars for the dress in the shop.", "2023-06-10");
+    await settle();
+    // No tea, job or wedding here: the test model's only proposal comes from this hook.
+    const base = generate;
+    fake.env.AI.run = async (model: string, input: { text?: string[]; messages?: { content: string }[]; contexts?: unknown[] }) => {
+      if (input.messages?.[0]?.content === DREAM_PROMPT) {
+        base(model, input.messages[0].content, input.messages[1]!.content);
+        return { response: JSON.stringify({ merge: [{ keep: 0, drop: [1] }] }) };
+      }
+      return { response: "{}" };
+    };
+    const embed = fakeEnv(generate).env.AI.run;
+    const dreamOnly = fake.env.AI.run;
+    fake.env.AI.run = (async (model: string, input: { text?: string[]; messages?: { content: string }[]; contexts?: unknown[] }) =>
+      input.messages ? dreamOnly(model, input) : embed(model, input)) as typeof fake.env.AI.run;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    expect(dreamInputs.length).toBeGreaterThan(0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'dream.merge'").get()).toEqual({ n: 0 });
+    expect(dreamLog("dream.rejected")).toEqual([[expect.stringMatching(/^merge .* numbers differ$/)]]);
   });
 
   it("does nothing when DREAMING is off", async () => {
