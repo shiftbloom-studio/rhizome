@@ -231,13 +231,24 @@ curl -X POST https://memory.example.com/v1/memory/recall \
   -d '{"query":"Which license should this repo use?","budgetTokens":800}'
 ```
 
-Admin endpoints take `Authorization: Bearer <ADMIN_TOKEN>` and are disabled when no `ADMIN_TOKEN` secret is set. `/v1/admin/clients` creates agent clients for a person. With stem, people normally come from stem, and a person created by hand with `/v1/admin/users` is for agents only, since nobody can sign in as them. Without stem, a person created there signs in with the email address you set on them. For stem:
+Admin endpoints take `Authorization: Bearer <token>`, where the token is a named admin's own (`rza_…`) or the shared `ADMIN_TOKEN` secret. Create a named admin per person with the shared token, then keep that one for emergencies: it stays valid as long as the secret is set, and without it only named admins get in. `/v1/admin/clients` creates agent clients for a person. With stem, people normally come from stem, and a person created by hand with `/v1/admin/users` is for agents only, since nobody can sign in as them. Without stem, a person created there signs in with the email address you set on them. For stem:
 
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | `/v1/admin/stem/preflight` | Every person here and what sign-in with stem means for them: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification`, `not-a-member`; plus the stem members who would get a new memory, or whose address sits on a person linked to another stem account (`address-taken`). Reads only |
 | `POST` | `/v1/admin/stem/sync` | Runs reconcile now, brings every person's memory in line with their state, and answers its counts: `created`, `linked`, `missing`, `suspended`, `restored`. With `{"suspendNow": true}` people missing from stem are suspended at once instead of by a later run |
 | `PUT` | `/v1/admin/users/:id/stem` | `{"sub": "<stem user id>"}` links a person by hand, for an address that differs between the two. With `"move": true` it takes a stem account off another person here (a stem account made again), see [docs/stem.md](docs/stem.md) |
+
+### Admins and the admin audit log
+
+Every admin call that passes authentication is logged: who made it (the named admin, or `ADMIN_TOKEN` for the shared secret), method, path, target, time and the status it ended with. The log holds no memory content and no tokens. Calls with a wrong token are refused and not logged.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/admin/admins` | `name`, optional `email`, `expiresAt`. Answers the admin and their token; the token is stored as a SHA-256 hash and shown once |
+| `GET` | `/v1/admin/admins` | Every admin with token prefix, creator, expiry, last use and revocation |
+| `DELETE` | `/v1/admin/admins/:id` | Revokes the admin's token at once |
+| `GET` | `/v1/admin/audit` | The log, newest first. Optional `limit` (up to 500), `actor` (an admin id, or `admin-token` for the shared secret) and `before` (the `next` of the previous page) |
 
 ### API keys
 

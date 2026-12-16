@@ -5,6 +5,7 @@
 
 import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
+import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, targetFromPath, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { ForbiddenError, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
 import { can, isValidScope, isValidSlug, recallScopes, type Client, type Grants } from "./scopes";
@@ -32,7 +33,7 @@ export { MemoryObject } from "./memory-object";
 
 const VERSION = "0.3.0";
 
-type App = { Bindings: Env; Variables: { client: Client } };
+type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; auditTarget: string } };
 const app = new Hono<App>();
 
 class HttpError extends Error {
@@ -184,18 +185,64 @@ function expiresAt(v: unknown): number | null {
 }
 
 const admin = new Hono<App>();
+// A named admin's token (src/admins.ts) or the shared ADMIN_TOKEN, which stays as the break-glass path.
+// Every call that passes is written to the admin audit log with its actor, target and result.
 admin.use("*", async (c, next) => {
-  const token = c.env.ADMIN_TOKEN;
-  if (!token) throw new HttpError(404, "admin API is disabled (no ADMIN_TOKEN set)");
-  if (!safeEqual(bearer(c), token)) throw new HttpError(401, "invalid admin token");
-  await next();
+  const given = bearer(c);
+  let actor: AdminActor | null = null;
+  if (given.startsWith(ADMIN_TOKEN_PREFIX)) {
+    actor = await adminByToken(c.env, given);
+    if (!actor) throw new HttpError(401, "invalid admin token");
+  } else {
+    const token = c.env.ADMIN_TOKEN;
+    if (!token) throw new HttpError(404, "admin API is disabled (no ADMIN_TOKEN set)");
+    if (!safeEqual(given, token)) throw new HttpError(401, "invalid admin token");
+    actor = BREAK_GLASS;
+  }
+  c.set("admin", actor);
+  let status = 500;
+  try {
+    await next();
+    status = c.res.status;
+  } finally {
+    await recordAdminCall(c.env, { actor, method: c.req.method, path: c.req.path, target: c.get("auditTarget") ?? targetFromPath(c.req.path), status });
+  }
+});
+
+admin.post("/admins", async (c) => {
+  const b = await body<{ name?: string; email?: string; expiresAt?: number | string }>(c);
+  const name = str(b.name, "name", 120)?.trim();
+  if (!name) throw new HttpError(400, "name is required");
+  const email = str(b.email, "email", 254)?.trim().toLowerCase() || null;
+  if (email && !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, "email must be an email address");
+  const created = await createAdmin(c.env, { name, email, expiresAt: expiresAt(b.expiresAt) }, c.get("admin"));
+  c.set("auditTarget", `admins:${created.admin.id}`);
+  return c.json({ ...created, note: "Store the token now. It is not shown again." }, 201);
+});
+
+admin.get("/admins", async (c) => c.json({ admins: await listAdmins(c.env) }));
+
+admin.delete("/admins/:id", async (c) => {
+  if (!(await revokeAdmin(c.env, c.req.param("id")))) throw new HttpError(404, "no active admin with this id");
+  return c.json({ revoked: true });
+});
+
+admin.get("/audit", async (c) => {
+  const num = (name: string) => {
+    const v = c.req.query(name);
+    if (v !== undefined && !/^\d{1,15}$/.test(v)) throw new HttpError(400, `${name} must be a number`);
+    return v === undefined ? undefined : Number(v);
+  };
+  return c.json(await listAdminAudit(c.env, { limit: num("limit"), before: num("before"), actor: c.req.query("actor") }));
 });
 
 admin.post("/users", async (c) => {
   const b = await body<{ name?: string }>(c);
   const name = str(b.name, "name", 120)?.trim();
   if (!name) throw new HttpError(400, "name is required");
-  return c.json(await createUser(c.env, name), 201);
+  const user = await createUser(c.env, name);
+  c.set("auditTarget", `users:${user.id}`);
+  return c.json(user, 201);
 });
 
 admin.post("/clients", async (c) => {
@@ -212,6 +259,7 @@ admin.post("/clients", async (c) => {
     label: str(b.label, "label", 120)?.trim() || null,
     expiresAt: expiresAt(b.expiresAt),
   });
+  c.set("auditTarget", `clients:${created.client.id}`);
   return c.json({ ...created, note: "Store the apiKey now. It is not shown again." }, 201);
 });
 
