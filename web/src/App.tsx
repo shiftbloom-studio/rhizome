@@ -4,9 +4,10 @@ import { api, DREAMS_PAGE } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { Journal, touched } from "./Journal";
+import { dreamingLine, Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { READINGS, type ReadingId, readGraph } from "./readings";
+import { decodeView, encodeView, openedHash } from "./viewLink";
 import type { DreamChange, Graph, Me, SearchResult } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
@@ -28,26 +29,31 @@ const savedView = (): View => {
 };
 /** Steps of the time slider; the last step shows everything. */
 const TIME_STEPS = 1000;
+/** The view a link asked for (viewLink.ts). Read once: afterwards the address follows the view, not the other way. */
+const opened = decodeView(openedHash());
+const openedReading = READINGS.find((r) => r.id === opened.reading)?.id;
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
-  const [scopes, setScopes] = useState<string[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [scopes, setScopes] = useState<string[] | null>(opened.scopes ?? null);
+  const [selected, setSelected] = useState<string | null>(opened.note ?? null);
+  const [query, setQuery] = useState(opened.q ?? "");
   const [result, setResult] = useState<SearchResult | null>(null);
   const [searching, setSearching] = useState(false);
-  const [reviewOnly, setReviewOnly] = useState(false);
+  /** The words of the search that is shown: the view link carries them. */
+  const [searched, setSearched] = useState("");
+  const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [view, setView] = useState<View>(savedView);
-  const [depth, setDepth] = useState(0);
-  const [timeStep, setTimeStep] = useState(TIME_STEPS);
+  const [view, setView] = useState<View>(opened.view ?? savedView);
+  const [depth, setDepth] = useState(opened.depth ?? 0);
+  const [timeStep, setTimeStep] = useState(Math.min(opened.time ?? TIME_STEPS, TIME_STEPS));
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
-  const [readingId, setReadingId] = useState<ReadingId>("source");
-  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set());
+  const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "source");
+  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
   const chooseView = (v: View) => {
     setView(v);
@@ -103,6 +109,7 @@ export function App() {
     setSearching(true);
     try {
       setResult(await api.search(q, scopes ?? undefined));
+      setSearched(q);
       setSelected(null);
     } catch (err) {
       setNotice(String((err as Error).message));
@@ -194,12 +201,60 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const answerDream = async (seq: number, apply: boolean) => {
+    try {
+      await api.answerDream(seq, apply);
+      setNotice(apply ? "Done. The change is in the journal and can be taken back like any other." : "Left as it is. Dreaming will not ask this again.");
+    } catch (err) {
+      // The notes have moved on since the question: the server says what stands in the way.
+      setNotice(`This question is closed: ${(err as Error).message}.`);
+    }
+    await Promise.all([openJournal(), load()]);
+  };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
     if (!journal || !graph) return null;
     const ids = new Set(graph.nodes.map((n) => n.id));
     return new Set([...touched(journal.changes)].filter((id) => ids.has(id)));
   }, [journal, graph]);
+
+  // A link asked for the journal or a search: open them once the memory is there. A note it names is already open.
+  const linked = me?.linked === true;
+  useEffect(() => {
+    if (!linked) return;
+    const note = opened.note ?? null;
+    if (opened.journal) void openJournal().then(() => setSelected(note));
+    else if (opened.q) void search().then(() => setSelected(note));
+    // Once per visit: the link is read when the memory first loads.
+  }, [linked]);
+
+  // The address follows the view, so the address bar always holds the link to what is on screen.
+  const fragment = encodeView({
+    view,
+    reading: readingId,
+    only: [...only],
+    scopes,
+    depth,
+    time: timeStep < TIME_STEPS ? timeStep : null,
+    review: reviewOnly,
+    note: selected,
+    journal: Boolean(journal),
+    q: result ? searched : "",
+  });
+  useEffect(() => {
+    if (!linked) return;
+    const t = setTimeout(() => window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${fragment ? `#${fragment}` : ""}`), 200);
+    return () => clearTimeout(t);
+  }, [fragment, linked]);
+  const copyLink = async () => {
+    const url = `${window.location.origin}${window.location.pathname}${window.location.search}${fragment ? `#${fragment}` : ""}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice("Link to this view copied. It holds no memory content: whoever opens it signs in and sees what they may see.");
+    } catch {
+      setNotice("Copying is not allowed here. The address bar holds the link to this view.");
+    }
+  };
 
   const reflect = async () => {
     try {
@@ -281,7 +336,8 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.dreaming?.questions ? ` · ${stats.dreaming.questions} ${stats.dreaming.questions === 1 ? "question" : "questions"}` : ""}</button>
+          <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
         </div>
@@ -325,6 +381,11 @@ export function App() {
               <span className="seed" /> {stats.disputed} {stats.disputed === 1 ? "memory contradicts" : "memories contradict"} another one
               <span className="muted">{reviewOnly ? "Show everything" : "Review"}</span>
             </button>
+          </section>
+        )}
+        {stats?.dreaming && (
+          <section>
+            <p className="muted">{dreamingLine(stats.dreaming)}</p>
           </section>
         )}
         {stats?.compute && stats.compute.jobs_waiting > 0 && (
@@ -419,7 +480,7 @@ export function App() {
         </section>
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel
