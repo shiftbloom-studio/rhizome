@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT
+//
+// The dream journal: what dreaming changed, in its own words why, with the text before and after.
+// While it is open the grove lights the notes it touched. A change can be taken back from here.
+
+import type { DreamChange } from "./types";
+
+const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { timeStyle: "short" });
+
+/** What a change did, as one line, and the words over its two texts. */
+export function describeChange(c: DreamChange): { did: string; before: string; after: string } {
+  if (c.action === "merge") return { did: "merged a note into one that says the same", before: "dropped", after: "kept" };
+  if (c.action === "supersede") return { did: "marked a note as replaced by a newer one", before: "was", after: "now" };
+  if (c.action === "rewrite") return { did: "reworded a note so it stands on its own", before: "was", after: "now" };
+  if (c.action === "kind") return { did: `filed a ${c.before ?? "note"} as a ${c.after ?? "note"}`, before: "", after: "" };
+  const n = c.members?.length ?? 0;
+  return { did: n ? `wrote a summary of ${n} notes` : "wrote a summary", before: "", after: "summary" };
+}
+
+/** The changes that were made: questions dreaming asked are no changes, whatever their answer. */
+export const made = (changes: DreamChange[]): DreamChange[] => changes.filter((c) => !c.state || c.state === "done");
+
+/** Ids of the notes the changes touched: the grove lights these. */
+export function touched(changes: DreamChange[]): Set<string> {
+  const out = new Set<string>();
+  for (const c of made(changes)) {
+    if (c.undone_at) continue;
+    out.add(c.note);
+    if (c.other) out.add(c.other);
+    for (const m of c.members ?? []) out.add(m);
+  }
+  return out;
+}
+
+interface Props {
+  changes: DreamChange[];
+  /** More changes may follow the oldest one listed. */
+  more: boolean;
+  onMore: () => void;
+  onSelect: (id: string) => void;
+  onUndo: (seq: number) => void;
+  onClose: () => void;
+}
+
+export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose }: Props) {
+  const changes = made(rows);
+  let last = "";
+  return (
+    <section className="results journal" aria-label="Dream journal">
+      <header>
+        <span className="label">dream journal · {changes.length} {changes.length === 1 ? "change" : "changes"}</span>
+        <button className="close" onClick={onClose} aria-label="Close journal">×</button>
+      </header>
+      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced and rewords unclear notes. Every change is listed here with its reason, and lit on the map.</p>
+      {changes.length === 0 && <p className="muted">Nothing changed yet.</p>}
+      <ol>
+        {changes.map((c) => {
+          const words = describeChange(c);
+          const head = day(c.at) === last ? null : (last = day(c.at));
+          const textual = c.action !== "kind";
+          return (
+            <li key={c.seq} className={c.undone_at ? "undone" : ""}>
+              {head && <h4 className="label">{head}</h4>}
+              <article>
+                <p className="did">
+                  <span className="label">{clock(c.at)} · {c.scope}</span>
+                  {words.did}
+                </p>
+                {c.reason && <p className="why">{c.reason}</p>}
+                {textual && c.before && (
+                  <button onClick={() => onSelect(c.action === "rewrite" && c.other ? c.other : c.note)}>
+                    <span className="label">{words.before}</span>
+                    <span className="text before">{c.before}</span>
+                  </button>
+                )}
+                {textual && c.after && (
+                  <button onClick={() => onSelect(c.action === "rewrite" || c.action === "rollup" || !c.other ? c.note : c.other)}>
+                    <span className="label">{words.after}</span>
+                    <span className="text">{c.after}</span>
+                  </button>
+                )}
+                {!textual && <button onClick={() => onSelect(c.note)}><span className="label">note</span><span className="text">open it</span></button>}
+                <p className="foot-line">
+                  <span className="label">{c.model ?? "dreaming"}</span>
+                  {c.undone_at ? <span className="muted">taken back on {day(c.undone_at)}</span> : c.can_undo ? <button className="link" onClick={() => onUndo(c.seq)}>Take back</button> : null}
+                </p>
+              </article>
+            </li>
+          );
+        })}
+      </ol>
+      {more && <button className="btn ghost" onClick={onMore}>Earlier changes</button>}
+    </section>
+  );
+}

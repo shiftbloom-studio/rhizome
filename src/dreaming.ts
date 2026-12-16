@@ -45,8 +45,10 @@ Propose only changes that clearly make the memory better. Most groups need few o
 - "kind": a note with the wrong kind (preference, decision, fact, learning, note).
 - "rollups": when two or more notes are separate instances of one kind of thing the person did, owns, attended, bought, visited or counts (weddings, trips, purchases, pets, courses, books read, ...), write one rollup that lists every instance on its own line with the date shown for its note (YYYY-MM-DD, copied exactly), so a later question like "how many weddings did I attend" finds them together. Start with a short title line naming the category, for example "Weddings attended:". "members" are the note numbers listed. If a ROLLUP for that category is in the group, include it in "members" and write the updated full list. The date shown for a note is the date the note is from, which can be later than the event: when a note's text says when the event was ("last June", "two weeks earlier"), keep those words in its line. List only things that happened or are true, not plans: when a plan and its outcome are both there, list the outcome once. Do not roll up notes that are the same instance (merge those).
 
+Give every proposal a "why": one short sentence in plain words that tells the person why you propose it. They read it next to the change and can undo it.
+
 Output only JSON, with empty lists where nothing applies:
-{"merge":[{"keep":0,"drop":[3]}],"supersede":[{"old":1,"new":4}],"rewrite":[{"note":2,"text":"..."}],"kind":[{"note":5,"kind":"preference"}],"rollups":[{"members":[0,6,7],"text":"Weddings attended:\\n- ... (2023-03-12)\\n- ..."}]}`;
+{"merge":[{"keep":0,"drop":[3],"why":"Both say the same thing."}],"supersede":[{"old":1,"new":4,"why":"..."}],"rewrite":[{"note":2,"text":"...","why":"..."}],"kind":[{"note":5,"kind":"preference","why":"..."}],"rollups":[{"members":[0,6,7],"text":"Weddings attended:\\n- ... (2023-03-12)\\n- ...","why":"..."}]}`;
 
 export interface DreamNote {
   id: string;
@@ -63,15 +65,31 @@ export interface DreamNote {
   from?: string[];
 }
 
+/** Longest reason kept for a change (the model's "why"). */
+export const WHY_CHARS = 240;
+
 export interface DreamPlan {
-  merge: { keep: string; drop: string[] }[];
-  supersede: { old: string; new: string }[];
-  rewrite: { id: string; content: string }[];
-  kind: { id: string; kind: string }[];
-  rollups: { members: string[]; replaces: string[]; content: string; t: number }[];
+  /** `why` is the model's reason in its own words, shown to the person in the dream journal. */
+  merge: { keep: string; drop: string[]; why?: string }[];
+  supersede: { old: string; new: string; why?: string }[];
+  rewrite: { id: string; content: string; why?: string }[];
+  kind: { id: string; kind: string; why?: string }[];
+  rollups: { members: string[]; replaces: string[]; content: string; t: number; why?: string }[];
   /** Proposals the guards turned down, with the reason, for the audit log. */
   rejected: string[];
+  /**
+   * Proposals that are sound but not dreaming's to make, because they would overrule the person:
+   * their own wording would be reworded, give way to another note's, or be replaced by a guess.
+   * The person is asked instead. Each one is also in `rejected`.
+   */
+  ask: DreamAsk[];
 }
+
+export type DreamAsk = { why?: string; blocked: string } & (
+  | { action: "merge"; keep: string; drop: string }
+  | { action: "supersede"; old: string; new: string }
+  | { action: "rewrite"; id: string; content: string }
+);
 
 const day = (t: number) => new Date(t).toISOString().slice(0, 10);
 
@@ -176,12 +194,17 @@ const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x))
  */
 export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [] };
+  const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
   const at = (v: unknown): DreamNote | undefined => (Number.isInteger(v) ? notes[v as number] : undefined);
   const list = (k: string) => (Array.isArray(r[k]) ? (r[k] as unknown[]) : []);
   const used = new Set<string>();
   const rank = (n: DreamNote) => TRUST_RANK[n.trust] ?? 1;
   const reject = (why: string) => plan.rejected.push(why);
+  // The reason is shown, never stored as memory: one line, cut to WHY_CHARS.
+  const why = (v: unknown): { why?: string } => {
+    const text = typeof (v as { why?: unknown })?.why === "string" ? oneLine((v as { why: string }).why).slice(0, WHY_CHARS) : "";
+    return text ? { why: text } : {};
+  };
 
   for (const m of list("merge") as { keep?: unknown; drop?: unknown }[]) {
     const keep = at(m?.keep);
@@ -195,24 +218,25 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
         reject(`merge ${n.id} into ${keep.id}: similarity ${sim.toFixed(2)}`);
         continue;
       }
-      // The kept wording takes over the higher trust: it must not be a guess standing in for the person's words.
-      if (rank(n) > rank(keep)) {
-        reject(`merge ${n.id} into ${keep.id}: would replace more trusted wording`);
-        continue;
-      }
       // Merging keeps one wording; it must not lose a number only the other note has.
-      if (!subset(numbers(n.content), numbers(keep.content))) {
-        reject(`merge ${n.id} into ${keep.id}: numbers differ`);
-        continue;
-      }
       // The model is asked for the same fact, but two instances of one kind of thing are just as close.
       const kept = wordSet(keep.content);
-      if ([...names(n.content)].some((x) => !kept.has(x))) {
-        reject(`merge ${n.id} into ${keep.id}: names differ`);
+      const unsound = !subset(numbers(n.content), numbers(keep.content))
+        ? "numbers differ"
+        : [...names(n.content)].some((x) => !kept.has(x))
+          ? "names differ"
+          : negated(n.content) !== negated(keep.content)
+            ? "one of them is negated"
+            : null;
+      // The kept wording takes over the higher trust: it must not be a guess standing in for the person's words.
+      // That is the person's call, when nothing else speaks against the merge.
+      if (rank(n) > rank(keep)) {
+        reject(`merge ${n.id} into ${keep.id}: would replace more trusted wording`);
+        if (!unsound) plan.ask.push({ action: "merge", keep: keep.id, drop: n.id, ...why(m), blocked: "the note that would go is more trusted than the one that would stay" });
         continue;
       }
-      if (negated(n.content) !== negated(keep.content)) {
-        reject(`merge ${n.id} into ${keep.id}: one of them is negated`);
+      if (unsound) {
+        reject(`merge ${n.id} into ${keep.id}: ${unsound}`);
         continue;
       }
       drop.push(n.id);
@@ -220,7 +244,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
     }
     if (drop.length) {
       used.add(keep.id);
-      plan.merge.push({ keep: keep.id, drop });
+      plan.merge.push({ keep: keep.id, drop, ...why(m) });
     }
   }
 
@@ -241,57 +265,58 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       reject(`supersede ${old.id} by ${next.id}: replacement is older`);
       continue;
     }
+    const far = cosine(old.vec, next.vec) < SUPERSEDE_SIMILARITY;
     if (rank(next) < rank(old)) {
       reject(`supersede ${old.id} by ${next.id}: replacement is less trusted`);
+      if (!far) plan.ask.push({ action: "supersede", old: old.id, new: next.id, ...why(s), blocked: "the later note is less trusted than the one it would replace" });
       continue;
     }
-    if (cosine(old.vec, next.vec) < SUPERSEDE_SIMILARITY) {
+    if (far) {
       reject(`supersede ${old.id} by ${next.id}: not about the same thing`);
       continue;
     }
     used.add(old.id);
-    plan.supersede.push({ old: old.id, new: next.id });
+    plan.supersede.push({ old: old.id, new: next.id, ...why(s) });
   }
 
   for (const w of list("rewrite") as { note?: unknown; text?: unknown }[]) {
     const n = at(w?.note);
     const text = typeof w?.text === "string" ? w.text.trim() : "";
     if (!n || n.rollupOf || used.has(n.id) || !text || text === n.content) continue;
-    if (n.trust === "user_explicit") {
-      reject(`rewrite ${n.id}: the person's own words`);
-      continue;
-    }
     // Every number stays; the only new ones allowed are the note's own date, whole or in parts.
     const a = numbers(n.content);
     const b = numbers(text);
     const dated = new Set([...a, day(n.t), ...numbers(day(n.t).replaceAll("-", " "))]);
-    if (!subset(a, b) || !subset(b, dated)) {
-      reject(`rewrite ${n.id}: numbers changed`);
-      continue;
-    }
     // Every name stays, and a new one (the missing subject) must come from the group.
     const after = wordSet(text);
     const known = new Set(notes.flatMap((o) => [...wordSet(o.content)]));
-    if ([...names(n.content)].some((x) => !after.has(x)) || [...names(text)].some((x) => !known.has(x))) {
-      reject(`rewrite ${n.id}: names changed`);
+    const unsound = !subset(a, b) || !subset(b, dated)
+      ? "numbers changed"
+      : [...names(n.content)].some((x) => !after.has(x)) || [...names(text)].some((x) => !known.has(x))
+        ? "names changed"
+        : negated(text) !== negated(n.content)
+          ? "negation changed"
+          : text.length < 8 || text.length > Math.max(2 * n.content.length, n.content.length + 200, 600)
+            ? "length"
+            : null;
+    // What the person said in their own words is only reworded when they say so.
+    if (n.trust === "user_explicit") {
+      reject(`rewrite ${n.id}: the person's own words`);
+      if (!unsound) plan.ask.push({ action: "rewrite", id: n.id, content: text, ...why(w), blocked: "these are your own words" });
       continue;
     }
-    if (negated(text) !== negated(n.content)) {
-      reject(`rewrite ${n.id}: negation changed`);
-      continue;
-    }
-    if (text.length < 8 || text.length > Math.max(2 * n.content.length, n.content.length + 200, 600)) {
-      reject(`rewrite ${n.id}: length`);
+    if (unsound) {
+      reject(`rewrite ${n.id}: ${unsound}`);
       continue;
     }
     used.add(n.id);
-    plan.rewrite.push({ id: n.id, content: text });
+    plan.rewrite.push({ id: n.id, content: text, ...why(w) });
   }
 
   for (const k of list("kind") as { note?: unknown; kind?: unknown }[]) {
     const n = at(k?.note);
     if (!n || n.rollupOf || used.has(n.id) || !KINDS.includes(k.kind as (typeof KINDS)[number]) || k.kind === n.kind) continue;
-    plan.kind.push({ id: n.id, kind: String(k.kind) });
+    plan.kind.push({ id: n.id, kind: String(k.kind), ...why(k) });
   }
 
   for (const u of list("rollups") as { members?: unknown; text?: unknown }[]) {
@@ -326,7 +351,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       continue;
     }
     const t = Math.max(...picked.map((n) => n.t));
-    plan.rollups.push({ members: [...members.keys()], replaces: replaces.map((n) => n.id), content: text, t });
+    plan.rollups.push({ members: [...members.keys()], replaces: replaces.map((n) => n.id), content: text, t, ...why(u) });
   }
   return plan;
 }

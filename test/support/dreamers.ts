@@ -202,7 +202,8 @@ export function picture(db: DatabaseSync, opts: { importance?: boolean; validity
     tags: sorted(all(db, "SELECT label, item_id FROM record_tags").map((t) => [t.label, of(t.item_id)])),
     blocks: sorted(all(db, "SELECT scope, label, value, version, updated_by FROM blocks")),
     held: sorted(all(db, "SELECT item_id, from_scope, to_scope, via FROM promotions").map((h) => [of(h.item_id), h.from_scope, h.to_scope, h.via])),
-    audit: all(db, "SELECT client_id, action, detail FROM audit WHERE client_id LIKE 'system:%' ORDER BY seq").map((a) => `${a.client_id} ${a.action} ${named(text(a.detail))}`),
+    // Without the tokens of a dream run: only the instance's own model has a cost to count.
+    audit: all(db, "SELECT client_id, action, detail FROM audit WHERE client_id LIKE 'system:%' ORDER BY seq").map((a) => `${a.client_id} ${a.action} ${named(text(a.detail)).replace(/,"tokens_in":\d+,"tokens_out":\d+/, "")}`),
     walk: walk && { id: of(walk.id), visited: (walk.visited as string[]).map(of), passes: walk.passes, done: walk.doneAt !== undefined, retry: walk.retry ? text(JSON.stringify(walk.retry)) : null, skipped: ((walk.skipped as string[]) ?? []).map(of) },
     late: text(all(db, "SELECT value FROM meta WHERE key = 'dream_late'")[0]?.value ?? ""),
     digests: sorted(all(db, "SELECT key, value FROM meta WHERE key LIKE 'digest:%'")),

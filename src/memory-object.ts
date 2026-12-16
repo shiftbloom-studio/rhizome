@@ -103,6 +103,7 @@ import {
   dreamInput,
   keepsEntries,
   planDream,
+  type DreamAsk,
   planSize,
   type DreamNote,
   type DreamPlan,
@@ -295,6 +296,8 @@ export interface GraphNode {
   provider: string | null;
   t: string | null;
   weight: number;
+  /** Notes only: when dreaming last read the note, or null when it never has. */
+  dreamed_at?: string | null;
 }
 
 export interface GraphEdge {
@@ -390,6 +393,26 @@ const DREAM_FLYING = 16;
 /** Pause before asking again, by failed tries so far; a replayed history only waits out a rate limit. */
 const DREAM_RETRY_MS = [60_000, 5 * 60_000];
 const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
+/** Questions to the person that can be open at a time; dreaming asks no more until some are answered. */
+const DREAM_ASK_OPEN = 20;
+/** Neighbourhoods of old notes in a row that needed no change before the instance's own model reads no more old notes that day. */
+const DREAM_DRY = 15;
+/** Dreaming pauses for the day when the guards turned down at least this many proposals, and more than DREAM_PAUSE_RATIO times what was applied. */
+const DREAM_PAUSE_REJECTED = 30;
+const DREAM_PAUSE_RATIO = 4;
+interface DreamDay {
+  day: string;
+  groups: number;
+  changes: number;
+  rejected: number;
+  in: number;
+  out: number;
+  dry: number;
+  rest?: boolean;
+  paused?: boolean;
+}
+/** Default of DREAM_REVIEW_DAYS: dreaming reads a note again when it has not read it for this many days. */
+const DREAM_REVIEW_DAYS = 30;
 /** Notes kept in line to be read first (meta dream_late). More than this, e.g. after the embedding model changed: a full pass instead. */
 export const DREAM_LATE = 20_000;
 
@@ -425,6 +448,9 @@ interface Pin {
   refs: PinRef[];
   x?: string;
 }
+
+/** What dreaming can do to a note, as the dream journal names it. */
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup";
 
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
@@ -1541,6 +1567,7 @@ export class MemoryObject extends DurableObject<Env> {
       // Rollups quote the note: they go with it, including earlier versions.
       this.dropRollupsOf(d, now);
       this.dropDerived(d);
+      this.dropJournalOf(d);
     }
     this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
@@ -1630,6 +1657,7 @@ export class MemoryObject extends DurableObject<Env> {
       failedJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts >= " + MAX_JOB_ATTEMPTS),
       lastReflection: this.meta("last_reflection_at"),
       bytes: this.ctx.storage.sql.databaseSize,
+      ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
     };
   }
@@ -1644,7 +1672,7 @@ export class MemoryObject extends DurableObject<Env> {
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event FROM items
+        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
          WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
          ORDER BY importance DESC, t_event DESC LIMIT ?`,
         scopeJson,
@@ -1666,6 +1694,7 @@ export class MemoryObject extends DurableObject<Env> {
         id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
+        dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
       });
     }
     for (const e of episodes) {
@@ -2530,6 +2559,9 @@ export class MemoryObject extends DurableObject<Env> {
     return out;
   }
 
+  /** Tokens the instance's own chat model was sent and wrote since this object woke (see `generate`). */
+  private spent = { in: 0, out: 0 };
+
   private async generate(model: string, system: string, user: string, maxTokens: number, extra?: Record<string, unknown>, json = false): Promise<string> {
     if (this.dreamers !== "off") {
       // Dreamers (src/thoughts.ts): the answer comes from a thought, or the job waits for it.
@@ -2545,7 +2577,12 @@ export class MemoryObject extends DurableObject<Env> {
       temperature: 0,
       ...extra,
     });
-    return aiText(res);
+    const text = aiText(res);
+    // What the call cost, as the provider counts it; estimated from the text when it does not say.
+    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
+    this.spent.in += Number(usage?.prompt_tokens) || Math.ceil((system.length + user.length) / 3);
+    this.spent.out += Number(usage?.completion_tokens) || Math.ceil(text.length / 3);
+    return text;
   }
 
   /** Asks a model for JSON, validates it and retries once with the error. */
@@ -3503,13 +3540,13 @@ export class MemoryObject extends DurableObject<Env> {
    * person started a dreamer on purpose, and an answer to a stale prompt is never read.
    */
   private startDream(exam: ExamResult): boolean {
-    if (!exam.classes.dream || !this.dreamingOn || !this.extractionEnabled || this.dreamPending()) return false;
+    if (!exam.classes.dream || !this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused) return false;
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
         .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
         .toArray()[0];
-      if (!fresh && !this.meta("dream_late")) return false;
+      if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
       this.nextDreamPass(s);
     }
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
@@ -4938,7 +4975,43 @@ export class MemoryObject extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * Today's dreaming (UTC day): neighbourhoods read, changes made, proposals the guards turned
+   * down and the tokens the instance's own model used for it. `dry` counts neighbourhoods of old
+   * notes in a row that needed no change; `rest` and `paused` are the two brakes (see `dream`).
+   */
+  private dreamDay(): DreamDay {
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
+    try {
+      const d = JSON.parse(this.meta("dream_day") ?? "null") as DreamDay | null;
+      if (d?.day === day) return d;
+    } catch {
+      // a broken row starts the day over
+    }
+    return { day, groups: 0, changes: 0, rejected: 0, in: 0, out: 0, dry: 0 };
+  }
+
+  /** What the person is shown about dreaming (stats): today's work and cost, and whether it holds back. */
+  private dreamingStats() {
+    const d = this.dreamDay();
+    const s = this.dreamState();
+    const limit = Number(this.env.DREAM_DAILY_LIMIT ?? DREAM_DAILY_LIMIT);
+    return {
+      today: { groups: d.groups, changes: d.changes, rejected: d.rejected, tokens_in: d.in, tokens_out: d.out },
+      daily_limit: Number.isFinite(limit) ? limit : null,
+      // Old notes needed no change many times in a row: no more of them today.
+      resting: d.rest === true,
+      // The guards turned down most of what the model proposed: no more dreaming today.
+      paused: d.paused === true,
+      // Questions that wait for the person (journal rows in state "asked").
+      questions: this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray().filter((c) => this.askBlocked(c) === null).length,
+      passes: s.passes,
+      last_pass_done: s.doneAt === undefined ? null : iso(s.doneAt),
+    };
+  }
+
   private dreamBudgetLeft(): boolean {
+    if (this.dreamDay().paused) return false;
     const limit = Number(this.env.DREAM_DAILY_LIMIT ?? DREAM_DAILY_LIMIT);
     const [d, n] = (this.meta("dream_budget") ?? "").split("|");
     return !Number.isFinite(limit) || d !== new Date(Date.now()).toISOString().slice(0, 10) || (Number(n) || 0) < limit;
@@ -4952,13 +5025,14 @@ export class MemoryObject extends DurableObject<Env> {
    * count as pending work.
    */
   private scheduleIdleDream(): number | null {
-    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
+    // A paused day holds for a dreamer's work too; the daily limit and the rest only for the instance's own model.
+    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
         .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
         .toArray()[0];
-      if (!fresh && !this.meta("dream_late")) return null;
+      if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
     const at = Math.max(this.lastActivity() + DREAM_IDLE_MS, Date.now() + 1_000);
     this.setMeta("dream_wake", String(at));
@@ -5013,8 +5087,8 @@ export class MemoryObject extends DurableObject<Env> {
     // A job that waited for a thought (dreamers) goes on counting where it stopped, so one job
     // is DREAM_GROUPS_PER_RUN neighbourhoods and one report, however often it ran.
     const memo = this.memo;
-    const report = (memo.dream ??= { groups: 0, seeds: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false }) as {
-      groups: number; seeds: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
+    const report = (memo.dream ??= { groups: 0, seeds: 0, reviewed: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false }) as {
+      groups: number; seeds: number; reviewed?: number; asked?: number; tokens_in?: number; tokens_out?: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
     };
     let calls = Number(memo.calls ?? 0);
     let retryIn: number | null = null;
@@ -5084,6 +5158,9 @@ export class MemoryObject extends DurableObject<Env> {
     for (;;) {
       const flight = open.shift();
       let late: string | undefined;
+      // A note read before that is due to be read again: the walk itself stays where it is.
+      let review = false;
+      let was: SqlStorageValue | undefined;
       let seedId: string;
       let scope: string;
       let ids: string[];
@@ -5111,9 +5188,9 @@ export class MemoryObject extends DurableObject<Env> {
         // Next note in the walk: first the ones it passed before they had an embedding, then on
         // from the cursor. Rollups are not seeds: they come along as neighbours.
         late = lateIds.shift();
-        const seed = late !== undefined ? this.dreamSeed(late) : this.sql
+        let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
-            `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+            `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
              WHERE i.kind = 'note' AND i.status = 'active'
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
@@ -5127,12 +5204,15 @@ export class MemoryObject extends DurableObject<Env> {
           if (state.retry?.id === late && state.retry.at !== undefined) delete state.retry;
           continue;
         }
+        // Every new note is read: what has not been looked at for longest comes next.
+        if (!seed && (seed = this.dreamReviewSeed())) review = true;
         if (!seed) {
-          // The pass is done when the walk is at its end and nothing is out any more.
+          // The pass is done when the walk is at its end, nothing is due again and nothing is out any more.
           if (!flying.length) report.done = true;
           break;
         }
         seedId = String(seed.id);
+        was = seed.dreamed_at;
         scope = String(seed.scope);
         // Not yet: its pause after a failed try is not over, or a neighbourhood that is out lists it.
         const pause = state.retry?.id === seedId ? Number(state.retry.at ?? 0) - Date.now() : 0;
@@ -5151,16 +5231,18 @@ export class MemoryObject extends DurableObject<Env> {
         }
         // Out of budget: the cursor stays before this seed, so the walk goes on from here next time.
         // The budget caps what the instance's own model costs: a dreamer's thinking does not use it.
-        if (near.length && !this.viaDreamer("dream") && !this.takeDreamBudget()) {
+        if (near.length && (this.dreamDay().paused || (!this.viaDreamer("dream") && !this.takeDreamBudget()))) {
           putBack();
           report.budget = true;
           break;
         }
-        if (late === undefined) {
+        if (late === undefined && !review) {
           state.at = Number(seed.created_at);
           state.id = seedId;
         }
         see(seedId);
+        this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id = ?", Date.now(), seedId);
+        if (review && near.length) report.reviewed = (report.reviewed ?? 0) + 1;
         // A note with nothing close to it has nothing to merge, replace or roll up.
         if (near.length === 0) continue;
         ids = [seedId, ...near.map((n) => n.item.id)];
@@ -5182,8 +5264,12 @@ export class MemoryObject extends DurableObject<Env> {
         state.id = back.id;
         for (const id of seen) visited.delete(id);
         putBack();
+        this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id = ?", was ?? null, seedId);
+        // A note that was due again is asked again as one in line, so its tries are counted.
+        if (review && !lateIds.includes(seedId)) lateIds.unshift(seedId);
       };
       let plan: DreamPlan;
+      const cost = { ...this.spent };
       try {
         const input = flight ? flight.held.user : dreamInput(group);
         const refs = flight ? flight.held.refs : this.dreamers === "off" ? [] : this.pinRefs(group.map((n) => n.id));
@@ -5245,14 +5331,43 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (flight) cover(group, false);
       if (state.retry?.id === seedId) delete state.retry;
+      this.dropUndone(plan, group.map((n) => n.id));
+      report.asked = (report.asked ?? 0) + this.askPerson(plan.ask, scope, this.author(model), now);
+      this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id IN (SELECT value FROM json_each(?))", Date.now(), JSON.stringify(group.filter((n) => !n.rollupOf).map((n) => n.id)));
       report.groups++;
       report.rejected += plan.rejected.length;
       // Also when nothing else was proposed: what the guards turn down is how a misbehaving model shows.
       if (plan.rejected.length) {
         this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rejected', ?)", now, SYSTEM_DREAMING, JSON.stringify(plan.rejected.slice(0, 20)));
       }
-      if (planSize(plan) === 0) continue;
-      const done = this.applyDream(plan, group.map((n) => n.id), scope, this.author(model), now);
+      const done = planSize(plan) === 0 ? { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0 } : this.applyDream(plan, group.map((n) => n.id), scope, this.author(model), now);
+      const applied = done.merged + done.superseded + done.rewritten + done.kinds + done.rollups;
+      // The day's account, and the two brakes dreaming puts on itself.
+      const today = this.dreamDay();
+      today.groups++;
+      today.changes += applied;
+      today.rejected += plan.rejected.length;
+      today.in += this.spent.in - cost.in;
+      today.out += this.spent.out - cost.out;
+      report.tokens_in = (report.tokens_in ?? 0) + this.spent.in - cost.in;
+      report.tokens_out = (report.tokens_out ?? 0) + this.spent.out - cost.out;
+      // Old notes that need nothing: after DREAM_DRY of them in a row the instance's own model
+      // reads no more old notes today. A dreamer's thinking is the person's own and goes on.
+      if (review && !this.viaDreamer("dream")) {
+        today.dry = applied ? 0 : today.dry + 1;
+        if (today.dry >= DREAM_DRY && !today.rest) {
+          today.rest = true;
+          this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rest', ?)", now, SYSTEM_DREAMING, JSON.stringify({ groups: today.dry }));
+        }
+      }
+      // A model whose proposals the guards mostly turn down is not one to let work on memory:
+      // dreaming stops for the day and says so.
+      if (!today.paused && today.rejected >= DREAM_PAUSE_REJECTED && today.rejected > DREAM_PAUSE_RATIO * today.changes) {
+        today.paused = true;
+        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.paused', ?)", now, SYSTEM_DREAMING, JSON.stringify({ rejected: today.rejected, changes: today.changes, model: this.author(model) }));
+      }
+      this.setMeta("dream_day", JSON.stringify(today));
+      if (applied === 0) continue;
       report.merged += done.merged;
       report.superseded += done.superseded;
       report.rewritten += done.rewritten;
@@ -5279,7 +5394,7 @@ export class MemoryObject extends DurableObject<Env> {
       memo.calls = calls;
       throw waiting;
     }
-    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(this.run?.by.size ? { ...report, model: this.author("") } : report));
+    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify({ ...report, ...(this.run?.by.size ? { model: this.author("") } : {}), run: this.run?.seq ?? null }));
     // A dreamer's exchange drains the outbox before each job, so its next run need not wait for the alarm.
     if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" || run?.exchange ? 0 : 1_000));
   }
@@ -5288,11 +5403,35 @@ export class MemoryObject extends DurableObject<Env> {
   private dreamSeed(id: string): Record<string, SqlStorageValue> | undefined {
     return this.sql
       .exec(
-        `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+        `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active'
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.embeddingModel,
         id,
+      )
+      .toArray()[0];
+  }
+
+  /**
+   * The note dreaming should read again next, if one is due: an active note it has not read for
+   * DREAM_REVIEW_DAYS (default 30), or never. Notes in a dispute come first, then notes that were
+   * recalled since they were last read, then the ones not read for longest, the more important first.
+   * So memory that is in use is looked after first, and a quiet one is left alone.
+   */
+  private dreamReviewSeed(): Record<string, SqlStorageValue> | undefined {
+    const days = Number(this.env.DREAM_REVIEW_DAYS ?? DREAM_REVIEW_DAYS);
+    if (!Number.isFinite(days) || days <= 0 || (this.dreamDay().rest && !this.dreamersTake("dream"))) return undefined;
+    return this.sql
+      .exec(
+        `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
+         WHERE i.kind = 'note' AND i.status = 'active' AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+           AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
+         ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
+                  COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
+                  COALESCE(i.dreamed_at, 0), i.importance DESC, i.rowid
+         LIMIT 1`,
+        this.embeddingModel,
+        Date.now() - days * DAY_MS,
       )
       .toArray()[0];
   }
@@ -5342,6 +5481,17 @@ export class MemoryObject extends DurableObject<Env> {
     const done = { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0 };
     const log = (action: string, detail: unknown) =>
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, ?, ?)", now, SYSTEM_DREAMING, action, JSON.stringify(detail));
+    // The dream journal (dream_changes): the reason and what undo puts back. Returns the row's
+    // number, which the audit row carries as `change`.
+    const journal = (action: DreamAction, note: string, other: string | null, why: string | undefined, detail: Record<string, unknown>, refs: string[]): number =>
+      Number(
+        this.sql
+          .exec(
+            "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+            now, this.run?.seq ?? null, action, note, other, scope, why ?? null, model, JSON.stringify(detail), JSON.stringify([...new Set([note, ...(other ? [other] : []), ...refs])]),
+          )
+          .toArray()[0]!.seq,
+      );
     this.ctx.storage.transactionSync(() => {
       // A note forgotten while the model was thinking: its text may be in the proposals, so none of them apply.
       const ids = new Set([...group, ...plan.rollups.flatMap((u) => [...u.members, ...u.replaces])]);
@@ -5355,15 +5505,33 @@ export class MemoryObject extends DurableObject<Env> {
       for (const m of plan.merge) {
         for (const loser of m.drop) {
           if (!this.isActive(m.keep) || !this.isActive(loser)) continue;
+          // What the merge moves to the kept note, so undo can move exactly that back.
+          const kept = this.sql.exec("SELECT trust, confirmations FROM items WHERE id = ?", m.keep).toArray()[0]!;
+          const mentions = this.sql
+            .exec("SELECT entity_id FROM mentions WHERE ref = ?1 AND entity_id NOT IN (SELECT entity_id FROM mentions WHERE ref = ?2)", loser, m.keep)
+            .toArray()
+            .map((r) => String(r.entity_id));
+          const links = this.sql
+            .exec(
+              `SELECT dst, kind FROM links l WHERE src = ?1 AND kind IN ('derived_from', 'similar')
+                 AND NOT EXISTS (SELECT 1 FROM links k WHERE k.src = ?2 AND k.dst = l.dst AND k.kind = l.kind)`,
+              loser, m.keep,
+            )
+            .toArray()
+            .map((r) => [String(r.dst), String(r.kind)]);
           this.merge(m.keep, loser, now);
-          log("dream.merge", { keep: m.keep, drop: loser });
+          const after = this.sql.exec("SELECT trust FROM items WHERE id = ?", m.keep).toArray()[0]!;
+          const change = journal("merge", loser, m.keep, m.why, { trust: [kept.trust, after.trust], mentions, links }, []);
+          log("dream.merge", { keep: m.keep, drop: loser, change });
           done.merged++;
         }
       }
       for (const s of plan.supersede) {
         if (!this.isActive(s.old) || !this.isActive(s.new)) continue;
+        const was = this.sql.exec("SELECT valid_to, expired_at FROM items WHERE id = ?", s.old).toArray()[0]!;
         this.supersede(s.old, s.new, now);
-        log("dream.supersede", { old: s.old, new: s.new });
+        const change = journal("supersede", s.old, s.new, s.why, { valid_to: was.valid_to ?? null, expired_at: was.expired_at ?? null }, []);
+        log("dream.supersede", { old: s.old, new: s.new, change });
         done.superseded++;
       }
       for (const w of plan.rewrite) {
@@ -5386,14 +5554,16 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
         this.refreshFactKeys(w.id);
         // Ids only: the log outlives forget, so it never holds memory text.
-        log("dream.rewrite", { id: w.id, before });
+        const change = journal("rewrite", w.id, before, w.why, {}, []);
+        log("dream.rewrite", { id: w.id, before, change });
         done.rewritten++;
       }
       for (const k of plan.kind) {
         const before = this.sql.exec("SELECT note_kind FROM items WHERE id = ? AND status = 'active'", k.id).toArray()[0];
         if (!before) continue;
         this.sql.exec("UPDATE items SET note_kind = ?, updated_at = ? WHERE id = ?", k.kind, now, k.id);
-        log("dream.kind", { id: k.id, before: before.note_kind, after: k.kind });
+        const change = journal("kind", k.id, null, k.why, { before: before.note_kind, after: k.kind }, []);
+        log("dream.kind", { id: k.id, before: before.note_kind, after: k.kind, change });
         done.kinds++;
       }
       for (const u of plan.rollups) {
@@ -5425,7 +5595,8 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
         for (const m of members) this.link(id, m, "rolls_up", 1, now);
         for (const old of replaces) this.supersede(old, id, now, false);
-        log("dream.rollup", { id, members, replaces: [...replaces] });
+        const change = journal("rollup", id, null, u.why, { members, replaces: [...replaces] }, [...members, ...replaces]);
+        log("dream.rollup", { id, members, replaces: [...replaces], change });
         done.rollups++;
       }
     });
@@ -5452,11 +5623,296 @@ export class MemoryObject extends DurableObject<Env> {
   private dropRollupsOf(noteId: string, now: number): void {
     const rollups = this.sql.exec("SELECT src FROM links WHERE dst = ? AND kind = 'rolls_up'", noteId).toArray().map((r) => String(r.src));
     for (const r of rollups) {
-      this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
-      this.dropDerived(r);
-      this.sql.exec("DELETE FROM items WHERE id = ?", r);
-      this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", r, now);
+      this.dropRollup(r, now);
+      this.dropJournalOf(r);
     }
+  }
+
+  /** Deletes one rollup; the older rollups it replaced become current again. */
+  private dropRollup(r: string, now: number): void {
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
+    this.dropDerived(r);
+    this.sql.exec("DELETE FROM items WHERE id = ?", r);
+    this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", r, now);
+  }
+
+  // -------------------------------------------------------- dream journal
+
+  /** Journal rows that name a forgotten item go with it: a reason may quote the note. */
+  private dropJournalOf(id: string): void {
+    this.sql.exec("DELETE FROM dream_changes WHERE EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value = ?)", id);
+  }
+
+  /**
+   * Takes out of a plan what the person undid before: an undone change is their answer, and
+   * dreaming does not propose it again. Listed with what the guards turned down.
+   */
+  private dropUndone(plan: DreamPlan, group: string[]): void {
+    const undone = this.sql
+      .exec(
+        `SELECT action, note, other, detail FROM dream_changes c WHERE undone_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM json_each(c.refs) WHERE value IN (SELECT value FROM json_each(?)))`,
+        JSON.stringify([...group, ...plan.rollups.flatMap((u) => u.members)]),
+      )
+      .toArray();
+    if (!undone.length) return;
+    const pairs = (action: string) => new Set(undone.filter((r) => r.action === action).flatMap((r) => [`${r.note}|${r.other}`, `${r.other}|${r.note}`]));
+    const single = (action: string) => new Set(undone.filter((r) => r.action === action).map((r) => String(r.note)));
+    const said = (what: string) => plan.rejected.push(`${what}: undone by the person`);
+    const merged = pairs("merge");
+    for (const m of plan.merge) {
+      m.drop = m.drop.filter((d) => {
+        if (!merged.has(`${m.keep}|${d}`)) return true;
+        said(`merge ${d} into ${m.keep}`);
+        return false;
+      });
+    }
+    plan.merge = plan.merge.filter((m) => m.drop.length);
+    const replaced = pairs("supersede");
+    plan.supersede = plan.supersede.filter((s) => !replaced.has(`${s.old}|${s.new}`) || (said(`supersede ${s.old} by ${s.new}`), false));
+    const reworded = single("rewrite");
+    plan.rewrite = plan.rewrite.filter((w) => !reworded.has(w.id) || (said(`rewrite ${w.id}`), false));
+    const kinds = single("kind");
+    plan.kind = plan.kind.filter((k) => !kinds.has(k.id) || (said(`kind ${k.id}`), false));
+    // A rollup is the same one again when it shares two notes with one the person removed.
+    const lists = undone.filter((r) => r.action === "rollup").map((r) => new Set(((JSON.parse(String(r.detail)) as { members?: string[] }).members ?? []).map(String)));
+    plan.rollups = plan.rollups.filter((u) => !lists.some((l) => u.members.filter((id) => l.has(id)).length >= 2) || (said("rollup"), false));
+  }
+
+  /** Why a question cannot be answered with yes any more, or null when it can. */
+  private askBlocked(c: Record<string, SqlStorageValue>): string | null {
+    // The guards judged the notes as they were when the question was asked: wording, trust and scope.
+    const seen = (JSON.parse(String(c.detail)) as { seen?: Record<string, string> }).seen ?? {};
+    for (const id of [c.note, c.other]) {
+      if (id == null) continue;
+      if (this.noteFace(String(id)) !== seen[String(id)]) return "the notes have changed since the question was asked";
+    }
+    return null;
+  }
+
+  /** What a question depends on in a note: null unless active, else its wording, trust and scope. */
+  private noteFace(id: string): string | null {
+    const r = this.sql.exec("SELECT status, content, trust, scope FROM items WHERE id = ?", id).toArray()[0];
+    return r?.status === "active" ? JSON.stringify([r.content, r.trust, r.scope]) : null;
+  }
+
+  /**
+   * Keeps what dreaming may not decide by itself as questions to the person (journal rows in
+   * state "asked"). Nothing is asked twice, whatever the answer was, nor what the person undid;
+   * at most DREAM_ASK_OPEN questions are open at a time. Returns how many were added.
+   */
+  private askPerson(asks: DreamAsk[], scope: string, model: string, now: number): number {
+    if (!asks.length) return 0;
+    // Questions whose notes moved on are no longer questions.
+    for (const c of this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray()) {
+      if (this.askBlocked(c)) this.sql.exec("UPDATE dream_changes SET state = 'expired' WHERE seq = ?", c.seq);
+    }
+    let open = Number(this.sql.exec("SELECT COUNT(*) AS n FROM dream_changes WHERE state = 'asked'").toArray()[0]?.n ?? 0);
+    let added = 0;
+    for (const a of asks) {
+      if (open >= DREAM_ASK_OPEN) break;
+      const note = a.action === "merge" ? a.drop : a.action === "supersede" ? a.old : a.id;
+      const other = a.action === "merge" ? a.keep : a.action === "supersede" ? a.new : null;
+      const before = this.sql
+        .exec(
+          `SELECT 1 FROM dream_changes WHERE action = ?1 AND (state != 'done' OR undone_at IS NOT NULL) AND state != 'expired'
+             AND ((note = ?2 AND other IS ?3) OR (note = ?3 AND other = ?2)) LIMIT 1`,
+          a.action, note, other,
+        )
+        .toArray().length;
+      if (before) continue;
+      const seen = Object.fromEntries([note, ...(other ? [other] : [])].map((id) => [id, this.noteFace(id)]));
+      if (Object.values(seen).some((v) => v === null)) continue;
+      const seq = Number(
+        this.sql
+          .exec(
+            "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'asked') RETURNING seq",
+            now, this.run?.seq ?? null, a.action, note, other, scope, a.why ?? null, model,
+            JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}) }),
+            JSON.stringify(other ? [note, other] : [note]),
+          )
+          .toArray()[0]!.seq,
+      );
+      // Ids only, like the rest of the log.
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.ask', ?)", now, SYSTEM_DREAMING, JSON.stringify({ change: seq, action: a.action, note, ...(other ? { other } : {}) }));
+      open++;
+      added++;
+    }
+    return added;
+  }
+
+  /**
+   * The person's answer to a question of dreaming. Yes makes the change, with a journal row of
+   * its own that can be undone like any other; no closes the question. Either way it is not asked again.
+   */
+  async answerDream(client: Client, seq: number, apply: boolean): Promise<{ answered: true; change?: number } | { answered: false; why: string } | null> {
+    this.userId(client);
+    const c = this.sql.exec("SELECT * FROM dream_changes WHERE seq = ?", seq).toArray()[0];
+    if (!c || !can(client, "read", String(c.scope))) return null;
+    if (!can(client, "write", String(c.scope))) throw new ForbiddenError(String(c.scope));
+    if (c.state !== "asked") return { answered: false, why: c.state === "done" ? "not a question" : "already answered" };
+    const why = apply ? this.askBlocked(c) : null;
+    if (why) {
+      this.sql.exec("UPDATE dream_changes SET state = 'expired' WHERE seq = ?", seq);
+      return { answered: false, why };
+    }
+    const now = Date.now();
+    const note = String(c.note);
+    const other = c.other == null ? "" : String(c.other);
+    let change: number | undefined;
+    if (apply) {
+      const d = JSON.parse(String(c.detail)) as { content?: string };
+      const reason = c.reason == null ? {} : { why: String(c.reason) };
+      const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
+      if (c.action === "merge") plan.merge.push({ keep: other, drop: [note], ...reason });
+      else if (c.action === "supersede") plan.supersede.push({ old: note, new: other, ...reason });
+      else plan.rewrite.push({ id: note, content: String(d.content ?? ""), ...reason });
+      const made = this.applyDream(plan, other ? [note, other] : [note], String(c.scope), String(c.model ?? ""), now);
+      if (made.merged + made.superseded + made.rewritten === 0) {
+        this.sql.exec("UPDATE dream_changes SET state = 'expired' WHERE seq = ?", seq);
+        return { answered: false, why: "the notes have changed since the question was asked" };
+      }
+      change = Number(this.sql.exec("SELECT MAX(seq) AS seq FROM dream_changes WHERE state = 'done' AND note = ? AND action = ?", note, c.action).toArray()[0]?.seq);
+    }
+    this.sql.exec("UPDATE dream_changes SET state = ? WHERE seq = ?", apply ? "accepted" : "declined", seq);
+    this.audit(client, "dream.answer", { change: seq, action: c.action, apply, ...(change ? { made: change } : {}) });
+    if (apply) {
+      this.queueRecords();
+      await this.kick();
+    }
+    return { answered: true, ...(change ? { change } : {}) };
+  }
+
+  /** Why a change cannot be undone any more, or null when it can. */
+  private undoBlocked(c: Record<string, SqlStorageValue>): string | null {
+    if (c.state !== "done") return "not a change";
+    if (c.undone_at != null) return "already undone";
+    const item = (id: unknown) => this.sql.exec("SELECT status, superseded_by, note_kind FROM items WHERE id = ?", String(id)).toArray()[0];
+    const note = item(c.note);
+    if (!note) return "the note is gone";
+    if (c.action === "merge" || c.action === "supersede") {
+      if (note.status !== "superseded" || note.superseded_by !== c.other) return "the note has changed since";
+      if (item(c.other)?.status !== "active") return c.action === "merge" ? "the note it was merged into has changed since" : "the note that replaced it has changed since";
+      return null;
+    }
+    if (note.status !== "active") return c.action === "rollup" ? "another rollup took its place; undo that one first" : "the note has changed since";
+    if (c.action === "rewrite") {
+      if (!item(c.other)) return "the earlier wording is gone";
+      if (this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'rewrite' AND state = 'done' AND undone_at IS NULL AND seq > ?", c.note, c.seq).toArray().length) {
+        return "the note was reworded again; undo that change first";
+      }
+    }
+    if (c.action === "kind" && note.note_kind !== (JSON.parse(String(c.detail)) as { after?: string }).after) return "the kind has changed since";
+    return null;
+  }
+
+  /**
+   * The dream journal for the explorer: what dreaming changed, why (the model's words), the
+   * text before and after, and whether it can still be undone. Newest first; `before` pages.
+   */
+  dreams(client: Client, limit = 50, before?: number) {
+    this.userId(client);
+    const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
+    const text = (id: unknown) => {
+      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
+      return r ? String(r.content) : null;
+    };
+    return this.sql
+      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
+      .toArray()
+      .filter((c) => can(client, "read", String(c.scope)))
+      .slice(0, n)
+      .map((c) => {
+        const d = JSON.parse(String(c.detail)) as { before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string };
+        const question = c.state !== "done";
+        const rewrite = c.action === "rewrite" && !question;
+        const kind = c.action === "kind";
+        // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
+        const tookBack = rewrite && c.undone_at != null;
+        return {
+          seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
+          note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
+          reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
+          before: kind ? (d.before ?? null) : c.action === "rollup" ? null : text(rewrite && !tookBack ? c.other : c.note),
+          after: kind ? (d.after ?? null) : tookBack ? (d.reworded ?? null) : question && c.action === "rewrite" ? (d.content ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
+          // done: a change that was made. asked: dreaming wants the person's yes or no (answerDream),
+          // and `blocked` says why it did not decide by itself. accepted, declined, expired: closed questions.
+          state: String(c.state) as "done" | "asked" | "accepted" | "declined" | "expired",
+          ...(d.blocked ? { blocked: d.blocked } : {}),
+          can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
+          ...(d.members ? { members: d.members } : {}),
+          undone_at: c.undone_at == null ? null : iso(c.undone_at),
+          can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
+        };
+      });
+  }
+
+  /**
+   * Undoes one change of the dream journal: the notes are as they were before it, and dreaming
+   * does not propose it again (dropUndone). Only while the notes are still as the change left
+   * them; otherwise it says what stands in the way.
+   */
+  async undoDream(client: Client, seq: number): Promise<{ undone: true } | { undone: false; why: string } | null> {
+    this.userId(client);
+    const c = this.sql.exec("SELECT * FROM dream_changes WHERE seq = ?", seq).toArray()[0];
+    if (!c || !can(client, "read", String(c.scope))) return null;
+    if (!can(client, "write", String(c.scope))) throw new ForbiddenError(String(c.scope));
+    const why = this.undoBlocked(c);
+    if (why) return { undone: false, why };
+    const now = Date.now();
+    const note = String(c.note);
+    const other = c.other == null ? "" : String(c.other);
+    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; valid_to?: number | null; expired_at?: number | null; before?: string };
+    const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
+    this.ctx.storage.transactionSync(() => {
+      if (c.action === "merge") {
+        // The duplicate is a note of its own again, with what the merge moved to the kept note.
+        const dup = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
+        this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
+        this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", note, other);
+        // The trust the merge gave the kept note goes back, unless it was raised again since.
+        this.sql.exec(
+          "UPDATE items SET confirmations = MAX(1, confirmations - ?), trust = CASE WHEN trust = ? THEN ? ELSE trust END, updated_at = ? WHERE id = ?",
+          Number(dup.confirmations), d.trust?.[1] ?? "", d.trust?.[0] ?? "", now, other,
+        );
+        for (const e of d.mentions ?? []) this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ? AND entity_id = ?", note, other, e);
+        for (const [dst, kind] of d.links ?? []) this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND dst = ? AND kind = ?", note, other, dst, kind);
+        this.rescore(other, now);
+        this.rescore(note, now);
+        this.refreshFactKeys(note);
+        this.refreshFactKeys(other);
+        index(note);
+      } else if (c.action === "supersede") {
+        this.sql.exec(
+          "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = ?, expired_at = ?, updated_at = ? WHERE id = ?",
+          d.valid_to ?? null, d.expired_at ?? null, now, note,
+        );
+        this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'supersedes'", other, note);
+        this.refreshFactKeys(note);
+        index(note);
+      } else if (c.action === "rewrite") {
+        // The earlier wording is the note's text again, and its kept copy goes. The journal keeps
+        // the wording that was taken back, so the row still shows both; forget deletes it with the note.
+        const reworded = String(this.sql.exec("SELECT content FROM items WHERE id = ?", note).toArray()[0]!.content);
+        this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify({ ...d, reworded }), seq);
+        this.sql.exec("UPDATE items SET content = (SELECT content FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
+        this.dropDerived(other);
+        this.sql.exec("DELETE FROM items WHERE id = ?", other);
+        this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", note);
+        this.refreshFactKeys(note);
+        index(note);
+      } else if (c.action === "kind") {
+        this.sql.exec("UPDATE items SET note_kind = ?, updated_at = ? WHERE id = ?", d.before ?? "note", now, note);
+      } else if (c.action === "rollup") {
+        this.dropRollup(note, now);
+      }
+      this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
+      // Ids only, like the rest of the log.
+      this.audit(client, "dream.undo", { change: seq, action: c.action, note, ...(other ? { other } : {}) });
+    });
+    this.queueRecords();
+    await this.kick();
+    return { undone: true };
   }
 
   private meta(key: string): string | null {

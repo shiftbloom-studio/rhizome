@@ -74,10 +74,10 @@ export class LocalAi {
         this.cfg.apiKey,
         timeout,
         model,
-      )) as { choices?: { message?: { content?: string } }[] };
+      )) as { choices?: { message?: { content?: string } }[]; usage?: unknown };
       // Reasoning models may wrap their thoughts in <think> tags before the answer.
       const content = (res.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-      return { response: content };
+      return { response: content, usage: res.usage };
     }
     throw new Error(`unsupported AI input for ${model}`);
   }

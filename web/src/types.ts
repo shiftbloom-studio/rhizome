@@ -110,8 +110,19 @@ export interface Neighbour {
   trust: string | null;
 }
 
+/** One connector that was given a memory (only with the ledger on). */
+export interface Delivery {
+  agent: string;
+  provider: string;
+  firstAt: string;
+  lastAt: string;
+  times: number;
+  /** When it was told that the memory changed or was deleted. */
+  correctedAt: string | null;
+}
+
 export type Detail =
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[] }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };
@@ -169,4 +180,27 @@ export interface Strike {
   client: string;
   tool: string;
   action: string;
+}
+
+/** One change dreaming made to the memory (the dream journal). */
+export interface DreamChange {
+  seq: number;
+  at: string;
+  run: number | null;
+  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup";
+  /** The note that changed: the dropped, replaced, reworded or re-filed note, or the new summary. */
+  note: string;
+  /** The note that was kept or took its place, or the earlier wording. */
+  other: string | null;
+  scope: string;
+  /** One sentence from the model on why. */
+  reason: string | null;
+  model: string | null;
+  before: string | null;
+  after: string | null;
+  members?: string[];
+  undone_at: string | null;
+  can_undo: boolean;
+  /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */
+  state?: "done" | "asked" | "accepted" | "declined" | "expired";
 }

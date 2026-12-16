@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { api, DREAMS_PAGE } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
+import { Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
-import type { Graph, Me, SearchResult } from "./types";
+import { READINGS, type ReadingId, readGraph } from "./readings";
+import type { DreamChange, Graph, Me, SearchResult } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
@@ -42,6 +44,10 @@ export function App() {
   const [view, setView] = useState<View>(savedView);
   const [depth, setDepth] = useState(0);
   const [timeStep, setTimeStep] = useState(TIME_STEPS);
+  /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
+  const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  const [readingId, setReadingId] = useState<ReadingId>("source");
+  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set());
 
   const chooseView = (v: View) => {
     setView(v);
@@ -138,12 +144,62 @@ export function App() {
   }, [visible]);
   const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
 
+  const reading = useMemo(() => (visible ? readGraph(visible, readingId, Date.now()) : null), [visible, readingId]);
+  // A picked class whose last node left the map (another scope, the review filter) no longer dims anything.
+  const only = useMemo<ReadonlySet<string>>(() => new Set(reading ? reading.swatches.filter((s) => picked.has(s.key)).map((s) => s.key) : []), [reading, picked]);
+  const chooseReading = (id: ReadingId) => {
+    setReadingId(id);
+    setOnly(new Set());
+  };
+  const toggleOnly = (key: string) => {
+    const next = new Set(only);
+    if (!next.delete(key)) next.add(key);
+    setOnly(next);
+  };
+
   const toggleScope = (s: string) => {
     const all = me?.scopes ?? [];
     const current = scopes ?? all;
     const next = current.includes(s) ? current.filter((x) => x !== s) : [...current, s];
     setScopes(next.length === all.length ? null : next);
   };
+
+  const openJournal = async () => {
+    try {
+      const { changes } = await api.dreams();
+      setJournal({ changes, more: changes.length === DREAMS_PAGE });
+      setSelected(null);
+      setResult(null);
+    } catch (err) {
+      setNotice(String((err as Error).message));
+    }
+  };
+  const earlierDreams = async () => {
+    const oldest = journal?.changes.at(-1);
+    if (!journal || !oldest) return;
+    try {
+      const { changes } = await api.dreams(oldest.seq);
+      setJournal({ changes: [...journal.changes, ...changes], more: changes.length === DREAMS_PAGE });
+    } catch (err) {
+      setNotice(String((err as Error).message));
+    }
+  };
+  const undoDream = async (seq: number) => {
+    try {
+      await api.undoDream(seq);
+      setNotice("Taken back. The notes are as they were, and dreaming will not propose this again.");
+      await Promise.all([openJournal(), load()]);
+    } catch (err) {
+      // The notes have moved on since: the server says what stands in the way, in a few words.
+      setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
+    }
+  };
+  // The notes the journal's changes touched, as far as they are on the map.
+  const dreamt = useMemo(() => {
+    if (!journal || !graph) return null;
+    const ids = new Set(graph.nodes.map((n) => n.id));
+    return new Set([...touched(journal.changes)].filter((id) => ids.has(id)));
+  }, [journal, graph]);
 
   const reflect = async () => {
     try {
@@ -182,17 +238,20 @@ export function App() {
   return (
     <div className="app">
       <div className="stage">
-        {visible && visible.nodes.length > 0 && view === "grove" && (
+        {visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
             graph={visible}
             highlight={hits}
+            changed={dreamt}
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result)}
+            rightPanel={Boolean(selected || result || journal)}
             depth={depth}
             onDepthChange={setDepth}
             time={time}
+            reading={reading}
+            only={only}
           />
         )}
         {forceGraph && forceGraph.nodes.length > 0 && view === "graph" && (
@@ -222,6 +281,7 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
         </div>
@@ -281,7 +341,31 @@ export function App() {
             </p>
           </section>
         )}
-        <section>
+        {view === "grove" && reading ? (
+          <section>
+            <h2 className="label">read as</h2>
+            <div className="chips" role="group" aria-label="What the colours show">
+              {READINGS.map((r) => (
+                <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
+              ))}
+            </div>
+            <p className="muted reading-says">{READINGS.find((r) => r.id === readingId)?.says}</p>
+            <ul className="legend pick" aria-label="Legend. Pick an entry to dim everything else.">
+              {reading.swatches.map((s) => (
+                <li key={s.key}>
+                  <button className={only.size > 0 && !only.has(s.key) ? "off" : ""} aria-pressed={only.has(s.key)} onClick={() => toggleOnly(s.key)}>
+                    <i className={s.shape === "diamond" ? "diamond" : ""} style={{ background: s.color }} />
+                    <span>{s.label}</span>
+                    <span className="label">{s.count}</span>
+                  </button>
+                </li>
+              ))}
+              <li className="static"><i className="ring" />shared by several scopes, below ground</li>
+            </ul>
+            {only.size > 0 && <button className="link" onClick={() => setOnly(new Set())}>Show everything</button>}
+          </section>
+        ) : (
+          <section>
           <h2 className="label">legend</h2>
           <ul className="legend">
             <li><i style={{ background: TRUST_COLOR.user_explicit }} />you said it</li>
@@ -291,7 +375,8 @@ export function App() {
             <li><i style={{ background: "#1A1216" }} />person, project or tool</li>
             {view === "grove" && <li><i className="ring" />shared by several scopes, below ground</li>}
           </ul>
-        </section>
+          </section>
+        )}
         {stats && (
           <section>
             <h2 className="label">memory</h2>
@@ -333,6 +418,8 @@ export function App() {
           </ol>
         </section>
       )}
+
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel

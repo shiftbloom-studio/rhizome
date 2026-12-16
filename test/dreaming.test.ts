@@ -121,6 +121,19 @@ describe("planDream guards", () => {
     expect(lossy.rejected).toEqual(["rollup: would drop entries of rollup r"]);
   });
 
+  it("turns sound proposals that would overrule the person into questions, and only those", () => {
+    // c (a guess) kept over b (the person's words); c (a guess, later) replacing b; a rewrite of the person's own note.
+    const later = [...group.slice(0, 2), { ...group[2]!, t: day("2023-07-01") }, ...group.slice(3)];
+    const plan = planDream({ merge: [{ keep: 2, drop: [1], why: "Same wedding." }], rewrite: [{ note: 6, text: "The user paid 200 dollars for the dress." }, { note: 0, text: "The user attended a wedding in 2019." }] }, group);
+    expect(plan.merge).toEqual([]);
+    expect(plan.rewrite).toEqual([]);
+    expect(plan.ask).toEqual([
+      { action: "merge", keep: "c", drop: "b", why: "Same wedding.", blocked: expect.any(String) },
+      { action: "rewrite", id: "g", content: "The user paid 200 dollars for the dress.", blocked: "these are your own words" },
+    ]);
+    expect(planDream({ supersede: [{ old: 1, new: 2 }] }, later).ask).toEqual([{ action: "supersede", old: "b", new: "c", blocked: expect.any(String) }]);
+  });
+
   it("ignores garbage", () => {
     expect(planDream(null, group)).toMatchObject({ merge: [], supersede: [], rewrite: [], kind: [], rollups: [] });
     expect(planDream({ merge: "x", rollups: [{ members: "0,1", text: 5 }], kind: [{ note: 0, kind: "weird" }] }, group).kind).toEqual([]);
@@ -262,12 +275,12 @@ function generate(_model: string, system: string, user: string): string {
   const job = find(/works as a nurse|new job as a nurse/).sort((a, b) => date(a).localeCompare(date(b)));
   const fragment = find(/it cost 450/);
   return JSON.stringify({
-    rewrite: fragment.map((i) => ({ note: i, text: "The garden wedding of Emily and Sarah cost 450 dollars." })),
-    merge: tea.length === 2 ? [{ keep: tea[0], drop: [tea[1]] }] : [],
-    supersede: job.length === 2 ? [{ old: job[0], new: job[1] }] : [],
+    rewrite: fragment.map((i) => ({ note: i, text: "The garden wedding of Emily and Sarah cost 450 dollars.", why: "The note did not say what cost 450 dollars." })),
+    merge: tea.length === 2 ? [{ keep: tea[0], drop: [tea[1]], why: "Both notes say the user drinks green tea every morning." }] : [],
+    supersede: job.length === 2 ? [{ old: job[0], new: job[1], why: "The job at the clinic came after the hospital." }] : [],
     rollups:
       weddings.length + rollup.length >= 2 && weddings.length
-        ? [{ members: [...weddings, ...rollup], text: "Weddings attended:\n" + listed(weddings, rollup).map((d) => `- ${d}`).join("\n") }]
+        ? [{ members: [...weddings, ...rollup], text: "Weddings attended:\n" + listed(weddings, rollup).map((d) => `- ${d}`).join("\n"), why: "Three weddings, one list." }]
         : [],
   });
 }
@@ -360,7 +373,7 @@ describe("dreaming in the MemoryObject", () => {
     expect(before[0]).toMatchObject({ content: "it cost 450 dollars, the wedding in the garden", status: "superseded", superseded_by: id, valid_to: null });
     expect(before[0]!.expired_at).toBe(day("2023-11-01"));
     const log = JSON.parse((db.prepare("SELECT detail FROM audit WHERE action = 'dream.rewrite'").get() as { detail: string }).detail);
-    expect(log).toEqual({ id, before: before[0]!.id });
+    expect(log).toEqual({ id, before: before[0]!.id, change: expect.any(Number) });
     // Recall returns the note in its new wording only, now and as of an earlier time.
     for (const asOf of [undefined, day("2023-07-01")]) {
       const found = (await mo.recall(claude, { query: "wedding garden cost 450 dollars", scopes: ["profile"], rerank: false, ...(asOf ? { asOf } : {}) })).items.map((i) => i.content);
@@ -407,6 +420,107 @@ describe("dreaming in the MemoryObject", () => {
     await mo.forget(claude, row.id);
     const log = (db.prepare("SELECT detail FROM audit").all() as { detail: string | null }[]).map((r) => r.detail ?? "").join("\n");
     expect(log).not.toMatch(/it cost 450|garden wedding of Emily|450 dollars/);
+  });
+
+  it("undoes a merge, a replacement, a rewrite and a rollup, and does not make them again", async () => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
+    await settle();
+    const before = db.prepare("SELECT id, content, status, trust, confirmations, note_kind, valid_to, expired_at, superseded_by FROM items WHERE kind = 'note' ORDER BY id").all();
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const changes = mo.dreams(claude);
+    expect(changes.map((c) => c.action).sort()).toEqual(["merge", "rewrite", "rollup", "rollup", "supersede"]);
+    // Each change says why, in the model's words, and shows the text before and after.
+    expect(changes.find((c) => c.action === "merge")).toMatchObject({
+      reason: "Both notes say the user drinks green tea every morning.", before: expect.stringContaining("always"), after: expect.stringContaining("every single morning"), can_undo: true, undone_at: null,
+    });
+    expect(changes.find((c) => c.action === "rewrite")).toMatchObject({ before: "it cost 450 dollars, the wedding in the garden", after: "The garden wedding of Emily and Sarah cost 450 dollars." });
+    // A rollup that another one took the place of can be undone once that one is.
+    for (let open = changes; open.length; open = mo.dreams(claude).filter((c) => c.undone_at === null)) {
+      const next = open.filter((c) => c.can_undo);
+      expect(next.length).toBeGreaterThan(0);
+      for (const c of next) expect(await mo.undoDream(claude, c.seq)).toEqual({ undone: true });
+    }
+    // Every note is as it was, and what dreaming added is gone.
+    expect(db.prepare("SELECT id, content, status, trust, confirmations, note_kind, valid_to, expired_at, superseded_by FROM items WHERE kind = 'note' ORDER BY id").all()).toEqual(before);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM links WHERE kind IN ('merged_into', 'supersedes', 'reworded_from', 'rolls_up')").get()).toEqual({ n: 0 });
+    expect(await mo.undoDream(claude, changes[0]!.seq)).toEqual({ undone: false, why: "already undone" });
+    expect(mo.dreams(claude).every((c) => c.undone_at !== null && !c.can_undo)).toBe(true);
+    // An undone rewrite still shows both wordings.
+    expect(mo.dreams(claude).find((c) => c.action === "rewrite")).toMatchObject({ before: "it cost 450 dollars, the wedding in the garden", after: "The garden wedding of Emily and Sarah cost 450 dollars." });
+    // The restored notes are found again, in their own wording.
+    await settle();
+    const found = (await mo.recall(claude, { query: "green tea every morning always", scopes: ["profile"], rerank: false })).items.map((i) => i.content);
+    expect(found).toContain("The user drinks green tea every morning at home, always.");
+    // The next pass proposes the same changes; none of them is made a second time.
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(mo.dreams(claude).filter((c) => c.undone_at === null)).toEqual([]);
+    expect(active()).toHaveLength(9);
+    const rejected = (db.prepare("SELECT detail FROM audit WHERE action = 'dream.rejected'").all() as { detail: string }[]).flatMap((r) => JSON.parse(r.detail) as string[]);
+    expect(rejected.some((r) => r.endsWith("undone by the person"))).toBe(true);
+  });
+
+  it("does not undo a change the notes have moved on from, and forget takes the journal rows along", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const replaced = mo.dreams(claude).find((c) => c.action === "supersede")!;
+    // The replacing note is itself replaced: the older one cannot come back as current under it.
+    db.prepare("UPDATE items SET status = 'superseded' WHERE id = ?").run(replaced.other);
+    expect(await mo.undoDream(claude, replaced.seq)).toEqual({ undone: false, why: "the note that replaced it has changed since" });
+    expect(mo.dreams(claude).find((c) => c.seq === replaced.seq)!.can_undo).toBe(false);
+    // A reason quotes the notes: forgetting one deletes every journal row that names it.
+    const tea = mo.dreams(claude).find((c) => c.action === "merge")!;
+    await mo.forget(claude, tea.other!);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM dream_changes WHERE reason LIKE '%green tea%'").get()).toEqual({ n: 0 });
+    const rachel = db.prepare("SELECT id FROM items WHERE content LIKE '%Rachel%'").get() as { id: string };
+    await mo.forget(claude, rachel.id);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM dream_changes WHERE refs LIKE ?").get(`%${rachel.id}%`)).toEqual({ n: 0 });
+  });
+
+  it.each([true, false])("asks before rewording the person's own words, and does what they answer (yes: %s)", async (yes) => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    // Not reworded: a question with the proposed wording and why dreaming did not decide.
+    expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
+    const asked = mo.dreams(claude).filter((c) => c.state === "asked");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      action: "rewrite", note: id, before: "it cost 450 dollars, the wedding in the garden", after: "The garden wedding of Emily and Sarah cost 450 dollars.",
+      reason: "The note did not say what cost 450 dollars.", blocked: "these are your own words", can_answer: true, can_undo: false,
+    });
+    expect(mo.stats(claude).dreaming!.questions).toBe(1);
+    expect(await mo.answerDream(claude, asked[0]!.seq, yes)).toMatchObject({ answered: true });
+    expect(await mo.answerDream(claude, asked[0]!.seq, yes)).toEqual({ answered: false, why: "already answered" });
+    expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: yes ? "The garden wedding of Emily and Sarah cost 450 dollars." : "it cost 450 dollars, the wedding in the garden" });
+    // A yes is a change like any other: in the journal, and it can be undone.
+    const made = mo.dreams(claude).filter((c) => c.state === "done" && c.action === "rewrite");
+    expect(made).toHaveLength(yes ? 1 : 0);
+    if (yes) {
+      expect(await mo.undoDream(claude, made[0]!.seq)).toEqual({ undone: true });
+      expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
+    }
+    // A question about notes that changed since is not answered with yes: the guards judged the old text.
+    if (!yes) {
+      db.prepare("UPDATE dream_changes SET state = 'asked' WHERE seq = ?").run(asked[0]!.seq);
+      db.prepare("UPDATE items SET trust = 'user_confirmed' WHERE id = ?").run(id);
+      expect(mo.dreams(claude).find((c) => c.seq === asked[0]!.seq)!.can_answer).toBe(false);
+      expect(await mo.answerDream(claude, asked[0]!.seq, true)).toEqual({ answered: false, why: "the notes have changed since the question was asked" });
+      db.prepare("UPDATE items SET trust = 'user_explicit' WHERE id = ?").run(id);
+      db.prepare("UPDATE dream_changes SET state = 'declined' WHERE seq = ?").run(asked[0]!.seq);
+    }
+    // Answered once, never asked again.
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(mo.dreams(claude).filter((c) => c.state === "asked")).toEqual([]);
+    expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
   });
 
   it("discards a group's proposals when one of its notes is forgotten during the model call", async () => {
@@ -461,6 +575,38 @@ describe("dreaming in the MemoryObject", () => {
     now += 3 * DREAM_IDLE_MS;
     await settle();
     expect(dreamInputs).toHaveLength(calls);
+  });
+
+  it("reads old notes again once they are due, a recalled one first, and is quiet until then", async () => {
+    now += DREAM_IDLE_MS;
+    await settle();
+    const calls = dreamInputs.length;
+    // Three weeks on, nothing is due: a reflection does not start a walk over old notes.
+    now += 21 * 86_400_000;
+    await mo.requestReflection(claude);
+    await settle();
+    now += DREAM_IDLE_MS;
+    await settle();
+    expect(dreamInputs).toHaveLength(calls);
+    // After DREAM_REVIEW_DAYS the notes are read again; the one that was recalled since leads.
+    const jenna = db.prepare("SELECT id FROM items WHERE content LIKE '%Jenna%' AND status = 'active'").get() as { id: string };
+    db.prepare("UPDATE items SET last_accessed = ? WHERE id = ?").run(now, jenna.id);
+    now += 10 * 86_400_000;
+    await mo.requestReflection(claude);
+    await settle();
+    now += DREAM_IDLE_MS;
+    await settle();
+    expect(dreamInputs.length).toBeGreaterThan(calls);
+    expect(dreamInputs[calls]!.split("\n")[0]).toContain("Jenna");
+    // Every note counts as read again: the next night is quiet.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND dreamed_at < ?").get(now - 86_400_000)).toEqual({ n: 0 });
+    const after = dreamInputs.length;
+    now += 86_400_000;
+    await mo.requestReflection(claude);
+    await settle();
+    now += DREAM_IDLE_MS;
+    await settle();
+    expect(dreamInputs).toHaveLength(after);
   });
 
   it("stops at the daily budget and goes on from there the next day", async () => {

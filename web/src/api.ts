@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
+import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -23,6 +23,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data;
 }
 
+/** Changes of the dream journal fetched per call. */
+export const DREAMS_PAGE = 50;
+
 export const api = {
   me: () => call<Me>("GET", "/me"),
   graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
@@ -33,6 +36,8 @@ export const api = {
   remember: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind }),
   blocks: () => call<{ blocks: Block[] }>("GET", "/blocks"),
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),
+  dreams: (before?: number) => call<{ changes: DreamChange[] }>("GET", `/dreams?limit=${DREAMS_PAGE}${before === undefined ? "" : `&before=${before}`}`),
+  undoDream: (seq: number) => call<{ undone: boolean }>("POST", `/dreams/${seq}/undo`),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
