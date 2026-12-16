@@ -2,8 +2,9 @@
 //
 // The dream journal: what dreaming changed, in its own words why, with the text before and after.
 // While it is open the grove lights the notes it touched. A change can be taken back from here.
+// What dreaming would not decide alone (it would overrule the person) stands on top as a question.
 
-import type { DreamChange } from "./types";
+import type { DreamChange, Stats } from "./types";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { timeStyle: "short" });
@@ -17,6 +18,36 @@ export function describeChange(c: DreamChange): { did: string; before: string; a
   const n = c.members?.length ?? 0;
   return { did: n ? `wrote a summary of ${n} notes` : "wrote a summary", before: "", after: "summary" };
 }
+
+const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+/** Today's dreaming in one line: what it read, what it changed, what it cost, and whether it holds back. */
+export function dreamingLine(d: NonNullable<Stats["dreaming"]>): string {
+  const t = d.today;
+  const parts: string[] = [];
+  if (t.groups === 0) parts.push("Dreaming has not read anything today.");
+  else {
+    const tokens = t.tokens_in + t.tokens_out;
+    parts.push(
+      `Dreaming today: read ${count(t.groups, "group", "groups")} of notes${d.daily_limit ? ` of at most ${d.daily_limit.toLocaleString()}` : ""}, made ${count(t.changes, "change", "changes")}` +
+        `${t.rejected ? `, and its guards turned down ${count(t.rejected, "proposal", "proposals")}` : ""}${tokens ? `, for ${count(tokens, "token", "tokens")}` : ""}.`,
+    );
+  }
+  if (d.paused) parts.push("It stopped for today, because the guards turned down most of what the model proposed.");
+  else if (d.resting) parts.push("It rests for today: the older notes it read again needed no change.");
+  if (d.questions) parts.push(`${count(d.questions, "question waits", "questions wait")} for you in the dream journal.`);
+  return parts.join(" ");
+}
+
+/** What a question would do when the person says yes, and the words over its two texts. */
+export function describeQuestion(c: DreamChange): { would: string; before: string; after: string } {
+  if (c.action === "merge") return { would: "Merge this note into one that says the same?", before: "would go", after: "would stay" };
+  if (c.action === "supersede") return { would: "Mark this note as replaced by the later one?", before: "would be replaced", after: "would stand" };
+  return { would: "Reword this note so it stands on its own?", before: "now", after: "would read" };
+}
+
+/** The questions that still wait for a yes or no. */
+export const asked = (changes: DreamChange[]): DreamChange[] => changes.filter((c) => c.state === "asked");
 
 /** The changes that were made: questions dreaming asked are no changes, whatever their answer. */
 export const made = (changes: DreamChange[]): DreamChange[] => changes.filter((c) => !c.state || c.state === "done");
@@ -40,11 +71,14 @@ interface Props {
   onMore: () => void;
   onSelect: (id: string) => void;
   onUndo: (seq: number) => void;
+  /** The person's yes (apply) or no to a question. */
+  onAnswer: (seq: number, apply: boolean) => void;
   onClose: () => void;
 }
 
-export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose }: Props) {
+export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswer, onClose }: Props) {
   const changes = made(rows);
+  const questions = asked(rows);
   let last = "";
   return (
     <section className="results journal" aria-label="Dream journal">
@@ -53,6 +87,48 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose
         <button className="close" onClick={onClose} aria-label="Close journal">×</button>
       </header>
       <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced and rewords unclear notes. Every change is listed here with its reason, and lit on the map.</p>
+      {questions.length > 0 && (
+        <div className="asks">
+          <h4 className="label">{questions.length === 1 ? "dreaming asks you" : `dreaming asks you · ${questions.length}`}</h4>
+          <ol>
+            {questions.map((c) => {
+              const words = describeQuestion(c);
+              return (
+                <li key={c.seq}>
+                  <article>
+                    <p className="did">
+                      <span className="label">{day(c.at)} · {c.scope}</span>
+                      {words.would}
+                    </p>
+                    {c.reason && <p className="why">{c.reason}</p>}
+                    {c.blocked && <p className="held-back">Dreaming did not decide this alone: {c.blocked}.</p>}
+                    {c.before && (
+                      <button onClick={() => onSelect(c.note)}>
+                        <span className="label">{words.before}</span>
+                        <span className="text">{c.before}</span>
+                      </button>
+                    )}
+                    {c.after && (
+                      <button onClick={() => onSelect(c.other ?? c.note)}>
+                        <span className="label">{words.after}</span>
+                        <span className="text">{c.after}</span>
+                      </button>
+                    )}
+                    {c.can_answer ? (
+                      <p className="foot-line answer">
+                        <button className="btn" onClick={() => onAnswer(c.seq, true)}>Yes, do it</button>
+                        <button className="btn ghost" onClick={() => onAnswer(c.seq, false)}>No, leave it</button>
+                      </p>
+                    ) : (
+                      <p className="muted">This can no longer be answered here: the notes changed since it was asked, or this part of the memory is not yours to change.</p>
+                    )}
+                  </article>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
       {changes.length === 0 && <p className="muted">Nothing changed yet.</p>}
       <ol>
         {changes.map((c) => {

@@ -56,6 +56,7 @@ export const api = {
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),
   dreams: (before?: number) => call<{ changes: DreamChange[] }>("GET", `/dreams?limit=${DREAMS_PAGE}${before === undefined ? "" : `&before=${before}`}`),
   undoDream: (seq: number) => call<{ undone: boolean }>("POST", `/dreams/${seq}/undo`),
+  answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
