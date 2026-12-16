@@ -44,7 +44,7 @@ export function App() {
   const [depth, setDepth] = useState(0);
   const [timeStep, setTimeStep] = useState(TIME_STEPS);
   const [readingId, setReadingId] = useState<ReadingId>("source");
-  const [only, setOnly] = useState<ReadonlySet<string>>(() => new Set());
+  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set());
 
   const chooseView = (v: View) => {
     setView(v);
@@ -142,6 +142,8 @@ export function App() {
   const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
 
   const reading = useMemo(() => (visible ? readGraph(visible, readingId, Date.now()) : null), [visible, readingId]);
+  // A picked class whose last node left the map (another scope, the review filter) no longer dims anything.
+  const only = useMemo<ReadonlySet<string>>(() => new Set(reading ? reading.swatches.filter((s) => picked.has(s.key)).map((s) => s.key) : []), [reading, picked]);
   const chooseReading = (id: ReadingId) => {
     setReadingId(id);
     setOnly(new Set());

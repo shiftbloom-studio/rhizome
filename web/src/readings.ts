@@ -40,7 +40,6 @@ type Class = Omit<Swatch, "count">;
 const OTHER = "#B9AEB2";
 const CONVERSATION: Class = { key: "conversation", label: "conversation", color: EPISODE_COLOR, shape: "diamond" };
 const ENTITY: Class = { key: "entity", label: "person, project or tool", color: ENTITY_COLOR, shape: "seed" };
-const shapeOf = (n: GraphNode): Class["shape"] => (n.type === "episode" ? "diamond" : n.type === "entity" ? "seed" : "leaf");
 
 const SOURCE: Class[] = [
   { key: "user_explicit", label: "you said it", color: TRUST_COLOR.user_explicit!, shape: "leaf" },
@@ -85,8 +84,8 @@ function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => C
   if (id === "age") {
     return (n) => {
       const t = n.t ? Date.parse(n.t) : Number.NaN;
-      if (!Number.isFinite(t)) return { ...UNDATED, shape: shapeOf(n) };
-      return { ...AGE.find((c) => now - t <= c.within)!, shape: shapeOf(n) };
+      if (!Number.isFinite(t)) return UNDATED;
+      return AGE.find((c) => now - t <= c.within)!;
     };
   }
   // author: the busiest agents get a colour of their own, most notes first.
@@ -97,8 +96,8 @@ function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => C
   return (n) => {
     if (n.type === "entity") return ENTITY;
     const color = n.agent ? colorOf.get(n.agent) : undefined;
-    if (n.agent && color) return { key: `agent:${n.agent}`, label: n.agent, color, shape: shapeOf(n) };
-    return { key: "other", label: n.agent ? "other agents" : "unknown author", color: OTHER, shape: shapeOf(n) };
+    if (n.agent && color) return { key: `agent:${n.agent}`, label: n.agent, color, shape: "leaf" };
+    return n.agent ? { key: "other", label: "other agents", color: OTHER, shape: "leaf" } : { key: "unknown", label: "unknown author", color: OTHER, shape: "leaf" };
   };
 }
 
@@ -110,7 +109,7 @@ function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
     if (i >= 0) return i;
     if (s.key === CONVERSATION.key) return 1001;
     if (s.key === ENTITY.key) return 1002;
-    return s.key === "other" || s.key === UNDATED.key ? 1000 : 500;
+    return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key ? 1000 : 500;
   };
   return (a, b) => rank(a) - rank(b) || b.count - a.count || byCodeUnit(a.key, b.key);
 }
