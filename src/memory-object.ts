@@ -5622,15 +5622,17 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((c) => can(client, "read", String(c.scope)))
       .slice(0, n)
       .map((c) => {
-        const d = JSON.parse(String(c.detail)) as { before?: string; after?: string; members?: string[] };
+        const d = JSON.parse(String(c.detail)) as { before?: string; after?: string; members?: string[]; reworded?: string };
         const rewrite = c.action === "rewrite";
         const kind = c.action === "kind";
+        // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
+        const tookBack = rewrite && c.undone_at != null;
         return {
           seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
           note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
           reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
-          before: kind ? (d.before ?? null) : c.action === "rollup" ? null : text(rewrite ? c.other : c.note),
-          after: kind ? (d.after ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
+          before: kind ? (d.before ?? null) : c.action === "rollup" ? null : text(rewrite && !tookBack ? c.other : c.note),
+          after: kind ? (d.after ?? null) : tookBack ? (d.reworded ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
           ...(d.members ? { members: d.members } : {}),
           undone_at: c.undone_at == null ? null : iso(c.undone_at),
           can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
@@ -5682,7 +5684,10 @@ export class MemoryObject extends DurableObject<Env> {
         this.refreshFactKeys(note);
         index(note);
       } else if (c.action === "rewrite") {
-        // The earlier wording is the note's text again, and its kept copy goes.
+        // The earlier wording is the note's text again, and its kept copy goes. The journal keeps
+        // the wording that was taken back, so the row still shows both; forget deletes it with the note.
+        const reworded = String(this.sql.exec("SELECT content FROM items WHERE id = ?", note).toArray()[0]!.content);
+        this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify({ ...d, reworded }), seq);
         this.sql.exec("UPDATE items SET content = (SELECT content FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
         this.dropDerived(other);
         this.sql.exec("DELETE FROM items WHERE id = ?", other);
