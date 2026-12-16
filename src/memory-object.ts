@@ -295,6 +295,8 @@ export interface GraphNode {
   provider: string | null;
   t: string | null;
   weight: number;
+  /** Notes only: when dreaming last read the note, or null when it never has. */
+  dreamed_at?: string | null;
 }
 
 export interface GraphEdge {
@@ -390,6 +392,8 @@ const DREAM_FLYING = 16;
 /** Pause before asking again, by failed tries so far; a replayed history only waits out a rate limit. */
 const DREAM_RETRY_MS = [60_000, 5 * 60_000];
 const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
+/** Default of DREAM_REVIEW_DAYS: dreaming reads a note again when it has not read it for this many days. */
+const DREAM_REVIEW_DAYS = 30;
 /** Notes kept in line to be read first (meta dream_late). More than this, e.g. after the embedding model changed: a full pass instead. */
 export const DREAM_LATE = 20_000;
 
@@ -1648,7 +1652,7 @@ export class MemoryObject extends DurableObject<Env> {
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event FROM items
+        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
          WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
          ORDER BY importance DESC, t_event DESC LIMIT ?`,
         scopeJson,
@@ -1670,6 +1674,7 @@ export class MemoryObject extends DurableObject<Env> {
         id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
+        dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
       });
     }
     for (const e of episodes) {
@@ -3513,7 +3518,7 @@ export class MemoryObject extends DurableObject<Env> {
       const fresh = this.sql
         .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
         .toArray()[0];
-      if (!fresh && !this.meta("dream_late")) return false;
+      if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
       this.nextDreamPass(s);
     }
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
@@ -4962,7 +4967,7 @@ export class MemoryObject extends DurableObject<Env> {
       const fresh = this.sql
         .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
         .toArray()[0];
-      if (!fresh && !this.meta("dream_late")) return null;
+      if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
     const at = Math.max(this.lastActivity() + DREAM_IDLE_MS, Date.now() + 1_000);
     this.setMeta("dream_wake", String(at));
@@ -5017,8 +5022,8 @@ export class MemoryObject extends DurableObject<Env> {
     // A job that waited for a thought (dreamers) goes on counting where it stopped, so one job
     // is DREAM_GROUPS_PER_RUN neighbourhoods and one report, however often it ran.
     const memo = this.memo;
-    const report = (memo.dream ??= { groups: 0, seeds: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false }) as {
-      groups: number; seeds: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
+    const report = (memo.dream ??= { groups: 0, seeds: 0, reviewed: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false }) as {
+      groups: number; seeds: number; reviewed?: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
     };
     let calls = Number(memo.calls ?? 0);
     let retryIn: number | null = null;
@@ -5088,6 +5093,9 @@ export class MemoryObject extends DurableObject<Env> {
     for (;;) {
       const flight = open.shift();
       let late: string | undefined;
+      // A note read before that is due to be read again: the walk itself stays where it is.
+      let review = false;
+      let was: SqlStorageValue | undefined;
       let seedId: string;
       let scope: string;
       let ids: string[];
@@ -5115,9 +5123,9 @@ export class MemoryObject extends DurableObject<Env> {
         // Next note in the walk: first the ones it passed before they had an embedding, then on
         // from the cursor. Rollups are not seeds: they come along as neighbours.
         late = lateIds.shift();
-        const seed = late !== undefined ? this.dreamSeed(late) : this.sql
+        let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
-            `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+            `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
              WHERE i.kind = 'note' AND i.status = 'active'
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
@@ -5131,12 +5139,15 @@ export class MemoryObject extends DurableObject<Env> {
           if (state.retry?.id === late && state.retry.at !== undefined) delete state.retry;
           continue;
         }
+        // Every new note is read: what has not been looked at for longest comes next.
+        if (!seed && (seed = this.dreamReviewSeed())) review = true;
         if (!seed) {
-          // The pass is done when the walk is at its end and nothing is out any more.
+          // The pass is done when the walk is at its end, nothing is due again and nothing is out any more.
           if (!flying.length) report.done = true;
           break;
         }
         seedId = String(seed.id);
+        was = seed.dreamed_at;
         scope = String(seed.scope);
         // Not yet: its pause after a failed try is not over, or a neighbourhood that is out lists it.
         const pause = state.retry?.id === seedId ? Number(state.retry.at ?? 0) - Date.now() : 0;
@@ -5160,11 +5171,13 @@ export class MemoryObject extends DurableObject<Env> {
           report.budget = true;
           break;
         }
-        if (late === undefined) {
+        if (late === undefined && !review) {
           state.at = Number(seed.created_at);
           state.id = seedId;
         }
         see(seedId);
+        this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id = ?", Date.now(), seedId);
+        if (review && near.length) report.reviewed = (report.reviewed ?? 0) + 1;
         // A note with nothing close to it has nothing to merge, replace or roll up.
         if (near.length === 0) continue;
         ids = [seedId, ...near.map((n) => n.item.id)];
@@ -5186,6 +5199,9 @@ export class MemoryObject extends DurableObject<Env> {
         state.id = back.id;
         for (const id of seen) visited.delete(id);
         putBack();
+        this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id = ?", was ?? null, seedId);
+        // A note that was due again is asked again as one in line, so its tries are counted.
+        if (review && !lateIds.includes(seedId)) lateIds.unshift(seedId);
       };
       let plan: DreamPlan;
       try {
@@ -5250,6 +5266,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (flight) cover(group, false);
       if (state.retry?.id === seedId) delete state.retry;
       this.dropUndone(plan, group.map((n) => n.id));
+      this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id IN (SELECT value FROM json_each(?))", Date.now(), JSON.stringify(group.filter((n) => !n.rollupOf).map((n) => n.id)));
       report.groups++;
       report.rejected += plan.rejected.length;
       // Also when nothing else was proposed: what the guards turn down is how a misbehaving model shows.
@@ -5293,11 +5310,35 @@ export class MemoryObject extends DurableObject<Env> {
   private dreamSeed(id: string): Record<string, SqlStorageValue> | undefined {
     return this.sql
       .exec(
-        `SELECT i.id, i.scope, i.created_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+        `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active'
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.embeddingModel,
         id,
+      )
+      .toArray()[0];
+  }
+
+  /**
+   * The note dreaming should read again next, if one is due: an active note it has not read for
+   * DREAM_REVIEW_DAYS (default 30), or never. Notes in a dispute come first, then notes that were
+   * recalled since they were last read, then the ones not read for longest, the more important first.
+   * So memory that is in use is looked after first, and a quiet one is left alone.
+   */
+  private dreamReviewSeed(): Record<string, SqlStorageValue> | undefined {
+    const days = Number(this.env.DREAM_REVIEW_DAYS ?? DREAM_REVIEW_DAYS);
+    if (!Number.isFinite(days) || days <= 0) return undefined;
+    return this.sql
+      .exec(
+        `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
+         WHERE i.kind = 'note' AND i.status = 'active' AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+           AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
+         ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
+                  COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
+                  COALESCE(i.dreamed_at, 0), i.importance DESC, i.rowid
+         LIMIT 1`,
+        this.embeddingModel,
+        Date.now() - days * DAY_MS,
       )
       .toArray()[0];
   }
