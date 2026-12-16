@@ -40,6 +40,8 @@ export interface Env {
   DREAM_MODEL?: string;
   /** Model calls (neighbourhoods) for dreaming per person and UTC day. Default: 100 (about 4,000 neurons). */
   DREAM_DAILY_LIMIT?: string;
+  /** Days before dreaming reads a note again that it has read before. Default: 30. "0" or "off": it only reads new notes. */
+  DREAM_REVIEW_DAYS?: string;
   /**
    * Dreamers (src/thoughts.ts, docs/dreamers.md): the person's own machine does the generative work.
    * Unset or "off": no dreamer API, every job calls the instance's own model. "on": for a person with a
