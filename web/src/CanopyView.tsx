@@ -14,6 +14,8 @@ interface Props {
   graph: Graph;
   /** Search hits with their scores: the regions with hits grow. */
   highlight: Map<string, number> | null;
+  /** Notes the open dream journal lists as changed: they stay lit, and each scope says how many it holds. */
+  changed: ReadonlySet<string> | null;
   selected: string | null;
   onSelect: (id: string | null) => void;
   reducedMotion: boolean;
@@ -39,11 +41,13 @@ function useInset(rightPanel: boolean) {
   return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
 }
 
-export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only }: Props) {
+export function CanopyView({ graph, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only }: Props) {
   const data = useMemo(() => toCanopy(graph), [graph]);
   const nodes = useMemo(() => paint(data.nodes, reading), [data, reading]);
-  const shown = useMemo(() => lit(reading, only, highlight), [reading, only, highlight]);
-  const strings = useMemo(() => ({ label: "Memory map", ...(only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [only, highlight]);
+  // A search or a legend pick is a question of its own; without one, the open journal lights what it lists.
+  const marks = changed && !highlight && only.size === 0 ? changed : null;
+  const shown = useMemo(() => (marks ? new Set(marks) : lit(reading, only, highlight)), [marks, reading, only, highlight]);
+  const strings = useMemo(() => ({ label: "Memory map", ...(marks ? { hits: (n: number) => `${n} changed` } : only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [marks, only, highlight]);
   const classes = useMemo(() => new Map(reading.swatches.map((s) => [s.key, s.label] as const)), [reading]);
   const inset = useInset(rightPanel);
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);

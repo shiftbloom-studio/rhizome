@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { api, DREAMS_PAGE } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
+import { Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { READINGS, type ReadingId, readGraph } from "./readings";
-import type { Graph, Me, SearchResult } from "./types";
+import type { DreamChange, Graph, Me, SearchResult } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
@@ -43,6 +44,8 @@ export function App() {
   const [view, setView] = useState<View>(savedView);
   const [depth, setDepth] = useState(0);
   const [timeStep, setTimeStep] = useState(TIME_STEPS);
+  /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
+  const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
   const [readingId, setReadingId] = useState<ReadingId>("source");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -161,6 +164,43 @@ export function App() {
     setScopes(next.length === all.length ? null : next);
   };
 
+  const openJournal = async () => {
+    try {
+      const { changes } = await api.dreams();
+      setJournal({ changes, more: changes.length === DREAMS_PAGE });
+      setSelected(null);
+      setResult(null);
+    } catch (err) {
+      setNotice(String((err as Error).message));
+    }
+  };
+  const earlierDreams = async () => {
+    const oldest = journal?.changes.at(-1);
+    if (!journal || !oldest) return;
+    try {
+      const { changes } = await api.dreams(oldest.seq);
+      setJournal({ changes: [...journal.changes, ...changes], more: changes.length === DREAMS_PAGE });
+    } catch (err) {
+      setNotice(String((err as Error).message));
+    }
+  };
+  const undoDream = async (seq: number) => {
+    try {
+      await api.undoDream(seq);
+      setNotice("Taken back. The notes are as they were, and dreaming will not propose this again.");
+      await Promise.all([openJournal(), load()]);
+    } catch (err) {
+      // The notes have moved on since: the server says what stands in the way.
+      setNotice(String((err as Error).message));
+    }
+  };
+  // The notes the journal's changes touched, as far as they are on the map.
+  const dreamt = useMemo(() => {
+    if (!journal || !graph) return null;
+    const ids = new Set(graph.nodes.map((n) => n.id));
+    return new Set([...touched(journal.changes)].filter((id) => ids.has(id)));
+  }, [journal, graph]);
+
   const reflect = async () => {
     try {
       await api.reflect();
@@ -202,10 +242,11 @@ export function App() {
           <CanopyView
             graph={visible}
             highlight={hits}
+            changed={dreamt}
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result)}
+            rightPanel={Boolean(selected || result || journal)}
             depth={depth}
             onDepthChange={setDepth}
             time={time}
@@ -240,6 +281,7 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
         </div>
@@ -376,6 +418,8 @@ export function App() {
           </ol>
         </section>
       )}
+
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel
