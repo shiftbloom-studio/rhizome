@@ -505,6 +505,15 @@ describe("dreaming in the MemoryObject", () => {
       expect(await mo.undoDream(claude, made[0]!.seq)).toEqual({ undone: true });
       expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
     }
+    // A question about notes that changed since is not answered with yes: the guards judged the old text.
+    if (!yes) {
+      db.prepare("UPDATE dream_changes SET state = 'asked' WHERE seq = ?").run(asked[0]!.seq);
+      db.prepare("UPDATE items SET trust = 'user_confirmed' WHERE id = ?").run(id);
+      expect(mo.dreams(claude).find((c) => c.seq === asked[0]!.seq)!.can_answer).toBe(false);
+      expect(await mo.answerDream(claude, asked[0]!.seq, true)).toEqual({ answered: false, why: "the notes have changed since the question was asked" });
+      db.prepare("UPDATE items SET trust = 'user_explicit' WHERE id = ?").run(id);
+      db.prepare("UPDATE dream_changes SET state = 'declined' WHERE seq = ?").run(asked[0]!.seq);
+    }
     // Answered once, never asked again.
     await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
     await settle();

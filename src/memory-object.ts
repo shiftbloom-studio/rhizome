@@ -5004,7 +5004,7 @@ export class MemoryObject extends DurableObject<Env> {
       // The guards turned down most of what the model proposed: no more dreaming today.
       paused: d.paused === true,
       // Questions that wait for the person (journal rows in state "asked").
-      questions: Number(this.sql.exec("SELECT COUNT(*) AS n FROM dream_changes WHERE state = 'asked'").toArray()[0]?.n ?? 0),
+      questions: this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray().filter((c) => this.askBlocked(c) === null).length,
       passes: s.passes,
       last_pass_done: s.doneAt === undefined ? null : iso(s.doneAt),
     };
@@ -5681,11 +5681,19 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Why a question cannot be answered with yes any more, or null when it can. */
   private askBlocked(c: Record<string, SqlStorageValue>): string | null {
-    const item = (id: unknown) => this.sql.exec("SELECT status, content FROM items WHERE id = ?", String(id)).toArray()[0];
-    const note = item(c.note);
-    if (note?.status !== "active" || (c.other != null && item(c.other)?.status !== "active")) return "the notes have changed since";
-    if (c.action === "rewrite" && note.content !== (JSON.parse(String(c.detail)) as { was?: string }).was) return "the note has changed since";
+    // The guards judged the notes as they were when the question was asked: wording, trust and scope.
+    const seen = (JSON.parse(String(c.detail)) as { seen?: Record<string, string> }).seen ?? {};
+    for (const id of [c.note, c.other]) {
+      if (id == null) continue;
+      if (this.noteFace(String(id)) !== seen[String(id)]) return "the notes have changed since the question was asked";
+    }
     return null;
+  }
+
+  /** What a question depends on in a note: null unless active, else its wording, trust and scope. */
+  private noteFace(id: string): string | null {
+    const r = this.sql.exec("SELECT status, content, trust, scope FROM items WHERE id = ?", id).toArray()[0];
+    return r?.status === "active" ? JSON.stringify([r.content, r.trust, r.scope]) : null;
   }
 
   /**
@@ -5713,13 +5721,14 @@ export class MemoryObject extends DurableObject<Env> {
         )
         .toArray().length;
       if (before) continue;
-      const was = a.action === "rewrite" ? String(this.sql.exec("SELECT content FROM items WHERE id = ?", note).toArray()[0]?.content ?? "") : undefined;
+      const seen = Object.fromEntries([note, ...(other ? [other] : [])].map((id) => [id, this.noteFace(id)]));
+      if (Object.values(seen).some((v) => v === null)) continue;
       const seq = Number(
         this.sql
           .exec(
             "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'asked') RETURNING seq",
             now, this.run?.seq ?? null, a.action, note, other, scope, a.why ?? null, model,
-            JSON.stringify({ blocked: a.blocked, ...(a.action === "rewrite" ? { content: a.content, was } : {}) }),
+            JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}) }),
             JSON.stringify(other ? [note, other] : [note]),
           )
           .toArray()[0]!.seq,
@@ -5758,7 +5767,11 @@ export class MemoryObject extends DurableObject<Env> {
       if (c.action === "merge") plan.merge.push({ keep: other, drop: [note], ...reason });
       else if (c.action === "supersede") plan.supersede.push({ old: note, new: other, ...reason });
       else plan.rewrite.push({ id: note, content: String(d.content ?? ""), ...reason });
-      this.applyDream(plan, other ? [note, other] : [note], String(c.scope), String(c.model ?? ""), now);
+      const made = this.applyDream(plan, other ? [note, other] : [note], String(c.scope), String(c.model ?? ""), now);
+      if (made.merged + made.superseded + made.rewritten === 0) {
+        this.sql.exec("UPDATE dream_changes SET state = 'expired' WHERE seq = ?", seq);
+        return { answered: false, why: "the notes have changed since the question was asked" };
+      }
       change = Number(this.sql.exec("SELECT MAX(seq) AS seq FROM dream_changes WHERE state = 'done' AND note = ? AND action = ?", note, c.action).toArray()[0]?.seq);
     }
     this.sql.exec("UPDATE dream_changes SET state = ? WHERE seq = ?", apply ? "accepted" : "declined", seq);
@@ -5785,7 +5798,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (note.status !== "active") return c.action === "rollup" ? "another rollup took its place; undo that one first" : "the note has changed since";
     if (c.action === "rewrite") {
       if (!item(c.other)) return "the earlier wording is gone";
-      if (this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'rewrite' AND undone_at IS NULL AND seq > ?", c.note, c.seq).toArray().length) {
+      if (this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'rewrite' AND state = 'done' AND undone_at IS NULL AND seq > ?", c.note, c.seq).toArray().length) {
         return "the note was reworded again; undo that change first";
       }
     }
