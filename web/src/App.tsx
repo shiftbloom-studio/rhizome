@@ -388,16 +388,12 @@ export function App() {
               <dt>replaced</dt><dd>{stats.superseded}</dd>
               <dt>last reflection</dt><dd>{stats.lastReflection ? new Date(Number(stats.lastReflection)).toLocaleDateString() : "never"}</dd>
             </dl>
-            <p className="muted export">
-              Audit trail: every read, write, forget and change with its time and the agent behind it, as ids and counts without memory text. Download as{" "}
-              <a href="/ui/api/audit/export" download>CSV</a> or <a href="/ui/api/audit/export?format=jsonl" download>JSON Lines</a>.
-            </p>
           </section>
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
-        <Footer signOut={me.signOut} account={me.account} />
+        <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 
       {result && !selected && (
@@ -452,7 +448,25 @@ function Wordmark() {
   );
 }
 
-function Footer({ signOut, account }: { signOut?: string | null; account?: string | null }) {
+function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
+  const [exporting, setExporting] = useState(false);
+  // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
+  const exportMemory = async () => {
+    setExporting(true);
+    try {
+      const data = await api.exportAll();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `rhizome-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      onExportError?.(String((err as Error).message));
+    } finally {
+      setExporting(false);
+    }
+  };
   // The page's policy allows no form posts: sign out with fetch, then follow the server to stem's sign-out.
   const leave = async () => {
     const res = await fetch(signOut!, { method: "POST", credentials: "same-origin", headers: { "x-rhizome": "1" } }).catch(() => null);
@@ -466,6 +480,16 @@ function Footer({ signOut, account }: { signOut?: string | null; account?: strin
         <>
           {" · "}
           <a href={account} rel="noreferrer">stem account</a>
+        </>
+      )}
+      {onExportError && (
+        <>
+          {" · "}
+          <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
+          {" · audit trail as "}
+          <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
+          {" or "}
+          <a href="/ui/api/audit/export?format=jsonl" download title="The same audit trail, one JSON object per line">JSON Lines</a>
         </>
       )}
       {signOut && (

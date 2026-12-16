@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Dreamers with more than one slot: jobs wait at the same time and write into the same
 // neighbourhood. A finished answer is not thrown away because another job made progress;
 // it is unusable only where the note it points at has itself moved.

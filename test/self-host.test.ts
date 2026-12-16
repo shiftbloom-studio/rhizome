@@ -51,7 +51,7 @@ describe("upgrade to stem", () => {
       const auth = { authorization: `Bearer ${key.apiKey}`, "content-type": "application/json" };
 
       // The migration, as `npm run migrate` applies it before the deploy.
-      expect(control.migrate(MIGRATIONS)).toEqual(["0005_stem.sql", "0006_stem_missing.sql", "0007_memory_pending.sql"]);
+      expect(control.migrate(MIGRATIONS)).toEqual(["0005_stem.sql", "0006_stem_missing.sql", "0007_memory_pending.sql", "0008_admins.sql"]);
       expect((await call("/v1/memory/notes", { method: "POST", headers: auth, body: JSON.stringify({ content: "Prefers tea to coffee.", kind: "preference" }) })).status).toBe(201);
 
       // Before the switch, the operator looks at preflight.
@@ -76,8 +76,8 @@ describe("upgrade to stem", () => {
       const lines = (await trail.text()).trim().split("\r\n");
       expect(lines[0]).toBe("seq,at,client,action,detail");
       expect(lines.length).toBeGreaterThan(1);
-      const again = (await (await call("/ui/api/audit/export?format=jsonl", { headers: { cookie: session } })).text()).trim().split("\n").map((l) => JSON.parse(l) as { action: string });
-      expect(again.some((a) => a.action === "audit.export")).toBe(true);
+      const again = (await (await call("/ui/api/audit/export?format=jsonl", { headers: { cookie: session } })).text()).trim().split("\n").map((l) => JSON.parse(l) as { action: string; detail: { section?: string } | null });
+      expect(again.some((a) => a.action === "export" && a.detail?.section === "audit")).toBe(true);
 
       // Reconcile: the friend is not in stem yet and has no stem_sub, so nothing happens to them.
       const r = (await (await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" } })).json()) as Record<string, unknown>;

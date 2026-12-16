@@ -1626,13 +1626,58 @@ export class MemoryObject extends DurableObject<Env> {
     const loops = after === "" ? this.sql.exec("SELECT * FROM loops ORDER BY created_at").toArray().map(toLoop) : [];
     // Only what this client may read, e.g. another agent's private scope stays out.
     const readableLoops = loops.filter((l) => can(client, "read", l.scope));
+    // Walls and standing orders come with the first page. Raw conversations and the audit log are
+    // sections of their own (exportSection), since they grow without bound.
+    const walls = after === "" ? Object.entries(this.walls()).map(([name, scopes]) => ({ name, scopes: scopes.filter((s) => can(client, "read", s)) })).filter((w) => w.scopes.length) : [];
+    const orders = after === "" ? this.sql.exec("SELECT * FROM orders ORDER BY created_at").toArray().map(toOrder).filter((o) => can(client, "read", o.scope)) : [];
+    if (after === "") this.audit(client, "export", { section: "memory" });
     return {
       items: items.filter((i) => can(client, "read", i.scope)),
       blocks: blocks.filter((b) => can(client, "read", b.scope)),
       blockVersions: versions.filter((v) => can(client, "read", v.scope)),
       ...(readableLoops.length ? { loops: readableLoops } : {}),
+      ...(walls.length ? { walls } : {}),
+      ...(orders.length ? { orders } : {}),
       next,
     };
+  }
+
+  /**
+   * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
+   * conversations as they were saved, `audit` is this memory's own log. `after` is the `next` of the page before.
+   */
+  async exportSection(client: Client, section: "conversations" | "audit", after = "", limit?: number) {
+    this.userId(client);
+    const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
+    if (after === "") this.audit(client, "export", { section });
+    if (section === "audit") {
+      const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
+      return {
+        audit: rows.map((r) => ({ seq: Number(r.seq), at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null })),
+        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
+      };
+    }
+    const rows = this.sql.exec("SELECT * FROM episodes WHERE id > ? ORDER BY id LIMIT ?", after, size(20, 50)).toArray();
+    const conversations = [];
+    for (const r of rows) {
+      if (!can(client, "read", String(r.scope))) continue;
+      const obj = await this.env.EPISODES.get(String(r.r2_key));
+      conversations.push({
+        id: String(r.id),
+        scope: String(r.scope),
+        sessionId: r.session_id === null ? null : String(r.session_id),
+        client: String(r.client_id),
+        agent: String(r.agent),
+        provider: String(r.provider),
+        model: r.model === null ? null : String(r.model),
+        at: iso(r.t_event),
+        createdAt: iso(r.created_at),
+        chars: Number(r.chars),
+        // null when the raw copy is gone from storage; the row and its excerpts are still exported.
+        raw: obj ? await obj.json() : null,
+      });
+    }
+    return { conversations, next: rows.length ? String(rows[rows.length - 1]!.id) : null };
   }
 
   stats(client: Client) {
@@ -2261,21 +2306,6 @@ export class MemoryObject extends DurableObject<Env> {
       .exec("SELECT at, client_id, action, detail FROM audit ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
-  }
-
-  /**
-   * One page of the audit trail for an export, oldest first, after row `after`. The trail names ids, actions
-   * and counts, never memory text. `log` writes that an export started, so the trail shows its own exports.
-   */
-  auditPage(client: Client, after = 0, limit = 2000, log = false) {
-    this.userId(client);
-    const from = Number.isFinite(after) ? Math.max(Math.trunc(after), 0) : 0;
-    const rows = this.sql
-      .exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", from, Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 2000, 1), 5000))
-      .toArray()
-      .map((r) => ({ seq: Number(r.seq), at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? String(r.detail) : null }));
-    if (log) this.audit(client, "audit.export");
-    return rows;
   }
 
   /**

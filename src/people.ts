@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 //
 // People come from stem. Whoever is in one of rhizome's organizations in stem (organizations whose app is
 // STEM_APP; stem-wide teams don't count) has a memory here, and gets one without anyone touching rhizome:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // A dreamer that names no model (the sign-in check of a dreamer that has none yet) cannot do
 // any work: it is not one of the person's dreamers, sits no exam and makes nobody's work wait.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
