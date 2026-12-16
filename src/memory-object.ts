@@ -509,7 +509,7 @@ export class MemoryObject extends DurableObject<Env> {
     });
   }
 
-  /** env with flag vars from stem or PostHog where env leaves them unset (src/flags.ts). Refreshes in the background. */
+  /** env with flag vars from stem where env leaves them unset (src/flags.ts). Refreshes in the background. */
   private flagEnv(): Env {
     void this.flags.ready(this.env, this.ctx);
     return this.flags.apply(this.env);

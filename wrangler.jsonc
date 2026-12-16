@@ -41,9 +41,7 @@
     // Anonymous MCP usage analytics to PostHog, off unless MCP_ANALYTICS is "on" (see README).
     "MCP_ANALYTICS": "<MCP_ANALYTICS?>",
     "POSTHOG_HOST": "<POSTHOG_HOST?>",
-    // Feature flags from PostHog, off unless POSTHOG_FLAGS is "on" (src/flags.ts).
-    "POSTHOG_FLAGS": "<POSTHOG_FLAGS?>",
-    // Feature flags from stem's Flags page, off unless STEM_FLAGS is "on". Needs the STEM binding (STEM_SERVICE). Wins over POSTHOG_FLAGS.
+    // Feature flags from stem's Flags page, off unless STEM_FLAGS is "on". Needs the STEM binding (STEM_SERVICE), see src/flags.ts.
     "STEM_FLAGS": "<STEM_FLAGS?>",
     // Dreamers: "on" or "only" hands background model work to a dreamer on the person's own machine (docs/dreamers.md). Empty: off.
     "DREAMERS": "<DREAMERS?>"
@@ -74,6 +72,6 @@
   // Optional var VECTOR_FILTERS ("on"): recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README).
   // Optional vars DREAMING ("off"), DREAM_MODEL, DREAM_DAILY_LIMIT: the care pass over all notes (see README). On by default.
   // Optional var DREAMER_PATIENCE_HOURS: with DREAMERS=on, how long a thought waits for a dreamer before the instance's own model answers it (docs/dreamers.md). Default 24.
-  // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING and RECORDS, when unset, follow stem's flags with STEM_FLAGS=on, or PostHog flags with POSTHOG_FLAGS=on (src/flags.ts).
+  // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING and RECORDS, when unset, follow stem's flags with STEM_FLAGS=on (src/flags.ts).
   // Placeholders ending in "?" are optional and become empty strings when unset.
 }

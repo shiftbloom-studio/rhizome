@@ -53,7 +53,7 @@ app.onError((err, c) => {
   return c.json({ error: "internal error" }, 500);
 });
 
-// Feature flags from stem (STEM_FLAGS=on) or PostHog (POSTHOG_FLAGS=on) fill flag vars that are not set in env (src/flags.ts).
+// Feature flags from stem (STEM_FLAGS=on) fill flag vars that are not set in env (src/flags.ts).
 const flags = new FlagCache();
 app.use("*", async (c, next) => {
   let bg: { waitUntil(p: Promise<unknown>): void } | undefined;

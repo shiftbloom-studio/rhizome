@@ -26,14 +26,14 @@ export interface Env {
   /**
    * "on": nightly reflection settles disputed notes by trust and time, and asks the
    * extraction model about the pairs the trust ladder cannot decide (at most 20 a night). Default: on (unset follows the
-   * PostHog flag, src/flags.ts); "off" turns it off.
+   * flag in stem, src/flags.ts); "off" turns it off.
    */
   DISPUTE_RESOLUTION?: string;
   /**
    * "on": dreaming (src/dreaming.ts). When the person has been away for 10 minutes, and after each nightly
    * reflection, a cheap model walks every note in neighbourhoods of related notes: merges repeats, marks notes a
    * later one replaced, rewrites unclear notes and writes rollup notes that list every instance of one kind of thing.
-   * Default: on (unset follows the PostHog flag rhizome-dreaming, src/flags.ts); "off" turns it off. Needs extraction.
+   * Default: on (unset follows the flag dreaming in stem, src/flags.ts); "off" turns it off. Needs extraction.
    */
   DREAMING?: string;
   /** Model for dreaming. Default: EXTRACTION_MODEL, else DeepSeek V4.1 Flash on Workers AI, without thinking. */
@@ -53,7 +53,7 @@ export interface Env {
   /**
    * "on": the ledger records which connector was given which memory and tells it once,
    * on its next get_context or recall, when that memory was replaced or deleted. Default: on (unset follows the
-   * PostHog flag, src/flags.ts); "off" turns it off.
+   * flag in stem, src/flags.ts); "off" turns it off.
    */
   LEDGER?: string;
   /**
@@ -62,29 +62,22 @@ export interface Env {
    */
   MCP_ANALYTICS?: string;
   /**
-   * "on": feature flags from PostHog (src/flags.ts). Flag vars that are not set (LEDGER, STANDING_ORDERS,
-   * OPEN_LOOPS, DISPUTE_RESOLUTION, DREAMING) take the value of rhizome-ledger, rhizome-standing-orders,
-   * rhizome-open-loops, rhizome-dispute-resolution and rhizome-dreaming. Needs POSTHOG_KEY and POSTHOG_HOST. Default: off
-   * (then those vars, when unset, are on).
-   */
-  POSTHOG_FLAGS?: string;
-  /**
    * "on": feature flags from stem (src/flags.ts). Needs the STEM binding. Flag vars that are not set take the
    * value an operator set on stem's Flags page for this app: ledger, standing-orders, open-loops,
-   * dispute-resolution, dreaming, records. Wins over POSTHOG_FLAGS. Default: off.
+   * dispute-resolution, dreaming, records. Default: off (then those vars, when unset, are on).
    */
   STEM_FLAGS?: string;
   /** PostHog project API key (phc_...). Set as a secret or deploy variable, never committed. */
   POSTHOG_KEY?: string;
   /** PostHog ingestion host, e.g. https://eu.i.posthog.com or https://us.i.posthog.com. */
   POSTHOG_HOST?: string;
-  /** "on": open loops. Agents can open a loop with a due time, get_context leads with what is due, close_loop ends it. Default: on (unset follows the PostHog flag, src/flags.ts); "off" turns it off. */
+  /** "on": open loops. Agents can open a loop with a due time, get_context leads with what is due, close_loop ends it. Default: on (unset follows its flag in stem, src/flags.ts); "off" turns it off. */
   OPEN_LOOPS?: string;
   /**
    * "on": records (src/records.ts). Every note is filed into a typed row (category, tags, quantity,
    * date) by RECORDS_MODEL; the recall step "records" then adds every note of the kind a query asks
    * for, and the query_records tool lists, counts and sums them. Default: on (unset follows the
-   * PostHog flag, src/flags.ts); "off" turns it off.
+   * flag in stem, src/flags.ts); "off" turns it off.
    */
   RECORDS?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
@@ -96,7 +89,7 @@ export interface Env {
   VECTOR_FILTERS?: string;
   /** "off" disables fact extraction from episodes. */
   EXTRACTION?: string;
-  /** "on" turns on standing orders: rules checked against agents' tool calls (src/orders.ts). Default: on (unset follows the PostHog flag, src/flags.ts); "off" turns it off. */
+  /** "on" turns on standing orders: rules checked against agents' tool calls (src/orders.ts). Default: on (unset follows its flag in stem, src/flags.ts); "off" turns it off. */
   STANDING_ORDERS?: string;
   /** Recall steps, comma separated: abstain, diversity, evidence, time, keys, turns, records, "all" or "none". Default: all. */
   RECALL_FEATURES?: string;

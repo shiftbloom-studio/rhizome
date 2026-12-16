@@ -1,29 +1,26 @@
 // SPDX-License-Identifier: MIT
-// Feature flags from stem or PostHog with env as fallback and override (src/flags.ts).
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyFlags, FlagCache, flagSource, flagsUrl, parseFlags, parseStemFlags, STEM_FLAG_KEYS } from "../src/flags";
+// Feature flags from stem with env as fallback and override (src/flags.ts).
+import { describe, expect, it, vi } from "vitest";
+import { applyFlags, FlagCache, FLAGS, parseFlags, stemFlags } from "../src/flags";
 import { MemoryObject } from "../src/memory-object";
 import { DEFAULT_GRANTS } from "../src/scopes";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
-const ON = { POSTHOG_FLAGS: "on", POSTHOG_KEY: "phc_testtoken1234567890", POSTHOG_HOST: "https://us.i.posthog.com" };
-const answer = (flags: Record<string, unknown>) => new Response(JSON.stringify({ flags }), { headers: { "content-type": "application/json" } });
-
-afterEach(() => vi.unstubAllGlobals());
+const stem = (flags: () => Promise<Record<string, boolean>>) => ({ STEM_FLAGS: "on", STEM: { flags: vi.fn(flags) } });
+const ON = stem(async () => ({}));
 
 describe("flag config", () => {
-  it("is off unless POSTHOG_FLAGS=on with a project token and an https host", () => {
-    expect(flagsUrl({})).toBeNull();
-    expect(flagsUrl({ ...ON, POSTHOG_FLAGS: "off" })).toBeNull();
-    expect(flagsUrl({ ...ON, POSTHOG_KEY: "phx_personal_key_000" })).toBeNull();
-    expect(flagsUrl({ ...ON, POSTHOG_HOST: "http://us.i.posthog.com" })).toBeNull();
-    expect(flagsUrl(ON)).toBe("https://us.i.posthog.com/flags?v=2");
+  it("is off unless STEM_FLAGS=on with the binding", () => {
+    expect(stemFlags({})).toBeNull();
+    expect(stemFlags({ STEM_FLAGS: "on" })).toBeNull();
+    expect(stemFlags({ STEM: ON.STEM })).toBeNull();
+    expect(stemFlags({ ...ON, STEM_FLAGS: "off" })).toBeNull();
+    expect(stemFlags({ ...ON, STEM_FLAGS: " On " })).toBe(ON.STEM);
   });
-  it("reads enabled flags and skips unknown, failed or malformed ones", () => {
-    expect(parseFlags({ flags: { "rhizome-ledger": { enabled: true }, "rhizome-open-loops": { enabled: false }, "rhizome-standing-orders": { enabled: true, failed: true }, other: { enabled: true } } }))
-      .toEqual({ LEDGER: true, OPEN_LOOPS: false });
+  it("uses stem's names and skips unknown flags and values that are not booleans", () => {
+    expect(FLAGS).toEqual({ LEDGER: "ledger", STANDING_ORDERS: "standing-orders", OPEN_LOOPS: "open-loops", DISPUTE_RESOLUTION: "dispute-resolution", DREAMING: "dreaming", RECORDS: "records" });
+    expect(parseFlags({ ledger: false, dreaming: true, "open-loops": "off", other: false })).toEqual({ LEDGER: false, DREAMING: true });
     expect(parseFlags(null)).toEqual({});
-    expect(parseFlags({ flags: { "rhizome-ledger": { enabled: "yes" } } })).toEqual({});
   });
   it("fills only unset vars, so env stays the override and kill switch", () => {
     const env = { ...ON, LEDGER: "off", STANDING_ORDERS: "" };
@@ -31,7 +28,7 @@ describe("flag config", () => {
     // A missing flag (DISPUTE_RESOLUTION) is on.
     expect(out).toMatchObject({ LEDGER: "off", STANDING_ORDERS: "on", OPEN_LOOPS: "off", DISPUTE_RESOLUTION: "on" });
     expect(env.STANDING_ORDERS).toBe("");
-    // Without POSTHOG_FLAGS every unset var is on, whatever values are passed.
+    // Without STEM_FLAGS every unset var is on, whatever values are passed.
     expect(applyFlags({ LEDGER: undefined, OPEN_LOOPS: "off" }, { LEDGER: false })).toEqual({ LEDGER: "on", OPEN_LOOPS: "off", STANDING_ORDERS: "on", DISPUTE_RESOLUTION: "on", DREAMING: "on", RECORDS: "on" });
     const all = { LEDGER: "off", STANDING_ORDERS: "off", OPEN_LOOPS: "off", DISPUTE_RESOLUTION: "off", DREAMING: "off", RECORDS: "off" };
     expect(applyFlags(all, null)).toBe(all);
@@ -39,55 +36,11 @@ describe("flag config", () => {
 });
 
 describe("flag cache", () => {
-  it("waits for the first answer, then refreshes only after a minute", async () => {
-    let t = 0;
-    const fetcher = vi.fn(async (_u: unknown, init?: RequestInit) => {
-      expect(JSON.parse(String(init!.body))).toEqual({ api_key: ON.POSTHOG_KEY, distinct_id: "rhizome-deployment" });
-      return answer({ "rhizome-open-loops": { enabled: true } });
-    });
-    const cache = new FlagCache(fetcher as never, () => t);
-    await cache.ready(ON);
-    expect(cache.apply(ON)).toMatchObject({ OPEN_LOOPS: "on" });
-    await cache.ready(ON);
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    t = 61_000;
-    const waits: Promise<unknown>[] = [];
-    await cache.ready(ON, { waitUntil: (p) => void waits.push(p) });
-    await Promise.all(waits);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  });
-  it("turns unset vars on when PostHog fails, and sends nothing when off", async () => {
-    const down = vi.fn(async () => { throw new Error("offline"); });
-    const cache = new FlagCache(down as never, () => 0);
-    await cache.ready(ON);
-    expect(cache.apply(ON)).toMatchObject({ LEDGER: "on", STANDING_ORDERS: "on", OPEN_LOOPS: "on", DISPUTE_RESOLUTION: "on" });
-    const off = vi.fn();
-    await new FlagCache(off as never).ready({});
-    expect(off).not.toHaveBeenCalled();
-  });
-});
-
-describe("flags from stem", () => {
-  const stem = (flags: () => Promise<Record<string, boolean>>) => ({ STEM_FLAGS: "on", STEM: { flags: vi.fn(flags) } });
-
-  it("is off unless STEM_FLAGS=on with the binding, and wins over PostHog", () => {
-    expect(flagSource({})).toBeNull();
-    expect(flagSource({ STEM_FLAGS: "on" })).toBeNull();
-    expect(flagSource({ STEM: { flags: async () => ({}) } })).toBeNull();
-    expect(flagSource(ON)).toBe("posthog");
-    expect(flagSource({ ...ON, ...stem(async () => ({})) })).toBe("stem");
-  });
-  it("uses stem's names and skips unknown flags and values that are not booleans", () => {
-    expect(STEM_FLAG_KEYS).toEqual({ LEDGER: "ledger", STANDING_ORDERS: "standing-orders", OPEN_LOOPS: "open-loops", DISPUTE_RESOLUTION: "dispute-resolution", DREAMING: "dreaming", RECORDS: "records" });
-    expect(parseStemFlags({ ledger: false, dreaming: true, "open-loops": "off", other: false })).toEqual({ LEDGER: false, DREAMING: true });
-    expect(parseStemFlags(null)).toEqual({});
-  });
-  it("reads stem once a minute, never asks PostHog, and a flag removed in stem is on again", async () => {
+  it("waits for the first answer, reads stem once a minute, and a flag removed in stem is on again", async () => {
     let t = 0;
     let answer: Record<string, boolean> = { records: false, dreaming: false, ledger: true };
-    const env = { ...ON, ...stem(async () => answer) };
-    const posthog = vi.fn();
-    const cache = new FlagCache(posthog as never, () => t);
+    const env = stem(async () => answer);
+    const cache = new FlagCache(() => t);
     await cache.ready(env);
     expect(cache.apply(env)).toMatchObject({ RECORDS: "off", DREAMING: "off", LEDGER: "on", OPEN_LOOPS: "on" });
     // A var set in env still wins.
@@ -101,28 +54,30 @@ describe("flags from stem", () => {
     await Promise.all(waits);
     expect(env.STEM.flags).toHaveBeenCalledTimes(2);
     expect(cache.apply(env)).toMatchObject({ RECORDS: "off", DREAMING: "on" });
-    expect(posthog).not.toHaveBeenCalled();
   });
-  it("turns unset vars on when stem fails, and keeps the last answer when a later read fails", async () => {
+  it("turns unset vars on when stem fails, keeps the last answer when a later read fails, and asks nothing when off", async () => {
     const down = stem(async () => { throw new Error("stem is not reachable"); });
-    const first = new FlagCache(undefined, () => 0);
+    const first = new FlagCache(() => 0);
     await first.ready(down);
     expect(first.apply(down)).toMatchObject({ LEDGER: "on", STANDING_ORDERS: "on", OPEN_LOOPS: "on", DISPUTE_RESOLUTION: "on", DREAMING: "on", RECORDS: "on" });
     let t = 0;
     let fail = false;
     const env = stem(async () => { if (fail) throw new Error("gone"); return { ledger: false }; });
-    const cache = new FlagCache(undefined, () => t);
+    const cache = new FlagCache(() => t);
     await cache.ready(env);
     fail = true;
     t = 61_000;
     await cache.refresh(env);
     expect(cache.apply(env)).toMatchObject({ LEDGER: "off" });
+    const off = { ...stem(async () => ({ ledger: false })), STEM_FLAGS: "" };
+    await new FlagCache().ready(off);
+    expect(off.STEM.flags).not.toHaveBeenCalled();
   });
   it("gives up on a stem that doesn't answer within 1.5 seconds", async () => {
     vi.useFakeTimers();
     try {
       const env = stem(() => new Promise(() => {}));
-      const cache = new FlagCache(undefined, () => 0);
+      const cache = new FlagCache(() => 0);
       const ready = cache.ready(env);
       await vi.advanceTimersByTimeAsync(1_500);
       await ready;
@@ -134,8 +89,8 @@ describe("flags from stem", () => {
 });
 
 describe("in the memory object", () => {
-  it("turns off open loops from PostHog when OPEN_LOOPS is unset, and env on wins", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => answer({ "rhizome-open-loops": { enabled: false } })));
+  it("turns off open loops from stem when OPEN_LOOPS is unset, and env on wins", async () => {
+    const off = stem(async () => ({ "open-loops": false }));
     const client = { id: "c1", userId: "u1", name: "Claude Code", agent: "claude-code", provider: "anthropic", grants: DEFAULT_GRANTS } as never;
     const make = async (vars: Record<string, unknown>) => {
       const s = fakeState();
@@ -143,12 +98,10 @@ describe("in the memory object", () => {
       await new Promise((r) => setTimeout(r, 0));
       return mo;
     };
-    const flagged = await make(ON);
+    const flagged = await make(off);
     expect(() => flagged.openLoop(client, { scope: "profile", content: "Ask about the invoice." })).toThrow(/not allowed/);
-    const forced = await make({ ...ON, OPEN_LOOPS: "on" });
+    const forced = await make({ ...off, OPEN_LOOPS: "on" });
     expect(() => forced.openLoop(client, { scope: "profile", content: "Ask about the invoice." })).not.toThrow();
-    const fromStem = await make({ STEM_FLAGS: "on", STEM: { flags: async () => ({ "open-loops": false }) } } as never);
-    expect(() => fromStem.openLoop(client, { scope: "profile", content: "Ask about the invoice." })).toThrow(/not allowed/);
     const plain = await make({});
     expect(() => plain.openLoop(client, { scope: "profile", content: "Ask about the invoice." })).not.toThrow();
   });
