@@ -155,6 +155,43 @@ explorer.get("/export", async (c) => {
   return c.json(await memory(c.env, client).exportPage(client, after));
 });
 
+type AuditPage = { audit: { seq: number; at: string; client: string; action: string; detail: unknown }[]; next: string | null };
+
+// The whole audit trail as a file: who read, wrote, forgot or changed what, and when (ids and counts, no
+// memory text). CSV for a spreadsheet, JSON Lines (?format=jsonl) for a log system. Read page by page, so a
+// long trail neither waits in memory nor hits the size limit of one answer of the Durable Object.
+explorer.get("/audit/export", (c) => {
+  const client = c.get("client");
+  const jsonl = c.req.query("format") === "jsonl";
+  const mo = memory(c.env, client);
+  // A cell a spreadsheet would run as a formula gets a quote in front; quotes are doubled.
+  const cell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
+  const enc = new TextEncoder();
+  let after = "";
+  let first = true;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      // The stub's inferred type of exportSection is too deep for tsc; this is the shape of its audit section.
+      const page = (await (mo as unknown as { exportSection: (...a: unknown[]) => Promise<unknown> }).exportSection(client, "audit", after, 2000)) as AuditPage;
+      const rows = page.audit;
+      let out = first && !jsonl ? "seq,at,client,action,detail\r\n" : "";
+      first = false;
+      for (const r of rows) {
+        out += jsonl
+          ? `${JSON.stringify(r)}\n`
+          : `${r.seq},${r.at},${cell(r.client)},${cell(r.action)},${cell(r.detail === null ? "" : JSON.stringify(r.detail))}\r\n`;
+      }
+      if (out) controller.enqueue(enc.encode(out));
+      if (page.next === null) controller.close();
+      else after = page.next;
+    },
+  });
+  const name = `rhizome-audit-${new Date().toISOString().slice(0, 10)}.${jsonl ? "jsonl" : "csv"}`;
+  return new Response(body, {
+    headers: { "content-type": jsonl ? "application/x-ndjson; charset=utf-8" : "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store", "x-content-type-options": "nosniff" },
+  });
+});
+
 explorer.post("/reflect", async (c) => {
   const client = c.get("client");
   return c.json(await memory(c.env, client).requestReflection(client), 202);
