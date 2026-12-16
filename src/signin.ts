@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 //
 // Sign-in with stem (OpenID Connect, authorization code with PKCE, confidential client):
 //

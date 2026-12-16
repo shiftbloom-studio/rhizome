@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 # Dreamers
 
 rhizome does two kinds of model work. Recall needs embeddings and a reranker inside

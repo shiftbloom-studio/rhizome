@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Text from outside (an error's message, an answer of stem, a value from the directory) is one line, and
 // not too long, before it goes into a log: a line break in it would forge a log line.
 import { describe, expect, it, vi } from "vitest";
