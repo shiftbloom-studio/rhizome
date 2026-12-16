@@ -406,7 +406,8 @@ export function App() {
           <section>
             <h2 className="label">read as</h2>
             <div className="chips" role="group" aria-label="What the colours show">
-              {READINGS.map((r) => (
+              {/* "care" only where dreaming has read a note: without dreaming it would show one grey class. */}
+              {READINGS.filter((r) => r.id !== "care" || readingId === "care" || graph?.nodes.some((n) => n.dreamed_at)).map((r) => (
                 <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
               ))}
             </div>
