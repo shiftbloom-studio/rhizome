@@ -45,8 +45,10 @@ Propose only changes that clearly make the memory better. Most groups need few o
 - "kind": a note with the wrong kind (preference, decision, fact, learning, note).
 - "rollups": when two or more notes are separate instances of one kind of thing the person did, owns, attended, bought, visited or counts (weddings, trips, purchases, pets, courses, books read, ...), write one rollup that lists every instance on its own line with the date shown for its note (YYYY-MM-DD, copied exactly), so a later question like "how many weddings did I attend" finds them together. Start with a short title line naming the category, for example "Weddings attended:". "members" are the note numbers listed. If a ROLLUP for that category is in the group, include it in "members" and write the updated full list. The date shown for a note is the date the note is from, which can be later than the event: when a note's text says when the event was ("last June", "two weeks earlier"), keep those words in its line. List only things that happened or are true, not plans: when a plan and its outcome are both there, list the outcome once. Do not roll up notes that are the same instance (merge those).
 
+Give every proposal a "why": one short sentence in plain words that tells the person why you propose it. They read it next to the change and can undo it.
+
 Output only JSON, with empty lists where nothing applies:
-{"merge":[{"keep":0,"drop":[3]}],"supersede":[{"old":1,"new":4}],"rewrite":[{"note":2,"text":"..."}],"kind":[{"note":5,"kind":"preference"}],"rollups":[{"members":[0,6,7],"text":"Weddings attended:\\n- ... (2023-03-12)\\n- ..."}]}`;
+{"merge":[{"keep":0,"drop":[3],"why":"Both say the same thing."}],"supersede":[{"old":1,"new":4,"why":"..."}],"rewrite":[{"note":2,"text":"...","why":"..."}],"kind":[{"note":5,"kind":"preference","why":"..."}],"rollups":[{"members":[0,6,7],"text":"Weddings attended:\\n- ... (2023-03-12)\\n- ...","why":"..."}]}`;
 
 export interface DreamNote {
   id: string;
@@ -63,12 +65,16 @@ export interface DreamNote {
   from?: string[];
 }
 
+/** Longest reason kept for a change (the model's "why"). */
+export const WHY_CHARS = 240;
+
 export interface DreamPlan {
-  merge: { keep: string; drop: string[] }[];
-  supersede: { old: string; new: string }[];
-  rewrite: { id: string; content: string }[];
-  kind: { id: string; kind: string }[];
-  rollups: { members: string[]; replaces: string[]; content: string; t: number }[];
+  /** `why` is the model's reason in its own words, shown to the person in the dream journal. */
+  merge: { keep: string; drop: string[]; why?: string }[];
+  supersede: { old: string; new: string; why?: string }[];
+  rewrite: { id: string; content: string; why?: string }[];
+  kind: { id: string; kind: string; why?: string }[];
+  rollups: { members: string[]; replaces: string[]; content: string; t: number; why?: string }[];
   /** Proposals the guards turned down, with the reason, for the audit log. */
   rejected: string[];
 }
@@ -182,6 +188,11 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
   const used = new Set<string>();
   const rank = (n: DreamNote) => TRUST_RANK[n.trust] ?? 1;
   const reject = (why: string) => plan.rejected.push(why);
+  // The reason is shown, never stored as memory: one line, cut to WHY_CHARS.
+  const why = (v: unknown): { why?: string } => {
+    const text = typeof (v as { why?: unknown })?.why === "string" ? oneLine((v as { why: string }).why).slice(0, WHY_CHARS) : "";
+    return text ? { why: text } : {};
+  };
 
   for (const m of list("merge") as { keep?: unknown; drop?: unknown }[]) {
     const keep = at(m?.keep);
@@ -220,7 +231,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
     }
     if (drop.length) {
       used.add(keep.id);
-      plan.merge.push({ keep: keep.id, drop });
+      plan.merge.push({ keep: keep.id, drop, ...why(m) });
     }
   }
 
@@ -250,7 +261,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       continue;
     }
     used.add(old.id);
-    plan.supersede.push({ old: old.id, new: next.id });
+    plan.supersede.push({ old: old.id, new: next.id, ...why(s) });
   }
 
   for (const w of list("rewrite") as { note?: unknown; text?: unknown }[]) {
@@ -285,13 +296,13 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       continue;
     }
     used.add(n.id);
-    plan.rewrite.push({ id: n.id, content: text });
+    plan.rewrite.push({ id: n.id, content: text, ...why(w) });
   }
 
   for (const k of list("kind") as { note?: unknown; kind?: unknown }[]) {
     const n = at(k?.note);
     if (!n || n.rollupOf || used.has(n.id) || !KINDS.includes(k.kind as (typeof KINDS)[number]) || k.kind === n.kind) continue;
-    plan.kind.push({ id: n.id, kind: String(k.kind) });
+    plan.kind.push({ id: n.id, kind: String(k.kind), ...why(k) });
   }
 
   for (const u of list("rollups") as { members?: unknown; text?: unknown }[]) {
@@ -326,7 +337,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       continue;
     }
     const t = Math.max(...picked.map((n) => n.t));
-    plan.rollups.push({ members: [...members.keys()], replaces: replaces.map((n) => n.id), content: text, t });
+    plan.rollups.push({ members: [...members.keys()], replaces: replaces.map((n) => n.id), content: text, t, ...why(u) });
   }
   return plan;
 }

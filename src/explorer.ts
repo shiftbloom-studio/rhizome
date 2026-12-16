@@ -140,6 +140,22 @@ explorer.post("/reflect", async (c) => {
   return c.json(await memory(c.env, client).requestReflection(client), 202);
 });
 
+// The dream journal: what dreaming changed and why, and the way to take one change back.
+explorer.get("/dreams", async (c) => {
+  const client = c.get("client");
+  const before = c.req.query("before");
+  return c.json({ changes: await memory(c.env, client).dreams(client, Number(c.req.query("limit") ?? 50), before === undefined ? undefined : Number(before)) });
+});
+
+explorer.post("/dreams/:seq/undo", async (c) => {
+  const client = c.get("client");
+  const seq = Number(c.req.param("seq"));
+  if (!Number.isInteger(seq)) return json(c, 404, "not found");
+  const res = await memory(c.env, client).undoDream(client, seq);
+  if (!res) return json(c, 404, "not found");
+  return res.undone ? c.json(res) : json(c, 409, res.why);
+});
+
 explorer.get("/walls", async (c) => {
   const client = c.get("client");
   return c.json({ walls: await memory(c.env, client).listWalls(client) });
