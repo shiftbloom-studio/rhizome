@@ -426,6 +426,9 @@ interface Pin {
   x?: string;
 }
 
+/** What dreaming can do to a note, as the dream journal names it. */
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup";
+
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
   seq: number;
@@ -1541,6 +1544,7 @@ export class MemoryObject extends DurableObject<Env> {
       // Rollups quote the note: they go with it, including earlier versions.
       this.dropRollupsOf(d, now);
       this.dropDerived(d);
+      this.dropJournalOf(d);
     }
     this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
@@ -5245,6 +5249,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (flight) cover(group, false);
       if (state.retry?.id === seedId) delete state.retry;
+      this.dropUndone(plan, group.map((n) => n.id));
       report.groups++;
       report.rejected += plan.rejected.length;
       // Also when nothing else was proposed: what the guards turn down is how a misbehaving model shows.
@@ -5279,7 +5284,7 @@ export class MemoryObject extends DurableObject<Env> {
       memo.calls = calls;
       throw waiting;
     }
-    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify(this.run?.by.size ? { ...report, model: this.author("") } : report));
+    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify({ ...report, ...(this.run?.by.size ? { model: this.author("") } : {}), run: this.run?.seq ?? null }));
     // A dreamer's exchange drains the outbox before each job, so its next run need not wait for the alarm.
     if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" || run?.exchange ? 0 : 1_000));
   }
@@ -5342,6 +5347,17 @@ export class MemoryObject extends DurableObject<Env> {
     const done = { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0 };
     const log = (action: string, detail: unknown) =>
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, ?, ?)", now, SYSTEM_DREAMING, action, JSON.stringify(detail));
+    // The dream journal (dream_changes): the reason and what undo puts back. Returns the row's
+    // number, which the audit row carries as `change`.
+    const journal = (action: DreamAction, note: string, other: string | null, why: string | undefined, detail: Record<string, unknown>, refs: string[]): number =>
+      Number(
+        this.sql
+          .exec(
+            "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+            now, this.run?.seq ?? null, action, note, other, scope, why ?? null, model, JSON.stringify(detail), JSON.stringify([...new Set([note, ...(other ? [other] : []), ...refs])]),
+          )
+          .toArray()[0]!.seq,
+      );
     this.ctx.storage.transactionSync(() => {
       // A note forgotten while the model was thinking: its text may be in the proposals, so none of them apply.
       const ids = new Set([...group, ...plan.rollups.flatMap((u) => [...u.members, ...u.replaces])]);
@@ -5355,15 +5371,33 @@ export class MemoryObject extends DurableObject<Env> {
       for (const m of plan.merge) {
         for (const loser of m.drop) {
           if (!this.isActive(m.keep) || !this.isActive(loser)) continue;
+          // What the merge moves to the kept note, so undo can move exactly that back.
+          const kept = this.sql.exec("SELECT trust, confirmations FROM items WHERE id = ?", m.keep).toArray()[0]!;
+          const mentions = this.sql
+            .exec("SELECT entity_id FROM mentions WHERE ref = ?1 AND entity_id NOT IN (SELECT entity_id FROM mentions WHERE ref = ?2)", loser, m.keep)
+            .toArray()
+            .map((r) => String(r.entity_id));
+          const links = this.sql
+            .exec(
+              `SELECT dst, kind FROM links l WHERE src = ?1 AND kind IN ('derived_from', 'similar')
+                 AND NOT EXISTS (SELECT 1 FROM links k WHERE k.src = ?2 AND k.dst = l.dst AND k.kind = l.kind)`,
+              loser, m.keep,
+            )
+            .toArray()
+            .map((r) => [String(r.dst), String(r.kind)]);
           this.merge(m.keep, loser, now);
-          log("dream.merge", { keep: m.keep, drop: loser });
+          const after = this.sql.exec("SELECT trust FROM items WHERE id = ?", m.keep).toArray()[0]!;
+          const change = journal("merge", loser, m.keep, m.why, { trust: [kept.trust, after.trust], mentions, links }, []);
+          log("dream.merge", { keep: m.keep, drop: loser, change });
           done.merged++;
         }
       }
       for (const s of plan.supersede) {
         if (!this.isActive(s.old) || !this.isActive(s.new)) continue;
+        const was = this.sql.exec("SELECT valid_to, expired_at FROM items WHERE id = ?", s.old).toArray()[0]!;
         this.supersede(s.old, s.new, now);
-        log("dream.supersede", { old: s.old, new: s.new });
+        const change = journal("supersede", s.old, s.new, s.why, { valid_to: was.valid_to ?? null, expired_at: was.expired_at ?? null }, []);
+        log("dream.supersede", { old: s.old, new: s.new, change });
         done.superseded++;
       }
       for (const w of plan.rewrite) {
@@ -5386,14 +5420,16 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
         this.refreshFactKeys(w.id);
         // Ids only: the log outlives forget, so it never holds memory text.
-        log("dream.rewrite", { id: w.id, before });
+        const change = journal("rewrite", w.id, before, w.why, {}, []);
+        log("dream.rewrite", { id: w.id, before, change });
         done.rewritten++;
       }
       for (const k of plan.kind) {
         const before = this.sql.exec("SELECT note_kind FROM items WHERE id = ? AND status = 'active'", k.id).toArray()[0];
         if (!before) continue;
         this.sql.exec("UPDATE items SET note_kind = ?, updated_at = ? WHERE id = ?", k.kind, now, k.id);
-        log("dream.kind", { id: k.id, before: before.note_kind, after: k.kind });
+        const change = journal("kind", k.id, null, k.why, { before: before.note_kind, after: k.kind }, []);
+        log("dream.kind", { id: k.id, before: before.note_kind, after: k.kind, change });
         done.kinds++;
       }
       for (const u of plan.rollups) {
@@ -5425,7 +5461,8 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
         for (const m of members) this.link(id, m, "rolls_up", 1, now);
         for (const old of replaces) this.supersede(old, id, now, false);
-        log("dream.rollup", { id, members, replaces: [...replaces] });
+        const change = journal("rollup", id, null, u.why, { members, replaces: [...replaces] }, [...members, ...replaces]);
+        log("dream.rollup", { id, members, replaces: [...replaces], change });
         done.rollups++;
       }
     });
@@ -5452,11 +5489,180 @@ export class MemoryObject extends DurableObject<Env> {
   private dropRollupsOf(noteId: string, now: number): void {
     const rollups = this.sql.exec("SELECT src FROM links WHERE dst = ? AND kind = 'rolls_up'", noteId).toArray().map((r) => String(r.src));
     for (const r of rollups) {
-      this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
-      this.dropDerived(r);
-      this.sql.exec("DELETE FROM items WHERE id = ?", r);
-      this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", r, now);
+      this.dropRollup(r, now);
+      this.dropJournalOf(r);
     }
+  }
+
+  /** Deletes one rollup; the older rollups it replaced become current again. */
+  private dropRollup(r: string, now: number): void {
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
+    this.dropDerived(r);
+    this.sql.exec("DELETE FROM items WHERE id = ?", r);
+    this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", r, now);
+  }
+
+  // -------------------------------------------------------- dream journal
+
+  /** Journal rows that name a forgotten item go with it: a reason may quote the note. */
+  private dropJournalOf(id: string): void {
+    this.sql.exec("DELETE FROM dream_changes WHERE EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value = ?)", id);
+  }
+
+  /**
+   * Takes out of a plan what the person undid before: an undone change is their answer, and
+   * dreaming does not propose it again. Listed with what the guards turned down.
+   */
+  private dropUndone(plan: DreamPlan, group: string[]): void {
+    const undone = this.sql
+      .exec(
+        `SELECT action, note, other, detail FROM dream_changes c WHERE undone_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM json_each(c.refs) WHERE value IN (SELECT value FROM json_each(?)))`,
+        JSON.stringify([...group, ...plan.rollups.flatMap((u) => u.members)]),
+      )
+      .toArray();
+    if (!undone.length) return;
+    const pairs = (action: string) => new Set(undone.filter((r) => r.action === action).flatMap((r) => [`${r.note}|${r.other}`, `${r.other}|${r.note}`]));
+    const single = (action: string) => new Set(undone.filter((r) => r.action === action).map((r) => String(r.note)));
+    const said = (what: string) => plan.rejected.push(`${what}: undone by the person`);
+    const merged = pairs("merge");
+    for (const m of plan.merge) {
+      m.drop = m.drop.filter((d) => {
+        if (!merged.has(`${m.keep}|${d}`)) return true;
+        said(`merge ${d} into ${m.keep}`);
+        return false;
+      });
+    }
+    plan.merge = plan.merge.filter((m) => m.drop.length);
+    const replaced = pairs("supersede");
+    plan.supersede = plan.supersede.filter((s) => !replaced.has(`${s.old}|${s.new}`) || (said(`supersede ${s.old} by ${s.new}`), false));
+    const reworded = single("rewrite");
+    plan.rewrite = plan.rewrite.filter((w) => !reworded.has(w.id) || (said(`rewrite ${w.id}`), false));
+    const kinds = single("kind");
+    plan.kind = plan.kind.filter((k) => !kinds.has(k.id) || (said(`kind ${k.id}`), false));
+    // A rollup is the same one again when it shares two notes with one the person removed.
+    const lists = undone.filter((r) => r.action === "rollup").map((r) => new Set(((JSON.parse(String(r.detail)) as { members?: string[] }).members ?? []).map(String)));
+    plan.rollups = plan.rollups.filter((u) => !lists.some((l) => u.members.filter((id) => l.has(id)).length >= 2) || (said("rollup"), false));
+  }
+
+  /** Why a change cannot be undone any more, or null when it can. */
+  private undoBlocked(c: Record<string, SqlStorageValue>): string | null {
+    if (c.undone_at != null) return "already undone";
+    const item = (id: unknown) => this.sql.exec("SELECT status, superseded_by, note_kind FROM items WHERE id = ?", String(id)).toArray()[0];
+    const note = item(c.note);
+    if (!note) return "the note is gone";
+    if (c.action === "merge" || c.action === "supersede") {
+      if (note.status !== "superseded" || note.superseded_by !== c.other) return "the note has changed since";
+      if (item(c.other)?.status !== "active") return c.action === "merge" ? "the note it was merged into has changed since" : "the note that replaced it has changed since";
+      return null;
+    }
+    if (note.status !== "active") return c.action === "rollup" ? "another rollup took its place; undo that one first" : "the note has changed since";
+    if (c.action === "rewrite") {
+      if (!item(c.other)) return "the earlier wording is gone";
+      if (this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'rewrite' AND undone_at IS NULL AND seq > ?", c.note, c.seq).toArray().length) {
+        return "the note was reworded again; undo that change first";
+      }
+    }
+    if (c.action === "kind" && note.note_kind !== (JSON.parse(String(c.detail)) as { after?: string }).after) return "the kind has changed since";
+    return null;
+  }
+
+  /**
+   * The dream journal for the explorer: what dreaming changed, why (the model's words), the
+   * text before and after, and whether it can still be undone. Newest first; `before` pages.
+   */
+  dreams(client: Client, limit = 50, before?: number) {
+    this.userId(client);
+    const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
+    const text = (id: unknown) => {
+      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
+      return r ? String(r.content) : null;
+    };
+    return this.sql
+      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
+      .toArray()
+      .filter((c) => can(client, "read", String(c.scope)))
+      .slice(0, n)
+      .map((c) => {
+        const d = JSON.parse(String(c.detail)) as { before?: string; after?: string; members?: string[] };
+        const rewrite = c.action === "rewrite";
+        const kind = c.action === "kind";
+        return {
+          seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
+          note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
+          reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
+          before: kind ? (d.before ?? null) : c.action === "rollup" ? null : text(rewrite ? c.other : c.note),
+          after: kind ? (d.after ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
+          ...(d.members ? { members: d.members } : {}),
+          undone_at: c.undone_at == null ? null : iso(c.undone_at),
+          can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
+        };
+      });
+  }
+
+  /**
+   * Undoes one change of the dream journal: the notes are as they were before it, and dreaming
+   * does not propose it again (dropUndone). Only while the notes are still as the change left
+   * them; otherwise it says what stands in the way.
+   */
+  async undoDream(client: Client, seq: number): Promise<{ undone: true } | { undone: false; why: string } | null> {
+    this.userId(client);
+    const c = this.sql.exec("SELECT * FROM dream_changes WHERE seq = ?", seq).toArray()[0];
+    if (!c || !can(client, "read", String(c.scope))) return null;
+    if (!can(client, "write", String(c.scope))) throw new ForbiddenError(String(c.scope));
+    const why = this.undoBlocked(c);
+    if (why) return { undone: false, why };
+    const now = Date.now();
+    const note = String(c.note);
+    const other = c.other == null ? "" : String(c.other);
+    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; valid_to?: number | null; expired_at?: number | null; before?: string };
+    const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
+    this.ctx.storage.transactionSync(() => {
+      if (c.action === "merge") {
+        // The duplicate is a note of its own again, with what the merge moved to the kept note.
+        const dup = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
+        this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
+        this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", note, other);
+        // The trust the merge gave the kept note goes back, unless it was raised again since.
+        this.sql.exec(
+          "UPDATE items SET confirmations = MAX(1, confirmations - ?), trust = CASE WHEN trust = ? THEN ? ELSE trust END, updated_at = ? WHERE id = ?",
+          Number(dup.confirmations), d.trust?.[1] ?? "", d.trust?.[0] ?? "", now, other,
+        );
+        for (const e of d.mentions ?? []) this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ? AND entity_id = ?", note, other, e);
+        for (const [dst, kind] of d.links ?? []) this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND dst = ? AND kind = ?", note, other, dst, kind);
+        this.rescore(other, now);
+        this.rescore(note, now);
+        this.refreshFactKeys(note);
+        this.refreshFactKeys(other);
+        index(note);
+      } else if (c.action === "supersede") {
+        this.sql.exec(
+          "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = ?, expired_at = ?, updated_at = ? WHERE id = ?",
+          d.valid_to ?? null, d.expired_at ?? null, now, note,
+        );
+        this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'supersedes'", other, note);
+        this.refreshFactKeys(note);
+        index(note);
+      } else if (c.action === "rewrite") {
+        // The earlier wording is the note's text again, and its kept copy goes.
+        this.sql.exec("UPDATE items SET content = (SELECT content FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
+        this.dropDerived(other);
+        this.sql.exec("DELETE FROM items WHERE id = ?", other);
+        this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", note);
+        this.refreshFactKeys(note);
+        index(note);
+      } else if (c.action === "kind") {
+        this.sql.exec("UPDATE items SET note_kind = ?, updated_at = ? WHERE id = ?", d.before ?? "note", now, note);
+      } else if (c.action === "rollup") {
+        this.dropRollup(note, now);
+      }
+      this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
+      // Ids only, like the rest of the log.
+      this.audit(client, "dream.undo", { change: seq, action: c.action, note, ...(other ? { other } : {}) });
+    });
+    this.queueRecords();
+    await this.kick();
+    return { undone: true };
   }
 
   private meta(key: string): string | null {
