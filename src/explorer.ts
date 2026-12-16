@@ -135,6 +135,39 @@ explorer.get("/activity", async (c) => {
   return c.json({ activity: await memory(c.env, client).activity(client, Number(c.req.query("limit") ?? 50)) });
 });
 
+// The whole audit trail as a file: who read, wrote, forgot or changed what, and when (ids and counts, no
+// memory text). CSV for a spreadsheet, JSON Lines (?format=jsonl) for a log system. Read page by page, so a
+// long trail neither waits in memory nor hits the size limit of one answer of the Durable Object.
+explorer.get("/audit/export", (c) => {
+  const client = c.get("client");
+  const jsonl = c.req.query("format") === "jsonl";
+  const mo = memory(c.env, client);
+  // A cell a spreadsheet would run as a formula gets a quote in front; quotes are doubled.
+  const cell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`;
+  const enc = new TextEncoder();
+  let after = 0;
+  let first = true;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const rows = await mo.auditPage(client, after, 2000, first);
+      let out = first && !jsonl ? "seq,at,client,action,detail\r\n" : "";
+      first = false;
+      for (const r of rows) {
+        out += jsonl
+          ? `${JSON.stringify({ seq: r.seq, at: r.at, client: r.client, action: r.action, detail: r.detail ? JSON.parse(r.detail) : null })}\n`
+          : `${r.seq},${r.at},${cell(r.client)},${cell(r.action)},${cell(r.detail ?? "")}\r\n`;
+      }
+      if (out) controller.enqueue(enc.encode(out));
+      if (rows.length === 0) controller.close();
+      else after = rows.at(-1)!.seq;
+    },
+  });
+  const name = `rhizome-audit-${new Date().toISOString().slice(0, 10)}.${jsonl ? "jsonl" : "csv"}`;
+  return new Response(body, {
+    headers: { "content-type": jsonl ? "application/x-ndjson; charset=utf-8" : "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store", "x-content-type-options": "nosniff" },
+  });
+});
+
 explorer.post("/reflect", async (c) => {
   const client = c.get("client");
   return c.json(await memory(c.env, client).requestReflection(client), 202);

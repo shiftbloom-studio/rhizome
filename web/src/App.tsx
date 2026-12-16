@@ -388,6 +388,10 @@ export function App() {
               <dt>replaced</dt><dd>{stats.superseded}</dd>
               <dt>last reflection</dt><dd>{stats.lastReflection ? new Date(Number(stats.lastReflection)).toLocaleDateString() : "never"}</dd>
             </dl>
+            <p className="muted export">
+              Audit trail: every read, write, forget and change with its time and the agent behind it, as ids and counts without memory text. Download as{" "}
+              <a href="/ui/api/audit/export" download>CSV</a> or <a href="/ui/api/audit/export?format=jsonl" download>JSON Lines</a>.
+            </p>
           </section>
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />

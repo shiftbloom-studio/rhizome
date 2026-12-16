@@ -2264,6 +2264,21 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * One page of the audit trail for an export, oldest first, after row `after`. The trail names ids, actions
+   * and counts, never memory text. `log` writes that an export started, so the trail shows its own exports.
+   */
+  auditPage(client: Client, after = 0, limit = 2000, log = false) {
+    this.userId(client);
+    const from = Number.isFinite(after) ? Math.max(Math.trunc(after), 0) : 0;
+    const rows = this.sql
+      .exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", from, Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 2000, 1), 5000))
+      .toArray()
+      .map((r) => ({ seq: Number(r.seq), at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? String(r.detail) : null }));
+    if (log) this.audit(client, "audit.export");
+    return rows;
+  }
+
+  /**
    * Schedules a reflection run (consolidation, decay, profile distillation). Called nightly and from the explorer.
    * `at` runs it as of that time instead of now, for histories replayed from the past (the benchmark on the bench branch).
    */
