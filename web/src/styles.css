@@ -189,5 +189,13 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .dials label { display: grid; gap: 6px; }
 .dials input[type="range"] { width: 100%; accent-color: var(--root); }
 .legend i.ring { background: transparent; box-shadow: inset 0 0 0 2px var(--ink); }
+.explain { position: absolute; z-index: 20; width: min(340px, calc(100vw - 32px)); background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; animation: unfurl 600ms var(--ease); transform-origin: bottom left; }
+.explain-head { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: baseline; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; font: inherit; }
+.explain-head .label { grid-column: 1 / -1; }
+.explain-head strong { font: 500 18px var(--display, var(--sans)); }
+.explain-head .muted { font-size: 12px; text-decoration: underline; }
+.explain ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; line-height: 1.45; }
+.explain li:first-child { font-weight: 500; }
+@media (max-width: 900px) { .explain { left: 16px !important; bottom: 16px !important; } }
 .canopy-tip { max-width: 280px; background: #fbf8f6; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; box-shadow: 0 6px 20px rgba(26, 18, 22, 0.08); }
 .canopy-tip span:last-child { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
