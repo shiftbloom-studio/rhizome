@@ -22,6 +22,12 @@
   // and every 10 minutes people from stem's directory (src/people.ts, docs/stem.md).
   "triggers": { "crons": ["17 3 * * *", "*/10 * * * *"] },
   "vars": {
+    // How people sign in: "stem" (default, when empty), "password", "proxy" or "access" (README, "Signing in").
+    "AUTH_MODE": "<AUTH_MODE?>",
+    "LOGIN_EMAIL": "<LOGIN_EMAIL?>",
+    "PROXY_AUTH_HEADER": "<PROXY_AUTH_HEADER?>",
+    "ACCESS_AUD": "<ACCESS_AUD?>",
+    "ACCESS_TEAM_DOMAIN": "<ACCESS_TEAM_DOMAIN?>",
     // Sign-in with stem (docs/stem.md). Also set the secrets STEM_CLIENT_SECRET and SESSION_SECRET.
     "STEM_ISSUER": "<STEM_ISSUER?>",
     "STEM_CLIENT_ID": "<STEM_CLIENT_ID?>",
@@ -60,10 +66,14 @@
   "r2_buckets": [{ "binding": "EPISODES", "bucket_name": "rhizome-episodes" }],
   "vectorize": [{ "binding": "VECTORS", "index_name": "rhizome-memory" }],
   "ratelimits": [
-    { "name": "RATE_LIMITER", "namespace_id": "4201", "simple": { "limit": 120, "period": 60 } }
+    // namespace_id is account-wide: two Workers with the same id share counters. Keep these unique in your account.
+    { "name": "RATE_LIMITER", "namespace_id": "3101", "simple": { "limit": 120, "period": 60 } },
+    // Sign-in attempts per client address with AUTH_MODE=password.
+    { "name": "LOGIN_RATE_LIMITER", "namespace_id": "3102", "simple": { "limit": 10, "period": 60 } }
   ]
   // Secret: ADMIN_TOKEN (wrangler secret put ADMIN_TOKEN). Enables the /v1/admin endpoints.
   // Secret: POSTHOG_KEY (wrangler secret put POSTHOG_KEY), the PostHog project API key for MCP_ANALYTICS.
+  // Sign-in without stem: AUTH_MODE=password with LOGIN_EMAIL, plus the secrets LOGIN_PASSWORD and SESSION_SECRET; AUTH_MODE=proxy with PROXY_AUTH_HEADER, plus the secrets PROXY_AUTH_SECRET and SESSION_SECRET.
   // Secrets for sign-in with stem: STEM_CLIENT_SECRET (from registering the client in stem) and SESSION_SECRET (32+ characters).
   // Optional vars: EMBEDDING_MODEL, RERANK_MODEL, EXTRACTION_MODEL, REFLECTION_MODEL, EXTRACTION ("off"), EXTRACTION_DAILY_LIMIT, DISPUTE_RESOLUTION ("off" turns it off; on by default).
   // Optional var OPEN_LOOPS ("off"): open loops with a due date, shown under Due now in get_context. On by default.

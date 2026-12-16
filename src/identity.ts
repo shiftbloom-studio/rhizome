@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: MIT
 //
-// Who is the person in the browser? People sign in with stem, the studio's sign-in service (src/stem.ts,
-// routes in src/signin.ts). rhizome keeps a session of its own: the cookie holds 32 random bytes, the
-// sessions table only their SHA-256, and stem's refresh token stays in that table, encrypted with a key
-// derived from SESSION_SECRET. No token ever goes into a cookie.
+// Who is the person in the browser? The memory explorer and the OAuth consent page need a signed-in
+// person. Four ways to sign in, chosen with AUTH_MODE:
+//
+//   stem      Sign-in with stem (default; src/stem.ts, routes in src/signin.ts). People come from stem.
+//   password  Built-in sign-in with LOGIN_EMAIL and LOGIN_PASSWORD, kept in a signed cookie (src/login.ts).
+//   proxy     A reverse proxy you run (Authelia, oauth2-proxy, Tailscale, ...) sets a header with the email,
+//             plus a shared secret header (or, on Node, it connects from PROXY_TRUSTED_IPS).
+//   access    Cloudflare Access in front of the app. The Access JWT is verified here too (src/access.ts).
+//
+// password, proxy and access need no stem: the person is matched to a user by email address.
+//
+// With stem, rhizome keeps a session of its own: the cookie holds 32 random bytes, the sessions table
+// only their SHA-256, and stem's refresh token stays in that table, encrypted with a key derived from
+// SESSION_SECRET. No token ever goes into a cookie.
 //
 // A session is kept honest with stem: when it is used and its last check is older than 10 minutes, one
 // request redeems the refresh token (they rotate) and asks stem whether the person still has access. A
@@ -12,6 +22,8 @@
 //
 // Agents never use this: they authenticate with API keys or OAuth tokens.
 
+import { verifyAccess } from "./access";
+import { safeEqual } from "./auth";
 import type { Env } from "./env";
 import { oneLine } from "./logline";
 import { sha256Hex } from "./ids";
@@ -25,8 +37,22 @@ export interface Identity {
   name: string;
 }
 
-/** Why there is no identity: no session, access removed in stem, or stem unreachable for too long. */
-export type SignInState = { ok: true; identity: Identity } | { ok: false; reason: "signed-out" | "suspended" | "stem-unreachable" };
+/**
+ * Why there is no identity: no session, access removed in stem, stem unreachable for too long, or (without
+ * stem) a signed-in address that no person here has yet.
+ */
+export type SignInState =
+  | { ok: true; identity: Identity }
+  | { ok: false; reason: "signed-out" | "suspended" | "stem-unreachable" }
+  | { ok: false; reason: "unlinked"; email: string };
+
+export type AuthMode = "stem" | "password" | "proxy" | "access";
+
+/** AUTH_MODE, with stem as the default. */
+export function authMode(env: Env): AuthMode {
+  const m = (env.AUTH_MODE ?? "").trim().toLowerCase();
+  return m === "password" || m === "proxy" || m === "access" ? m : "stem";
+}
 
 export const SESSION_TTL = 30 * 86_400_000;
 /** How often a session in use is checked with stem. */
@@ -40,21 +66,49 @@ const OUTAGE_BACKOFF = 60_000;
 
 /** Null when sign-in is fully configured, otherwise what is missing. */
 export function signInProblem(env: Env): string | null {
-  const stem = stemProblem(env);
-  if (stem) return stem;
-  if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return "SESSION_SECRET must be at least 32 characters";
-  return null;
+  switch (authMode(env)) {
+    case "stem": {
+      const stem = stemProblem(env);
+      if (stem) return stem;
+      if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return "SESSION_SECRET must be at least 32 characters";
+      return null;
+    }
+    case "access":
+      return env.ACCESS_AUD && env.ACCESS_TEAM_DOMAIN ? null : "AUTH_MODE=access needs ACCESS_AUD and ACCESS_TEAM_DOMAIN";
+    case "password":
+      if (!env.LOGIN_EMAIL || !env.LOGIN_PASSWORD) return "AUTH_MODE=password needs LOGIN_EMAIL and LOGIN_PASSWORD";
+      if (env.LOGIN_PASSWORD.length < 12) return "LOGIN_PASSWORD must be at least 12 characters";
+      if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return "AUTH_MODE=password needs a SESSION_SECRET of at least 32 characters";
+      return null;
+    case "proxy":
+      if (!env.PROXY_AUTH_HEADER) return "AUTH_MODE=proxy needs PROXY_AUTH_HEADER";
+      if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return "AUTH_MODE=proxy needs a SESSION_SECRET of at least 32 characters";
+      // Without proof that the request passed the proxy, anyone could send the email header.
+      if (env.PROXY_AUTH_SECRET) return env.PROXY_AUTH_SECRET.length < 32 ? "PROXY_AUTH_SECRET must be at least 32 characters" : null;
+      if (!trustedRanges(env.PROXY_TRUSTED_IPS).length) return "AUTH_MODE=proxy needs PROXY_AUTH_SECRET, or PROXY_TRUSTED_IPS on Node";
+      return null;
+  }
 }
 
-/** Where a signed-out browser should go, or null while sign-in is not configured. */
+/** Where a signed-out browser should go, or null while sign-in is not configured or happens in front of the app. */
 export function signInUrl(env: Env, next?: string): string | null {
-  if (signInProblem(env)) return null;
+  const mode = authMode(env);
+  if ((mode !== "stem" && mode !== "password") || signInProblem(env)) return null;
   return next ? `/auth/login?next=${encodeURIComponent(next)}` : "/auth/login";
 }
 
 /** One sentence for pages that need a signed-in person. */
-export function signInHint(_env: Env): string {
-  return "Sign in with stem";
+export function signInHint(env: Env): string {
+  switch (authMode(env)) {
+    case "stem":
+      return "Sign in with stem";
+    case "access":
+      return "Sign in through Cloudflare Access with the email address linked to your memory";
+    case "password":
+      return "Sign in with the email address linked to your memory";
+    case "proxy":
+      return "Sign in through your sign-in proxy with the email address linked to your memory";
+  }
 }
 
 // ------------------------------------------------------------------- cookies
@@ -206,6 +260,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** The signed-in person, or why there is none. Checks the session with stem when it is due. */
 export async function signedIn(env: Env, req: Request, now = Date.now()): Promise<SignInState> {
   if (signInProblem(env)) return { ok: false, reason: "signed-out" };
+  if (authMode(env) !== "stem") return signedInByEmail(env, req);
   const value = cookie(req, sessionCookieName(req.url));
   if (!value || !SESSION_VALUE.test(value)) return { ok: false, reason: "signed-out" };
   const hash = await sha256Hex(value);
@@ -299,4 +354,126 @@ async function waitForCheck(env: Env, hash: string, checkedAt: number, now: numb
     await sleep(250);
   }
   return latest && Date.now() - latest.checked_at < OUTAGE_GRACE ? "ok" : "stem-unreachable";
+}
+
+// ------------------------------------------------- sign-in without stem
+
+/** password, proxy and access: the mode proves an email address, and the person is the user with that address. */
+async function signedInByEmail(env: Env, req: Request): Promise<SignInState> {
+  const proven = await provenEmail(env, req);
+  if (!proven) return { ok: false, reason: "signed-out" };
+  const user = await env.CONTROL_DB.prepare("SELECT id, name, suspended_at FROM users WHERE email = ?")
+    .bind(proven.email)
+    .first<{ id: string; name: string; suspended_at: number | null }>();
+  if (!user) return { ok: false, reason: "unlinked", email: proven.email };
+  if (user.suspended_at) return { ok: false, reason: "suspended" };
+  return { ok: true, identity: { email: proven.email, key: proven.key, userId: user.id, name: user.name } };
+}
+
+/**
+ * The email address the request proves, and a value only this sign-in knows (the Access JWT, the session
+ * cookie, or a server secret bound to the email), which keys the consent page's CSRF token.
+ */
+async function provenEmail(env: Env, req: Request): Promise<{ email: string; key: string } | null> {
+  switch (authMode(env)) {
+    case "stem":
+      return null;
+    case "access": {
+      const jwt = req.headers.get("cf-access-jwt-assertion") ?? undefined;
+      const id = await verifyAccess(jwt, env.ACCESS_TEAM_DOMAIN!, env.ACCESS_AUD!);
+      return id && jwt ? { email: id.email, key: jwt } : null;
+    }
+    case "password": {
+      const token = cookie(req, sessionCookieName(req.url));
+      const email = token ? await verifyPasswordSession(sessionKey(env), token) : null;
+      return email && token && email === env.LOGIN_EMAIL!.trim().toLowerCase() ? { email, key: token } : null;
+    }
+    case "proxy": {
+      if (env.PROXY_AUTH_SECRET) {
+        if (!safeEqual(req.headers.get("x-rhizome-proxy-secret") ?? "", env.PROXY_AUTH_SECRET)) return null;
+      } else {
+        // Only the Node server records the socket address; on Workers this is never set, so it fails closed.
+        const peer = peers.get(req);
+        if (!peer || !ipAllowed(peer, trustedRanges(env.PROXY_TRUSTED_IPS))) return null;
+      }
+      const email = (req.headers.get(env.PROXY_AUTH_HEADER!) ?? "").trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+$/.test(email) || email.length > 254) return null;
+      return { email, key: await hmacHex(env.SESSION_SECRET!, `proxy\n${email}`) };
+    }
+  }
+}
+
+// ------------------------------------------------------- proxy peer address
+
+const peers = new WeakMap<Request, string>();
+
+/** Called by the Node server with the TCP peer of each request. Headers can't fake it. */
+export function setPeerAddress(req: Request, address: string): void {
+  peers.set(req, address);
+}
+
+function ipv4(ip: string): number | null {
+  const m = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip.trim());
+  if (!m) return null;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((p) => p > 255)) return null;
+  return ((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0;
+}
+
+/** PROXY_TRUSTED_IPS: comma-separated addresses and IPv4 ranges, e.g. "127.0.0.1, ::1, 172.18.0.0/16". */
+export function trustedRanges(raw: string | undefined): string[] {
+  return (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+export function ipAllowed(ip: string, ranges: string[]): boolean {
+  const v4 = ipv4(ip);
+  for (const r of ranges) {
+    const [base, bits] = r.split("/");
+    if (bits === undefined) {
+      if (r.toLowerCase() === ip.toLowerCase() || (v4 !== null && ipv4(r) === v4)) return true;
+      continue;
+    }
+    const b = ipv4(base!);
+    const n = Number(bits);
+    if (v4 === null || b === null || !Number.isInteger(n) || n < 0 || n > 32) continue;
+    const mask = n === 0 ? 0 : (~0 << (32 - n)) >>> 0;
+    if (((v4 & mask) >>> 0) === ((b & mask) >>> 0)) return true;
+  }
+  return false;
+}
+
+// --------------------------------------------------------- password sessions
+
+/** How long a password sign-in lasts. */
+export const PASSWORD_SESSION_TTL = 7 * 86_400_000;
+
+/** Changing LOGIN_EMAIL, LOGIN_PASSWORD or SESSION_SECRET signs every session out. */
+export function sessionKey(env: Env): string {
+  return `${env.SESSION_SECRET}\n${(env.LOGIN_EMAIL ?? "").trim().toLowerCase()}\n${env.LOGIN_PASSWORD}`;
+}
+
+/** Compares the SHA-256 of both values, so neither content nor length leaks through timing. */
+export async function safeEqualHashed(a: string, b: string): Promise<boolean> {
+  const h = async (v: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)))].join(",");
+  return safeEqual(await h(a), await h(b));
+}
+
+/** `<email>.<expiry>.<nonce>.<hmac>`. The nonce makes every sign-in's token (and so its CSRF key) unique. */
+export async function createPasswordSession(secret: string, email: string, now = Date.now()): Promise<string> {
+  const nonce = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = `${b64url(new TextEncoder().encode(email))}.${now + PASSWORD_SESSION_TTL}.${nonce}`;
+  return `${body}.${await hmacHex(secret, `session\n${body}`)}`;
+}
+
+export async function verifyPasswordSession(secret: string, token: string, now = Date.now()): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 4) return null;
+  const [email, exp, nonce, mac] = parts as [string, string, string, string];
+  if (!/^\d+$/.test(exp) || Number(exp) < now || !/^[0-9a-f]{24}$/.test(nonce)) return null;
+  if (!safeEqual(mac, await hmacHex(secret, `session\n${email}.${exp}.${nonce}`))) return null;
+  try {
+    return new TextDecoder().decode(unb64url(email)).toLowerCase();
+  } catch {
+    return null;
+  }
 }

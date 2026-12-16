@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 //
 // Dreamers: generative work done on the person's own machine. A dreamer is a small
 // program that runs a local model, asks the memory what it wants thought about,

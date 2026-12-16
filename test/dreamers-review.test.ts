@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Dreamers that misbehave or come and go: answers that cannot be used, an exam that is
 // interrupted, a dreamer that left during its exam, and one that names another's id.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";

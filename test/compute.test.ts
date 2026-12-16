@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // The dreamer API through the Worker: the info document, the exchange and its
 // limits, the compute grant (a dreamer's key can do nothing else, a memory key
 // cannot think), the OAuth scope for dreamers and the compute block for the person.

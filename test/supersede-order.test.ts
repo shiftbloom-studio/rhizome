@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // An update follows the time things were said, not the order in which conversations are
 // worked through: with a backlog, an import or two dreamer slots, the earlier conversation
 // can be read second, and its fact must not replace the later one.

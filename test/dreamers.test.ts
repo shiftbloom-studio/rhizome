@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Dreamers in the MemoryObject: jobs that suspend on thoughts and run again when
 // an answer arrives, and the proof that this ends in the same memory as a run on
 // the instance's own model (test/support/dreamers.ts holds the two worlds).

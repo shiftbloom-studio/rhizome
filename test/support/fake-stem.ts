@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // A fake stem for tests: discovery, the token endpoint (authorization code with PKCE, rotating refresh
 // tokens, client credentials), end-session, and the directory as the AppGateway binding offers it.
 import { createHash } from "node:crypto";
