@@ -109,6 +109,17 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .results .text { font-size: 14px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .close { position: absolute; top: 12px; right: 14px; border: 0; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; color: var(--ink60); }
 .results .close { position: static; }
+.journal > .muted { font-size: 13px; margin: 0 0 14px; }
+.journal h4 { margin: 14px 0 8px; }
+.journal article { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: #fbf8f6; }
+.journal .did { margin: 0; display: grid; gap: 4px; font-size: 14px; font-weight: 500; }
+.journal .why { margin: 0; padding-left: 12px; border-left: 2px solid var(--petal); font-size: 13px; color: var(--ink60); }
+.journal li article button:not(.link) { border-radius: 10px; padding: 8px 10px; background: #fff; }
+.journal .text.before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
+.journal .foot-line { margin: 0; display: flex; justify-content: space-between; align-items: center; }
+.journal .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
+.journal li.undone article { opacity: 0.6; }
+.journal > .btn { margin-top: 12px; }
 .close:hover { color: var(--root); }
 
 .detail .content { font: 500 19px/1.45 var(--sans); margin: 10px 0 16px; white-space: pre-wrap; }
