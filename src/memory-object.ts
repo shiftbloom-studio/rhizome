@@ -483,7 +483,13 @@ function examOf(row: Record<string, SqlStorageValue> | undefined, current = fals
 
 /** Equal wording, ignoring case, spacing and end punctuation: the only test that lets two notes merge. */
 export function sameText(a: unknown, b: unknown): boolean {
-  const norm = (t: unknown) => String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim().replace(/[.!?;,]+$/, "");
+  const norm = (t: unknown) => {
+    const s = String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+    // End punctuation is cut by hand: a pattern anchored at the end rescans every run of punctuation inside a long text.
+    let end = s.length;
+    while (end > 0 && ".!?;,".includes(s[end - 1]!)) end--;
+    return s.slice(0, end);
+  };
   return norm(a) === norm(b);
 }
 
