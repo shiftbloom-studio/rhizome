@@ -64,6 +64,15 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 10px; vertical-align: -1px; }
 .legend i.diamond { background: #b9aeb2; border-radius: 1px; transform: rotate(45deg) scale(0.85); }
+.reading-says { font-size: 12px; margin: 10px 0 12px; }
+.legend.pick { gap: 2px; }
+.legend.pick button { width: 100%; display: grid; grid-template-columns: auto 1fr auto; align-items: center; text-align: left; padding: 4px 8px; margin: 0 -8px; border: 0; border-radius: 8px; background: transparent; font: inherit; color: var(--ink); cursor: pointer; transition: background 240ms var(--ease), opacity 240ms var(--ease); }
+.legend.pick button:hover { background: var(--blush); }
+.legend.pick button:focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
+.legend.pick button[aria-pressed="true"] { background: var(--blush); }
+.legend.pick button.off { opacity: 0.45; }
+.legend.pick .static { display: grid; grid-template-columns: auto 1fr; align-items: baseline; padding: 4px 0; color: var(--ink60); }
+.side section > .link { margin-top: 8px; font: 12px var(--sans); color: var(--ink60); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 .stats { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 13px; }
 .stats dt { color: var(--ink60); }
 .stats dd { margin: 0; font: 13px var(--mono); text-align: right; }
