@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 //
-// API of the memory explorer (the web UI). Every request comes from a person
-// signed in with stem (see identity.ts); their session selects the person's memory.
+// API of the memory explorer (the web UI). Every request comes from a signed-in
+// person (see identity.ts); their session selects the person's memory.
 // The explorer acts as the owner and sees every scope, including agents' private ones.
 
 import { Hono } from "hono";
 import type { Env } from "./env";
-import { signedIn, signInHint, signInProblem, signInUrl } from "./identity";
+import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import type { MemoryObject } from "./memory-object";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
@@ -22,13 +22,19 @@ explorer.use("*", async (c, next) => {
   if (problem) return json(c, 404, `the explorer is disabled (${problem})`);
   const state = await signedIn(c.env, c.req.raw);
   if (!state.ok && state.reason === "suspended") return json(c, 403, "your access to rhizome was removed in stem. Your memory is kept; ask the person who runs this rhizome to add you again");
-  if (!state.ok) {
+  if (!state.ok && state.reason !== "unlinked") {
     const error = state.reason === "stem-unreachable" ? "stem can't be reached, so your sign-in can't be confirmed" : signInHint(c.env).toLowerCase();
     return c.json({ error, signIn: signInUrl(c.env) }, 401);
   }
-  const identity = state.identity;
   // Same-origin JSON only: a cross-site form post cannot set this header.
   if (c.req.method !== "GET" && c.req.header("x-rhizome") !== "1") return json(c, 403, "missing x-rhizome header");
+  c.header("cache-control", "no-store");
+  if (!state.ok) {
+    // Signed in without stem, with an address no person here has: /me says so, everything else is refused below.
+    c.set("email", state.email);
+    return next();
+  }
+  const identity = state.identity;
   c.set("email", identity.email);
   c.set("client", {
     id: `web:${identity.userId}`,
@@ -58,13 +64,17 @@ function requested(raw: string | undefined, all: string[]): string[] {
 }
 
 explorer.get("/me", async (c) => {
-  const client = c.get("client");
+  const client = c.get("client") as Client | undefined;
+  const mode = authMode(c.env);
+  // A sign-out button only makes sense when rhizome owns the session.
+  const signOut = mode === "stem" || mode === "password" ? "/auth/logout" : null;
+  if (!client) return c.json({ email: c.get("email"), linked: false, signOut });
   // The person's stem account page: passkeys, devices, apps with access.
-  const issuer = stemIssuer(c.env);
+  const issuer = mode === "stem" ? stemIssuer(c.env) : null;
   const account = issuer ? `${issuer}/account` : null;
   const stub = memory(c.env, client);
   const [stats, scopes] = await Promise.all([stub.stats(client), stub.scopes(client)]);
-  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut: "/auth/logout" });
+  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut });
 });
 
 explorer.use("*", async (c, next) => {

@@ -1,8 +1,8 @@
-<!-- SPDX-License-Identifier: LicenseRef-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 # Signing in with stem
 
-People sign in to rhizome with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service. stem handles passkeys and email codes; rhizome only ever sees who someone is and whether they may use rhizome. There is no other way to sign in, so a self-hosted rhizome needs a stem of its own.
+People sign in to rhizome with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service. stem handles passkeys and email codes; rhizome only ever sees who someone is and whether they may use rhizome. stem is optional: it is the default sign-in (`AUTH_MODE` unset or `stem`), and a rhizome without a stem signs people in with `AUTH_MODE=password`, `proxy` or `access` instead (see "Signing in" in the README). This page is about the stem mode.
 
 Who may use rhizome is decided in stem. Everyone in an organization whose `app` is rhizome's app id (`STEM_APP`, default `rhizome`) gets a memory. Stem-wide teams don't count. Agents keep working as before: API keys and the admin API don't involve stem. Approving an MCP client or a dreamer over OAuth happens in the browser and needs a stem sign-in like the explorer; the tokens it gets don't involve stem after that.
 

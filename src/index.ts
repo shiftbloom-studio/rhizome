@@ -17,6 +17,8 @@ import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
 import { mcpResponse, rpcError } from "./mcp";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
+import { authMode } from "./identity";
+import { login } from "./login";
 import { signin } from "./signin";
 import { linkByHand, preflight, reconcile, RECONCILE_CRON } from "./people";
 import { stemProblem, StemUnavailable } from "./stem";
@@ -71,9 +73,17 @@ app.get("/fonts/fonts.css", (c) => fontCss(c.executionCtx));
 app.get("/fonts/:host{fs|gs}/:path{.+}", (c) => fontFile(c.req.param("host"), c.req.param("path")));
 app.get("/favicon.svg", () => new Response(FAVICON, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=604800" } }));
 
-// Memory explorer API, for the person signed in with stem (see identity.ts and signin.ts).
+// Memory explorer API, for the signed-in person (see identity.ts).
 app.route("/ui/api", explorer);
 app.route("/", oauth);
+// /auth/*: sign-in with stem (signin.ts) by default, the built-in password sign-in (login.ts) with
+// AUTH_MODE=password. With a proxy or Cloudflare Access in front, sign-in happens before rhizome.
+app.use("/auth/*", async (c, next) => {
+  const mode = authMode(c.env);
+  if (mode === "stem") return next();
+  if (mode === "password") return login.fetch(c.req.raw, c.env);
+  return c.json({ error: "not found" }, 404);
+});
 app.route("/", signin);
 
 // ---------------------------------------------------------------------- mcp
@@ -589,7 +599,7 @@ export default {
   /** Every 10 minutes: reconcile with stem. Nightly: reflection for every person (consolidation, decay, profile distillation). */
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
     if (event.cron === RECONCILE_CRON) {
-      if (stemProblem(env)) return;
+      if (authMode(env) !== "stem" || stemProblem(env)) return;
       ctx.waitUntil(
         reconcile(env).then(
           (r) => console.log("reconcile", JSON.stringify({ ...r, errors: r.errors.length })),
