@@ -199,7 +199,7 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
 | `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere |
 | `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown; optional `scope`, `kind`, `trust`, `fileName`) |
-| `GET` | `/v1/memory/export` | Page through everything the client may read |
+| `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log; follow `next` with `after`. The explorer's "Export my memory" saves all three as one JSON file |
 | `GET` | `/v1/memory/stats` | Counts and database size |
 | `GET` | `/v1/memory/me` | The calling client and its grants |
 

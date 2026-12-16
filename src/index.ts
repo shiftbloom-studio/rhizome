@@ -531,6 +531,12 @@ mem.get("/export", async (c) => {
   if (!client.grants.read.includes("project:*") || !can(client, "read", "profile")) {
     throw new HttpError(403, "export needs read access to profile and all projects");
   }
+  const section = c.req.query("section");
+  if (section === "conversations" || section === "audit") {
+    const limit = c.req.query("limit");
+    return c.json(await memory(c).exportSection(client, section, c.req.query("after") ?? "", limit === undefined ? undefined : Number(limit)));
+  }
+  if (section !== undefined && section !== "memory") throw new HttpError(400, "section must be one of memory, conversations, audit");
   return c.json(await memory(c).exportPage(client, c.req.query("after") ?? "", Number(c.req.query("limit") ?? 500)));
 });
 

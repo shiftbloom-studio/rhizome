@@ -168,7 +168,12 @@ export function stemClient(env: Env): Stem | null {
     const headers: Record<string, string> = { authorization: basic(clientId, secret), "content-type": "application/x-www-form-urlencoded", accept: "application/json" };
     // Through the gateway, stem keeps its limits per person by this header.
     if (binding && clientIp) headers["x-stem-client-ip"] = clientIp;
-    const res = await send(new Request(token_endpoint, { method: "POST", headers, body: new URLSearchParams(params).toString() }));
+    // discovery() already pinned this address to the issuer's origin. The check is repeated where the request
+    // is sent, against the allowed origin, so that the request can only ever go to the issuer.
+    const allowed = [new URL(issuer).origin];
+    const target = new URL(token_endpoint);
+    if (!allowed.includes(target.origin)) throw new StemUnavailable(`stem's token_endpoint is not on ${allowed[0]}: check STEM_ISSUER`);
+    const res = await send(new Request(`${target.origin}${target.pathname}${target.search}`, { method: "POST", headers, body: new URLSearchParams(params).toString() }));
     const body = (await res.json().catch(() => ({}))) as TokenResponse & { error?: string; error_description?: string };
     if (res.ok) return body;
     if (body.error === "invalid_grant") throw new StemGrantError(body.error_description || "invalid_grant");

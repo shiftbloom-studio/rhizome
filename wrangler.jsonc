@@ -66,9 +66,10 @@
   "r2_buckets": [{ "binding": "EPISODES", "bucket_name": "rhizome-episodes" }],
   "vectorize": [{ "binding": "VECTORS", "index_name": "rhizome-memory" }],
   "ratelimits": [
-    { "name": "RATE_LIMITER", "namespace_id": "4201", "simple": { "limit": 120, "period": 60 } },
+    // namespace_id is account-wide: two Workers with the same id share counters. Keep these unique in your account.
+    { "name": "RATE_LIMITER", "namespace_id": "3101", "simple": { "limit": 120, "period": 60 } },
     // Sign-in attempts per client address with AUTH_MODE=password.
-    { "name": "LOGIN_RATE_LIMITER", "namespace_id": "4202", "simple": { "limit": 10, "period": 60 } }
+    { "name": "LOGIN_RATE_LIMITER", "namespace_id": "3102", "simple": { "limit": 10, "period": 60 } }
   ]
   // Secret: ADMIN_TOKEN (wrangler secret put ADMIN_TOKEN). Enables the /v1/admin endpoints.
   // Secret: POSTHOG_KEY (wrangler secret put POSTHOG_KEY), the PostHog project API key for MCP_ANALYTICS.
