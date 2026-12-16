@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 //
 // The dreamer API (docs/dreamers.md): what a dreamer needs to know before it signs
 // in, and the exchange, the one call in which it hands in finished thoughts and

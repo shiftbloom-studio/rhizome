@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 //
 // Talking to stem, the studio's sign-in service. Two transports, the same calls:
 //

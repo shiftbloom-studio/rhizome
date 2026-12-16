@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Shared by the dreamer tests: two worlds that get the same input and the same
 // model answers, one on the instance's own model and one through thoughts, and a
 // picture of memory that can be compared between them.
