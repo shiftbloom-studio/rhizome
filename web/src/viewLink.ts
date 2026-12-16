@@ -74,27 +74,7 @@ export function decodeView(hash: string): Partial<ViewState> {
   return out;
 }
 
-const RETURN_KEY = "rhizome:return-view";
-
-/** Before a sign-in takes the person away: sign-in pages drop the fragment, so it waits here for the way back. */
-export function keepForReturn(hash: string): void {
-  try {
-    // Only what a link may hold is kept, written out again from its checked parts.
-    const view = encodeView(decodeView(hash));
-    if (view) sessionStorage.setItem(RETURN_KEY, view);
-  } catch {
-    // Private mode: the person lands on the plain view.
-  }
-}
-
-/** The fragment of this visit, or the one a sign-in interrupted. */
+/** The fragment of this visit. */
 export function openedHash(): string {
-  if (typeof window === "undefined") return "";
-  try {
-    const kept = sessionStorage.getItem(RETURN_KEY);
-    sessionStorage.removeItem(RETURN_KEY);
-    return window.location.hash.length > 1 ? window.location.hash : (kept ?? "");
-  } catch {
-    return window.location.hash;
-  }
+  return typeof window === "undefined" ? "" : window.location.hash;
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import { keepForReturn } from "./viewLink";
 import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -15,7 +14,6 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     // The session ended: the server names its sign-in page (stem), and the person comes back here after.
     const { signIn } = (await res.json().catch(() => ({}))) as { signIn?: string | null };
     const target = sameOriginSignIn(signIn, window.location.origin, window.location.pathname + window.location.search);
-    keepForReturn(window.location.hash);
     if (target) window.location.assign(target);
     else window.location.reload();
     throw new Error("signed out");
