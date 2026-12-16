@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import type { Block, Detail, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
 
@@ -10,8 +11,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) {
-    // The session ended. With the built-in sign-in the server names its page; behind
-    // Cloudflare Access or a sign-in proxy, reloading goes through sign-in again.
+    // The session ended: the server names its sign-in page (stem), and the person comes back here after.
     const { signIn } = (await res.json().catch(() => ({}))) as { signIn?: string | null };
     const target = sameOriginSignIn(signIn, window.location.origin, window.location.pathname + window.location.search);
     if (target) window.location.assign(target);
@@ -25,7 +25,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   me: () => call<Me>("GET", "/me"),
-  graph: (scopes?: string[]) => call<Graph>("GET", `/graph${scopes?.length ? `?scopes=${encodeURIComponent(scopes.join(","))}` : ""}`),
+  graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),

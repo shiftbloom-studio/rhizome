@@ -24,6 +24,7 @@ The same code also runs on your own machine. `npm run local` or `docker compose 
 - A remote MCP server with OAuth for Claude, ChatGPT and other MCP clients, plus API keys for Claude Code, Hermes and your own agents.
 - Imports of `CLAUDE.md`, `AGENTS.md` and Hermes memory files.
 - Runs on Cloudflare, or on your own machine with Node, SQLite and any OpenAI-compatible model server.
+- Optionally, the background model work runs on your own machine through a dreamer, and the instance only embeds and reranks.
 
 ## How it works
 
@@ -70,20 +71,34 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
 4. **Records.** Unless `RECORDS=off`, every note is also filed as a row of a table: its type (event, state, preference, other), a category (the generic word for what it is about, such as `wedding`, `bike repair` or `musical instrument`), up to three broader tags, an amount with its unit and the date it happened, if the note says so. Llama 4 Scout files 20 notes per call, four calls at a time, and is shown the categories already in use so the same kind of thing keeps one name (`RECORDS_MODEL` picks another model). The note stays the source of truth: when its text changes or it is deleted, its row goes, and the note is filed again. A batch the model cannot file twice is tried again a day later. Recall uses the rows (step `records`), and so does the `query_records` tool. On the first start after the upgrade, existing notes are filed in the background, and every vector is written to Vectorize once more from its stored embedding (no model calls), so it carries its event day for `VECTOR_FILTERS`.
 5. **Reflection**, nightly at 03:17 UTC and on demand:
    * Importance is recomputed from trust, confirmations, recall count and a decay whose half-life depends on trust (a year for what you said, two months for an agent's guess).
-   * Episode chunks that are older than a year, were never recalled and are unimportant are archived. Their raw episode stays in R2.
+   * Episode chunks that memory has held for more than a year, that were never recalled in that time and are unimportant are archived. The year counts from when a chunk was stored, so an imported or replayed history is not archived on its first night. A chunk that no longer meets the rule is recalled again. Their raw episode stays in R2.
    * Duplicates the day produced are merged.
    * Unless `DISPUTE_RESOLUTION=off`, disputed notes are settled over time. What you said or confirmed wins over a guess, and of two things you said the later one wins. The remaining pairs, at most 20 a night, go to the extraction model in one request, which says whether the newer note replaces the older one (something changed, or an open question got answered), the newer one is wrong, both hold, or it can't tell; a pair it can't tell waits a week. A note replaced over time keeps its history and its validity ends where the newer one starts; a note that was wrong only expires. Every settled pair is in the activity log as `dispute.settle`.
-   * GLM 5.3 rewrites the `distilled-profile` block from the profile notes, and a `summary` block for each changed project. It only runs when the notes changed.
-5. **Dreaming**, unless `DREAMING=off`: a slow care pass over every note, not only the day's changes. It starts after each nightly reflection and whenever nobody has written or recalled for ten minutes. A cursor walks the notes in order; each note with close neighbours (similarity 0.6 or more, same scope) goes to DeepSeek V4.1 Flash with up to 15 of them, about a second and 40 neurons per group. The model may propose to:
+   * GLM 5.3 rewrites the `distilled-profile` block from the profile notes, and a `summary` block for each changed project. It only runs when the notes changed, and never replaces a block under that label that you or an agent wrote. Forgetting a note deletes the digest of its scope with its earlier values; the next reflection writes it again.
+5. **Dreaming**, unless `DREAMING=off`: a slow care pass over the notes. It starts after each nightly reflection and whenever nobody has written or recalled for ten minutes. A cursor walks the notes in the order they were stored, and each pass goes on from where the last one ended: it reads the notes written since, and each brings the older notes close to it along. A note the cursor passed before it had an embedding (the outbox was behind, or the embedding model changed) is read first in the next pass. Each note with close neighbours (similarity 0.6 or more, same scope) goes to DeepSeek V4.1 Flash with up to 15 of them, about a second and 40 neurons per group. The model may propose to:
    * merge notes that say the same thing,
    * mark a note as replaced by a later one (a new job, a changed preference, a plan that happened),
-   * rewrite a note that cannot be understood on its own,
+   * rewrite a note that cannot be understood on its own (the note keeps its id, and its earlier wording stays as a replaced row linked to it by a `reworded_from` edge),
    * fix a note's kind,
    * write a **rollup**: one note that lists every instance of one kind of thing with its date ("Weddings attended: …", "Races run: …"), so a question like "how many weddings did I go to" finds them in one place. A later pass updates the rollup instead of adding a second one.
 
-   The code applies only what its guards allow: a merge needs close embeddings, must not lose a number and never replaces your own wording with a guess, a replacement must be later and at least as trusted, a rewrite keeps exactly the numbers it had and never changes what you said in your own words, and a rollup may only contain numbers and dates from the notes it lists. Nothing is deleted: merged and replaced notes keep their history. Every change is in the activity log by id, without memory text (`dream.merge`, `dream.supersede`, `dream.rewrite`, `dream.kind`, `dream.rollup`), and forgetting a note also deletes the rollups that list it. At most `DREAM_DAILY_LIMIT` groups (default 100, about 4,000 neurons) per person and UTC day; the walk goes on from there the next day. `DREAM_MODEL` picks another model. See `src/dreaming.ts`.
+   The code applies only what its guards allow: a merge needs close embeddings, must not lose a number or a name, never joins a statement with its negation and never replaces your own wording with a guess, a replacement must be later and at least as trusted and never comes from the same conversation as the note it replaces, a rewrite keeps exactly the numbers and names it had, takes new names only from the notes of its group, keeps a negation a negation and never changes what you said in your own words, and a rollup may only contain numbers and whole dates from the notes it lists (the parts of two dates do not make a third). Nothing is deleted: merged and replaced notes keep their history. Every change is in the activity log by id, without memory text (`dream.merge`, `dream.supersede`, `dream.rewrite`, `dream.kind`, `dream.rollup`), as is what the guards turned down (`dream.rejected`), and forgetting a note also deletes the rollups that list it. At most `DREAM_DAILY_LIMIT` groups (default 100, about 4,000 neurons) per person and UTC day; the walk goes on from there the next day. When a model call fails, the group is asked again after a pause (one, then five minutes); after three failed calls the walk moves on without it (`dream.skipped`) and the next pass reads it first. When too many notes wait to be read first (after the embedding model changed), the walk starts over from the first note (`dream.restart`). `DREAM_MODEL` picks another model. See `src/dreaming.ts`.
 
 Set `EXTRACTION=off` to store episodes without extraction (disputes are then only settled where trust decides), and `EXTRACTION_MODEL` or `REFLECTION_MODEL` to use other Workers AI models. At most `EXTRACTION_DAILY_LIMIT` episodes (default 200) per person and UTC day go through extraction; the rest are stored and searchable without extracted notes.
+
+### Dreamers
+
+Everything in the list above is generative work that nobody waits for, so it does not have to run where rhizome runs. With `DREAMERS=on` or `DREAMERS=only`, a dreamer does it: a small program on your own machine with a local model, which connects to rhizome, is handed one prompt after the other and sends the answers back. rhizome applies them with the same guards as for its own models.
+
+| `DREAMERS` | What happens |
+| --- | --- |
+| unset or `off` | The default. No dreamer API, every job calls the instance's own model. |
+| `on` | For a person with a dreamer, background jobs wait for it. A model call that has waited longer than `DREAMER_PATIENCE_HOURS` (default 24) goes to the instance's own model. People without a dreamer are served as before. |
+| `only` | The instance's chat models are never called. Background work waits until a dreamer connects. |
+
+A waiting job is parked, uses no retry attempt and runs again when its answer is in. An answer is stored under a hash of the whole prompt, so it can only be used by the prompt that asked for it. A prompt is fixed when it is first asked, and what its answer says about a note is applied only while that note is still what the prompt showed. `forget` deletes every stored prompt and answer of the person. A new dreamer first sits a short exam with made-up input and only gets the kinds of work its model passed.
+
+Embeddings and reranking stay on the instance's own model in every mode, because recall needs them while the agent waits. A dreamer signs in through OAuth with the scope `compute`, or with an API key whose grants are `{"read":[],"write":[],"compute":true}`; either way it can exchange thoughts and cannot search or read memory by itself. What a dreamer answers is written into memory after the same checks as a model's answer, so connect only a program and a model you trust. The protocol, the exam and a walk-through on the Node build are in [docs/dreamers.md](docs/dreamers.md).
 
 ## Memory explorer
 
@@ -95,15 +110,25 @@ The web UI at `/` shows the memory as a 3D graph.
 * A detail panel shows where a memory came from, what it replaced and what contradicts it. From there you can confirm or forget it, everywhere.
 * You can also write notes about yourself, and start a reflection.
 
-The explorer opens the memory of the person whose email address matches the signed-in user. `AUTH_MODE` picks how people sign in:
+In the grove view each scope is a crown and its topics are tufts on it. A topic with 12 or more notes and conversations can become a small city. rhizome splits it again by what its notes are about and puts up a building for each part with at least three notes and conversations, nine at most per topic. A building is named after the person, project or tool its notes mention often and the other parts of the topic rarely do; parts that would carry the same name share one building. When a topic has no such inner structure, its notes are grouped by kind and its conversations by the agent that had them; decisions get a tower, preferences a small house, and a long run of one agent's conversations a hall. A topic that splits neither way, for example one whose notes are all of one kind, stays a plain tuft. Notes that fit no building stay on the topic, and a small memory looks the same as before. Click a scope to open it. Hovering a building tells whether it is a sub-topic, the notes of one kind or the conversations of one agent, and how many it holds; its name shows on the roof once you zoom in. A click on a building opens its scope, and only notes, conversations and entities open the detail panel. The grove shows up to 2000 of the most important notes; the graph view keeps to 900, since it settles its layout before the first frame.
 
-| `AUTH_MODE` | Sign-in | Settings |
-| --- | --- | --- |
-| `access` (default) | [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) in front of rhizome. The app checks the Access token itself as well | `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN` |
-| `password` | rhizome's own sign-in page for one person, with a signed cookie that lasts a week. The person is created on the first sign-in | `LOGIN_EMAIL`, `LOGIN_PASSWORD` (12+ characters), `SESSION_SECRET` (32+ characters) |
-| `proxy` | A sign-in proxy you already run, such as Authelia, oauth2-proxy or Tailscale Serve, passes the email address in a header | `PROXY_AUTH_HEADER`, `SESSION_SECRET`, and `PROXY_AUTH_SECRET` (32+ characters, sent by the proxy as `x-rhizome-proxy-secret`) or, on Node only, `PROXY_TRUSTED_IPS` |
+### Signing in
 
-Until the chosen mode is fully configured, the explorer API answers 404 and nobody can approve an OAuth connector. The same sign-in protects the OAuth consent page. In password mode, sign-in attempts are limited to 10 a minute per address, and changing `LOGIN_EMAIL`, `LOGIN_PASSWORD` or `SESSION_SECRET` signs every session out.
+People sign in with [stem](https://github.com/shiftbloom-studio/stem), the studio's sign-in service, using a passkey or an email code. There is no other way in. Who may use rhizome is decided in stem: everyone in an organization whose app is rhizome's (`STEM_APP`, default `rhizome`) gets a memory of their own, and nobody has to touch rhizome for that. A reconcile run reads stem's directory every 10 minutes and creates the memory before the person ever signs in; their first sign-in would create it too.
+
+When someone leaves rhizome's organizations, they are suspended once two reconcile runs at least five minutes apart miss them, so a single odd answer from stem locks nobody out. They can't sign in, and their agents' keys, OAuth tokens and dreamers get 403. Nothing is deleted. Add them back and the next run (or their next sign-in) lifts the suspension.
+
+| Variable | Meaning |
+| --- | --- |
+| `STEM_ISSUER` | stem's origin, e.g. `https://stem.example.com` |
+| `STEM_CLIENT_ID`, `STEM_CLIENT_SECRET` (secret) | rhizome's client in stem |
+| `STEM_APP` | rhizome's app id in stem. Default `rhizome` |
+| `SESSION_SECRET` (secret) | 32+ characters. Protects the sign-in and encrypts the stem tokens rhizome keeps for a session |
+| `STEM` (binding, optional) | Service binding to stem's `AppGateway` when both run on one Cloudflare account. Set `STEM_SERVICE` at deploy time to add it |
+
+Until these are set, the explorer API answers 404 and nobody can approve an OAuth connector. Sessions last 30 days. While a session is in use, rhizome checks with stem every 10 minutes that the person still has access, so a removal in stem ends it within minutes. If stem can't be reached, the session holds for an hour after its last good check. The cookie holds a random value only; stem's tokens stay on the server, encrypted.
+
+How to register rhizome in stem, move existing people over and what people see: [docs/stem.md](docs/stem.md). Self-hosting rhizome means running a stem as well.
 
 ## MCP
 
@@ -148,7 +173,9 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `POST` | `/v1/memory/recall` | Hybrid search (`query`, optional `scopes`, `project`, `limit`, `budgetTokens`, `queries`, `from`, `to`, `asOf`, `features`) |
 | `GET` | `/v1/memory/context` | Cache-friendly core for a system prompt: blocks plus the most trusted notes. Supports `ETag` |
 | `GET` | `/v1/memory/blocks` | List working-memory blocks |
-| `PUT` | `/v1/memory/blocks/:label` | Create or replace a block (`scope`, `value`, `charLimit`) |
+| `PUT` | `/v1/memory/blocks/:label` | Create or replace a block (`scope`, `value`, `charLimit`). With `ifVersion` the write only replaces that version (0: a new block) and answers 409 otherwise |
+| `DELETE` | `/v1/memory/blocks/:label` | Delete a block and all its earlier values (`scope` query, default `profile`) |
+| `GET` | `/v1/memory/blocks/:label/versions` | The last 20 earlier values of a block, newest first |
 | `GET` | `/v1/memory/episodes` | List episodes, newest first |
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
 | `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere |
@@ -185,7 +212,13 @@ curl -X POST https://memory.example.com/v1/memory/recall \
   -d '{"query":"Which license should this repo use?","budgetTokens":800}'
 ```
 
-Admin endpoints (`/v1/admin/users`, `/v1/admin/clients`) create people and agent clients, and `PATCH /v1/admin/users/:id` with `{"email": "..."}` links a person to the address they sign in to the explorer with. They take `Authorization: Bearer <ADMIN_TOKEN>` and are disabled when no `ADMIN_TOKEN` secret is set.
+Admin endpoints take `Authorization: Bearer <ADMIN_TOKEN>` and are disabled when no `ADMIN_TOKEN` secret is set. `/v1/admin/clients` creates agent clients for a person. People normally come from stem; `/v1/admin/users` still creates a person by hand, for agents only, since nobody can sign in as them. For stem:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/v1/admin/stem/preflight` | Every person here and what sign-in with stem means for them: `linked`, `will-link` (a member in stem with the same verified address), `waits-for-verification`, `not-a-member`; plus the stem members who would get a new memory, or whose address sits on a person linked to another stem account (`address-taken`). Reads only |
+| `POST` | `/v1/admin/stem/sync` | Runs reconcile now, brings every person's memory in line with their state, and answers its counts: `created`, `linked`, `missing`, `suspended`, `restored`. With `{"suspendNow": true}` people missing from stem are suspended at once instead of by a later run |
+| `PUT` | `/v1/admin/users/:id/stem` | `{"sub": "<stem user id>"}` links a person by hand, for an address that differs between the two. With `"move": true` it takes a stem account off another person here (a stem account made again), see [docs/stem.md](docs/stem.md) |
 
 ### API keys
 
@@ -229,7 +262,7 @@ You need Node 26 or Docker, and a model server for embeddings and extraction. Th
 **With Docker**
 
 ```sh
-cp .env.example .env          # set LOGIN_EMAIL, LOGIN_PASSWORD, SESSION_SECRET and ADMIN_TOKEN
+cp .env.example .env          # set the STEM_* settings, SESSION_SECRET and ADMIN_TOKEN
 docker compose up -d
 docker compose exec ollama ollama pull bge-m3
 docker compose exec ollama ollama pull qwen3:8b
@@ -244,14 +277,15 @@ npm run setup
 npm run local                 # builds the explorer and the server, then starts on http://localhost:8787
 ```
 
-Open http://localhost:8787 and sign in with `LOGIN_EMAIL` and `LOGIN_PASSWORD`. The first sign-in creates you as a person. To connect an agent, add `<PUBLIC_URL>/mcp` as an MCP server and approve it (OAuth), or create a client with an API key through the admin API as in step 4 below. Your user id for that is `userId` at http://localhost:8787/ui/api/me while you are signed in.
+Register rhizome in your stem first ([docs/stem.md](docs/stem.md)). stem only takes `https` return addresses on a real hostname, so rhizome needs its `PUBLIC_URL` behind TLS for sign-in, also at home (see below). Then open your `PUBLIC_URL` and sign in with stem. Your memory exists once you are in rhizome's organization in stem. To connect an agent, add `<PUBLIC_URL>/mcp` as an MCP server and approve it (OAuth), or create a client with an API key through the admin API as in step 5 below. Your user id for that is `userId` at `<PUBLIC_URL>/ui/api/me` while you are signed in. To do the background thinking on your own PC instead of the server, set `DREAMERS=only`, leave out the chat model, and point the dreamer program (`rhizome-dreamer`) at `PUBLIC_URL`: it shows a consent page you approve after signing in with stem ([docs/dreamers.md](docs/dreamers.md)).
 
 Things worth knowing:
 
 * **Models.** `EMBEDDING_MODEL` and `EXTRACTION_MODEL` must be models your server serves. `bge-m3` matches the Worker's embeddings. Any chat model that writes JSON reliably works for extraction; smaller ones miss more facts. `EXTRACTION=off` stores conversations without extracting notes. `AI_PROVIDER=cloudflare` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` uses Workers AI and its default models from Node.
+* **Dreamers.** With `DREAMERS=only` the server starts without `EXTRACTION_MODEL` or any other chat model, since a dreamer does that work (see [docs/dreamers.md](docs/dreamers.md)). `EMBEDDING_MODEL` is still required.
 * **Reranking** is optional: point `AI_RERANK_URL` at a `/rerank` endpoint (llama.cpp with `--reranking`, vLLM, TEI or Infinity). Without it, recall keeps the fused order of vector and full-text search.
 * **Reachable from elsewhere.** rhizome listens on `127.0.0.1` unless you set `HOST`. Put a reverse proxy with TLS in front (Caddy, nginx, Traefik) and set `PUBLIC_URL` to its address, because OAuth for Claude and ChatGPT needs an `https` URL they can reach. With `TRUST_PROXY=true` rhizome takes the client address from the last `X-Forwarded-For` entry, the one your proxy added; only set it when the proxy is the only way in.
-* **Sign-in.** `AUTH_MODE=password` needs nothing else. With `proxy`, rhizome only believes the email header when the proxy also sends `PROXY_AUTH_SECRET`, or when the connection comes from an address in `PROXY_TRUSTED_IPS` (the TCP peer, never a header). Use the address list for proxies that can't add headers, such as Tailscale Serve. A Cloudflare Tunnel with Access works too: keep `AUTH_MODE=access`.
+* **Sign-in** needs a stem that rhizome reaches over HTTPS (plain http only for a stem on localhost). Reconcile runs in the process every 10 minutes, like the Worker's cron trigger.
 * **Backups.** Everything lives in `DATA_DIR`. Stop the server, or use `sqlite3 .backup`, and copy the folder.
 
 ### Run it on Cloudflare
@@ -271,7 +305,7 @@ You need a Cloudflare account with Workers Paid and a zone for the hostname.
    npx wrangler vectorize create-metadata-index rhizome-memory --propertyName=day --type=number
    ```
 
-2. **Fill in your settings.** `wrangler.jsonc` is a template with placeholders. Copy `.env.deploy.example` to `.env.deploy` and set your hostname and the D1 database id. Optional settings are the Access application of the explorer and the operator details for `/imprint` and `/privacy`; both pages answer 404 without them. `npm run deploy` renders everything into `wrangler.deploy.jsonc`, which is not committed. To deploy from Workers Builds instead, see [Deploy with Workers Builds](#deploy-with-workers-builds).
+2. **Fill in your settings.** `wrangler.jsonc` is a template with placeholders. Copy `.env.deploy.example` to `.env.deploy` and set your hostname and the D1 database id. Add `STEM_ISSUER`, `STEM_CLIENT_ID` and optionally `STEM_APP` and `STEM_SERVICE` for sign-in. The operator details for `/imprint` and `/privacy` are optional; both pages answer 404 without them. `npm run deploy` renders everything into `wrangler.deploy.jsonc`, which is not committed. To deploy from Workers Builds instead, see [Deploy with Workers Builds](#deploy-with-workers-builds).
 
 3. **Deploy**
 
@@ -279,22 +313,22 @@ You need a Cloudflare account with Workers Paid and a zone for the hostname.
    npm run setup
    npm run migrate
    npm run deploy
-   npx wrangler secret put ADMIN_TOKEN    # any long random string
+   npx wrangler secret put ADMIN_TOKEN          # any long random string
+   npx wrangler secret put STEM_CLIENT_SECRET   # from registering rhizome in stem
+   npx wrangler secret put SESSION_SECRET       # 32+ random characters
    ```
 
-4. **Create yourself and your agents**
+4. **Let people in.** Register rhizome in stem and create its organization, as [docs/stem.md](docs/stem.md) describes. Everyone you add there gets a memory within 10 minutes and signs in at your hostname.
+
+5. **Connect agents.** Approve an MCP client through OAuth (see [MCP](#mcp)), or create a client with an API key. Your user id is `userId` at `/ui/api/me` while you are signed in.
 
    ```sh
-   curl -X POST https://memory.example.com/v1/admin/users \
-     -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"name":"me"}'
    curl -X POST https://memory.example.com/v1/admin/clients \
      -H "Authorization: Bearer $ADMIN_TOKEN" \
-     -d '{"userId":"<id from above>","agent":"claude-code","provider":"anthropic"}'
+     -d '{"userId":"<your user id>","agent":"claude-code","provider":"anthropic"}'
    ```
 
    The response contains the client's API key once. Repeat for every agent.
-
-5. **Protect the explorer.** Without Cloudflare Access, set `AUTH_MODE=password` and `LOGIN_EMAIL` as build variables and `LOGIN_PASSWORD` and `SESSION_SECRET` as secrets, and skip the rest of this step. With Access, create a Cloudflare Access application for your hostname. Add a second one with a Bypass policy for `/v1/*`, `/mcp`, `/.well-known/*`, `/oauth/token`, `/oauth/register`, `/oauth/revoke`, `/privacy`, `/datenschutz`, `/imprint`, `/impressum`, `/fonts/*` and `/favicon.svg`, so agents, MCP clients and the legal pages stay reachable. Agents still need their API key or OAuth token. Leave `/oauth/authorize` behind Access: that is where you approve a connector. Then set `ACCESS_AUD` (the application's audience tag) and `ACCESS_TEAM_DOMAIN`.
 
 If your zone challenges bots, add a WAF skip rule for requests to your hostname that carry an `Authorization` header, otherwise agents get a challenge page instead of JSON.
 
@@ -304,7 +338,7 @@ A rhizome Worker can deploy with Workers Builds on every push to `main`, and no 
 
 ## Costs
 
-On Node the costs are your machine's. On Cloudflare, measured list prices on Workers AI and Vectorize (November 2026). An idle memory costs only storage, roughly $0.20 a month after a year of heavy use. Active use is dominated by fact extraction, about $0.0006 per short episode with DeepSeek V4.1 Flash, and by the nightly reflection, which only calls GLM 5.3 when notes changed. Filing records costs about 4 neurons per note with Llama 4 Scout (measured on a batch of ten). Details in [docs/m0-spike.md](docs/m0-spike.md).
+On Node the costs are your machine's. On Cloudflare, measured list prices on Workers AI and Vectorize (November 2026). An idle memory costs only storage, roughly $0.20 a month after a year of heavy use. Active use is dominated by fact extraction, about $0.0006 per short episode with DeepSeek V4.1 Flash, and by the nightly reflection, which only calls GLM 5.3 when notes changed. Filing records costs about 4 neurons per note with Llama 4 Scout (measured on a batch of ten). Details in [docs/m0-spike.md](docs/m0-spike.md). With `DREAMERS=only`, extraction, reflection, records and dreaming no longer call Workers AI; what remains there is embedding what you store and each query, and one rerank call per recall.
 
 ## Roadmap
 

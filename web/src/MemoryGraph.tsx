@@ -8,26 +8,20 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import { forceCenter, forceLink, forceManyBody, forceSimulation, forceX, forceY, forceZ, type SimNode } from "d3-force-3d";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import type { Graph, GraphEdge, GraphNode, NodeType } from "./types";
+import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
 
 /** Code-unit order, the same order as a plain .sort() on strings. */
 const byCodeUnit = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
 export const BG = "#FAF6F4";
-export const TRUST_COLOR: Record<string, string> = {
-  user_explicit: "#C81040",
-  user_confirmed: "#FF2E52",
-  agent_inference: "#FF8FAB",
-  tool: "#FFC2D3",
-};
-const EPISODE_COLOR = "#B9AEB2";
-const ENTITY_COLOR = "#1A1216";
+export { TRUST_COLOR } from "./colors";
 // Links are drawn as rose-tinted glass: a thin core inside a wide, faint halo, both translucent.
 // Plain links are Root Red faded far toward the paper, so they read as pale rose threads; stronger
 // similarity fades less. History links (supersedes and so on) keep a deep, nearly unfaded red.
@@ -37,7 +31,7 @@ const HISTORY_COLOR = "#8A0B2C";
 const EDGE_ACTIVE = "#FF2E52";
 const EDGE_CORE = { width: 1, opacity: 0.85 };
 const EDGE_HALO = { width: 4.5, opacity: 0.08, tint: "#FF8FAB" };
-const RED_EDGES = new Set(["supersedes", "merged_into", "contradicts"]);
+const RED_EDGES = new Set(["supersedes", "merged_into", "reworded_from", "contradicts"]);
 const SPARK_COLOR = "#FF2E52";
 /** How close (in CSS pixels) the pointer has to be to a node to hover or pick it. */
 const PICK_RADIUS = 14;
@@ -102,7 +96,30 @@ function baseColor(n: GraphNode): THREE.Color {
   return c;
 }
 
+/**
+ * The element every label of the graph is placed in. It is created once with the view, so drei's `Html`
+ * never moves its labels to another parent: a move unmounts their React roots while React is rendering,
+ * and switching back to the grove then fails with "removeChild ... not a child of this node".
+ */
+const LabelLayer = createContext<React.RefObject<HTMLDivElement | null> | null>(null);
+
 export function MemoryGraph(props: Props) {
+  const layer = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={layer} className="graph-layer">
+      <LabelLayer.Provider value={layer}>
+        <GraphCanvas {...props} />
+      </LabelLayer.Provider>
+    </div>
+  );
+}
+
+/** The label layer, as the ref drei's `Html` takes for `portal`. */
+function useLabelLayer() {
+  return (useContext(LabelLayer) ?? undefined) as React.RefObject<HTMLElement> | undefined;
+}
+
+function GraphCanvas(props: Props) {
   return (
     <Canvas
       camera={{ position: [0, 40, 260], fov: 42, near: 1, far: 2000 }}
@@ -678,6 +695,7 @@ function Scene({ graph, highlight, selected, onSelect, reducedMotion, rightPanel
 /** A scope's name, floating above the middle of its notes. */
 function ScopeLabel({ nodes, faded, children }: { nodes: Node3[]; faded: boolean; children: React.ReactNode }) {
   const group = useRef<THREE.Group>(null);
+  const layer = useLabelLayer();
   useFrame(() => {
     if (!group.current || nodes.length === 0) return;
     let x = 0, y = -Infinity, z = 0;
@@ -691,7 +709,7 @@ function ScopeLabel({ nodes, faded, children }: { nodes: Node3[]; faded: boolean
   if (nodes.length === 0) return null;
   return (
     <group ref={group}>
-      <Html center zIndexRange={[15, 0]} style={{ pointerEvents: "none" }}>
+      <Html center zIndexRange={[15, 0]} style={{ pointerEvents: "none" }} portal={layer}>
         <span className={`scope-label${faded ? " faded" : ""}`}>{children}</span>
       </Html>
     </group>
@@ -701,10 +719,11 @@ function ScopeLabel({ nodes, faded, children }: { nodes: Node3[]; faded: boolean
 /** HTML that follows a node while the simulation moves it. */
 function Follow({ node, children }: { node: Node3; children: React.ReactNode }) {
   const group = useRef<THREE.Group>(null);
+  const layer = useLabelLayer();
   useFrame(() => group.current?.position.set(node.x, node.y, node.z));
   return (
     <group ref={group} position={[node.x, node.y, node.z]}>
-      <Html center zIndexRange={[20, 0]} style={{ pointerEvents: "none" }}>
+      <Html center zIndexRange={[20, 0]} style={{ pointerEvents: "none" }} portal={layer}>
         {children}
       </Html>
     </group>

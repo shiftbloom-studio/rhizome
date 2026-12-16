@@ -352,4 +352,84 @@ export const MIGRATIONS: string[] = [
   INSERT INTO outbox (op, item_id, created_at) SELECT 'upsert', id, 0 FROM items;
   INSERT INTO jobs (kind, ref, not_before, created_at) SELECT 'type', 'all', 0, 0 WHERE EXISTS (SELECT 1 FROM items WHERE kind = 'note');
   `,
+  // 12: earlier values of working-memory blocks. Every write that changes a block's value
+  // keeps the value it replaces, whoever wrote it, so an overwritten block can be read
+  // back. The newest 20 earlier values per block are kept.
+  `
+  CREATE TABLE block_versions (
+    scope       TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    value       TEXT NOT NULL,
+    description TEXT,
+    updated_at  INTEGER NOT NULL,
+    updated_by  TEXT NOT NULL,
+    PRIMARY KEY (scope, label, version)
+  );
+  CREATE TRIGGER blocks_versions_au AFTER UPDATE OF value ON blocks WHEN old.value != new.value BEGIN
+    INSERT OR REPLACE INTO block_versions (scope, label, version, value, description, updated_at, updated_by)
+    VALUES (old.scope, old.label, old.version, old.value, old.description, old.updated_at, old.updated_by);
+    DELETE FROM block_versions WHERE scope = old.scope AND label = old.label AND version <= old.version - 20;
+  END;
+  `,
+  // 13: dreamers (src/thoughts.ts). A thought is one model call a background job wants done
+  // by the person's own machine; the job waits for it (jobs.waiting) and runs again when the
+  // answer is in. pinned_at fixes a job's logical time on its first run, memo holds what its
+  // earlier, suspended runs already did (counts and scope names, never memory text), and
+  // voided counts thoughts in a row that were dropped because the job's prompt changed.
+  `
+  ALTER TABLE jobs ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE jobs ADD COLUMN pinned_at INTEGER;
+  ALTER TABLE jobs ADD COLUMN memo TEXT;
+  ALTER TABLE jobs ADD COLUMN voided INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE thoughts (
+    id           TEXT PRIMARY KEY,            -- "th_" + random
+    key          TEXT NOT NULL,               -- hash of the whole call: an answer belongs to exactly this prompt
+    class        TEXT NOT NULL,               -- extract | records | reflect | settle | entities | dream | exam
+    job_seq      INTEGER,                     -- jobs.seq it belongs to (NULL for exam)
+    slot         INTEGER NOT NULL DEFAULT 0,  -- position of the call inside one run of the job
+    system       TEXT NOT NULL,
+    user         TEXT NOT NULL,
+    max_tokens   INTEGER NOT NULL,
+    extra        TEXT,                        -- JSON: json (bool), thinking (bool), temperature; exam: the question and the model
+    state        TEXT NOT NULL,               -- pending | leased | done | failed | void
+    dreamer      TEXT,                        -- dreamers.id that holds the lease or answered; for exam: who sits it
+    leased_until INTEGER,
+    result       TEXT,
+    model        TEXT,                        -- model name the dreamer reported
+    usage        TEXT,                        -- JSON {prompt_tokens, completion_tokens, ms}
+    error        TEXT,
+    created_at   INTEGER NOT NULL,
+    done_at      INTEGER,
+    used_at      INTEGER
+  );
+  CREATE INDEX thoughts_key ON thoughts (key);
+  CREATE INDEX thoughts_state ON thoughts (state, class, created_at);
+  CREATE INDEX thoughts_job ON thoughts (job_seq);
+
+  CREATE TABLE dreamers (
+    id            TEXT PRIMARY KEY,           -- chosen by the dreamer install, random, stable
+    client_id     TEXT NOT NULL,              -- control-plane client that authenticated it
+    name          TEXT NOT NULL,              -- machine name shown to the person
+    version       TEXT,
+    model         TEXT,
+    context       INTEGER,
+    capacity      INTEGER NOT NULL DEFAULT 1,
+    tps           REAL,
+    exam          TEXT,                       -- JSON: exam result per model name
+    exam_model    TEXT,                       -- model the newest exam result belongs to
+    first_seen    INTEGER NOT NULL,
+    last_seen     INTEGER NOT NULL,
+    thoughts_done INTEGER NOT NULL DEFAULT 0,
+    tokens_out    INTEGER NOT NULL DEFAULT 0
+  );
+  `,
+  // 14: when a thought was handed out. One hand-out can be kept alive for a bounded time from
+  // then on (MAX_HOLD_SECONDS, src/thoughts.ts), and timed_out counts the hand-outs a dreamer
+  // kept alive to that end without answering.
+  `
+  ALTER TABLE thoughts ADD COLUMN leased_at INTEGER;
+  ALTER TABLE dreamers ADD COLUMN timed_out INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

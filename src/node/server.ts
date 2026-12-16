@@ -16,7 +16,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type { Env } from "../env";
-import { authMode, setPeerAddress, signInProblem } from "../identity";
+import { signInProblem } from "../identity";
+import { oneLine } from "../logline";
+import { reconcile } from "../people";
+import { stemProblem } from "../stem";
 import worker, { MemoryObject } from "../index";
 import { localAssets } from "./assets";
 import { LocalAi, type AiConfig } from "./ai";
@@ -52,10 +55,17 @@ const ai: AiConfig =
     ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN }
     : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL };
 if (provider === "cloudflare" && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
+// DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
+const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
 if (provider === "openai") {
   // The defaults are Workers AI model ids, which an OpenAI-compatible server doesn't know.
   if (!vars.EMBEDDING_MODEL) fail("set EMBEDDING_MODEL to an embedding model your AI server serves, e.g. bge-m3 on Ollama");
-  if (vars.EXTRACTION !== "off" && !vars.EXTRACTION_MODEL) fail("set EXTRACTION_MODEL to a chat model (e.g. qwen3:8b on Ollama), or EXTRACTION=off");
+  if (dreamersOnly) {
+    // Without chat models the names only label what a dreamer wrote.
+    vars.EXTRACTION_MODEL ||= "dreamer";
+    vars.RECORDS_MODEL ||= "dreamer";
+  }
+  if (vars.EXTRACTION !== "off" && !vars.EXTRACTION_MODEL) fail("set EXTRACTION_MODEL to a chat model (e.g. qwen3:8b on Ollama), or EXTRACTION=off, or DREAMERS=only");
   if (!vars.RERANK_MODEL) vars.RERANK_MODEL = "reranker";
   if (!vars.REFLECTION_MODEL && vars.EXTRACTION_MODEL) vars.REFLECTION_MODEL = vars.EXTRACTION_MODEL;
   if (!vars.REFLECTION_MODEL) console.warn("rhizome: no REFLECTION_MODEL or EXTRACTION_MODEL, nightly profile summaries will fail");
@@ -102,7 +112,6 @@ env = {
   VECTORS: vectors as unknown as VectorizeIndex,
   AI: new LocalAi(ai) as unknown as Ai,
   RATE_LIMITER: rateLimiter(Number(vars.RATE_LIMIT ?? 120), 60_000) as unknown as RateLimit,
-  LOGIN_RATE_LIMITER: rateLimiter(Number(vars.LOGIN_RATE_LIMIT ?? 10), 60_000) as unknown as RateLimit,
   ASSETS: (await localAssets(join(appRoot, "web", "dist"))) as unknown as Fetcher,
 };
 
@@ -132,9 +141,7 @@ function incoming(req: Request, remote: string | undefined): Request {
   // The Worker reads the client address from cf-connecting-ip. Never take it from the client.
   headers.set("cf-connecting-ip", (trustProxy && forwarded) || remote || "unknown");
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  const out = new Request(url, { method: req.method, headers, body: hasBody ? req.body : undefined, duplex: "half", redirect: "manual" } as RequestInit);
-  if (remote) setPeerAddress(out, remote);
-  return out;
+  return new Request(url, { method: req.method, headers, body: hasBody ? req.body : undefined, duplex: "half", redirect: "manual" } as RequestInit);
 }
 
 const server = serve({
@@ -163,16 +170,28 @@ function scheduleReflection() {
 }
 scheduleReflection();
 
+/** Reconcile with stem every 10 minutes, like the Worker's cron trigger, and once shortly after start. */
+async function runReconcile() {
+  if (stemProblem(env)) return;
+  try {
+    const r = await reconcile(env);
+    console.log(`reconcile: ${r.created} created, ${r.linked} linked, ${r.suspended} suspended, ${r.restored} restored${r.heldBack ? `; ${oneLine(r.heldBack)}` : ""}${r.errors.length ? `; ${r.errors.length} error(s): ${oneLine(r.errors[0])}` : ""}`);
+  } catch (e) {
+    console.error("reconcile failed:", oneLine(e));
+  }
+}
+setTimeout(runReconcile, 5_000).unref();
+setInterval(runReconcile, 10 * 60_000).unref();
+
 const resumed = await memory.resumeAll();
 const users = (await control.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())?.n ?? 0;
 
 console.log(`rhizome listening on http://${host}:${port}${publicUrl ? ` (public URL ${publicUrl.origin})` : ""}`);
 console.log(`data in ${dataDir}, ${resumed} memory store(s), AI via ${provider === "openai" ? ai.baseUrl : "Workers AI REST"}`);
+if (vars.DREAMERS) console.log(dreamersOnly ? "dreamers only: generative work waits for a dreamer, no chat model is called" : `dreamers: ${vars.DREAMERS}`);
 const problem = signInProblem(env);
-console.log(problem ? `explorer and OAuth consent are off: ${problem}` : `explorer sign-in: ${authMode(env)}`);
-if (!users && !vars.ADMIN_TOKEN && authMode(env) !== "password") {
-  console.log("no people yet: set ADMIN_TOKEN to use /v1/admin, or AUTH_MODE=password to create yourself on first sign-in");
-}
+console.log(problem ? `explorer and OAuth consent are off until sign-in with stem is set up: ${problem}` : `explorer sign-in: stem at ${env.STEM_ISSUER}`);
+if (!users && problem) console.log("no people yet: people come from stem (STEM_ISSUER, STEM_CLIENT_ID, STEM_CLIENT_SECRET, SESSION_SECRET), see docs/stem.md");
 
 function shutdown() {
   server.close();

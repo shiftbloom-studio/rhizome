@@ -1,14 +1,31 @@
 // SPDX-License-Identifier: MIT
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { CanopyView } from "./CanopyView";
+import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { MemoryGraph, TRUST_COLOR } from "./MemoryGraph";
+import { forceGraphSlice } from "./forceGraphSlice";
 import type { Graph, Me, SearchResult } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
 
 const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// The force graph is the previous view; it loads only when someone switches to it.
+const MemoryGraph = lazy(() => import("./MemoryGraph").then((m) => ({ default: m.MemoryGraph })));
+
+type View = "grove" | "graph";
+const VIEW_KEY = "rhizome:view";
+const savedView = (): View => {
+  try {
+    return localStorage.getItem(VIEW_KEY) === "graph" ? "graph" : "grove";
+  } catch {
+    return "grove";
+  }
+};
+/** Steps of the time slider; the last step shows everything. */
+const TIME_STEPS = 1000;
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -22,6 +39,18 @@ export function App() {
   const [reviewOnly, setReviewOnly] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const [view, setView] = useState<View>(savedView);
+  const [depth, setDepth] = useState(0);
+  const [timeStep, setTimeStep] = useState(TIME_STEPS);
+
+  const chooseView = (v: View) => {
+    setView(v);
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      // Private mode: the choice lasts for this visit.
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -86,17 +115,28 @@ export function App() {
     }
     return { ...graph, nodes: graph.nodes.filter((n) => keep.has(n.id)), edges: graph.edges.filter((e) => keep.has(e.source) && keep.has(e.target)) };
   }, [graph, reviewOnly]);
+  // The force graph settles with synchronous ticks; it draws the most important part, the grove all of it.
+  const forceGraph = useMemo(() => (visible ? forceGraphSlice(visible) : visible), [visible]);
+  const drawn = view === "graph" ? forceGraph : graph;
 
-  const highlight = useMemo(() => {
+  // Search hits with their best score: the grove grows the scopes with hits, the graph only lights them.
+  const hits = useMemo(() => {
     if (!result || !graph) return null;
     const ids = new Set(graph.nodes.map((n) => n.id));
-    const hits = new Set<string>();
+    const out = new Map<string, number>();
     for (const i of result.items) {
-      if (ids.has(i.id)) hits.add(i.id);
-      else if (i.episodeId && ids.has(i.episodeId)) hits.add(i.episodeId);
+      const id = ids.has(i.id) ? i.id : i.episodeId && ids.has(i.episodeId) ? i.episodeId : null;
+      if (id) out.set(id, Math.max(out.get(id) ?? 0, Math.max(0.05, i.score ?? 0)));
     }
-    return hits;
+    return out;
   }, [result, graph]);
+  const highlight = useMemo(() => (hits ? new Set(hits.keys()) : null), [hits]);
+
+  const timeRange = useMemo(() => {
+    const ts = (visible?.nodes ?? []).map((n) => (n.t ? Date.parse(n.t) : Number.NaN)).filter(Number.isFinite);
+    return ts.length ? ([Math.min(...ts), Math.max(...ts)] as const) : null;
+  }, [visible]);
+  const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
 
   const toggleScope = (s: string) => {
     const all = me?.scopes ?? [];
@@ -130,9 +170,8 @@ export function App() {
     return (
       <div className="center-message">
         <Wordmark />
-        <p>You're signed in as <strong>{me.email}</strong>, but no memory is linked to this address yet.</p>
-        <p className="muted">An administrator links it with <code>PATCH /v1/admin/users/&lt;id&gt;</code> and your email address.</p>
-        <Footer signOut={me.signOut} />
+        <p>You're signed in as <strong>{me.email}</strong>, but no memory belongs to this account yet.</p>
+        <Footer signOut={me.signOut} account={me.account} />
       </div>
     );
   }
@@ -143,8 +182,23 @@ export function App() {
   return (
     <div className="app">
       <div className="stage">
-        {visible && visible.nodes.length > 0 && (
-          <MemoryGraph graph={visible} highlight={highlight} selected={selected} onSelect={setSelected} reducedMotion={reducedMotion} rightPanel={Boolean(selected || result)} />
+        {visible && visible.nodes.length > 0 && view === "grove" && (
+          <CanopyView
+            graph={visible}
+            highlight={hits}
+            selected={selected}
+            onSelect={setSelected}
+            reducedMotion={reducedMotion}
+            rightPanel={Boolean(selected || result)}
+            depth={depth}
+            onDepthChange={setDepth}
+            time={time}
+          />
+        )}
+        {forceGraph && forceGraph.nodes.length > 0 && view === "graph" && (
+          <Suspense fallback={<p className="center-message label">loading graph</p>}>
+            <MemoryGraph graph={forceGraph} highlight={highlight} selected={selected} onSelect={setSelected} reducedMotion={reducedMotion} rightPanel={Boolean(selected || result)} />
+          </Suspense>
         )}
         {empty && (
           <div className="empty">
@@ -175,6 +229,27 @@ export function App() {
 
       <aside className="side">
         <section>
+          <h2 className="label">view</h2>
+          <div className="chips" role="group" aria-label="View">
+            <button className={`chip${view === "grove" ? " on" : ""}`} aria-pressed={view === "grove"} onClick={() => chooseView("grove")}>grove</button>
+            <button className={`chip${view === "graph" ? " on" : ""}`} aria-pressed={view === "graph"} onClick={() => chooseView("graph")}>graph</button>
+          </div>
+          {view === "grove" && (
+            <div className="dials">
+              <label>
+                <span className="label">canopy · below ground</span>
+                <input type="range" min={0} max={1} step={0.01} value={depth} onChange={(e) => setDepth(Number(e.target.value))} aria-label="Depth: canopy to below ground" />
+              </label>
+              {timeRange && (
+                <label>
+                  <span className="label">{time === null ? "all time" : `until ${new Date(time).toLocaleDateString()}`}</span>
+                  <input type="range" min={0} max={TIME_STEPS} step={1} value={timeStep} onChange={(e) => setTimeStep(Number(e.target.value))} aria-label="Time: show memory as it was" />
+                </label>
+              )}
+            </div>
+          )}
+        </section>
+        <section>
           <h2 className="label">scopes</h2>
           <div className="chips">
             {(me.scopes ?? []).map((s) => (
@@ -192,6 +267,20 @@ export function App() {
             </button>
           </section>
         )}
+        {stats?.compute && stats.compute.jobs_waiting > 0 && (
+          <section>
+            <p className="muted">
+              {stats.compute.jobs_waiting} background {stats.compute.jobs_waiting === 1 ? "job waits" : "jobs wait"} for a dreamer
+              {stats.compute.dreamers.length ? "" : ". None has connected yet"}.
+              {stats.compute.dreamers.length > 0 && stats.compute.unserved.map((u) => (u.needs_context ? ` ${u.open} ${u.class} ${u.open === 1 ? "thought is" : "thoughts are"} too large for your dreamers (${u.why}).` : ` No dreamer of yours can do ${u.class} (${u.why}).`)).join("")}
+              {stats.compute.dreamers
+                .filter((d) => d.holding > 0 && d.holding_since && Date.now() - Date.parse(d.holding_since) > 30 * 60_000)
+                .map((d) => ` ${d.name} has held ${d.holding} ${d.holding === 1 ? "thought" : "thoughts"} for more than half an hour without an answer.`)
+                .join("")}
+              {stats.compute.stuck > 0 && ` ${stats.compute.stuck} could not be read by the dreamer's model and ${stats.compute.stuck === 1 ? "waits" : "wait"} for another model or version.`}
+            </p>
+          </section>
+        )}
         <section>
           <h2 className="label">legend</h2>
           <ul className="legend">
@@ -200,6 +289,7 @@ export function App() {
             <li><i style={{ background: TRUST_COLOR.agent_inference }} />an agent concluded it</li>
             <li><i className="diamond" />conversation</li>
             <li><i style={{ background: "#1A1216" }} />person, project or tool</li>
+            {view === "grove" && <li><i className="ring" />shared by several scopes, below ground</li>}
           </ul>
         </section>
         {stats && (
@@ -218,7 +308,7 @@ export function App() {
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
-        <Footer signOut={me.signOut} />
+        <Footer signOut={me.signOut} account={me.account} />
       </aside>
 
       {result && !selected && (
@@ -256,7 +346,7 @@ export function App() {
         />
       )}
 
-      {graph?.truncated && <p className="truncated label">showing the {graph.nodes.filter((n) => n.type === "note").length} most important notes</p>}
+      {drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
   );
@@ -271,14 +361,22 @@ function Wordmark() {
   );
 }
 
-function Footer({ signOut }: { signOut?: string | null }) {
+function Footer({ signOut, account }: { signOut?: string | null; account?: string | null }) {
+  // The page's policy allows no form posts: sign out with fetch, then follow the server to stem's sign-out.
   const leave = async () => {
-    await fetch(signOut!, { method: "POST", credentials: "same-origin" }).catch(() => undefined);
-    window.location.assign("/auth/login");
+    const res = await fetch(signOut!, { method: "POST", credentials: "same-origin", headers: { "x-rhizome": "1" } }).catch(() => null);
+    const { location } = ((await res?.json().catch(() => ({}))) ?? {}) as { location?: string };
+    window.location.assign(location && /^(https?:\/\/|\/(?![/\\]))/.test(location) ? location : "/");
   };
   return (
     <footer className="foot">
       <a href="/privacy">Privacy</a> · <a href="/imprint">Imprint</a> · <a href="https://github.com/shiftbloom-studio/rhizome">MIT</a>
+      {account && (
+        <>
+          {" · "}
+          <a href={account} rel="noreferrer">stem account</a>
+        </>
+      )}
       {signOut && (
         <>
           {" · "}

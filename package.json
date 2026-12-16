@@ -16,6 +16,7 @@
     "build:web": "npm --prefix web run build",
     "build:node": "node scripts/build-node.mjs",
     "bench": "node scripts/build-bench.mjs && node --disable-warning=ExperimentalWarning dist/bench/run.mjs",
+    "bench:cloud": "node scripts/bench-cloud.mjs",
     "start": "node --disable-warning=ExperimentalWarning dist/node/server.mjs",
     "local": "npm run build:web && npm run build:node && npm start",
     "setup": "npm ci && npm ci --prefix web"

@@ -18,13 +18,14 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/*", "!/assets/*"]
   },
-  // Nightly reflection (consolidation, decay, profile distillation) at 03:17 UTC.
-  "triggers": { "crons": ["17 3 * * *"] },
+  // Nightly reflection (consolidation, decay, profile distillation) at 03:17 UTC,
+  // and every 10 minutes people from stem's directory (src/people.ts, docs/stem.md).
+  "triggers": { "crons": ["17 3 * * *", "*/10 * * * *"] },
   "vars": {
-    "ACCESS_AUD": "<ACCESS_AUD?>",
-    "ACCESS_TEAM_DOMAIN": "<ACCESS_TEAM_DOMAIN?>",
-    "AUTH_MODE": "<AUTH_MODE?>",
-    "LOGIN_EMAIL": "<LOGIN_EMAIL?>",
+    // Sign-in with stem (docs/stem.md). Also set the secrets STEM_CLIENT_SECRET and SESSION_SECRET.
+    "STEM_ISSUER": "<STEM_ISSUER?>",
+    "STEM_CLIENT_ID": "<STEM_CLIENT_ID?>",
+    "STEM_APP": "<STEM_APP?>",
     "OPERATOR_NAME": "<OPERATOR_NAME?>",
     "OPERATOR_BUSINESS": "<OPERATOR_BUSINESS?>",
     "OPERATOR_STREET": "<OPERATOR_STREET?>",
@@ -43,9 +44,14 @@
     "MCP_ANALYTICS": "<MCP_ANALYTICS?>",
     "POSTHOG_HOST": "<POSTHOG_HOST?>",
     // Feature flags from PostHog, off unless POSTHOG_FLAGS is "on" (src/flags.ts).
-    "POSTHOG_FLAGS": "<POSTHOG_FLAGS?>"
+    "POSTHOG_FLAGS": "<POSTHOG_FLAGS?>",
+    // Dreamers: "on" or "only" hands background model work to a dreamer on the person's own machine (docs/dreamers.md). Empty: off.
+    "DREAMERS": "<DREAMERS?>"
   },
   "ai": { "binding": "AI" },
+  // Optional: the service binding STEM to stem's AppGateway entrypoint, when stem runs on the same account.
+  // scripts/render-config.mjs fills it in when STEM_SERVICE is set. Empty: rhizome talks to STEM_ISSUER over HTTPS.
+  "services": [],
   "durable_objects": { "bindings": [{ "name": "MEMORY", "class_name": "MemoryObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MemoryObject"] }],
   "d1_databases": [
@@ -54,13 +60,11 @@
   "r2_buckets": [{ "binding": "EPISODES", "bucket_name": "rhizome-episodes" }],
   "vectorize": [{ "binding": "VECTORS", "index_name": "rhizome-memory" }],
   "ratelimits": [
-    { "name": "RATE_LIMITER", "namespace_id": "4201", "simple": { "limit": 120, "period": 60 } },
-    // Sign-in attempts per client address with AUTH_MODE=password.
-    { "name": "LOGIN_RATE_LIMITER", "namespace_id": "4202", "simple": { "limit": 10, "period": 60 } }
+    { "name": "RATE_LIMITER", "namespace_id": "4201", "simple": { "limit": 120, "period": 60 } }
   ]
   // Secret: ADMIN_TOKEN (wrangler secret put ADMIN_TOKEN). Enables the /v1/admin endpoints.
   // Secret: POSTHOG_KEY (wrangler secret put POSTHOG_KEY), the PostHog project API key for MCP_ANALYTICS.
-  // Sign-in without Cloudflare Access: AUTH_MODE=password with LOGIN_EMAIL, plus the secrets LOGIN_PASSWORD and SESSION_SECRET.
+  // Secrets for sign-in with stem: STEM_CLIENT_SECRET (from registering the client in stem) and SESSION_SECRET (32+ characters).
   // Optional vars: EMBEDDING_MODEL, RERANK_MODEL, EXTRACTION_MODEL, REFLECTION_MODEL, EXTRACTION ("off"), EXTRACTION_DAILY_LIMIT, DISPUTE_RESOLUTION ("off" turns it off; on by default).
   // Optional var OPEN_LOOPS ("off"): open loops with a due date, shown under Due now in get_context. On by default.
   // Optional var STANDING_ORDERS ("off"): rules checked against agents' tool calls, see docs/standing-orders.md. On by default.
@@ -68,6 +72,7 @@
   // Optional var RECORDS ("off"): every note filed as a typed row for the recall step "records" and query_records. On by default. RECORDS_MODEL picks the model.
   // Optional var VECTOR_FILTERS ("on"): recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README).
   // Optional vars DREAMING ("off"), DREAM_MODEL, DREAM_DAILY_LIMIT: the care pass over all notes (see README). On by default.
+  // Optional var DREAMER_PATIENCE_HOURS: with DREAMERS=on, how long a thought waits for a dreamer before the instance's own model answers it (docs/dreamers.md). Default 24.
   // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING and RECORDS, when unset, follow PostHog flags with POSTHOG_FLAGS=on (src/flags.ts).
   // Placeholders ending in "?" are optional and become empty strings when unset.
 }

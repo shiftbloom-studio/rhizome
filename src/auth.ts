@@ -5,19 +5,28 @@ import { DEFAULT_GRANTS, isValidScope, isValidSlug, type Client, type Grants } f
 
 export const KEY_PREFIX = "rz_";
 
-/** Resolves a bearer key to its client, or null. Updates last_used_at at most once a minute. */
+/** The person behind a key or token lost access in stem (src/people.ts). Answered with 403. */
+export const SUSPENDED_MESSAGE = "access to this memory was removed in stem; nothing is deleted, and keys work again once access is back";
+export class SuspendedError extends Error {
+  constructor() {
+    super(SUSPENDED_MESSAGE);
+  }
+}
+
+/** Resolves a bearer key to its client, or null. Throws SuspendedError for a suspended person. Updates last_used_at at most once a minute. */
 export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Client | null> {
   if (!key.startsWith(KEY_PREFIX)) return null;
   const hash = await sha256Hex(key);
   const row = await env.CONTROL_DB.prepare(
-    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at
-       FROM api_keys k JOIN clients c ON c.id = k.client_id
+    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, u.suspended_at
+       FROM api_keys k JOIN clients c ON c.id = k.client_id JOIN users u ON u.id = c.user_id
       WHERE k.hash = ? AND k.revoked_at IS NULL AND c.revoked_at IS NULL
         AND (k.expires_at IS NULL OR k.expires_at > ?)`,
   )
     .bind(hash, Date.now())
-    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null }>();
+    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; suspended_at: number | null }>();
   if (!row) return null;
+  if (row.suspended_at) throw new SuspendedError();
   const now = Date.now();
   if (!row.last_used_at || now - row.last_used_at > 60_000) {
     const touch = env.CONTROL_DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE hash = ?").bind(now, hash).run();
@@ -30,6 +39,8 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
 export function parseGrants(json: string): Grants {
   try {
     const g = JSON.parse(json) as Partial<Grants>;
+    // A dreamer's grant stands alone: it may think for the memory and can neither read nor write it.
+    if (g.compute === true) return { read: [], write: [], compute: true };
     return { read: Array.isArray(g.read) ? g.read : [], write: Array.isArray(g.write) ? g.write : [] };
   } catch {
     return { read: [], write: [] };

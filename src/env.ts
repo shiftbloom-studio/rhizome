@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { MemoryObject } from "./memory-object";
+import type { StemBinding } from "./stem";
 
 export interface Env {
   /** One Durable Object per human. Holds every scope of that person's memory. */
@@ -39,6 +40,16 @@ export interface Env {
   DREAM_MODEL?: string;
   /** Model calls (neighbourhoods) for dreaming per person and UTC day. Default: 100 (about 4,000 neurons). */
   DREAM_DAILY_LIMIT?: string;
+  /**
+   * Dreamers (src/thoughts.ts, docs/dreamers.md): the person's own machine does the generative work.
+   * Unset or "off": no dreamer API, every job calls the instance's own model. "on": for a person with a
+   * dreamer, jobs wait for it and fall back to the instance's own model after DREAMER_PATIENCE_HOURS.
+   * "only": the instance's chat models are never called; work waits until a dreamer shows up.
+   * Embeddings and reranking stay on the instance's own model in every mode.
+   */
+  DREAMERS?: string;
+  /** DREAMERS=on: hours a thought waits for a dreamer before the instance's own model answers it. Default: 24. */
+  DREAMER_PATIENCE_HOURS?: string;
   /**
    * "on": the ledger records which connector was given which memory and tells it once,
    * on its next get_context or recall, when that memory was replaced or deleted. Default: on (unset follows the
@@ -90,26 +101,18 @@ export interface Env {
 
   /** Static files of the memory explorer. */
   ASSETS?: Fetcher;
-  /** Cloudflare Access application audience tag. Without it the explorer API is disabled. */
-  ACCESS_AUD?: string;
-  /** Cloudflare Access team domain, e.g. example.cloudflareaccess.com. */
-  ACCESS_TEAM_DOMAIN?: string;
 
-  /** How people sign in to the explorer and the consent page: "access" (default), "password" or "proxy". See src/identity.ts. */
-  AUTH_MODE?: string;
-  /** AUTH_MODE=password: the one email address that may sign in, and its password (secret). */
-  LOGIN_EMAIL?: string;
-  LOGIN_PASSWORD?: string;
-  /** Secret, at least 32 characters. Signs session cookies (password) and consent tokens (proxy). */
+  /** stem's origin, the OpenID Connect issuer people sign in with, e.g. https://stem.example.com. See src/stem.ts. */
+  STEM_ISSUER?: string;
+  /** rhizome's confidential client in stem, and its secret. */
+  STEM_CLIENT_ID?: string;
+  STEM_CLIENT_SECRET?: string;
+  /** rhizome's app id in stem. Members of the app's organizations get a memory. Default: rhizome. */
+  STEM_APP?: string;
+  /** Optional service binding to stem's AppGateway entrypoint (same Cloudflare account). Without it: HTTPS to STEM_ISSUER. */
+  STEM?: StemBinding;
+  /** Secret, at least 32 characters. Signs the sign-in state and encrypts the stem tokens kept for a session. */
   SESSION_SECRET?: string;
-  /** AUTH_MODE=proxy: request header with the signed-in email, e.g. Remote-Email or Tailscale-User-Login. */
-  PROXY_AUTH_HEADER?: string;
-  /** AUTH_MODE=proxy: at least 32 characters, sent by the proxy in x-rhizome-proxy-secret. Required unless PROXY_TRUSTED_IPS is used. */
-  PROXY_AUTH_SECRET?: string;
-  /** AUTH_MODE=proxy on Node only: addresses or IPv4 ranges the proxy connects from (checked against the TCP peer). */
-  PROXY_TRUSTED_IPS?: string;
-  /** Optional stricter limiter for /auth/login. Falls back to RATE_LIMITER. */
-  LOGIN_RATE_LIMITER?: RateLimit;
 
   /** Operator details for the imprint and privacy pages. Set at deploy time, never committed. */
   OPERATOR_NAME?: string;
