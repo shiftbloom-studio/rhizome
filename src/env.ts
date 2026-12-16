@@ -68,6 +68,12 @@ export interface Env {
    * (then those vars, when unset, are on).
    */
   POSTHOG_FLAGS?: string;
+  /**
+   * "on": feature flags from stem (src/flags.ts). Needs the STEM binding. Flag vars that are not set take the
+   * value an operator set on stem's Flags page for this app: ledger, standing-orders, open-loops,
+   * dispute-resolution, dreaming, records. Wins over POSTHOG_FLAGS. Default: off.
+   */
+  STEM_FLAGS?: string;
   /** PostHog project API key (phc_...). Set as a secret or deploy variable, never committed. */
   POSTHOG_KEY?: string;
   /** PostHog ingestion host, e.g. https://eu.i.posthog.com or https://us.i.posthog.com. */
