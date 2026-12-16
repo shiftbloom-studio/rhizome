@@ -35,6 +35,22 @@ describe("flag config", () => {
   });
 });
 
+describe("without stem flags", () => {
+  it("lets every feature be switched by its own var, and asks no stem", async () => {
+    const vars = Object.keys(FLAGS);
+    for (const off of vars) {
+      // A binding that is there for sign-in is still not asked when STEM_FLAGS is unset.
+      for (const env of [{ [off]: "off" }, { [off]: "off", STEM: ON.STEM }]) {
+        const cache = new FlagCache();
+        await cache.ready(env);
+        const out = cache.apply(env) as Record<string, unknown>;
+        for (const v of vars) expect(out[v], `${v} with ${off}=off`).toBe(v === off ? "off" : "on");
+      }
+    }
+    expect(ON.STEM.flags).not.toHaveBeenCalled();
+  });
+});
+
 describe("flag cache", () => {
   it("waits for the first answer, reads stem once a minute, and a flag removed in stem is on again", async () => {
     let t = 0;
