@@ -9,7 +9,7 @@ import type { NodeInput } from "@shiftbloom-studio/webgl-voronoi3d";
 import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
 import type { Graph, GraphNode } from "./types";
 
-export type ReadingId = "source" | "author" | "kind" | "age" | "care" | "state";
+export type ReadingId = "source" | "author" | "kind" | "age" | "care" | "state" | "wall";
 
 export const READINGS: { id: ReadingId; name: string; says: string }[] = [
   { id: "source", name: "source", says: "Colour shows where a memory comes from: what you said, what you confirmed, what an agent concluded." },
@@ -17,6 +17,7 @@ export const READINGS: { id: ReadingId; name: string; says: string }[] = [
   { id: "kind", name: "kind", says: "Colour shows what a memory is: a decision, a preference, a fact, something learned." },
   { id: "age", name: "age", says: "Colour shows how old a memory is. Fresh ones are bright." },
   { id: "care", name: "care", says: "Colour shows when dreaming last read a memory to check it against its neighbours. Bright ones were looked after recently." },
+  { id: "wall", name: "walls", says: "Colour shows which wall a memory stands behind. Walled projects are kept apart: an agent only gets them when it names the project, and nothing crosses from one wall to another." },
   { id: "state", name: "state", says: "Colour shows what needs a look: memories that contradict another one, and those a newer one replaced." },
 ];
 
@@ -84,7 +85,11 @@ const AUTHOR_COLORS = ["#C81040", "#FF8FAB", "#6E2A3F", "#FF2E52", "#D9A5B3"];
 
 const byCodeUnit = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
-function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => Class {
+const OPEN: Class = { key: "open", label: "behind no wall", color: "#EBDDE1", shape: "leaf" };
+/** Wall name -> its scopes, as the explorer's walls list gives them. */
+export type WallList = readonly { name: string; scopes: readonly string[] }[];
+
+function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n: GraphNode) => Class {
   const pick = (list: Class[], key: string | null, rest: string): Class => list.find((c) => c.key === key) ?? { key: "other", label: rest, color: OTHER, shape: "leaf" };
   if (id === "source") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(SOURCE, n.trust, "another source"));
   if (id === "kind") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(KIND, n.kind, "another kind"));
@@ -94,6 +99,17 @@ function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => C
       const t = n.t ? Date.parse(n.t) : Number.NaN;
       if (!Number.isFinite(t)) return UNDATED;
       return AGE.find((c) => now - t <= c.within)!;
+    };
+  }
+  if (id === "wall") {
+    // Walls in the order of their names; the first ones get a colour of their own, like authors.
+    const named = [...walls].sort((a, b) => byCodeUnit(a.name, b.name));
+    const wallOf = new Map(named.flatMap((w, i) => w.scopes.map((s) => [s, { name: w.name, color: AUTHOR_COLORS[i] }] as const)));
+    return (n) => {
+      if (n.type === "entity") return ENTITY;
+      const wall = n.scope ? wallOf.get(n.scope) : undefined;
+      if (!wall) return OPEN;
+      return wall.color ? { key: `wall:${wall.name}`, label: `behind wall ${wall.name}`, color: wall.color, shape: "leaf" } : { key: "other", label: "behind another wall", color: OTHER, shape: "leaf" };
     };
   }
   if (id === "care") {
@@ -126,13 +142,15 @@ function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
     if (i >= 0) return i;
     if (s.key === CONVERSATION.key) return 1001;
     if (s.key === ENTITY.key) return 1002;
+    if (s.key === OPEN.key) return 1000.5;
     return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key || s.key === UNREAD.key ? 1000 : 500;
   };
-  return (a, b) => rank(a) - rank(b) || b.count - a.count || byCodeUnit(a.key, b.key);
+  // Walls keep the order of their names, so a wall has the same place in the legend as its colour says.
+  return (a, b) => rank(a) - rank(b) || (id === "wall" ? 0 : b.count - a.count) || byCodeUnit(a.key, b.key);
 }
 
-export function readGraph(graph: Graph, id: ReadingId, now: number): Reading {
-  const classOf = classify(graph, id, now);
+export function readGraph(graph: Graph, id: ReadingId, now: number, walls: WallList = []): Reading {
+  const classOf = classify(graph, id, now, walls);
   const swatches = new Map<string, Swatch>();
   const keyOf = new Map<string, string>();
   for (const n of graph.nodes) {

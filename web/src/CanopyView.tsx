@@ -6,10 +6,10 @@
 
 import { type CanopyHit, Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useState } from "react";
-import { describeBuilding, toCanopy } from "./canopyData";
+import { describeBuilding, regionId, toCanopy } from "./canopyData";
 import { explain, scopeKind } from "./explain";
 import { lit, paint, type Reading } from "./readings";
-import type { Graph } from "./types";
+import type { Graph, Wall } from "./types";
 
 interface Props {
   graph: Graph;
@@ -29,6 +29,8 @@ interface Props {
   /** What the colours say, and the classes picked in the legend: the rest dims. */
   reading: Reading;
   only: ReadonlySet<string>;
+  /** The person's walls: a walled project says so under its name. */
+  walls: Wall[];
 }
 
 /** What the bar and the panels cover, so the grove fits the rest (they float over the canvas). */
@@ -42,8 +44,14 @@ function useInset(rightPanel: boolean) {
   return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
 }
 
-export function CanopyView({ graph, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only }: Props) {
-  const data = useMemo(() => toCanopy(graph), [graph]);
+export function CanopyView({ graph, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only, walls }: Props) {
+  const plain = useMemo(() => toCanopy(graph), [graph]);
+  // A project behind a wall names the wall in its title, whatever the colours show.
+  const data = useMemo(() => {
+    const wallOf = new Map(walls.flatMap((w) => w.scopes.map((s) => [regionId(s), w.name] as const)));
+    if (wallOf.size === 0) return plain;
+    return { ...plain, regions: plain.regions.map((r) => (wallOf.has(r.id) ? { ...r, caption: `${r.caption ?? ""} · wall ${wallOf.get(r.id)}`.replace(/^ · /, "") } : r)) };
+  }, [plain, walls]);
   const nodes = useMemo(() => paint(data.nodes, reading), [data, reading]);
   // A search or a legend pick is a question of its own; without one, the open journal lights what it lists.
   const marks = changed && !highlight && only.size === 0 ? changed : null;
