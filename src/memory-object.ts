@@ -295,6 +295,8 @@ export interface GraphNode {
   provider: string | null;
   t: string | null;
   weight: number;
+  /** Notes only: when dreaming last read the note, or null when it never has. */
+  dreamed_at?: string | null;
 }
 
 export interface GraphEdge {
@@ -1667,7 +1669,7 @@ export class MemoryObject extends DurableObject<Env> {
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event FROM items
+        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
          WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
          ORDER BY importance DESC, t_event DESC LIMIT ?`,
         scopeJson,
@@ -1689,6 +1691,7 @@ export class MemoryObject extends DurableObject<Env> {
         id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
+        dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
       });
     }
     for (const e of episodes) {
