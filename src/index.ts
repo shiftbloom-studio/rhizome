@@ -5,6 +5,7 @@
 
 import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
+import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, targetFromPath, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { ForbiddenError, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
 import { can, isValidScope, isValidSlug, recallScopes, type Client, type Grants } from "./scopes";
@@ -17,6 +18,8 @@ import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
 import { mcpResponse, rpcError } from "./mcp";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
+import { authMode } from "./identity";
+import { login } from "./login";
 import { signin } from "./signin";
 import { linkByHand, preflight, reconcile, RECONCILE_CRON } from "./people";
 import { stemProblem, StemUnavailable } from "./stem";
@@ -30,7 +33,7 @@ export { MemoryObject } from "./memory-object";
 
 const VERSION = "0.3.0";
 
-type App = { Bindings: Env; Variables: { client: Client } };
+type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; auditTarget: string } };
 const app = new Hono<App>();
 
 class HttpError extends Error {
@@ -71,9 +74,17 @@ app.get("/fonts/fonts.css", (c) => fontCss(c.executionCtx));
 app.get("/fonts/:host{fs|gs}/:path{.+}", (c) => fontFile(c.req.param("host"), c.req.param("path")));
 app.get("/favicon.svg", () => new Response(FAVICON, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=604800" } }));
 
-// Memory explorer API, for the person signed in with stem (see identity.ts and signin.ts).
+// Memory explorer API, for the signed-in person (see identity.ts).
 app.route("/ui/api", explorer);
 app.route("/", oauth);
+// /auth/*: sign-in with stem (signin.ts) by default, the built-in password sign-in (login.ts) with
+// AUTH_MODE=password. With a proxy or Cloudflare Access in front, sign-in happens before rhizome.
+app.use("/auth/*", async (c, next) => {
+  const mode = authMode(c.env);
+  if (mode === "stem") return next();
+  if (mode === "password") return login.fetch(c.req.raw, c.env);
+  return c.json({ error: "not found" }, 404);
+});
 app.route("/", signin);
 
 // ---------------------------------------------------------------------- mcp
@@ -174,18 +185,64 @@ function expiresAt(v: unknown): number | null {
 }
 
 const admin = new Hono<App>();
+// A named admin's token (src/admins.ts) or the shared ADMIN_TOKEN, which stays as the break-glass path.
+// Every call that passes is written to the admin audit log with its actor, target and result.
 admin.use("*", async (c, next) => {
-  const token = c.env.ADMIN_TOKEN;
-  if (!token) throw new HttpError(404, "admin API is disabled (no ADMIN_TOKEN set)");
-  if (!safeEqual(bearer(c), token)) throw new HttpError(401, "invalid admin token");
-  await next();
+  const given = bearer(c);
+  let actor: AdminActor | null = null;
+  if (given.startsWith(ADMIN_TOKEN_PREFIX)) {
+    actor = await adminByToken(c.env, given);
+    if (!actor) throw new HttpError(401, "invalid admin token");
+  } else {
+    const token = c.env.ADMIN_TOKEN;
+    if (!token) throw new HttpError(404, "admin API is disabled (no ADMIN_TOKEN set)");
+    if (!safeEqual(given, token)) throw new HttpError(401, "invalid admin token");
+    actor = BREAK_GLASS;
+  }
+  c.set("admin", actor);
+  let status = 500;
+  try {
+    await next();
+    status = c.res.status;
+  } finally {
+    await recordAdminCall(c.env, { actor, method: c.req.method, path: c.req.path, target: c.get("auditTarget") ?? targetFromPath(c.req.path), status });
+  }
+});
+
+admin.post("/admins", async (c) => {
+  const b = await body<{ name?: string; email?: string; expiresAt?: number | string }>(c);
+  const name = str(b.name, "name", 120)?.trim();
+  if (!name) throw new HttpError(400, "name is required");
+  const email = str(b.email, "email", 254)?.trim().toLowerCase() || null;
+  if (email && !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, "email must be an email address");
+  const created = await createAdmin(c.env, { name, email, expiresAt: expiresAt(b.expiresAt) }, c.get("admin"));
+  c.set("auditTarget", `admins:${created.admin.id}`);
+  return c.json({ ...created, note: "Store the token now. It is not shown again." }, 201);
+});
+
+admin.get("/admins", async (c) => c.json({ admins: await listAdmins(c.env) }));
+
+admin.delete("/admins/:id", async (c) => {
+  if (!(await revokeAdmin(c.env, c.req.param("id")))) throw new HttpError(404, "no active admin with this id");
+  return c.json({ revoked: true });
+});
+
+admin.get("/audit", async (c) => {
+  const num = (name: string) => {
+    const v = c.req.query(name);
+    if (v !== undefined && !/^\d{1,15}$/.test(v)) throw new HttpError(400, `${name} must be a number`);
+    return v === undefined ? undefined : Number(v);
+  };
+  return c.json(await listAdminAudit(c.env, { limit: num("limit"), before: num("before"), actor: c.req.query("actor") }));
 });
 
 admin.post("/users", async (c) => {
   const b = await body<{ name?: string }>(c);
   const name = str(b.name, "name", 120)?.trim();
   if (!name) throw new HttpError(400, "name is required");
-  return c.json(await createUser(c.env, name), 201);
+  const user = await createUser(c.env, name);
+  c.set("auditTarget", `users:${user.id}`);
+  return c.json(user, 201);
 });
 
 admin.post("/clients", async (c) => {
@@ -202,6 +259,7 @@ admin.post("/clients", async (c) => {
     label: str(b.label, "label", 120)?.trim() || null,
     expiresAt: expiresAt(b.expiresAt),
   });
+  c.set("auditTarget", `clients:${created.client.id}`);
   return c.json({ ...created, note: "Store the apiKey now. It is not shown again." }, 201);
 });
 
@@ -473,6 +531,12 @@ mem.get("/export", async (c) => {
   if (!client.grants.read.includes("project:*") || !can(client, "read", "profile")) {
     throw new HttpError(403, "export needs read access to profile and all projects");
   }
+  const section = c.req.query("section");
+  if (section === "conversations" || section === "audit") {
+    const limit = c.req.query("limit");
+    return c.json(await memory(c).exportSection(client, section, c.req.query("after") ?? "", limit === undefined ? undefined : Number(limit)));
+  }
+  if (section !== undefined && section !== "memory") throw new HttpError(400, "section must be one of memory, conversations, audit");
   return c.json(await memory(c).exportPage(client, c.req.query("after") ?? "", Number(c.req.query("limit") ?? 500)));
 });
 
@@ -589,7 +653,7 @@ export default {
   /** Every 10 minutes: reconcile with stem. Nightly: reflection for every person (consolidation, decay, profile distillation). */
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
     if (event.cron === RECONCILE_CRON) {
-      if (stemProblem(env)) return;
+      if (authMode(env) !== "stem" || stemProblem(env)) return;
       ctx.waitUntil(
         reconcile(env).then(
           (r) => console.log("reconcile", JSON.stringify({ ...r, errors: r.errors.length })),

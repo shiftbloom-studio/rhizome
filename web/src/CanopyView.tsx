@@ -7,6 +7,7 @@
 import { type CanopyHit, Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useState } from "react";
 import { describeBuilding, regionId, toCanopy } from "./canopyData";
+import { explain, scopeKind } from "./explain";
 import { lit, paint, type Reading } from "./readings";
 import type { Graph, Wall } from "./types";
 
@@ -60,10 +61,29 @@ export function CanopyView({ graph, highlight, changed, selected, onSelect, redu
   const inset = useInset(rightPanel);
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
   const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
+  // The part of the map the lens is on, and what it holds in words (explain.ts).
+  const [focus, setFocus] = useState<string | null>(null);
+  const [explained, setExplained] = useState(true);
+  const told = useMemo(() => {
+    const region = focus ? data.regions.find((r) => r.id === focus) : undefined;
+    if (!region) return null;
+    const parent = new Map(data.regions.map((r) => [r.id, r.parent ?? null] as const));
+    const inside = (id: string | null | undefined): boolean => {
+      for (let at = id ?? null; at; at = parent.get(at) ?? null) if (at === region.id) return true;
+      return false;
+    };
+    const ids = new Set(data.nodes.filter((n) => inside(n.region)).map((n) => n.id));
+    const building = data.buildings.get(region.id);
+    const what = building ? describeBuilding(building).what : region.parent ? `a topic in ${names.get(region.parent) ?? "this scope"}` : scopeKind(region.id.replace(/^scope:/, ""));
+    const lines = explain(graph.nodes.filter((n) => ids.has(n.id)), (ms) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" }));
+    return lines.length ? { name: region.label, what, lines } : null;
+  }, [focus, data, graph, names]);
   const kinds = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n.type === "note" ? (n.kind ?? "note") : n.type === "episode" ? "conversation" : (n.kind ?? "entity")])), [graph]);
 
   return (
+    <>
     <Voronoi3D
+      onFocusChange={setFocus}
       regions={data.regions}
       nodes={nodes}
       hubs={data.hubs}
@@ -102,5 +122,16 @@ export function CanopyView({ graph, highlight, changed, selected, onSelect, redu
         );
       }}
     />
+    {told && (
+      <aside className={`explain${explained ? "" : " folded"}`} style={{ left: inset.left + 16, bottom: inset.bottom + 16 }} aria-live="polite" aria-label={`What ${told.name} holds`}>
+        <button className="explain-head" onClick={() => setExplained(!explained)} aria-expanded={explained}>
+          <span className="label">{told.what}</span>
+          <strong>{told.name}</strong>
+          <span className="muted">{explained ? "Hide" : "What is in here?"}</span>
+        </button>
+        {explained && <ul>{told.lines.map((l) => <li key={l}>{l}</li>)}</ul>}
+      </aside>
+    )}
+    </>
   );
 }

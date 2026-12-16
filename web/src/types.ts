@@ -14,6 +14,8 @@ export interface GraphNode {
   agent: string | null;
   provider: string | null;
   t: string | null;
+  /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
+  dreamed_at?: string | null;
   weight: number;
 }
 
@@ -56,6 +58,17 @@ export interface Stats {
     /** Kinds of work no dreamer of the person can do (only with mode "only"), and why. */
     unserved: { class: string; open: number; why: string; needs_context?: number; largest_context?: number }[];
     dreamers: { name: string; model: string | null; version: string | null; last_seen: string; exam: string; thoughts_done: number; holding: number; holding_since: string | null; timed_out: number }[];
+  };
+  /** Only with dreaming on: today's work and cost, and whether it holds back. */
+  dreaming?: {
+    today: { groups: number; changes: number; rejected: number; tokens_in: number; tokens_out: number };
+    daily_limit: number | null;
+    resting: boolean;
+    paused: boolean;
+    /** Questions that wait for the person. */
+    questions: number;
+    passes: number;
+    last_pass_done: string | null;
   };
 }
 
@@ -203,4 +216,8 @@ export interface DreamChange {
   can_undo: boolean;
   /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */
   state?: "done" | "asked" | "accepted" | "declined" | "expired";
+  /** Questions only: why dreaming did not decide this by itself. */
+  blocked?: string;
+  /** A question the person can still answer here. */
+  can_answer?: boolean;
 }

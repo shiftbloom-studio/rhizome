@@ -4,9 +4,10 @@ import { api, DREAMS_PAGE } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { Journal, touched } from "./Journal";
+import { dreamingLine, Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { READINGS, type ReadingId, readGraph } from "./readings";
+import { decodeView, encodeView, openedHash } from "./viewLink";
 import type { DreamChange, Graph, Me, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
@@ -28,6 +29,9 @@ const savedView = (): View => {
 };
 /** Steps of the time slider; the last step shows everything. */
 const TIME_STEPS = 1000;
+/** The view a link asked for (viewLink.ts). Read once: afterwards the address follows the view, not the other way. */
+const opened = decodeView(openedHash());
+const openedReading = READINGS.find((r) => r.id === opened.reading)?.id;
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -35,21 +39,23 @@ export function App() {
   const [graph, setGraph] = useState<Graph | null>(null);
   /** The person's walls: the map names them on the projects they hold. Empty while walls are off. */
   const [walls, setWalls] = useState<Wall[]>([]);
-  const [scopes, setScopes] = useState<string[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [scopes, setScopes] = useState<string[] | null>(opened.scopes ?? null);
+  const [selected, setSelected] = useState<string | null>(opened.note ?? null);
+  const [query, setQuery] = useState(opened.q ?? "");
   const [result, setResult] = useState<SearchResult | null>(null);
   const [searching, setSearching] = useState(false);
-  const [reviewOnly, setReviewOnly] = useState(false);
+  /** The words of the search that is shown: the view link carries them. */
+  const [searched, setSearched] = useState("");
+  const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [view, setView] = useState<View>(savedView);
-  const [depth, setDepth] = useState(0);
-  const [timeStep, setTimeStep] = useState(TIME_STEPS);
+  const [view, setView] = useState<View>(opened.view ?? savedView);
+  const [depth, setDepth] = useState(opened.depth ?? 0);
+  const [timeStep, setTimeStep] = useState(Math.min(opened.time ?? TIME_STEPS, TIME_STEPS));
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
-  const [readingId, setReadingId] = useState<ReadingId>("source");
-  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set());
+  const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "source");
+  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
   const chooseView = (v: View) => {
     setView(v);
@@ -110,6 +116,7 @@ export function App() {
     setSearching(true);
     try {
       setResult(await api.search(q, scopes ?? undefined));
+      setSearched(q);
       setSelected(null);
     } catch (err) {
       setNotice(String((err as Error).message));
@@ -201,12 +208,60 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const answerDream = async (seq: number, apply: boolean) => {
+    try {
+      await api.answerDream(seq, apply);
+      setNotice(apply ? "Done. The change is in the journal and can be taken back like any other." : "Left as it is. Dreaming will not ask this again.");
+    } catch (err) {
+      // The notes have moved on since the question: the server says what stands in the way.
+      setNotice(`This question is closed: ${(err as Error).message}.`);
+    }
+    await Promise.all([openJournal(), load()]);
+  };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
     if (!journal || !graph) return null;
     const ids = new Set(graph.nodes.map((n) => n.id));
     return new Set([...touched(journal.changes)].filter((id) => ids.has(id)));
   }, [journal, graph]);
+
+  // A link asked for the journal or a search: open them once the memory is there. A note it names is already open.
+  const linked = me?.linked === true;
+  useEffect(() => {
+    if (!linked) return;
+    const note = opened.note ?? null;
+    if (opened.journal) void openJournal().then(() => setSelected(note));
+    else if (opened.q) void search().then(() => setSelected(note));
+    // Once per visit: the link is read when the memory first loads.
+  }, [linked]);
+
+  // The address follows the view, so the address bar always holds the link to what is on screen.
+  const fragment = encodeView({
+    view,
+    reading: readingId,
+    only: [...only],
+    scopes,
+    depth,
+    time: timeStep < TIME_STEPS ? timeStep : null,
+    review: reviewOnly,
+    note: selected,
+    journal: Boolean(journal),
+    q: result ? searched : "",
+  });
+  useEffect(() => {
+    if (!linked) return;
+    const t = setTimeout(() => window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${fragment ? `#${fragment}` : ""}`), 200);
+    return () => clearTimeout(t);
+  }, [fragment, linked]);
+  const copyLink = async () => {
+    const url = `${window.location.origin}${window.location.pathname}${window.location.search}${fragment ? `#${fragment}` : ""}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice("Link to this view copied. It holds no memory content: whoever opens it signs in and sees what they may see.");
+    } catch {
+      setNotice("Copying is not allowed here. The address bar holds the link to this view.");
+    }
+  };
 
   const reflect = async () => {
     try {
@@ -289,7 +344,8 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.dreaming?.questions ? ` · ${stats.dreaming.questions} ${stats.dreaming.questions === 1 ? "question" : "questions"}` : ""}</button>
+          <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
         </div>
@@ -335,6 +391,11 @@ export function App() {
             </button>
           </section>
         )}
+        {stats?.dreaming && (
+          <section>
+            <p className="muted">{dreamingLine(stats.dreaming)}</p>
+          </section>
+        )}
         {stats?.compute && stats.compute.jobs_waiting > 0 && (
           <section>
             <p className="muted">
@@ -353,8 +414,8 @@ export function App() {
           <section>
             <h2 className="label">read as</h2>
             <div className="chips" role="group" aria-label="What the colours show">
-              {/* "walls" only where a wall stands. */}
-              {READINGS.filter((r) => r.id !== "wall" || readingId === "wall" || walls.length > 0).map((r) => (
+              {/* "care" only where dreaming has read a note, "walls" only where a wall stands: otherwise each would show one grey class. */}
+              {READINGS.filter((r) => r.id === readingId || (r.id !== "care" || graph?.nodes.some((n) => n.dreamed_at)) && (r.id !== "wall" || walls.length > 0)).map((r) => (
                 <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
               ))}
             </div>
@@ -402,7 +463,7 @@ export function App() {
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
-        <Footer signOut={me.signOut} account={me.account} />
+        <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 
       {result && !selected && (
@@ -428,7 +489,7 @@ export function App() {
         </section>
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel
@@ -457,7 +518,25 @@ function Wordmark() {
   );
 }
 
-function Footer({ signOut, account }: { signOut?: string | null; account?: string | null }) {
+function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
+  const [exporting, setExporting] = useState(false);
+  // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
+  const exportMemory = async () => {
+    setExporting(true);
+    try {
+      const data = await api.exportAll();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `rhizome-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      onExportError?.(String((err as Error).message));
+    } finally {
+      setExporting(false);
+    }
+  };
   // The page's policy allows no form posts: sign out with fetch, then follow the server to stem's sign-out.
   const leave = async () => {
     const res = await fetch(signOut!, { method: "POST", credentials: "same-origin", headers: { "x-rhizome": "1" } }).catch(() => null);
@@ -471,6 +550,16 @@ function Footer({ signOut, account }: { signOut?: string | null; account?: strin
         <>
           {" · "}
           <a href={account} rel="noreferrer">stem account</a>
+        </>
+      )}
+      {onExportError && (
+        <>
+          {" · "}
+          <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
+          {" · audit trail as "}
+          <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
+          {" or "}
+          <a href="/ui/api/audit/export?format=jsonl" download title="The same audit trail, one JSON object per line">JSON Lines</a>
         </>
       )}
       {signOut && (
