@@ -4,7 +4,7 @@ import { api, DREAMS_PAGE } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { Journal, touched } from "./Journal";
+import { dreamingLine, Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { READINGS, type ReadingId, readGraph } from "./readings";
 import type { DreamChange, Graph, Me, SearchResult } from "./types";
@@ -194,6 +194,16 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const answerDream = async (seq: number, apply: boolean) => {
+    try {
+      await api.answerDream(seq, apply);
+      setNotice(apply ? "Done. The change is in the journal and can be taken back like any other." : "Left as it is. Dreaming will not ask this again.");
+    } catch (err) {
+      // The notes have moved on since the question: the server says what stands in the way.
+      setNotice(`This question is closed: ${(err as Error).message}.`);
+    }
+    await Promise.all([openJournal(), load()]);
+  };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
     if (!journal || !graph) return null;
@@ -281,7 +291,7 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.dreaming?.questions ? ` · ${stats.dreaming.questions} ${stats.dreaming.questions === 1 ? "question" : "questions"}` : ""}</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
         </div>
@@ -325,6 +335,11 @@ export function App() {
               <span className="seed" /> {stats.disputed} {stats.disputed === 1 ? "memory contradicts" : "memories contradict"} another one
               <span className="muted">{reviewOnly ? "Show everything" : "Review"}</span>
             </button>
+          </section>
+        )}
+        {stats?.dreaming && (
+          <section>
+            <p className="muted">{dreamingLine(stats.dreaming)}</p>
           </section>
         )}
         {stats?.compute && stats.compute.jobs_waiting > 0 && (
@@ -419,7 +434,7 @@ export function App() {
         </section>
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel
