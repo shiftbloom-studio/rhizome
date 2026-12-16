@@ -452,4 +452,9 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX dream_changes_note ON dream_changes (note);
   `,
+  // 16: when dreaming last read a note, as a seed or as a neighbour. Once the walk has read every
+  // new note, it reads again the notes it has not looked at for longest (DREAM_REVIEW_DAYS).
+  `
+  ALTER TABLE items ADD COLUMN dreamed_at INTEGER;
+  `,
 ];

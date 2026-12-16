@@ -519,6 +519,38 @@ describe("dreaming in the MemoryObject", () => {
     expect(dreamInputs).toHaveLength(calls);
   });
 
+  it("reads old notes again once they are due, a recalled one first, and is quiet until then", async () => {
+    now += DREAM_IDLE_MS;
+    await settle();
+    const calls = dreamInputs.length;
+    // Three weeks on, nothing is due: a reflection does not start a walk over old notes.
+    now += 21 * 86_400_000;
+    await mo.requestReflection(claude);
+    await settle();
+    now += DREAM_IDLE_MS;
+    await settle();
+    expect(dreamInputs).toHaveLength(calls);
+    // After DREAM_REVIEW_DAYS the notes are read again; the one that was recalled since leads.
+    const jenna = db.prepare("SELECT id FROM items WHERE content LIKE '%Jenna%' AND status = 'active'").get() as { id: string };
+    db.prepare("UPDATE items SET last_accessed = ? WHERE id = ?").run(now, jenna.id);
+    now += 10 * 86_400_000;
+    await mo.requestReflection(claude);
+    await settle();
+    now += DREAM_IDLE_MS;
+    await settle();
+    expect(dreamInputs.length).toBeGreaterThan(calls);
+    expect(dreamInputs[calls]!.split("\n")[0]).toContain("Jenna");
+    // Every note counts as read again: the next night is quiet.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND dreamed_at < ?").get(now - 86_400_000)).toEqual({ n: 0 });
+    const after = dreamInputs.length;
+    now += 86_400_000;
+    await mo.requestReflection(claude);
+    await settle();
+    now += DREAM_IDLE_MS;
+    await settle();
+    expect(dreamInputs).toHaveLength(after);
+  });
+
   it("stops at the daily budget and goes on from there the next day", async () => {
     make({ DREAM_DAILY_LIMIT: "1" });
     for (const [c, t] of [
