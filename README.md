@@ -250,6 +250,17 @@ Every admin call that passes authentication is logged: who made it (the named ad
 | `DELETE` | `/v1/admin/admins/:id` | Revokes the admin's token at once |
 | `GET` | `/v1/admin/audit` | The log, newest first. Optional `limit` (up to 500), `actor` (an admin id, or `admin-token` for the shared secret) and `before` (the `next` of the previous page) |
 
+### Deleting a person's memory
+
+Suspending someone keeps their memory. When a person leaves for good, an admin can delete everything: raw conversations (the copies in object storage too), notes, summaries with their history, vectors, open loops, standing orders, walls, the dreaming journal, the memory's own activity log, and then the person with their agent clients, keys, OAuth grants and sessions. This cannot be undone, so export first if anything should be kept.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `DELETE` | `/v1/admin/users/:id` | Without a body it changes nothing and answers what would go (counts, never content) and the phrase to confirm with. `{"confirm": "delete <name>"}`, with the person's name exactly as listed, starts the deletion and answers `202` |
+| `GET` | `/v1/admin/users/:id/deletion` | `none`, `deleting` (with the current step and any failures so far), or `deleted` with the time it finished |
+
+Once confirmed, the person is suspended at once and the memory deletes itself in batches in the background, so a large memory takes several steps. A step that fails is retried with backoff from where it stopped; calling `DELETE` again (or the nightly run) wakes a deletion that stalled. The admin audit log keeps the confirming call and a `WIPE` row when the person is gone; neither holds content. With stem, remove the person from rhizome's organizations in stem first: otherwise the next sync creates a new, empty memory for them. The preview says so when it applies.
+
 ### API keys
 
 A client can hold several keys, each with an optional label and expiry date. Keys are stored as SHA-256 hashes; the plain key is returned once. A key is refused as soon as its expiry has passed or it is revoked.

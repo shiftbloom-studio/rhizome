@@ -103,6 +103,24 @@ class LocalStorage {
     this.alarmTimer = null;
   }
 
+  /** Deletes everything this object stored, its alarm included (DurableObjectStorage.deleteAll). */
+  async deleteAll(): Promise<void> {
+    await this.deleteAlarm();
+    const objects = this.db
+      .prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view', 'table') AND name NOT LIKE 'sqlite_%' AND name != '_node_alarm'")
+      .all() as { type: string; name: string; sql: string | null }[];
+    // Triggers and views first, then virtual tables (full-text search; dropping one drops its shadow tables), then the rest.
+    const rank = (o: { type: string; sql: string | null }) => (o.type !== "table" ? 0 : /^CREATE VIRTUAL/i.test(o.sql ?? "") ? 1 : 2);
+    objects.sort((a, b) => rank(a) - rank(b));
+    // All or nothing, like deleteAll on a SQLite-backed Durable Object.
+    this.transactionSync(() => {
+      for (const o of objects) this.db.exec(`DROP ${o.type.toUpperCase()} IF EXISTS "${o.name.replaceAll('"', '""')}"`);
+    });
+    // Nothing of the old pages stays in the file or its write-ahead log.
+    this.db.exec("VACUUM");
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+
   /** Re-arms a stored alarm, e.g. after a restart. */
   async resume(): Promise<void> {
     const at = await this.getAlarm();
