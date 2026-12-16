@@ -190,4 +190,6 @@ export interface DreamChange {
   members?: string[];
   undone_at: string | null;
   can_undo: boolean;
+  /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */
+  state?: "done" | "asked" | "accepted" | "declined" | "expired";
 }

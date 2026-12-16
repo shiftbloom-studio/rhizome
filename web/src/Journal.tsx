@@ -18,10 +18,13 @@ export function describeChange(c: DreamChange): { did: string; before: string; a
   return { did: n ? `wrote a summary of ${n} notes` : "wrote a summary", before: "", after: "summary" };
 }
 
+/** The changes that were made: questions dreaming asked are no changes, whatever their answer. */
+export const made = (changes: DreamChange[]): DreamChange[] => changes.filter((c) => !c.state || c.state === "done");
+
 /** Ids of the notes the changes touched: the grove lights these. */
 export function touched(changes: DreamChange[]): Set<string> {
   const out = new Set<string>();
-  for (const c of changes) {
+  for (const c of made(changes)) {
     if (c.undone_at) continue;
     out.add(c.note);
     if (c.other) out.add(c.other);
@@ -40,7 +43,8 @@ interface Props {
   onClose: () => void;
 }
 
-export function Journal({ changes, more, onMore, onSelect, onUndo, onClose }: Props) {
+export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose }: Props) {
+  const changes = made(rows);
   let last = "";
   return (
     <section className="results journal" aria-label="Dream journal">
