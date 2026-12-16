@@ -114,8 +114,12 @@ export async function provision(env: Env, p: StemPerson, verified?: () => Promis
  */
 async function syncMemory(env: Env, userId: string): Promise<void> {
   const db = env.CONTROL_DB;
-  const row = await db.prepare("SELECT suspended_at, memory_pending_at FROM users WHERE id = ?").bind(userId).first<{ suspended_at: number | null; memory_pending_at: number | null }>();
-  if (!row) return;
+  const row = await db
+    .prepare("SELECT suspended_at, memory_pending_at, deleting_at FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ suspended_at: number | null; memory_pending_at: number | null; deleting_at: number | null }>();
+  // A person whose memory is being deleted stays paused; the deletion removes the row when it is done.
+  if (!row || row.deleting_at !== null) return;
   const suspended = row.suspended_at !== null;
   await memory(env, userId).provision(userId, suspended);
   await db
@@ -132,7 +136,7 @@ async function syncMemory(env: Env, userId: string): Promise<void> {
 
 /** Lifts a suspension (sign-in of someone who is back in stem, or reconcile). */
 export async function restore(env: Env, userId: string): Promise<boolean> {
-  const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NOT NULL").bind(Date.now(), userId).run();
+  const res = await env.CONTROL_DB.prepare("UPDATE users SET suspended_at = NULL, memory_pending_at = ? WHERE id = ? AND suspended_at IS NOT NULL AND deleting_at IS NULL").bind(Date.now(), userId).run();
   if (!res.meta.changes) return false;
   await syncMemory(env, userId).catch((e: unknown) => console.error("resuming a memory failed:", oneLine(e)));
   return true;

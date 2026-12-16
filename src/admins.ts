@@ -120,3 +120,31 @@ export async function listAdminAudit(env: Env, opts: { limit?: number; before?: 
     .all<{ id: number }>();
   return { entries: results, next: results.length === limit ? (results.at(-1)?.id ?? null) : null };
 }
+
+/**
+ * The last step of deleting a person (src/memory-object.ts, wipe): their row goes, with clients, keys,
+ * OAuth grants and sessions by cascade, and the admin audit log gets a `WIPE` row in the same
+ * transaction. The log does not reference users, so the row stays after the person is gone.
+ * Throws when the row exists but is not marked for deletion. Answers false when the row is gone already.
+ */
+export async function finishUserDeletion(env: Env, userId: string, by: AdminActor): Promise<boolean> {
+  const db = env.CONTROL_DB;
+  const row = await db.prepare("SELECT deleting_at FROM users WHERE id = ?").bind(userId).first<{ deleting_at: number | null }>();
+  if (!row) return false;
+  if (row.deleting_at === null) throw new Error("this person is not marked for deletion");
+  await db.batch([
+    db.prepare("DELETE FROM users WHERE id = ? AND deleting_at IS NOT NULL").bind(userId),
+    db
+      .prepare("INSERT INTO admin_audit (at, actor_kind, actor_id, actor_name, method, path, target, status) VALUES (?, ?, ?, ?, 'WIPE', ?, ?, 200)")
+      .bind(Date.now(), by.kind, by.id, by.name, `/v1/admin/users/${userId}`, `users:${userId}`),
+  ]);
+  return true;
+}
+
+/** When a person's deletion finished, from the `WIPE` row of the admin audit log, or null. */
+export async function userDeletedAt(env: Env, userId: string): Promise<number | null> {
+  const row = await env.CONTROL_DB.prepare("SELECT at FROM admin_audit WHERE method = 'WIPE' AND target = ? ORDER BY id DESC LIMIT 1")
+    .bind(`users:${userId}`)
+    .first<{ at: number }>();
+  return row ? Number(row.at) : null;
+}

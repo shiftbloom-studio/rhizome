@@ -13,6 +13,7 @@ import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallNa
 import { can, type Client } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
 import { newId } from "./ids";
+import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
   DREAMER_TTL_MS,
@@ -522,6 +523,14 @@ export function sameText(a: unknown, b: unknown): boolean {
 /** Characters of raw conversation per export page (see exportSection). */
 export const EXPORT_PAGE_CHARS = 4_000_000;
 
+/** Keys per R2 delete and ids per Vectorize delete while a memory is deleted (R2 takes up to 1000). */
+export const WIPE_BATCH = 500;
+/** How long one alarm of a deletion works before the next alarm takes over. */
+const WIPE_STEP_MS = 15_000;
+/** The steps of a deletion, in order: raw copies, raw copies a failed forget left, vectors, vectors of deleted items, then the person's row and this object's storage. */
+const WIPE_PHASES = ["raw", "purges", "vectors", "outbox", "control"] as const;
+type WipePhase = (typeof WIPE_PHASES)[number];
+
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
 
@@ -568,6 +577,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private userId(client: Client): string {
+    if (this.wiping) throw new Error("this memory is being deleted");
     const row = this.sql.exec("SELECT value FROM meta WHERE key = 'user_id'").toArray()[0];
     if (row) {
       if (row.value !== client.userId) throw new Error("client does not belong to this memory");
@@ -2345,6 +2355,8 @@ export class MemoryObject extends DurableObject<Env> {
   async provision(userId: string, suspended = false): Promise<{ userId: string; suspended: boolean }> {
     const owner = this.meta("user_id");
     if (owner && owner !== userId) throw new Error("this memory belongs to another person");
+    // A memory that is being deleted stays paused, whatever stem says about the person meanwhile.
+    if (this.wiping) return { userId, suspended: true };
     if (!owner) this.setMeta("user_id", userId);
     const was = this.meta("suspended") === "1";
     this.setMeta("suspended", suspended ? "1" : "0");
@@ -2430,6 +2442,8 @@ export class MemoryObject extends DurableObject<Env> {
    * and deduplication of new notes), then due jobs (fact extraction, reflection).
    */
   async alarm(): Promise<void> {
+    // Being deleted: the deletion is the only work left (wipeStep).
+    if (this.wiping) return this.wipeStep();
     const userId = this.meta("user_id");
     if (!userId) return;
     // Suspended in stem (src/people.ts): no background work until provision() lifts it.
@@ -5968,6 +5982,128 @@ export class MemoryObject extends DurableObject<Env> {
     this.queueRecords();
     await this.kick();
     return { undone: true };
+  }
+
+  // ---------------------------------------------------------------- deletion
+
+  private get wiping(): boolean {
+    return this.meta("wipe") === "1";
+  }
+
+  private ownedBy(userId: string): void {
+    const owner = this.meta("user_id");
+    if (owner && owner !== userId) throw new Error("this memory belongs to another person");
+  }
+
+  /** What deleting this memory removes, as counts. Never content. */
+  wipePreview(userId: string) {
+    this.ownedBy(userId);
+    const one = (q: string) => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
+    return {
+      conversations: one("SELECT COUNT(*) AS n FROM episodes"),
+      notes: one("SELECT COUNT(*) AS n FROM items WHERE kind = 'note'"),
+      items: one("SELECT COUNT(*) AS n FROM items"),
+      summaries: one("SELECT COUNT(*) AS n FROM blocks"),
+      loops: one("SELECT COUNT(*) AS n FROM loops"),
+      orders: one("SELECT COUNT(*) AS n FROM orders"),
+      auditRows: one("SELECT COUNT(*) AS n FROM audit"),
+    };
+  }
+
+  /**
+   * Starts deleting this whole memory, or wakes a deletion that already runs (it goes on where it
+   * stopped). From here on every call is refused and no background work runs. The alarm deletes the
+   * raw copies in R2 and the vectors in Vectorize in batches, then the person's row in the control
+   * database (with a `WIPE` row in the admin audit log), then this object's storage. Called by
+   * DELETE /v1/admin/users/:id once the row is marked (users.deleting_at).
+   */
+  async startWipe(userId: string, by: AdminActor) {
+    this.ownedBy(userId);
+    if (!this.wiping) {
+      this.ctx.storage.transactionSync(() => {
+        if (!this.meta("user_id")) this.setMeta("user_id", userId);
+        this.setMeta("suspended", "1");
+        this.setMeta("wipe_by", JSON.stringify({ kind: by.kind, id: by.id, name: by.name }));
+        this.setMeta("wipe_phase", "raw");
+        this.setMeta("wipe_after", "");
+        this.setMeta("wipe_started_at", String(Date.now()));
+        this.setMeta("wipe", "1");
+      });
+    }
+    await this.ctx.storage.setAlarm(Date.now() + 100);
+    return this.wipeProgress();
+  }
+
+  /** Where a deletion stands: the step it is on, and failures so far (retried with backoff). */
+  wipeProgress() {
+    if (!this.wiping) return { state: "none" as const };
+    return {
+      state: "deleting" as const,
+      step: (this.meta("wipe_phase") ?? "raw") as WipePhase,
+      startedAt: Number(this.meta("wipe_started_at") ?? 0),
+      failures: Number(this.meta("wipe_failures") ?? 0),
+      lastError: this.meta("wipe_error"),
+    };
+  }
+
+  /** One alarm's share of a deletion. Progress is kept in meta after every batch, so a run that stops resumes. */
+  private async wipeStep(): Promise<void> {
+    const userId = this.meta("user_id");
+    if (!userId) return;
+    const until = Date.now() + WIPE_STEP_MS;
+    try {
+      while (Date.now() < until) {
+        const phase = (this.meta("wipe_phase") ?? "raw") as WipePhase;
+        if (phase === "control") {
+          await finishUserDeletion(this.env, userId, JSON.parse(this.meta("wipe_by") ?? "null") as AdminActor);
+          // Everything this object stored, the deletion's own progress included.
+          await this.ctx.storage.deleteAlarm();
+          await this.ctx.storage.deleteAll();
+          return;
+        }
+        const last = await this.wipeBatch(userId, phase, this.meta("wipe_after") ?? "");
+        this.ctx.storage.transactionSync(() => {
+          if (last !== null) this.setMeta("wipe_after", last);
+          else {
+            this.setMeta("wipe_phase", WIPE_PHASES[WIPE_PHASES.indexOf(phase) + 1]!);
+            this.setMeta("wipe_after", "");
+          }
+        });
+      }
+      await this.ctx.storage.setAlarm(Date.now() + 100);
+    } catch (e) {
+      const failures = Number(this.meta("wipe_failures") ?? 0) + 1;
+      this.setMeta("wipe_failures", String(failures));
+      this.setMeta("wipe_error", String(e instanceof Error ? e.message : e).slice(0, 300));
+      console.error("memory deletion step failed", userId, String(e));
+      await this.ctx.storage.setAlarm(Date.now() + Math.min(2 ** Math.min(failures, 9) * 1000, 300_000));
+    }
+  }
+
+  /**
+   * Deletes one batch outside this object for a step and answers the last key it covered, or null when the
+   * step has nothing left. Rows here stay until the end, so a batch that fails is simply sent again.
+   */
+  private async wipeBatch(userId: string, phase: Exclude<WipePhase, "control">, after: string): Promise<string | null> {
+    // Only this person's raw copies: their keys start with users/<id>/ (addEpisode).
+    const own = (keys: string[]) => keys.filter((k) => k.startsWith(`users/${userId}/`));
+    if (phase === "raw" || phase === "purges") {
+      const rows =
+        phase === "raw"
+          ? this.sql.exec("SELECT id AS k, r2_key AS r2 FROM episodes WHERE id > ? ORDER BY id LIMIT ?", after, WIPE_BATCH).toArray()
+          : this.sql.exec("SELECT seq AS k, ref AS r2 FROM jobs WHERE kind = 'purge' AND seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, WIPE_BATCH).toArray();
+      if (!rows.length) return null;
+      const keys = own(rows.map((r) => String(r.r2)));
+      if (keys.length) await this.env.EPISODES.delete(keys);
+      return String(rows[rows.length - 1]!.k);
+    }
+    const rows =
+      phase === "vectors"
+        ? this.sql.exec("SELECT id AS k, id FROM items WHERE id > ? ORDER BY id LIMIT ?", after, WIPE_BATCH).toArray()
+        : this.sql.exec("SELECT seq AS k, item_id AS id FROM outbox WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, WIPE_BATCH).toArray();
+    if (!rows.length) return null;
+    await this.env.VECTORS.deleteByIds([...new Set(rows.map((r) => String(r.id)))]);
+    return String(rows[rows.length - 1]!.k);
   }
 
   private meta(key: string): string | null {

@@ -5,7 +5,7 @@
 
 import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
-import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, type AdminActor } from "./admins";
+import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { ForbiddenError, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
 import { can, isValidScope, isValidSlug, readsEverything, recallScopes, type Client, type Grants } from "./scopes";
@@ -284,6 +284,61 @@ admin.patch("/users/:id", async (c) => {
 });
 
 admin.get("/users/:id/clients", async (c) => c.json({ clients: await listClients(c.env, c.req.param("id")) }));
+
+const userMemory = (env: Env, userId: string) => env.MEMORY.get(env.MEMORY.idFromName(`user:${userId}`));
+
+/**
+ * Deletes a person's whole memory (offboarding), for good: raw conversations, notes, summaries, vectors,
+ * journal, the memory's own activity log, then the person with their clients, keys and sessions.
+ * Without a body it changes nothing and answers what would go (counts, no content) and the
+ * confirmation to send: `{"confirm": "delete <name>"}`. Once confirmed the person is suspended at
+ * once and the memory deletes itself in steps (a large memory takes several); calling again wakes a
+ * deletion that stalled. The admin audit log keeps this call and a `WIPE` row when it is done.
+ */
+admin.delete("/users/:id", async (c) => {
+  const id = c.req.param("id");
+  const db = c.env.CONTROL_DB;
+  const row = await db
+    .prepare("SELECT id, name, email, stem_sub, deleting_at FROM users WHERE id = ?")
+    .bind(id)
+    .first<{ id: string; name: string; email: string | null; stem_sub: string | null; deleting_at: number | null }>();
+  if (!row) throw new HttpError(404, (await userDeletedAt(c.env, id)) ? "this person was deleted already" : "unknown user");
+  const b = await body<{ confirm?: unknown }>(c);
+  const phrase = `delete ${row.name}`;
+  const actor = c.get("admin");
+  if (row.deleting_at === null) {
+    if (b.confirm === undefined) {
+      return c.json({
+        user: { id: row.id, name: row.name, email: row.email },
+        deletes: await userMemory(c.env, id).wipePreview(id),
+        confirm: phrase,
+        note: `This cannot be undone. Send {"confirm": "${phrase}"} to delete everything listed, the person and their agent keys.`,
+        // reconcile creates people for every member of rhizome's organizations in stem.
+        ...(authMode(c.env) === "stem" && row.stem_sub ? { stem: "Remove this person from rhizome's organizations in stem first, or the next sync gives them a new, empty memory." } : {}),
+      });
+    }
+    if (b.confirm !== phrase) throw new HttpError(400, `confirm must be exactly "${phrase}"`);
+    const now = Date.now();
+    await db
+      .prepare("UPDATE users SET deleting_at = ?, deleting_by = ?, suspended_at = COALESCE(suspended_at, ?) WHERE id = ? AND deleting_at IS NULL")
+      .bind(now, JSON.stringify({ kind: actor.kind, id: actor.id, name: actor.name }), now, id)
+      .run();
+  }
+  return c.json({ user: { id: row.id, name: row.name }, deletion: await userMemory(c.env, id).startWipe(id, actor) }, 202);
+});
+
+/** Where a person's deletion stands: `none`, `deleting` (with its step), or `deleted` once the person is gone. */
+admin.get("/users/:id/deletion", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.CONTROL_DB.prepare("SELECT deleting_at FROM users WHERE id = ?").bind(id).first<{ deleting_at: number | null }>();
+  if (!row) {
+    const at = await userDeletedAt(c.env, id);
+    if (!at) throw new HttpError(404, "unknown user");
+    return c.json({ state: "deleted", at });
+  }
+  if (row.deleting_at === null) return c.json({ state: "none" });
+  return c.json({ ...(await userMemory(c.env, id).wipeProgress()), confirmedAt: row.deleting_at });
+});
 
 // People from stem (src/people.ts, docs/stem.md).
 admin.use("/stem/*", async (c, next) => {
@@ -676,9 +731,12 @@ export default {
       return;
     }
     const { results } = await env.CONTROL_DB.prepare("SELECT id FROM users WHERE suspended_at IS NULL").all<{ id: string }>();
+    // Deletions that were confirmed: wake each one, in case its run stopped (it goes on where it was).
+    const deleting = await env.CONTROL_DB.prepare("SELECT id, deleting_by FROM users WHERE deleting_at IS NOT NULL").all<{ id: string; deleting_by: string }>();
     ctx.waitUntil(
       Promise.allSettled([
         ...results.map((u) => env.MEMORY.get(env.MEMORY.idFromName(`user:${u.id}`)).requestReflection()),
+        ...deleting.results.map((u) => env.MEMORY.get(env.MEMORY.idFromName(`user:${u.id}`)).startWipe(u.id, JSON.parse(u.deleting_by) as AdminActor)),
         cleanupOAuth(env),
       ]),
     );
