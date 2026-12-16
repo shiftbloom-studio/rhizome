@@ -16,6 +16,8 @@ export interface AdminActor {
   kind: "admin" | "token";
   id: string;
   name: string;
+  /** When a named admin's token stops working (epoch ms); null or absent = never. */
+  expiresAt?: number | null;
 }
 
 export const BREAK_GLASS: AdminActor = { kind: "token", id: BREAK_GLASS_ID, name: "ADMIN_TOKEN" };
@@ -52,13 +54,13 @@ export async function adminByToken(env: Env, token: string): Promise<AdminActor 
   const hash = await sha256Hex(token);
   const now = Date.now();
   const row = await env.CONTROL_DB.prepare(
-    "SELECT id, name, last_used_at FROM admins WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+    "SELECT id, name, last_used_at, expires_at FROM admins WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
   )
     .bind(hash, now)
-    .first<{ id: string; name: string; last_used_at: number | null }>();
+    .first<{ id: string; name: string; last_used_at: number | null; expires_at: number | null }>();
   if (!row) return null;
   if (!row.last_used_at || now - row.last_used_at > 60_000) await env.CONTROL_DB.prepare("UPDATE admins SET last_used_at = ? WHERE id = ?").bind(now, row.id).run();
-  return { kind: "admin", id: row.id, name: row.name };
+  return { kind: "admin", id: row.id, name: row.name, expiresAt: row.expires_at };
 }
 
 export interface AdminCall {
@@ -67,6 +69,16 @@ export interface AdminCall {
   path: string;
   target: string | null;
   status: number;
+}
+
+/**
+ * The expiry of an admin that `by` creates: an admin whose own token expires cannot create one that
+ * outlives it, so a missing or later expiry is capped at the creator's. The break-glass token and
+ * admins without an expiry pass the wanted value through.
+ */
+export function successorExpiry(by: AdminActor, wanted: number | null): number | null {
+  if (by.kind !== "admin" || by.expiresAt == null) return wanted;
+  return wanted === null || wanted > by.expiresAt ? by.expiresAt : wanted;
 }
 
 /** Writes one audit row. A failed write is logged and does not undo the call that already ran. */

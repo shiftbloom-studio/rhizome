@@ -14,6 +14,8 @@ export interface GraphNode {
   agent: string | null;
   provider: string | null;
   t: string | null;
+  /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
+  dreamed_at?: string | null;
   weight: number;
 }
 

@@ -520,6 +520,9 @@ export function sameText(a: unknown, b: unknown): boolean {
   return norm(a) === norm(b);
 }
 
+/** Characters of raw conversation per export page (see exportSection). */
+export const EXPORT_PAGE_CHARS = 4_000_000;
+
 /** Keys per R2 delete and ids per Vectorize delete while a memory is deleted (R2 takes up to 1000). */
 export const WIPE_BATCH = 500;
 /** How long one alarm of a deletion works before the next alarm takes over. */
@@ -1661,7 +1664,7 @@ export class MemoryObject extends DurableObject<Env> {
     const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
     if (after === "") this.audit(client, "export", { section });
     if (section === "audit") {
-      const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 1000)).toArray();
+      const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
       return {
         audit: rows.map((r) => ({ seq: Number(r.seq), at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null })),
         next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
@@ -1669,8 +1672,15 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const rows = this.sql.exec("SELECT * FROM episodes WHERE id > ? ORDER BY id LIMIT ?", after, size(20, 50)).toArray();
     const conversations = [];
+    // Raw copies load whole and cross RPC (32 MiB cap): a page also ends once it holds about
+    // EXPORT_PAGE_CHARS characters of conversation, but always carries at least one.
+    let chars = 0;
+    let last: string | null = null;
     for (const r of rows) {
+      if (conversations.length && chars + Number(r.chars) > EXPORT_PAGE_CHARS) break;
+      last = String(r.id);
       if (!can(client, "read", String(r.scope))) continue;
+      chars += Number(r.chars);
       const obj = await this.env.EPISODES.get(String(r.r2_key));
       conversations.push({
         id: String(r.id),
@@ -1687,7 +1697,7 @@ export class MemoryObject extends DurableObject<Env> {
         raw: obj ? await obj.json() : null,
       });
     }
-    return { conversations, next: rows.length ? String(rows[rows.length - 1]!.id) : null };
+    return { conversations, next: last };
   }
 
   stats(client: Client) {

@@ -70,6 +70,15 @@ describe("upgrade to stem", () => {
       expect(me.userId).toBe("owner");
       expect(me.stats.notes).toBe(1);
 
+      // The audit trail comes as a file, and the export is in the trail from then on.
+      const trail = await call("/ui/api/audit/export", { headers: { cookie: session } });
+      expect(trail.headers.get("content-disposition")).toMatch(/^attachment; filename="rhizome-audit-.+\.csv"$/);
+      const lines = (await trail.text()).trim().split("\r\n");
+      expect(lines[0]).toBe("seq,at,client,action,detail");
+      expect(lines.length).toBeGreaterThan(1);
+      const again = (await (await call("/ui/api/audit/export?format=jsonl", { headers: { cookie: session } })).text()).trim().split("\n").map((l) => JSON.parse(l) as { action: string; detail: { section?: string } | null });
+      expect(again.some((a) => a.action === "export" && a.detail?.section === "audit")).toBe(true);
+
       // Reconcile: the friend is not in stem yet and has no stem_sub, so nothing happens to them.
       const r = (await (await call("/v1/admin/stem/sync", { method: "POST", headers: { authorization: "Bearer admin-token" } })).json()) as Record<string, unknown>;
       expect(r).toMatchObject({ created: 0, linked: 0, suspended: 0, restored: 0, complete: true });

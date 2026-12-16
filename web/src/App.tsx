@@ -8,7 +8,7 @@ import { dreamingLine, Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { READINGS, type ReadingId, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
-import type { DreamChange, Graph, Me, SearchResult } from "./types";
+import type { DreamChange, Graph, Me, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
@@ -37,6 +37,8 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
+  /** The person's walls: the map names them on the projects they hold. Empty while walls are off. */
+  const [walls, setWalls] = useState<Wall[]>([]);
   const [scopes, setScopes] = useState<string[] | null>(opened.scopes ?? null);
   const [selected, setSelected] = useState<string | null>(opened.note ?? null);
   const [query, setQuery] = useState(opened.q ?? "");
@@ -68,7 +70,12 @@ export function App() {
     try {
       const m = await api.me();
       setMe(m);
-      if (m.linked) setGraph(await api.graph(scopes ?? undefined));
+      if (m.linked) {
+        // Walls are an extra on the map: without them (off, or an older server) it shows as before.
+        const [g, w] = await Promise.all([api.graph(scopes ?? undefined), api.walls().catch(() => ({ walls: [] as Wall[] }))]);
+        setGraph(g);
+        setWalls(w.walls ?? []);
+      }
     } catch (e) {
       setError(String((e as Error).message));
     }
@@ -151,7 +158,7 @@ export function App() {
   }, [visible]);
   const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
 
-  const reading = useMemo(() => (visible ? readGraph(visible, readingId, Date.now()) : null), [visible, readingId]);
+  const reading = useMemo(() => (visible ? readGraph(visible, readingId, Date.now(), walls) : null), [visible, readingId, walls]);
   // A picked class whose last node left the map (another scope, the review filter) no longer dims anything.
   const only = useMemo<ReadonlySet<string>>(() => new Set(reading ? reading.swatches.filter((s) => picked.has(s.key)).map((s) => s.key) : []), [reading, picked]);
   const chooseReading = (id: ReadingId) => {
@@ -298,6 +305,7 @@ export function App() {
             graph={visible}
             highlight={hits}
             changed={dreamt}
+            walls={walls}
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
@@ -406,7 +414,8 @@ export function App() {
           <section>
             <h2 className="label">read as</h2>
             <div className="chips" role="group" aria-label="What the colours show">
-              {READINGS.map((r) => (
+              {/* "care" only where dreaming has read a note, "walls" only where a wall stands: otherwise each would show one grey class. */}
+              {READINGS.filter((r) => r.id === readingId || (r.id !== "care" || graph?.nodes.some((n) => n.dreamed_at)) && (r.id !== "wall" || walls.length > 0)).map((r) => (
                 <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
               ))}
             </div>
@@ -547,6 +556,10 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
         <>
           {" · "}
           <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
+          {" · audit trail as "}
+          <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
+          {" or "}
+          <a href="/ui/api/audit/export?format=jsonl" download title="The same audit trail, one JSON object per line">JSON Lines</a>
         </>
       )}
       {signOut && (

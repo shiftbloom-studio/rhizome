@@ -199,7 +199,7 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
 | `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere |
 | `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown; optional `scope`, `kind`, `trust`, `fileName`) |
-| `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log; follow `next` with `after`. The explorer's "Export my memory" saves all three as one JSON file |
+| `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log (only for a client that reads every scope: `profile`, `project:*`, `agent:*`); a conversations page ends early once it holds about four million characters; follow `next` with `after`. The explorer's "Export my memory" saves all three as one JSON file |
 | `GET` | `/v1/memory/stats` | Counts and database size |
 | `GET` | `/v1/memory/me` | The calling client and its grants |
 
@@ -241,7 +241,7 @@ Admin endpoints take `Authorization: Bearer <token>`, where the token is a named
 
 ### Admins and the admin audit log
 
-Every admin call that passes authentication is logged: who made it (the named admin, or `ADMIN_TOKEN` for the shared secret), method, path, target, time and the status it ended with. The log holds no memory content and no tokens. Calls with a wrong token are refused and not logged.
+Every admin call that passes authentication is logged: who made it (the named admin, or `ADMIN_TOKEN` for the shared secret), method, path, target, time and the status it ended with. The log holds no memory content and no tokens. Calls with a wrong token are refused and do not reach that log; the Worker log notes each one with the caller's address (never the token), and more than ten refusals a minute from one address get `429` (`LOGIN_RATE_LIMITER`). A named admin whose token expires cannot create an admin that outlives it: a missing or later `expiresAt` is capped at the creator's.
 
 | Method | Path | What it does |
 | --- | --- | --- |
