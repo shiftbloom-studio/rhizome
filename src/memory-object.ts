@@ -5022,7 +5022,8 @@ export class MemoryObject extends DurableObject<Env> {
    * count as pending work.
    */
   private scheduleIdleDream(): number | null {
-    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
+    // A paused day holds for a dreamer's work too; the daily limit and the rest only for the instance's own model.
+    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
@@ -5416,7 +5417,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private dreamReviewSeed(): Record<string, SqlStorageValue> | undefined {
     const days = Number(this.env.DREAM_REVIEW_DAYS ?? DREAM_REVIEW_DAYS);
-    if (!Number.isFinite(days) || days <= 0 || this.dreamDay().rest) return undefined;
+    if (!Number.isFinite(days) || days <= 0 || (this.dreamDay().rest && !this.dreamersTake("dream"))) return undefined;
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
