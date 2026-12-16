@@ -433,6 +433,8 @@ describe("dreaming in the MemoryObject", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM links WHERE kind IN ('merged_into', 'supersedes', 'reworded_from', 'rolls_up')").get()).toEqual({ n: 0 });
     expect(await mo.undoDream(claude, changes[0]!.seq)).toEqual({ undone: false, why: "already undone" });
     expect(mo.dreams(claude).every((c) => c.undone_at !== null && !c.can_undo)).toBe(true);
+    // An undone rewrite still shows both wordings.
+    expect(mo.dreams(claude).find((c) => c.action === "rewrite")).toMatchObject({ before: "it cost 450 dollars, the wedding in the garden", after: "The garden wedding of Emily and Sarah cost 450 dollars." });
     // The restored notes are found again, in their own wording.
     await settle();
     const found = (await mo.recall(claude, { query: "green tea every morning always", scopes: ["profile"], rerank: false })).items.map((i) => i.content);
