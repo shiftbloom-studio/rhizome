@@ -14,6 +14,7 @@ import { LocalD1 } from "../src/node/d1";
 import { LocalNamespace } from "../src/node/durable";
 import { LocalVectorIndex } from "../src/node/vectors";
 import { restore } from "../src/people";
+import { LOOP_TOOLS, ORDER_TOOLS, RECORD_TOOLS, TOOLS } from "../src/mcp";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
 const HOST = "https://memory.example.com";
@@ -63,6 +64,16 @@ describe("whole-memory delete, self-hosted (Node stand-ins, no stem)", () => {
       expect(JSON.stringify(p)).not.toContain("tea");
       expect((await call("/v1/admin/users/ana", { method: "DELETE", headers: ADMIN, body: JSON.stringify({ confirm: "delete ana" }) })).status).toBe(400);
       expect((await call("/v1/memory/stats", { headers: anaKey })).status).toBe(200);
+
+      // Only the admin path can delete: an agent's key, even one that reads and writes every scope, is refused
+      // there, and no MCP tool reaches the deletion (forget takes one note or conversation by id).
+      const everything = { read: ["profile", "project:*", "agent:*"], write: ["profile", "project:*", "agent:*"] };
+      const wide = (await (await call("/v1/admin/clients", { method: "POST", headers: ADMIN, body: JSON.stringify({ userId: "ana", agent: "claude", provider: "anthropic", grants: everything }) })).json()) as { apiKey: string };
+      for (const token of [wide.apiKey, anaKey.authorization.slice(7)]) {
+        expect((await call("/v1/admin/users/ana", { method: "DELETE", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ confirm: "delete Ana" }) })).status).toBe(401);
+      }
+      expect([...TOOLS, ...ORDER_TOOLS, ...LOOP_TOOLS, ...RECORD_TOOLS].map((t) => t.name).filter((n) => /wipe|delete|user|admin/i.test(n))).toEqual([]);
+      expect(control.db.prepare("SELECT deleting_at FROM users WHERE id = 'ana'").get()).toEqual({ deleting_at: null });
 
       const started = await call("/v1/admin/users/ana", { method: "DELETE", headers: ADMIN, body: JSON.stringify({ confirm: "delete Ana" }) });
       expect(started.status).toBe(202);
