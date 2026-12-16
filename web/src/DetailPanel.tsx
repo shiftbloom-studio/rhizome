@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { TRUST_COLOR } from "./colors";
+import { STORY_KINDS, type Step, storyOf } from "./story";
 import type { Detail, Neighbour } from "./types";
 
 const RELATION: Record<string, { out: string; in: string }> = {
@@ -75,7 +76,8 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
             <dt>recalled</dt><dd>{detail.accessCount}×</dd>
           </dl>
           <Entities list={detail.entities} onSelect={onSelect} />
-          <Neighbours list={detail.neighbours} onSelect={onSelect} />
+          {detail.type === "note" && <Story steps={storyOf(detail)} onSelect={onSelect} />}
+          <Neighbours list={detail.type === "note" ? detail.neighbours.filter((n) => !STORY_KINDS.has(n.kind)) : detail.neighbours} onSelect={onSelect} />
           <div className="actions">
             {detail.type === "note" && (detail.item.trust !== "user_explicit" || detail.item.status === "disputed") && (
               <button className="btn" onClick={confirm}>Confirm</button>
@@ -135,6 +137,26 @@ function Entities({ list, onSelect }: { list: { id: string; name: string; type: 
         <button key={e.id} className="chip on" onClick={() => onSelect(e.id)} title={e.type}>{e.name}</button>
       ))}
     </div>
+  );
+}
+
+function Story({ steps, onSelect }: { steps: Step[]; onSelect: (id: string) => void }) {
+  return (
+    <>
+      <h4 className="label">how it got here</h4>
+      <ol className="story">
+        {steps.map((s, i) => (
+          <li key={i} className={s.ended ? "ended" : ""}>
+            <span className="what">
+              {s.what}
+              {s.when ? ` · ${date(s.when)}` : ""}
+            </span>
+            {s.note && <span className="muted">{s.note}</span>}
+            {s.ref && <button onClick={() => onSelect(s.ref!.id)}>{s.ref.label}</button>}
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }
 
