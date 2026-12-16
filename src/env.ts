@@ -15,7 +15,7 @@ export interface Env {
   /** Optional per-key rate limiter. */
   RATE_LIMITER?: RateLimit;
 
-  /** Secret. Required for the /v1/admin endpoints. */
+  /** Secret. The shared, break-glass token for the /v1/admin endpoints; named admins (src/admins.ts) hold tokens of their own. */
   ADMIN_TOKEN?: string;
   EMBEDDING_MODEL?: string;
   RERANK_MODEL?: string;
