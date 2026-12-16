@@ -110,8 +110,19 @@ export interface Neighbour {
   trust: string | null;
 }
 
+/** One connector that was given a memory (only with the ledger on). */
+export interface Delivery {
+  agent: string;
+  provider: string;
+  firstAt: string;
+  lastAt: string;
+  times: number;
+  /** When it was told that the memory changed or was deleted. */
+  correctedAt: string | null;
+}
+
 export type Detail =
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[] }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };

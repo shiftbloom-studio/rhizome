@@ -121,6 +121,19 @@ describe("planDream guards", () => {
     expect(lossy.rejected).toEqual(["rollup: would drop entries of rollup r"]);
   });
 
+  it("turns sound proposals that would overrule the person into questions, and only those", () => {
+    // c (a guess) kept over b (the person's words); c (a guess, later) replacing b; a rewrite of the person's own note.
+    const later = [...group.slice(0, 2), { ...group[2]!, t: day("2023-07-01") }, ...group.slice(3)];
+    const plan = planDream({ merge: [{ keep: 2, drop: [1], why: "Same wedding." }], rewrite: [{ note: 6, text: "The user paid 200 dollars for the dress." }, { note: 0, text: "The user attended a wedding in 2019." }] }, group);
+    expect(plan.merge).toEqual([]);
+    expect(plan.rewrite).toEqual([]);
+    expect(plan.ask).toEqual([
+      { action: "merge", keep: "c", drop: "b", why: "Same wedding.", blocked: expect.any(String) },
+      { action: "rewrite", id: "g", content: "The user paid 200 dollars for the dress.", blocked: "these are your own words" },
+    ]);
+    expect(planDream({ supersede: [{ old: 1, new: 2 }] }, later).ask).toEqual([{ action: "supersede", old: "b", new: "c", blocked: expect.any(String) }]);
+  });
+
   it("ignores garbage", () => {
     expect(planDream(null, group)).toMatchObject({ merge: [], supersede: [], rewrite: [], kind: [], rollups: [] });
     expect(planDream({ merge: "x", rollups: [{ members: "0,1", text: 5 }], kind: [{ note: 0, kind: "weird" }] }, group).kind).toEqual([]);
@@ -465,6 +478,49 @@ describe("dreaming in the MemoryObject", () => {
     const rachel = db.prepare("SELECT id FROM items WHERE content LIKE '%Rachel%'").get() as { id: string };
     await mo.forget(claude, rachel.id);
     expect(db.prepare("SELECT COUNT(*) AS n FROM dream_changes WHERE refs LIKE ?").get(`%${rachel.id}%`)).toEqual({ n: 0 });
+  });
+
+  it.each([true, false])("asks before rewording the person's own words, and does what they answer (yes: %s)", async (yes) => {
+    await add("it cost 450 dollars, the wedding in the garden", "2023-06-03");
+    await settle();
+    const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    // Not reworded: a question with the proposed wording and why dreaming did not decide.
+    expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
+    const asked = mo.dreams(claude).filter((c) => c.state === "asked");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      action: "rewrite", note: id, before: "it cost 450 dollars, the wedding in the garden", after: "The garden wedding of Emily and Sarah cost 450 dollars.",
+      reason: "The note did not say what cost 450 dollars.", blocked: "these are your own words", can_answer: true, can_undo: false,
+    });
+    expect(mo.stats(claude).dreaming!.questions).toBe(1);
+    expect(await mo.answerDream(claude, asked[0]!.seq, yes)).toMatchObject({ answered: true });
+    expect(await mo.answerDream(claude, asked[0]!.seq, yes)).toEqual({ answered: false, why: "already answered" });
+    expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: yes ? "The garden wedding of Emily and Sarah cost 450 dollars." : "it cost 450 dollars, the wedding in the garden" });
+    // A yes is a change like any other: in the journal, and it can be undone.
+    const made = mo.dreams(claude).filter((c) => c.state === "done" && c.action === "rewrite");
+    expect(made).toHaveLength(yes ? 1 : 0);
+    if (yes) {
+      expect(await mo.undoDream(claude, made[0]!.seq)).toEqual({ undone: true });
+      expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
+    }
+    // A question about notes that changed since is not answered with yes: the guards judged the old text.
+    if (!yes) {
+      db.prepare("UPDATE dream_changes SET state = 'asked' WHERE seq = ?").run(asked[0]!.seq);
+      db.prepare("UPDATE items SET trust = 'user_confirmed' WHERE id = ?").run(id);
+      expect(mo.dreams(claude).find((c) => c.seq === asked[0]!.seq)!.can_answer).toBe(false);
+      expect(await mo.answerDream(claude, asked[0]!.seq, true)).toEqual({ answered: false, why: "the notes have changed since the question was asked" });
+      db.prepare("UPDATE items SET trust = 'user_explicit' WHERE id = ?").run(id);
+      db.prepare("UPDATE dream_changes SET state = 'declined' WHERE seq = ?").run(asked[0]!.seq);
+    }
+    // Answered once, never asked again.
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(mo.dreams(claude).filter((c) => c.state === "asked")).toEqual([]);
+    expect(db.prepare("SELECT content FROM items WHERE id = ?").get(id)).toEqual({ content: "it cost 450 dollars, the wedding in the garden" });
   });
 
   it("discards a group's proposals when one of its notes is forgotten during the model call", async () => {

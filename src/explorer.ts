@@ -156,6 +156,18 @@ explorer.post("/dreams/:seq/undo", async (c) => {
   return res.undone ? c.json(res) : json(c, 409, res.why);
 });
 
+// The person's yes or no to a question of dreaming (a journal row in state "asked").
+explorer.post("/dreams/:seq/answer", async (c) => {
+  const client = c.get("client");
+  const seq = Number(c.req.param("seq"));
+  const b = (await c.req.json().catch(() => ({}))) as { apply?: unknown };
+  if (!Number.isInteger(seq)) return json(c, 404, "not found");
+  if (typeof b.apply !== "boolean") return json(c, 400, "apply must be true or false");
+  const res = await memory(c.env, client).answerDream(client, seq, b.apply);
+  if (!res) return json(c, 404, "not found");
+  return res.answered ? c.json(res) : json(c, 409, res.why);
+});
+
 explorer.get("/walls", async (c) => {
   const client = c.get("client");
   return c.json({ walls: await memory(c.env, client).listWalls(client) });

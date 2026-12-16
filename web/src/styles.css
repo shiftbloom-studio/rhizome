@@ -138,6 +138,17 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .neighbours { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .neighbours button { width: 100%; text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; font-size: 13px; }
 .neighbours button:hover { background: var(--blush); }
+.story { list-style: none; margin: 0 0 0 4px; padding: 0; display: grid; font-size: 13px; }
+.story li { position: relative; display: grid; gap: 4px; padding: 0 0 14px 18px; border-left: 1px solid var(--line); }
+.story li:last-child { border-left-color: transparent; padding-bottom: 0; }
+.story li::before { content: ""; position: absolute; left: -4px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--petal); }
+.story li.ended::before { background: var(--bloom); }
+.story .what { font: 12px var(--mono); letter-spacing: 0.04em; color: var(--ink60); }
+.story li.ended .what { color: var(--root); }
+.story .muted { font-size: 12px; }
+.story button { text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; font: inherit; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.story button:hover { background: var(--blush); }
+.story button:focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
 .transcript { display: grid; gap: 8px; margin: 10px 0 14px; }
 .msg { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--panel); font-size: 14px; white-space: pre-wrap; display: grid; gap: 4px; }
 .msg.user { background: var(--blush); }
