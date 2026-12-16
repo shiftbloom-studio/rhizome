@@ -392,6 +392,22 @@ const DREAM_FLYING = 16;
 /** Pause before asking again, by failed tries so far; a replayed history only waits out a rate limit. */
 const DREAM_RETRY_MS = [60_000, 5 * 60_000];
 const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
+/** Neighbourhoods of old notes in a row that needed no change before the instance's own model reads no more old notes that day. */
+const DREAM_DRY = 15;
+/** Dreaming pauses for the day when the guards turned down at least this many proposals, and more than DREAM_PAUSE_RATIO times what was applied. */
+const DREAM_PAUSE_REJECTED = 30;
+const DREAM_PAUSE_RATIO = 4;
+interface DreamDay {
+  day: string;
+  groups: number;
+  changes: number;
+  rejected: number;
+  in: number;
+  out: number;
+  dry: number;
+  rest?: boolean;
+  paused?: boolean;
+}
 /** Default of DREAM_REVIEW_DAYS: dreaming reads a note again when it has not read it for this many days. */
 const DREAM_REVIEW_DAYS = 30;
 /** Notes kept in line to be read first (meta dream_late). More than this, e.g. after the embedding model changed: a full pass instead. */
@@ -1638,6 +1654,7 @@ export class MemoryObject extends DurableObject<Env> {
       failedJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts >= " + MAX_JOB_ATTEMPTS),
       lastReflection: this.meta("last_reflection_at"),
       bytes: this.ctx.storage.sql.databaseSize,
+      ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
     };
   }
@@ -2539,6 +2556,9 @@ export class MemoryObject extends DurableObject<Env> {
     return out;
   }
 
+  /** Tokens the instance's own chat model was sent and wrote since this object woke (see `generate`). */
+  private spent = { in: 0, out: 0 };
+
   private async generate(model: string, system: string, user: string, maxTokens: number, extra?: Record<string, unknown>, json = false): Promise<string> {
     if (this.dreamers !== "off") {
       // Dreamers (src/thoughts.ts): the answer comes from a thought, or the job waits for it.
@@ -2554,7 +2574,12 @@ export class MemoryObject extends DurableObject<Env> {
       temperature: 0,
       ...extra,
     });
-    return aiText(res);
+    const text = aiText(res);
+    // What the call cost, as the provider counts it; estimated from the text when it does not say.
+    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
+    this.spent.in += Number(usage?.prompt_tokens) || Math.ceil((system.length + user.length) / 3);
+    this.spent.out += Number(usage?.completion_tokens) || Math.ceil(text.length / 3);
+    return text;
   }
 
   /** Asks a model for JSON, validates it and retries once with the error. */
@@ -3512,7 +3537,7 @@ export class MemoryObject extends DurableObject<Env> {
    * person started a dreamer on purpose, and an answer to a stale prompt is never read.
    */
   private startDream(exam: ExamResult): boolean {
-    if (!exam.classes.dream || !this.dreamingOn || !this.extractionEnabled || this.dreamPending()) return false;
+    if (!exam.classes.dream || !this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused) return false;
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
@@ -4947,7 +4972,41 @@ export class MemoryObject extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * Today's dreaming (UTC day): neighbourhoods read, changes made, proposals the guards turned
+   * down and the tokens the instance's own model used for it. `dry` counts neighbourhoods of old
+   * notes in a row that needed no change; `rest` and `paused` are the two brakes (see `dream`).
+   */
+  private dreamDay(): DreamDay {
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
+    try {
+      const d = JSON.parse(this.meta("dream_day") ?? "null") as DreamDay | null;
+      if (d?.day === day) return d;
+    } catch {
+      // a broken row starts the day over
+    }
+    return { day, groups: 0, changes: 0, rejected: 0, in: 0, out: 0, dry: 0 };
+  }
+
+  /** What the person is shown about dreaming (stats): today's work and cost, and whether it holds back. */
+  private dreamingStats() {
+    const d = this.dreamDay();
+    const s = this.dreamState();
+    const limit = Number(this.env.DREAM_DAILY_LIMIT ?? DREAM_DAILY_LIMIT);
+    return {
+      today: { groups: d.groups, changes: d.changes, rejected: d.rejected, tokens_in: d.in, tokens_out: d.out },
+      daily_limit: Number.isFinite(limit) ? limit : null,
+      // Old notes needed no change many times in a row: no more of them today.
+      resting: d.rest === true,
+      // The guards turned down most of what the model proposed: no more dreaming today.
+      paused: d.paused === true,
+      passes: s.passes,
+      last_pass_done: s.doneAt === undefined ? null : iso(s.doneAt),
+    };
+  }
+
   private dreamBudgetLeft(): boolean {
+    if (this.dreamDay().paused) return false;
     const limit = Number(this.env.DREAM_DAILY_LIMIT ?? DREAM_DAILY_LIMIT);
     const [d, n] = (this.meta("dream_budget") ?? "").split("|");
     return !Number.isFinite(limit) || d !== new Date(Date.now()).toISOString().slice(0, 10) || (Number(n) || 0) < limit;
@@ -4961,7 +5020,8 @@ export class MemoryObject extends DurableObject<Env> {
    * count as pending work.
    */
   private scheduleIdleDream(): number | null {
-    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
+    // A paused day holds for a dreamer's work too; the daily limit and the rest only for the instance's own model.
+    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
@@ -5023,7 +5083,7 @@ export class MemoryObject extends DurableObject<Env> {
     // is DREAM_GROUPS_PER_RUN neighbourhoods and one report, however often it ran.
     const memo = this.memo;
     const report = (memo.dream ??= { groups: 0, seeds: 0, reviewed: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false }) as {
-      groups: number; seeds: number; reviewed?: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
+      groups: number; seeds: number; reviewed?: number; tokens_in?: number; tokens_out?: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
     };
     let calls = Number(memo.calls ?? 0);
     let retryIn: number | null = null;
@@ -5166,7 +5226,7 @@ export class MemoryObject extends DurableObject<Env> {
         }
         // Out of budget: the cursor stays before this seed, so the walk goes on from here next time.
         // The budget caps what the instance's own model costs: a dreamer's thinking does not use it.
-        if (near.length && !this.viaDreamer("dream") && !this.takeDreamBudget()) {
+        if (near.length && (this.dreamDay().paused || (!this.viaDreamer("dream") && !this.takeDreamBudget()))) {
           putBack();
           report.budget = true;
           break;
@@ -5204,6 +5264,7 @@ export class MemoryObject extends DurableObject<Env> {
         if (review && !lateIds.includes(seedId)) lateIds.unshift(seedId);
       };
       let plan: DreamPlan;
+      const cost = { ...this.spent };
       try {
         const input = flight ? flight.held.user : dreamInput(group);
         const refs = flight ? flight.held.refs : this.dreamers === "off" ? [] : this.pinRefs(group.map((n) => n.id));
@@ -5273,8 +5334,34 @@ export class MemoryObject extends DurableObject<Env> {
       if (plan.rejected.length) {
         this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rejected', ?)", now, SYSTEM_DREAMING, JSON.stringify(plan.rejected.slice(0, 20)));
       }
-      if (planSize(plan) === 0) continue;
-      const done = this.applyDream(plan, group.map((n) => n.id), scope, this.author(model), now);
+      const done = planSize(plan) === 0 ? { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0 } : this.applyDream(plan, group.map((n) => n.id), scope, this.author(model), now);
+      const applied = done.merged + done.superseded + done.rewritten + done.kinds + done.rollups;
+      // The day's account, and the two brakes dreaming puts on itself.
+      const today = this.dreamDay();
+      today.groups++;
+      today.changes += applied;
+      today.rejected += plan.rejected.length;
+      today.in += this.spent.in - cost.in;
+      today.out += this.spent.out - cost.out;
+      report.tokens_in = (report.tokens_in ?? 0) + this.spent.in - cost.in;
+      report.tokens_out = (report.tokens_out ?? 0) + this.spent.out - cost.out;
+      // Old notes that need nothing: after DREAM_DRY of them in a row the instance's own model
+      // reads no more old notes today. A dreamer's thinking is the person's own and goes on.
+      if (review && !this.viaDreamer("dream")) {
+        today.dry = applied ? 0 : today.dry + 1;
+        if (today.dry >= DREAM_DRY && !today.rest) {
+          today.rest = true;
+          this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rest', ?)", now, SYSTEM_DREAMING, JSON.stringify({ groups: today.dry }));
+        }
+      }
+      // A model whose proposals the guards mostly turn down is not one to let work on memory:
+      // dreaming stops for the day and says so.
+      if (!today.paused && today.rejected >= DREAM_PAUSE_REJECTED && today.rejected > DREAM_PAUSE_RATIO * today.changes) {
+        today.paused = true;
+        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.paused', ?)", now, SYSTEM_DREAMING, JSON.stringify({ rejected: today.rejected, changes: today.changes, model: this.author(model) }));
+      }
+      this.setMeta("dream_day", JSON.stringify(today));
+      if (applied === 0) continue;
       report.merged += done.merged;
       report.superseded += done.superseded;
       report.rewritten += done.rewritten;
@@ -5327,7 +5414,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private dreamReviewSeed(): Record<string, SqlStorageValue> | undefined {
     const days = Number(this.env.DREAM_REVIEW_DAYS ?? DREAM_REVIEW_DAYS);
-    if (!Number.isFinite(days) || days <= 0) return undefined;
+    if (!Number.isFinite(days) || days <= 0 || (this.dreamDay().rest && !this.dreamersTake("dream"))) return undefined;
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
