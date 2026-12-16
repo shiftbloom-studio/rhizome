@@ -519,6 +519,9 @@ export function sameText(a: unknown, b: unknown): boolean {
   return norm(a) === norm(b);
 }
 
+/** Characters of raw conversation per export page (see exportSection). */
+export const EXPORT_PAGE_CHARS = 4_000_000;
+
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
 
@@ -1659,8 +1662,15 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const rows = this.sql.exec("SELECT * FROM episodes WHERE id > ? ORDER BY id LIMIT ?", after, size(20, 50)).toArray();
     const conversations = [];
+    // Raw copies load whole and cross RPC (32 MiB cap): a page also ends once it holds about
+    // EXPORT_PAGE_CHARS characters of conversation, but always carries at least one.
+    let chars = 0;
+    let last: string | null = null;
     for (const r of rows) {
+      if (conversations.length && chars + Number(r.chars) > EXPORT_PAGE_CHARS) break;
+      last = String(r.id);
       if (!can(client, "read", String(r.scope))) continue;
+      chars += Number(r.chars);
       const obj = await this.env.EPISODES.get(String(r.r2_key));
       conversations.push({
         id: String(r.id),
@@ -1677,7 +1687,7 @@ export class MemoryObject extends DurableObject<Env> {
         raw: obj ? await obj.json() : null,
       });
     }
-    return { conversations, next: rows.length ? String(rows[rows.length - 1]!.id) : null };
+    return { conversations, next: last };
   }
 
   stats(client: Client) {

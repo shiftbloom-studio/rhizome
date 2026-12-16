@@ -5,10 +5,10 @@
 
 import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
-import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, targetFromPath, type AdminActor } from "./admins";
+import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { ForbiddenError, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
-import { can, isValidScope, isValidSlug, recallScopes, type Client, type Grants } from "./scopes";
+import { can, isValidScope, isValidSlug, readsEverything, recallScopes, type Client, type Grants } from "./scopes";
 import { parseRangeBound } from "./timewindow";
 import { explorer } from "./explorer";
 import { FAVICON, fontCss, fontFile } from "./fonts";
@@ -184,20 +184,30 @@ function expiresAt(v: unknown): number | null {
   }
 }
 
+/**
+ * A refused admin token: limited per address (the sign-in limiter), and logged while under the limit with
+ * the address and the kind of token, never the token. Nothing is written to the database, so the log
+ * cannot be filled from outside.
+ */
+async function refusedAdminToken(c: Context<App>, given: string): Promise<void> {
+  const address = c.req.header("cf-connecting-ip") ?? "?";
+  const limiter = c.env.LOGIN_RATE_LIMITER ?? c.env.RATE_LIMITER;
+  if (limiter && !(await limiter.limit({ key: `admin:${address}` })).success) throw new HttpError(429, "too many refused admin tokens; wait a minute");
+  console.warn("admin token refused", JSON.stringify({ address, kind: given.startsWith(ADMIN_TOKEN_PREFIX) ? "named" : given ? "other" : "none" }));
+}
+
 const admin = new Hono<App>();
 // A named admin's token (src/admins.ts) or the shared ADMIN_TOKEN, which stays as the break-glass path.
 // Every call that passes is written to the admin audit log with its actor, target and result.
 admin.use("*", async (c, next) => {
   const given = bearer(c);
-  let actor: AdminActor | null = null;
-  if (given.startsWith(ADMIN_TOKEN_PREFIX)) {
-    actor = await adminByToken(c.env, given);
-    if (!actor) throw new HttpError(401, "invalid admin token");
-  } else {
-    const token = c.env.ADMIN_TOKEN;
-    if (!token) throw new HttpError(404, "admin API is disabled (no ADMIN_TOKEN set)");
-    if (!safeEqual(given, token)) throw new HttpError(401, "invalid admin token");
-    actor = BREAK_GLASS;
+  let actor: AdminActor | null = given.startsWith(ADMIN_TOKEN_PREFIX) ? await adminByToken(c.env, given) : null;
+  // ADMIN_TOKEN is checked whatever its shape, so one that happens to start with `rza_` works too.
+  if (!actor && c.env.ADMIN_TOKEN && safeEqual(given, c.env.ADMIN_TOKEN)) actor = BREAK_GLASS;
+  if (!actor) {
+    if (!c.env.ADMIN_TOKEN && !given.startsWith(ADMIN_TOKEN_PREFIX)) throw new HttpError(404, "admin API is disabled (no ADMIN_TOKEN set)");
+    await refusedAdminToken(c, given);
+    throw new HttpError(401, "invalid admin token");
   }
   c.set("admin", actor);
   let status = 500;
@@ -215,7 +225,8 @@ admin.post("/admins", async (c) => {
   if (!name) throw new HttpError(400, "name is required");
   const email = str(b.email, "email", 254)?.trim().toLowerCase() || null;
   if (email && !/^[^@\s]+@[^@\s]+$/.test(email)) throw new HttpError(400, "email must be an email address");
-  const created = await createAdmin(c.env, { name, email, expiresAt: expiresAt(b.expiresAt) }, c.get("admin"));
+  const by = c.get("admin");
+  const created = await createAdmin(c.env, { name, email, expiresAt: successorExpiry(by, expiresAt(b.expiresAt)) }, by);
   c.set("auditTarget", `admins:${created.admin.id}`);
   return c.json({ ...created, note: "Store the token now. It is not shown again." }, 201);
 });
@@ -533,6 +544,8 @@ mem.get("/export", async (c) => {
   }
   const section = c.req.query("section");
   if (section === "conversations" || section === "audit") {
+    // The activity log names scopes, agents and ids across the whole memory, so it needs read access to all of it.
+    if (section === "audit" && !readsEverything(client)) throw new HttpError(403, "the audit section needs read access to every scope (profile, project:*, agent:*)");
     const limit = c.req.query("limit");
     return c.json(await memory(c).exportSection(client, section, c.req.query("after") ?? "", limit === undefined ? undefined : Number(limit)));
   }

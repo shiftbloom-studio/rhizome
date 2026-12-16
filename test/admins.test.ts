@@ -75,4 +75,19 @@ describe("named admins", () => {
     control.prepare("UPDATE admins SET expires_at = 1 WHERE id = ?").bind(b.admin.id).run();
     expect((await call({}, "/v1/admin/admins", b.token)).status).toBe(401);
   });
+  it("caps a successor's expiry, takes an rza_-shaped ADMIN_TOKEN, and limits refused tokens per address", async () => {
+    const boot = { ADMIN_TOKEN: "rza_break-glass" };
+    const soon = Date.now() + 60_000;
+    expect((await call(boot, "/v1/admin/admins", "rza_break-glass")).status).toBe(200);
+    const eli = (await (await call(boot, "/v1/admin/admins", "rza_break-glass", { method: "POST", body: JSON.stringify({ name: "Eli", expiresAt: soon }) })).json()) as { token: string };
+    const heir = (await (await call(boot, "/v1/admin/admins", eli.token, { method: "POST", body: JSON.stringify({ name: "Heir" }) })).json()) as { admin: { expiresAt: number } };
+    expect(heir.admin.expiresAt).toBe(soon);
+
+    let left = 2;
+    const limiter = { limit: async () => ({ success: left-- > 0 }) };
+    const env = { ...boot, LOGIN_RATE_LIMITER: limiter };
+    expect((await call(env, "/v1/admin/admins", "rza_guess")).status).toBe(401);
+    expect((await call(env, "/v1/admin/admins", "guess")).status).toBe(401);
+    expect((await call(env, "/v1/admin/admins", "guess")).status).toBe(429);
+  });
 });
