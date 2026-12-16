@@ -85,12 +85,22 @@ npx wrangler r2 bucket create rhizome-bench
 npx wrangler vectorize create rhizome-bench --dimensions 1024 --metric cosine
 npx wrangler vectorize create-metadata-index rhizome-bench --propertyName scope --type string
 npx wrangler vectorize create-metadata-index rhizome-bench --propertyName kind --type string
+npx wrangler vectorize create-metadata-index rhizome-bench --propertyName day --type number
 npx wrangler deploy -c wrangler.bench.jsonc
 ```
 
 Create the metadata indexes before the first run: Vectorize filters only the vectors written after them.
 
-A run is an instance of the Workflow, and the instance id names it:
+A run is an instance of the Workflow, and the instance id names it. `npm run bench:cloud` (scripts/bench-cloud.mjs) starts, watches and reads runs through Wrangler; params are `key=value` pairs, so the same line works in every shell:
+
+```sh
+npm run bench:cloud -- start smoke sample=10        # 10 questions, a few minutes
+npm run bench:cloud -- status smoke                 # steps, retries, errors
+npm run bench:cloud -- results smoke                # summary.md of the run
+npm run bench:cloud -- stop smoke
+```
+
+A value is JSON where it parses (`sample=10`, `extraction=true`, `conversations=[1,2]`) and text otherwise (`features=none`); `vars.DREAMING=off` sets one of `vars`. `--beam` selects [BEAM](#beam), and `results <id> <file>` prints another file of the run. The same with Wrangler itself:
 
 ```sh
 npx wrangler workflows trigger rhizome-bench '{"sample": 10}' --id smoke
@@ -149,7 +159,7 @@ python3 src/evaluation/print_qa_metrics.py hypotheses.jsonl.eval-results-gpt-4o 
 
 `qa.jsonl` has every question's answer, verdict, the models OpenAI named and the tokens; `contexts.jsonl` has what the reader got. A full run of 500 questions with GPT-4o as reader and judge sends about 2 million tokens to OpenAI. The prompts and scores are checked against the upstream code in `test/bench-official.test.ts`; `bench/official-fixture.py` writes its fixture from an upstream checkout.
 
-A question gets three tries, each on a fresh memory; one that fails every time is recorded with its error, and the run goes on. Nothing is cached here, so every run pays for its own Workers AI calls. A question takes about three minutes without extraction, most of it waiting for Vectorize to make its vectors searchable, so all 500 questions take about three hours at the default concurrency of 8; more at a time (up to 32) shortens that. With extraction, the paid-model limit sets the pace: about 10 hours for 150 questions. Deploy before a run, not during one: a deploy resets the Durable Objects of the questions in progress, and they start over.
+A question gets three tries, each on a fresh memory; one that fails every time is recorded with its error, and the run goes on. The first run pays for every Workers AI call; reruns pay only for what `aiCache` and `embeddingCache` do not hold. A question takes about three minutes without extraction, most of it waiting for Vectorize to make its vectors searchable, so all 500 questions take about three hours at the default concurrency of 8; more at a time (up to 32) shortens that. With extraction, the paid-model limit sets the pace: about 10 hours for 150 questions. Deploy before a run, not during one: a deploy resets the Durable Objects of the questions in progress, and they start over.
 
 ### BEAM
 
@@ -164,8 +174,8 @@ The Workflow `rhizome-bench-beam` in the same Worker runs [BEAM](https://github.
 Params: `tier` (`"100K"` default, `"500K"`, `"1M"`, `"10M"`), `conversations` (numbers in the tier, default all), `abilities`, `limit` (the first n conversations) and `judge`, plus `features`, `chunking`, `extraction`, `reflect`, `asOf`, `vars`, `paidRpm`, `reader`, `readerEffort`, `aiCache` and `embeddingCache` as above. `concurrency` counts conversations (default 4); each conversation answers and judges four questions at a time. The embedding cache is on by default only for 100K: a larger conversation's vectors do not fit one object well.
 
 ```sh
-npx wrangler workflows trigger rhizome-bench-beam '{"conversations": [1], "reader": "gpt-6.1-terra", "extraction": true, "reflect": true}' --id beam-smoke
-npx wrangler r2 object get rhizome-bench/runs/beam-smoke/beam.md --remote --pipe
+npm run bench:cloud -- start beam-smoke --beam conversations=[1] reader=gpt-6.1-terra extraction=true reflect=true
+npm run bench:cloud -- results beam-smoke --beam
 ```
 
 `runs/<id>/` then holds `config.json`, `conversations.jsonl` (ingest per conversation), `answers.jsonl` (every question's answer, verdict per rubric item, tokens, and how many of its evidence messages the reader's text covers), `contexts/` (what the reader got), and in `upstream/<tier>/<n>/` BEAM's own files: `rhizome.json` as `answer_generation.py` writes answers and `evaluation-results-rhizome.json` as `run_evaluation.py` writes verdicts, which `report_results.py` reads. The prompts and scores are checked against BEAM's code in `test/bench-beam.test.ts`; `bench/beam-fixture.py` writes its fixture from a BEAM checkout in `./BEAM`.
@@ -176,7 +186,7 @@ On 10M runs with extraction, reflection and the embedding cache disabled, the Wo
 
 ## On GitHub
 
-The Benchmark workflow (Actions > Benchmark > Run workflow) runs the same command on a GitHub-hosted runner. It needs the repository secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, keeps the AI cache between runs, writes the summary to the job page and uploads the run directory as an artifact. One job stops starting questions after 300 minutes; run the workflow again to go on from the cache.
+The Benchmark workflow (Actions > Benchmark > Run workflow) runs the same command on a GitHub-hosted runner. GitHub starts a workflow by hand only from the default branch, so it is available where `.github/workflows/bench.yml` is on that branch. It needs the repository secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, keeps the AI cache between runs, writes the summary to the job page and uploads the run directory as an artifact. One job stops starting questions after 300 minutes; run the workflow again to go on from the cache.
 
 ## How this differs from production
 
