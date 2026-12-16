@@ -26,6 +26,8 @@ export interface StemBinding {
   listOrgs(): Promise<StemOrg[]>;
   listMembers(orgId: string, page?: { limit?: number; offset?: number }): Promise<StemPage>;
   getUser(userId: string): Promise<StemUser | null>;
+  /** The app's feature flags as an operator set them in stem (src/flags.ts). */
+  flags(): Promise<Record<string, boolean>>;
 }
 
 export interface Discovery {

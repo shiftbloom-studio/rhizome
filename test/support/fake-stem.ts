@@ -138,6 +138,10 @@ export function fakeStem(): FakeStem {
       const member = [...stem.members.entries()].some(([org, subs]) => ours.has(org) && subs.includes(sub));
       return member ? (stem.users.get(sub) ?? null) : null;
     },
+    async flags() {
+      if (stem.down) throw new Error("connection refused");
+      return {};
+    },
   };
   return stem;
 }
