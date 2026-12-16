@@ -3,7 +3,7 @@
 // bindings: extraction, conflict resolution, merging, recall, forgetting and reflection.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DISPUTE_PROMPT, EXTRACTION_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, RESOLVER_PROMPT } from "../src/intel";
-import { jobBackoff, MemoryObject } from "../src/memory-object";
+import { jobBackoff, MemoryObject, sameText } from "../src/memory-object";
 import { RECORDS_PROMPT } from "../src/records";
 import { MIGRATIONS } from "../src/schema";
 import type { Client } from "../src/scopes";
@@ -808,5 +808,23 @@ describe("MemoryObject pipeline", () => {
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "SMALLTALK how are you doing today, a long enough message" }] });
     expect((db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'extract'").get() as { n: number }).n).toBe(1);
     expect((db.prepare("SELECT COUNT(*) AS n FROM episodes").get() as { n: number }).n).toBe(2);
+  });
+});
+
+describe("sameText", () => {
+  it("ignores case, spacing and end punctuation, and nothing else", () => {
+    expect(sameText("Lives in  Berlin.", "lives in berlin")).toBe(true);
+    expect(sameText("Really?!", "really")).toBe(true);
+    expect(sameText("a, b", "a b")).toBe(false);
+    expect(sameText("v1.2", "v1.2.")).toBe(true);
+    expect(sameText("...", "")).toBe(true);
+    expect(sameText(null, "")).toBe(true);
+    expect(sameText("Likes tea", "Likes coffee")).toBe(false);
+  });
+  it("stays fast on a long run of punctuation inside a text", () => {
+    const hostile = `${".".repeat(200_000)}x`;
+    const t = performance.now();
+    sameText(hostile, hostile);
+    expect(performance.now() - t).toBeLessThan(500);
   });
 });
