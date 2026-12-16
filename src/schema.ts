@@ -432,4 +432,24 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE thoughts ADD COLUMN leased_at INTEGER;
   ALTER TABLE dreamers ADD COLUMN timed_out INTEGER NOT NULL DEFAULT 0;
   `,
+  // 15: the dream journal. One row per change dreaming made, with the model's reason and what
+  // undoing it needs. Unlike the audit log it may hold memory text (the reason quotes notes), so
+  // forget deletes the rows that name a forgotten item (refs).
+  `
+  CREATE TABLE dream_changes (
+    seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at        INTEGER NOT NULL,
+    run       INTEGER,                      -- jobs.seq of the dream job, groups the changes of one run
+    action    TEXT NOT NULL,                -- merge | supersede | rewrite | kind | rollup
+    note      TEXT NOT NULL,                -- the note that changed: dropped, replaced, reworded, re-kinded, or the new rollup
+    other     TEXT,                         -- merge: the note kept; supersede: the replacing note; rewrite: the row with the earlier wording
+    scope     TEXT NOT NULL,
+    reason    TEXT,                         -- the model's "why", one line
+    model     TEXT,
+    detail    TEXT NOT NULL DEFAULT '{}',   -- JSON, ids and values only: what undo puts back
+    refs      TEXT NOT NULL DEFAULT '[]',   -- JSON list of every item id the row names
+    undone_at INTEGER
+  );
+  CREATE INDEX dream_changes_note ON dream_changes (note);
+  `,
 ];
