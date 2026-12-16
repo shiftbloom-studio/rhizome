@@ -26,7 +26,25 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 /** Changes of the dream journal fetched per call. */
 export const DREAMS_PAGE = 50;
 
+type ExportPage = Record<string, unknown> & { next: string | null };
+
+/** Pages through the three sections of the export and answers them as one document. */
+async function exportAll(): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown[]> = {};
+  for (const section of ["memory", "conversations", "audit"]) {
+    let after = "";
+    for (;;) {
+      const { next, ...page } = await call<ExportPage>("GET", `/export?section=${section}&after=${encodeURIComponent(after)}`);
+      for (const [key, rows] of Object.entries(page)) if (Array.isArray(rows)) (out[key] ??= []).push(...rows);
+      if (!next) break;
+      after = next;
+    }
+  }
+  return { format: "rhizome-export", version: 1, exportedAt: new Date().toISOString(), ...out };
+}
+
 export const api = {
+  exportAll,
   me: () => call<Me>("GET", "/me"),
   graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
@@ -38,6 +56,7 @@ export const api = {
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),
   dreams: (before?: number) => call<{ changes: DreamChange[] }>("GET", `/dreams?limit=${DREAMS_PAGE}${before === undefined ? "" : `&before=${before}`}`),
   undoDream: (seq: number) => call<{ undone: boolean }>("POST", `/dreams/${seq}/undo`),
+  answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),

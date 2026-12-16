@@ -4,7 +4,7 @@ import { api, DREAMS_PAGE } from "./api";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { Journal, touched } from "./Journal";
+import { dreamingLine, Journal, touched } from "./Journal";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { READINGS, type ReadingId, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
@@ -201,6 +201,16 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const answerDream = async (seq: number, apply: boolean) => {
+    try {
+      await api.answerDream(seq, apply);
+      setNotice(apply ? "Done. The change is in the journal and can be taken back like any other." : "Left as it is. Dreaming will not ask this again.");
+    } catch (err) {
+      // The notes have moved on since the question: the server says what stands in the way.
+      setNotice(`This question is closed: ${(err as Error).message}.`);
+    }
+    await Promise.all([openJournal(), load()]);
+  };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
     if (!journal || !graph) return null;
@@ -326,7 +336,7 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.dreaming?.questions ? ` · ${stats.dreaming.questions} ${stats.dreaming.questions === 1 ? "question" : "questions"}` : ""}</button>
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
@@ -371,6 +381,11 @@ export function App() {
               <span className="seed" /> {stats.disputed} {stats.disputed === 1 ? "memory contradicts" : "memories contradict"} another one
               <span className="muted">{reviewOnly ? "Show everything" : "Review"}</span>
             </button>
+          </section>
+        )}
+        {stats?.dreaming && (
+          <section>
+            <p className="muted">{dreamingLine(stats.dreaming)}</p>
           </section>
         )}
         {stats?.compute && stats.compute.jobs_waiting > 0 && (
@@ -439,7 +454,7 @@ export function App() {
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
-        <Footer signOut={me.signOut} account={me.account} />
+        <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 
       {result && !selected && (
@@ -465,7 +480,7 @@ export function App() {
         </section>
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel
@@ -494,7 +509,25 @@ function Wordmark() {
   );
 }
 
-function Footer({ signOut, account }: { signOut?: string | null; account?: string | null }) {
+function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
+  const [exporting, setExporting] = useState(false);
+  // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
+  const exportMemory = async () => {
+    setExporting(true);
+    try {
+      const data = await api.exportAll();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `rhizome-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      onExportError?.(String((err as Error).message));
+    } finally {
+      setExporting(false);
+    }
+  };
   // The page's policy allows no form posts: sign out with fetch, then follow the server to stem's sign-out.
   const leave = async () => {
     const res = await fetch(signOut!, { method: "POST", credentials: "same-origin", headers: { "x-rhizome": "1" } }).catch(() => null);
@@ -508,6 +541,12 @@ function Footer({ signOut, account }: { signOut?: string | null; account?: strin
         <>
           {" · "}
           <a href={account} rel="noreferrer">stem account</a>
+        </>
+      )}
+      {onExportError && (
+        <>
+          {" · "}
+          <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
         </>
       )}
       {signOut && (
