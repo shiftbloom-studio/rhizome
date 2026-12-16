@@ -457,4 +457,10 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE items ADD COLUMN dreamed_at INTEGER;
   `,
+  // 17: the journal also holds what dreaming asks the person instead of doing it. state: done (a
+  // change that was made) | asked (waits for the person) | accepted | declined | expired (the
+  // notes changed before an answer came).
+  `
+  ALTER TABLE dream_changes ADD COLUMN state TEXT NOT NULL DEFAULT 'done';
+  `,
 ];

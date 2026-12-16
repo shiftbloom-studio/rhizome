@@ -77,7 +77,19 @@ export interface DreamPlan {
   rollups: { members: string[]; replaces: string[]; content: string; t: number; why?: string }[];
   /** Proposals the guards turned down, with the reason, for the audit log. */
   rejected: string[];
+  /**
+   * Proposals that are sound but not dreaming's to make, because they would overrule the person:
+   * their own wording would be reworded, give way to another note's, or be replaced by a guess.
+   * The person is asked instead. Each one is also in `rejected`.
+   */
+  ask: DreamAsk[];
 }
+
+export type DreamAsk = { why?: string; blocked: string } & (
+  | { action: "merge"; keep: string; drop: string }
+  | { action: "supersede"; old: string; new: string }
+  | { action: "rewrite"; id: string; content: string }
+);
 
 const day = (t: number) => new Date(t).toISOString().slice(0, 10);
 
@@ -182,7 +194,7 @@ const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x))
  */
 export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [] };
+  const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
   const at = (v: unknown): DreamNote | undefined => (Number.isInteger(v) ? notes[v as number] : undefined);
   const list = (k: string) => (Array.isArray(r[k]) ? (r[k] as unknown[]) : []);
   const used = new Set<string>();
@@ -206,24 +218,25 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
         reject(`merge ${n.id} into ${keep.id}: similarity ${sim.toFixed(2)}`);
         continue;
       }
-      // The kept wording takes over the higher trust: it must not be a guess standing in for the person's words.
-      if (rank(n) > rank(keep)) {
-        reject(`merge ${n.id} into ${keep.id}: would replace more trusted wording`);
-        continue;
-      }
       // Merging keeps one wording; it must not lose a number only the other note has.
-      if (!subset(numbers(n.content), numbers(keep.content))) {
-        reject(`merge ${n.id} into ${keep.id}: numbers differ`);
-        continue;
-      }
       // The model is asked for the same fact, but two instances of one kind of thing are just as close.
       const kept = wordSet(keep.content);
-      if ([...names(n.content)].some((x) => !kept.has(x))) {
-        reject(`merge ${n.id} into ${keep.id}: names differ`);
+      const unsound = !subset(numbers(n.content), numbers(keep.content))
+        ? "numbers differ"
+        : [...names(n.content)].some((x) => !kept.has(x))
+          ? "names differ"
+          : negated(n.content) !== negated(keep.content)
+            ? "one of them is negated"
+            : null;
+      // The kept wording takes over the higher trust: it must not be a guess standing in for the person's words.
+      // That is the person's call, when nothing else speaks against the merge.
+      if (rank(n) > rank(keep)) {
+        reject(`merge ${n.id} into ${keep.id}: would replace more trusted wording`);
+        if (!unsound) plan.ask.push({ action: "merge", keep: keep.id, drop: n.id, ...why(m), blocked: "the note that would go is more trusted than the one that would stay" });
         continue;
       }
-      if (negated(n.content) !== negated(keep.content)) {
-        reject(`merge ${n.id} into ${keep.id}: one of them is negated`);
+      if (unsound) {
+        reject(`merge ${n.id} into ${keep.id}: ${unsound}`);
         continue;
       }
       drop.push(n.id);
@@ -252,11 +265,13 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       reject(`supersede ${old.id} by ${next.id}: replacement is older`);
       continue;
     }
+    const far = cosine(old.vec, next.vec) < SUPERSEDE_SIMILARITY;
     if (rank(next) < rank(old)) {
       reject(`supersede ${old.id} by ${next.id}: replacement is less trusted`);
+      if (!far) plan.ask.push({ action: "supersede", old: old.id, new: next.id, ...why(s), blocked: "the later note is less trusted than the one it would replace" });
       continue;
     }
-    if (cosine(old.vec, next.vec) < SUPERSEDE_SIMILARITY) {
+    if (far) {
       reject(`supersede ${old.id} by ${next.id}: not about the same thing`);
       continue;
     }
@@ -268,31 +283,30 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
     const n = at(w?.note);
     const text = typeof w?.text === "string" ? w.text.trim() : "";
     if (!n || n.rollupOf || used.has(n.id) || !text || text === n.content) continue;
-    if (n.trust === "user_explicit") {
-      reject(`rewrite ${n.id}: the person's own words`);
-      continue;
-    }
     // Every number stays; the only new ones allowed are the note's own date, whole or in parts.
     const a = numbers(n.content);
     const b = numbers(text);
     const dated = new Set([...a, day(n.t), ...numbers(day(n.t).replaceAll("-", " "))]);
-    if (!subset(a, b) || !subset(b, dated)) {
-      reject(`rewrite ${n.id}: numbers changed`);
-      continue;
-    }
     // Every name stays, and a new one (the missing subject) must come from the group.
     const after = wordSet(text);
     const known = new Set(notes.flatMap((o) => [...wordSet(o.content)]));
-    if ([...names(n.content)].some((x) => !after.has(x)) || [...names(text)].some((x) => !known.has(x))) {
-      reject(`rewrite ${n.id}: names changed`);
+    const unsound = !subset(a, b) || !subset(b, dated)
+      ? "numbers changed"
+      : [...names(n.content)].some((x) => !after.has(x)) || [...names(text)].some((x) => !known.has(x))
+        ? "names changed"
+        : negated(text) !== negated(n.content)
+          ? "negation changed"
+          : text.length < 8 || text.length > Math.max(2 * n.content.length, n.content.length + 200, 600)
+            ? "length"
+            : null;
+    // What the person said in their own words is only reworded when they say so.
+    if (n.trust === "user_explicit") {
+      reject(`rewrite ${n.id}: the person's own words`);
+      if (!unsound) plan.ask.push({ action: "rewrite", id: n.id, content: text, ...why(w), blocked: "these are your own words" });
       continue;
     }
-    if (negated(text) !== negated(n.content)) {
-      reject(`rewrite ${n.id}: negation changed`);
-      continue;
-    }
-    if (text.length < 8 || text.length > Math.max(2 * n.content.length, n.content.length + 200, 600)) {
-      reject(`rewrite ${n.id}: length`);
+    if (unsound) {
+      reject(`rewrite ${n.id}: ${unsound}`);
       continue;
     }
     used.add(n.id);
