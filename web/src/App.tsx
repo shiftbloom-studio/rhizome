@@ -190,8 +190,8 @@ export function App() {
       setNotice("Taken back. The notes are as they were, and dreaming will not propose this again.");
       await Promise.all([openJournal(), load()]);
     } catch (err) {
-      // The notes have moved on since: the server says what stands in the way.
-      setNotice(String((err as Error).message));
+      // The notes have moved on since: the server says what stands in the way, in a few words.
+      setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
   // The notes the journal's changes touched, as far as they are on the map.
