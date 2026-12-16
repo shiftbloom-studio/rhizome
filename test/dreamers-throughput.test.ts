@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Proprietary
+// SPDX-License-Identifier: MIT
 // Dreamers at size: what a dreamer is asked without thinking, a dream pass that uses the
 // slots a dreamer has, and a dreamer whose process was stopped hard and started again.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";

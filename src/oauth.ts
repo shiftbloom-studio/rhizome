@@ -5,7 +5,8 @@
 // server metadata (RFC 8414), dynamic client registration (RFC 7591),
 // authorization code with PKCE S256 only, refresh token rotation, revocation.
 //
-// The consent page needs a person signed in with stem (see identity.ts), so only
+// The consent page needs a signed-in person (stem, or without stem the built-in
+// password sign-in, a sign-in proxy or Cloudflare Access; see identity.ts), so only
 // they can approve a connector. Approving maps the connector to a rhizome client (one agent of
 // one provider) and issues short-lived API keys as access tokens.
 

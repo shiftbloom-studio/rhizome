@@ -6,6 +6,7 @@
 import { bloomSvg } from "./bloom";
 import { analyticsHost } from "./analytics";
 import type { Env } from "./env";
+import { authMode } from "./identity";
 
 type LegalKind = "privacy" | "datenschutz" | "imprint" | "impressum";
 export const LEGAL_PATHS: Record<string, LegalKind> = {
@@ -55,7 +56,7 @@ export function legalPage(kind: LegalKind, env: Env): Response {
   const address = `<address>${esc(o.name)}<br>${o.business ? `${esc(o.business)}<br>` : ""}${esc(o.street)}<br>${esc(o.city)}<br>${esc(o.country[lang])}</address>`;
   const host = analyticsHost(env);
   const analytics = host ? (de ? analyticsDe(host) : analyticsEn(host)) : "";
-  const body = isPrivacy ? (de ? privacyDe(address, mail, o, analytics) : privacyEn(address, mail, o, analytics)) : imprint(de, address, mail, o);
+  const body = isPrivacy ? (de ? privacyDe(address, mail, o, analytics, signInText(env, true)) : privacyEn(address, mail, o, analytics, signInText(env, false))) : imprint(de, address, mail, o);
   const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · rhizome.</title><meta name="robots" content="noindex"><link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/fonts/fonts.css">
@@ -106,13 +107,13 @@ function imprint(de: boolean, address: string, mail: string, o: Operator) {
 <h2>Consumer dispute resolution</h2><p>We are not willing or obliged to take part in dispute resolution proceedings before a consumer arbitration board.</p>`;
 }
 
-function privacyEn(address: string, mail: string, o: Operator, analytics: string) {
+function privacyEn(address: string, mail: string, o: Operator, analytics: string, signInText: string) {
   return `<p>rhizome is a private memory for AI agents. It stores what the operator's own agents (for example Claude, ChatGPT or Hermes) write into it, so that they know the operator's way of working across tools. Only members of our organisation can open the memory explorer, and only agents with an API key we issued or a connection we approved can read or write memory. There is no tracking or advertising and no analysis of visitors.</p>
 <h2>Controller</h2>${address}<p>Email: ${mail}</p>
 <h2>Hosting</h2>
 <p>Cloudflare, Inc., 101 Townsend St., San Francisco, CA 94107, USA, runs rhizome on our behalf: the program (a Cloudflare Worker), the storage (Durable Objects, R2, D1, Vectorize) and the AI models (Workers AI). To answer a request, Cloudflare processes your IP address, the address requested, the time and details your browser sends, such as its user agent. Requests our Worker handles are logged for at most 7 days; we use these logs only to fix errors and prevent abuse. Fonts are delivered by rhizome itself, so your browser doesn't contact Fontshare or Google.</p>
 <h2>Signing in</h2>
-<p>You sign in to the memory explorer with stem, our sign-in service. stem tells rhizome your account id, email address and name, and whether you belong to our organisation for rhizome. rhizome then sets the cookie "__Host-rz_session" with a random value that keeps you signed in for up to 30 days, and during the sign-in the cookie "__Host-rz_signin" for at most 10 minutes. While you use the explorer, rhizome asks stem every 10 minutes whether you still have access. The explorer uses this only to find the memory that belongs to you. The cookies are strictly necessary for the sign-in you asked for (§ 25(2) no. 2 TDDDG). What stem itself stores is in stem's privacy policy.</p>
+${signInText}
 <h2>Memory content</h2>
 <p>Memory consists of conversation excerpts, notes and summaries that agents send, the facts and names a language model extracts from them, and vectors that make them searchable. It can contain personal data of the operator and of people mentioned in conversations. The models (bge-m3, bge-reranker, DeepSeek and GLM) run on Workers AI inside Cloudflare's network; rhizome sends no memory to other AI providers on its own. When we connect an AI app such as Claude or ChatGPT (through MCP), the memories it asks for go to that app's provider, under the terms we agreed with that provider. Memory is kept until it is deleted. Deleting an entry removes it, its derived facts, its vectors and the stored raw conversation.</p>
 <p>The legal basis is our legitimate interest in giving our own AI agents a shared, consistent memory and in running the service securely (Art. 6(1)(f) GDPR). Cloudflare processes the data as our processor under a data processing agreement (Art. 28 GDPR). Cloudflare, Inc. is certified under the EU-U.S. Data Privacy Framework, for which the European Commission has adopted an adequacy decision (Art. 45 GDPR); the agreement also contains the EU standard contractual clauses. More in <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>.</p>
@@ -121,13 +122,13 @@ ${analytics}<h2>Your rights</h2>
 <p><strong>You may object at any time, on grounds relating to your particular situation, to the processing of your personal data based on Art. 6(1)(f) GDPR (Art. 21 GDPR).</strong></p>`;
 }
 
-function privacyDe(address: string, mail: string, o: Operator, analytics: string) {
+function privacyDe(address: string, mail: string, o: Operator, analytics: string, signInText: string) {
   return `<p>rhizome ist ein privates Gedächtnis für KI-Agenten. Es speichert, was die eigenen Agenten des Betreibers (etwa Claude, ChatGPT oder Hermes) hineinschreiben, damit sie seine Arbeitsweise werkzeugübergreifend kennen. Den Memory Explorer können nur Mitglieder unserer Organisation öffnen, lesen und schreiben können nur Agenten mit einem von uns ausgegebenen API-Schlüssel oder einer von uns freigegebenen Verbindung. Es gibt kein Tracking, keine Werbung und keine Auswertung von Besuchern.</p>
 <h2>Verantwortlicher</h2>${address}<p>E-Mail: ${mail}</p>
 <h2>Hosting</h2>
 <p>Cloudflare, Inc., 101 Townsend St., San Francisco, CA 94107, USA, betreibt rhizome in unserem Auftrag: das Programm (einen Cloudflare Worker), die Speicher (Durable Objects, R2, D1, Vectorize) und die KI-Modelle (Workers AI). Um eine Anfrage zu beantworten, verarbeitet Cloudflare deine IP-Adresse, die aufgerufene Adresse, den Zeitpunkt und Angaben, die dein Browser mitsendet, etwa den User-Agent. Anfragen, die unser Worker bearbeitet, werden höchstens 7 Tage protokolliert; wir nutzen diese Protokolle nur, um Fehler zu beheben und Missbrauch zu verhindern. Schriften liefert rhizome selbst aus, dein Browser verbindet sich also nicht mit Fontshare oder Google.</p>
 <h2>Anmeldung</h2>
-<p>Am Memory Explorer meldest du dich mit stem an, unserem Anmeldedienst. stem teilt rhizome deine Konto-ID, deine E-Mail-Adresse und deinen Namen mit und ob du zu unserer Organisation für rhizome gehörst. rhizome setzt dann das Cookie „__Host-rz_session“ mit einem Zufallswert, das dich bis zu 30 Tage angemeldet hält, und während der Anmeldung höchstens 10 Minuten lang das Cookie „__Host-rz_signin“. Solange du den Explorer nutzt, fragt rhizome alle 10 Minuten bei stem nach, ob du noch Zugang hast. Der Explorer nutzt das nur, um das Gedächtnis zu finden, das dir gehört. Die Cookies sind für die von dir gewünschte Anmeldung unbedingt erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG). Was stem selbst speichert, steht in der Datenschutzerklärung von stem.</p>
+${signInText}
 <h2>Gedächtnisinhalte</h2>
 <p>Das Gedächtnis besteht aus Gesprächsausschnitten, Notizen und Zusammenfassungen, die Agenten senden, aus Fakten und Namen, die ein Sprachmodell daraus ableitet, und aus Vektoren, die sie durchsuchbar machen. Es kann personenbezogene Daten des Betreibers und von Personen enthalten, die in Gesprächen vorkommen. Die Modelle (bge-m3, bge-reranker, DeepSeek und GLM) laufen auf Workers AI im Netz von Cloudflare; rhizome sendet von sich aus keine Inhalte an andere KI-Anbieter. Verbinden wir eine KI-App wie Claude oder ChatGPT (über MCP), gehen die Erinnerungen, die sie abruft, an deren Anbieter, zu den Bedingungen, die wir mit diesem Anbieter vereinbart haben. Inhalte bleiben gespeichert, bis sie gelöscht werden. Wird ein Eintrag gelöscht, verschwinden er, die daraus abgeleiteten Fakten, seine Vektoren und das gespeicherte Rohgespräch.</p>
 <p>Rechtsgrundlage ist unser berechtigtes Interesse, unseren eigenen KI-Agenten ein gemeinsames, stimmiges Gedächtnis zu geben und den Dienst sicher zu betreiben (Art. 6 Abs. 1 lit. f DSGVO). Cloudflare verarbeitet die Daten als unser Auftragsverarbeiter auf Grundlage eines Auftragsverarbeitungsvertrags (Art. 28 DSGVO). Cloudflare, Inc. ist nach dem EU-U.S. Data Privacy Framework zertifiziert, für das ein Angemessenheitsbeschluss der Europäischen Kommission besteht (Art. 45 DSGVO); der Vertrag enthält zusätzlich die EU-Standardvertragsklauseln. Mehr dazu in der <a href="https://www.cloudflare.com/de-de/privacypolicy/">Datenschutzerklärung von Cloudflare</a>.</p>
@@ -150,4 +151,29 @@ function analyticsDe(host: string) {
   return `<h2>Nutzungsstatistik</h2>
 <p>Um zu sehen, welche Gedächtnis-Werkzeuge genutzt werden und wo sie scheitern, sendet rhizome anonyme Nutzungsereignisse an PostHog, Inc., 2261 Market St. #4008, San Francisco, CA 94114, USA, die ${where} gespeichert werden. Ein Ereignis enthält den Namen des Werkzeugs, ob der Aufruf fehlschlug, wie lange er dauerte, die Größe der Antwort, Name und Version der Software der KI-App sowie, wenn die KI-App sie mitgibt, einen Grund für den Aufruf aus einer festen Liste (etwa „Frage beantworten“ oder „Entscheidung speichern“) und eine gehashte Form der Gesprächskennung, die ebenfalls täglich wechselt, damit Aufrufe eines Gesprächs zusammengefasst werden können. Es enthält keine Inhalte des Gedächtnisses, keinen Freitext, keine Suchanfragen, keine Projektnamen, keine Nutzerkennungen, E-Mail- oder IP-Adressen und keine Schlüssel. Aufrufe werden unter einem Pseudonym gezählt, das täglich wechselt, und es werden keine Profile angelegt. Es werden keine Cookies gesetzt. Rechtsgrundlage ist unser berechtigtes Interesse, den Dienst verlässlich zu betreiben (Art. 6 Abs. 1 lit. f DSGVO). PostHog verarbeitet die Ereignisse als unser Auftragsverarbeiter auf Grundlage eines Auftragsverarbeitungsvertrags (Art. 28 DSGVO). PostHog, Inc. ist nach dem EU-U.S. Data Privacy Framework zertifiziert, für das ein Angemessenheitsbeschluss der Europäischen Kommission besteht (Art. 45 DSGVO); der Vertrag enthält zusätzlich die EU-Standardvertragsklauseln. Mehr dazu in der <a href="https://posthog.com/privacy">Datenschutzerklärung von PostHog</a>.</p>
 `;
+}
+
+/** How people sign in to the explorer, which depends on AUTH_MODE (src/identity.ts). */
+function signInText(env: Env, de: boolean): string {
+  const necessary = de
+    ? "für die von dir gewünschte Anmeldung unbedingt erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG)"
+    : "strictly necessary for the sign-in you asked for (§ 25(2) no. 2 TDDDG)";
+  switch (authMode(env)) {
+    case "stem":
+      return de
+        ? `<p>Am Memory Explorer meldest du dich mit stem an, unserem Anmeldedienst. stem teilt rhizome deine Konto-ID, deine E-Mail-Adresse und deinen Namen mit und ob du zu unserer Organisation für rhizome gehörst. rhizome setzt dann das Cookie „__Host-rz_session“ mit einem Zufallswert, das dich bis zu 30 Tage angemeldet hält, und während der Anmeldung höchstens 10 Minuten lang das Cookie „__Host-rz_signin“. Solange du den Explorer nutzt, fragt rhizome alle 10 Minuten bei stem nach, ob du noch Zugang hast. Der Explorer nutzt das nur, um das Gedächtnis zu finden, das dir gehört. Die Cookies sind für die von dir gewünschte Anmeldung unbedingt erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG). Was stem selbst speichert, steht in der Datenschutzerklärung von stem.</p>`
+        : `<p>You sign in to the memory explorer with stem, our sign-in service. stem tells rhizome your account id, email address and name, and whether you belong to our organisation for rhizome. rhizome then sets the cookie "__Host-rz_session" with a random value that keeps you signed in for up to 30 days, and during the sign-in the cookie "__Host-rz_signin" for at most 10 minutes. While you use the explorer, rhizome asks stem every 10 minutes whether you still have access. The explorer uses this only to find the memory that belongs to you. The cookies are strictly necessary for the sign-in you asked for (§ 25(2) no. 2 TDDDG). What stem itself stores is in stem's privacy policy.</p>`;
+    case "access":
+      return de
+        ? `<p>Der Memory Explorer ist durch Cloudflare Access geschützt. Bei der Anmeldung prüft Cloudflare Access deine E-Mail-Adresse anhand unserer Zugriffsregel und setzt das Cookie „CF_Authorization“, das dich bis zu 24 Stunden angemeldet hält. Der Explorer nutzt deine E-Mail-Adresse nur, um das Gedächtnis zu finden, das dir gehört. Das Cookie ist ${necessary}.</p>`
+        : `<p>The memory explorer is protected by Cloudflare Access. When you sign in, Cloudflare Access checks your email address against our access policy and sets the cookie "CF_Authorization", which keeps you signed in for up to 24 hours. The explorer uses your email address only to find the memory that belongs to you. The cookie is ${necessary}.</p>`;
+    case "password":
+      return de
+        ? `<p>Am Memory Explorer meldest du dich mit E-Mail-Adresse und Passwort an. rhizome setzt dann das Cookie „__Host-rz_session“, das deine E-Mail-Adresse in signierter Form enthält und dich bis zu 7 Tage angemeldet hält. Der Explorer nutzt deine E-Mail-Adresse nur, um das Gedächtnis zu finden, das dir gehört. Das Cookie ist ${necessary}.</p>`
+        : `<p>You sign in to the memory explorer with your email address and a password. rhizome then sets the cookie "__Host-rz_session", which holds your email address in signed form and keeps you signed in for up to 7 days. The explorer uses your email address only to find the memory that belongs to you. The cookie is ${necessary}.</p>`;
+    case "proxy":
+      return de
+        ? `<p>Die Anmeldung am Memory Explorer übernimmt ein vorgeschalteter Anmeldedienst, den wir selbst betreiben. Er teilt rhizome deine E-Mail-Adresse mit. Der Explorer nutzt sie nur, um das Gedächtnis zu finden, das dir gehört. rhizome selbst setzt dafür kein Cookie.</p>`
+        : `<p>A sign-in service we run in front of the memory explorer signs you in and tells rhizome your email address. The explorer uses it only to find the memory that belongs to you. rhizome itself sets no cookie for this.</p>`;
+  }
 }

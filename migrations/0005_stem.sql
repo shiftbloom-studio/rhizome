@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: LicenseRef-Proprietary
+-- SPDX-License-Identifier: MIT
 -- People sign in with stem (src/stem.ts). Additive: code from before this migration runs fine with it,
 -- so apply it before deploying the code that needs it.
 
