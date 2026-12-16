@@ -393,7 +393,7 @@ export function App() {
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
-        <Footer signOut={me.signOut} account={me.account} />
+        <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 
       {result && !selected && (
@@ -448,7 +448,25 @@ function Wordmark() {
   );
 }
 
-function Footer({ signOut, account }: { signOut?: string | null; account?: string | null }) {
+function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
+  const [exporting, setExporting] = useState(false);
+  // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
+  const exportMemory = async () => {
+    setExporting(true);
+    try {
+      const data = await api.exportAll();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `rhizome-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      onExportError?.(String((err as Error).message));
+    } finally {
+      setExporting(false);
+    }
+  };
   // The page's policy allows no form posts: sign out with fetch, then follow the server to stem's sign-out.
   const leave = async () => {
     const res = await fetch(signOut!, { method: "POST", credentials: "same-origin", headers: { "x-rhizome": "1" } }).catch(() => null);
@@ -462,6 +480,12 @@ function Footer({ signOut, account }: { signOut?: string | null; account?: strin
         <>
           {" · "}
           <a href={account} rel="noreferrer">stem account</a>
+        </>
+      )}
+      {onExportError && (
+        <>
+          {" · "}
+          <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
         </>
       )}
       {signOut && (

@@ -145,6 +145,16 @@ explorer.get("/activity", async (c) => {
   return c.json({ activity: await memory(c.env, client).activity(client, Number(c.req.query("limit") ?? 50)) });
 });
 
+/** One page of the person's own export (README, "Export"). The explorer pages through all three sections and saves one file. */
+explorer.get("/export", async (c) => {
+  const client = c.get("client");
+  const section = c.req.query("section") ?? "memory";
+  const after = c.req.query("after") ?? "";
+  if (section === "conversations" || section === "audit") return c.json(await memory(c.env, client).exportSection(client, section, after));
+  if (section !== "memory") return json(c, 400, "section must be one of memory, conversations, audit");
+  return c.json(await memory(c.env, client).exportPage(client, after));
+});
+
 explorer.post("/reflect", async (c) => {
   const client = c.get("client");
   return c.json(await memory(c.env, client).requestReflection(client), 202);
