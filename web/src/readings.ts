@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MIT
+//
+// Readings of the grove: what the colour of a leaf says. Each reading sorts every note, conversation and
+// entity into a few classes, and the legend lists them with their counts. A class picked in the legend
+// stays lit while the others dim and every region says how many of them it holds, so the map keeps its
+// shape while someone asks it a question.
+
+import type { NodeInput } from "@shiftbloom-studio/webgl-voronoi3d";
+import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
+import type { Graph, GraphNode } from "./types";
+
+export type ReadingId = "source" | "author" | "kind" | "age" | "state";
+
+export const READINGS: { id: ReadingId; name: string; says: string }[] = [
+  { id: "source", name: "source", says: "Colour shows where a memory comes from: what you said, what you confirmed, what an agent concluded." },
+  { id: "author", name: "author", says: "Colour shows which agent wrote a memory or held a conversation." },
+  { id: "kind", name: "kind", says: "Colour shows what a memory is: a decision, a preference, a fact, something learned." },
+  { id: "age", name: "age", says: "Colour shows how old a memory is. Fresh ones are bright." },
+  { id: "state", name: "state", says: "Colour shows what needs a look: memories that contradict another one, and those a newer one replaced." },
+];
+
+export interface Swatch {
+  key: string;
+  label: string;
+  color: string;
+  count: number;
+  shape: "leaf" | "diamond" | "seed";
+}
+
+export interface Reading {
+  id: ReadingId;
+  /** Classes that hold at least one node, in the order of the legend. */
+  swatches: Swatch[];
+  /** Node id -> key of its class. */
+  keyOf: Map<string, string>;
+}
+
+type Class = Omit<Swatch, "count">;
+
+const OTHER = "#B9AEB2";
+const CONVERSATION: Class = { key: "conversation", label: "conversation", color: EPISODE_COLOR, shape: "diamond" };
+const ENTITY: Class = { key: "entity", label: "person, project or tool", color: ENTITY_COLOR, shape: "seed" };
+
+const SOURCE: Class[] = [
+  { key: "user_explicit", label: "you said it", color: TRUST_COLOR.user_explicit!, shape: "leaf" },
+  { key: "user_confirmed", label: "you confirmed it", color: TRUST_COLOR.user_confirmed!, shape: "leaf" },
+  { key: "agent_inference", label: "an agent concluded it", color: TRUST_COLOR.agent_inference!, shape: "leaf" },
+  { key: "tool", label: "from a tool", color: TRUST_COLOR.tool!, shape: "leaf" },
+];
+
+const KIND: Class[] = [
+  { key: "decision", label: "decision", color: "#C81040", shape: "leaf" },
+  { key: "preference", label: "preference", color: "#FF2E52", shape: "leaf" },
+  { key: "fact", label: "fact", color: "#6E2A3F", shape: "leaf" },
+  { key: "learning", label: "learning", color: "#FF8FAB", shape: "leaf" },
+  { key: "note", label: "note", color: "#FFC2D3", shape: "leaf" },
+];
+
+const STATE: Class[] = [
+  { key: "disputed", label: "contradicts another memory", color: "#FF2E52", shape: "leaf" },
+  { key: "superseded", label: "replaced by a newer one", color: "#8A7D82", shape: "leaf" },
+  { key: "active", label: "in use", color: "#F2B8C6", shape: "leaf" },
+];
+
+const DAY = 86_400_000;
+const AGE: (Class & { within: number })[] = [
+  { key: "week", label: "this week", color: "#FF2E52", shape: "leaf", within: 7 * DAY },
+  { key: "month", label: "this month", color: "#FF8FAB", shape: "leaf", within: 31 * DAY },
+  { key: "year", label: "this year", color: "#E3BFC8", shape: "leaf", within: 366 * DAY },
+  { key: "older", label: "older", color: "#D8CDD0", shape: "leaf", within: Number.POSITIVE_INFINITY },
+];
+const UNDATED: Class = { key: "undated", label: "no date", color: OTHER, shape: "leaf" };
+
+/** Authors beyond these share one class: a legend of twenty near-alike colours answers nothing. */
+const AUTHOR_COLORS = ["#C81040", "#FF8FAB", "#6E2A3F", "#FF2E52", "#D9A5B3"];
+
+const byCodeUnit = (a: string, b: string): number => Number(a > b) - Number(a < b);
+
+function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => Class {
+  const pick = (list: Class[], key: string | null, rest: string): Class => list.find((c) => c.key === key) ?? { key: "other", label: rest, color: OTHER, shape: "leaf" };
+  if (id === "source") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(SOURCE, n.trust, "another source"));
+  if (id === "kind") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(KIND, n.kind, "another kind"));
+  if (id === "state") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(STATE, n.status, "another state"));
+  if (id === "age") {
+    return (n) => {
+      const t = n.t ? Date.parse(n.t) : Number.NaN;
+      if (!Number.isFinite(t)) return UNDATED;
+      return AGE.find((c) => now - t <= c.within)!;
+    };
+  }
+  // author: the busiest agents get a colour of their own, most notes first.
+  const counts = new Map<string, number>();
+  for (const n of graph.nodes) if (n.type !== "entity" && n.agent) counts.set(n.agent, (counts.get(n.agent) ?? 0) + 1);
+  const ranked = [...counts].sort((a, b) => b[1] - a[1] || byCodeUnit(a[0], b[0])).map(([agent]) => agent);
+  const colorOf = new Map(ranked.slice(0, AUTHOR_COLORS.length).map((agent, i) => [agent, AUTHOR_COLORS[i]!]));
+  return (n) => {
+    if (n.type === "entity") return ENTITY;
+    const color = n.agent ? colorOf.get(n.agent) : undefined;
+    if (n.agent && color) return { key: `agent:${n.agent}`, label: n.agent, color, shape: "leaf" };
+    return n.agent ? { key: "other", label: "other agents", color: OTHER, shape: "leaf" } : { key: "unknown", label: "unknown author", color: OTHER, shape: "leaf" };
+  };
+}
+
+/** Legend order: a reading's own classes as listed, then the busiest first, conversations and entities last. */
+function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
+  const fixed = id === "source" ? SOURCE : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : [];
+  const rank = (s: Swatch) => {
+    const i = fixed.findIndex((c) => c.key === s.key);
+    if (i >= 0) return i;
+    if (s.key === CONVERSATION.key) return 1001;
+    if (s.key === ENTITY.key) return 1002;
+    return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key ? 1000 : 500;
+  };
+  return (a, b) => rank(a) - rank(b) || b.count - a.count || byCodeUnit(a.key, b.key);
+}
+
+export function readGraph(graph: Graph, id: ReadingId, now: number): Reading {
+  const classOf = classify(graph, id, now);
+  const swatches = new Map<string, Swatch>();
+  const keyOf = new Map<string, string>();
+  for (const n of graph.nodes) {
+    const c = classOf(n);
+    keyOf.set(n.id, c.key);
+    const s = swatches.get(c.key);
+    if (s) s.count++;
+    else swatches.set(c.key, { ...c, count: 1 });
+  }
+  return { id, swatches: [...swatches.values()].sort(order(id)), keyOf };
+}
+
+/** The grove's nodes in the colours of a reading. Only the colour changes: every node keeps its place. */
+export function paint(nodes: NodeInput[], reading: Reading): NodeInput[] {
+  const colors = new Map(reading.swatches.map((s) => [s.key, s.color]));
+  return nodes.map((n) => {
+    const key = reading.keyOf.get(n.id);
+    return key === undefined ? n : { ...n, color: colors.get(key) ?? n.color };
+  });
+}
+
+/**
+ * What stays lit: the classes picked in the legend (`only`), and of those the search hits when a search is
+ * on. Null lights everything. A set only dims the rest and puts a count on each region's title; search hits
+ * keep their scores, so the regions with hits still grow.
+ */
+export function lit(reading: Reading, only: ReadonlySet<string>, hits: Map<string, number> | null): Map<string, number> | Set<string> | null {
+  if (only.size === 0) return hits;
+  const picked = (id: string) => only.has(reading.keyOf.get(id) ?? "");
+  if (hits) return new Map([...hits].filter(([id]) => picked(id)));
+  return new Set([...reading.keyOf.keys()].filter(picked));
+}

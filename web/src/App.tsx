@@ -5,6 +5,7 @@ import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
 import { forceGraphSlice } from "./forceGraphSlice";
+import { READINGS, type ReadingId, readGraph } from "./readings";
 import type { Graph, Me, SearchResult } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
@@ -42,6 +43,8 @@ export function App() {
   const [view, setView] = useState<View>(savedView);
   const [depth, setDepth] = useState(0);
   const [timeStep, setTimeStep] = useState(TIME_STEPS);
+  const [readingId, setReadingId] = useState<ReadingId>("source");
+  const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set());
 
   const chooseView = (v: View) => {
     setView(v);
@@ -138,6 +141,19 @@ export function App() {
   }, [visible]);
   const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
 
+  const reading = useMemo(() => (visible ? readGraph(visible, readingId, Date.now()) : null), [visible, readingId]);
+  // A picked class whose last node left the map (another scope, the review filter) no longer dims anything.
+  const only = useMemo<ReadonlySet<string>>(() => new Set(reading ? reading.swatches.filter((s) => picked.has(s.key)).map((s) => s.key) : []), [reading, picked]);
+  const chooseReading = (id: ReadingId) => {
+    setReadingId(id);
+    setOnly(new Set());
+  };
+  const toggleOnly = (key: string) => {
+    const next = new Set(only);
+    if (!next.delete(key)) next.add(key);
+    setOnly(next);
+  };
+
   const toggleScope = (s: string) => {
     const all = me?.scopes ?? [];
     const current = scopes ?? all;
@@ -182,7 +198,7 @@ export function App() {
   return (
     <div className="app">
       <div className="stage">
-        {visible && visible.nodes.length > 0 && view === "grove" && (
+        {visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
             graph={visible}
             highlight={hits}
@@ -193,6 +209,8 @@ export function App() {
             depth={depth}
             onDepthChange={setDepth}
             time={time}
+            reading={reading}
+            only={only}
           />
         )}
         {forceGraph && forceGraph.nodes.length > 0 && view === "graph" && (
@@ -281,7 +299,31 @@ export function App() {
             </p>
           </section>
         )}
-        <section>
+        {view === "grove" && reading ? (
+          <section>
+            <h2 className="label">read as</h2>
+            <div className="chips" role="group" aria-label="What the colours show">
+              {READINGS.map((r) => (
+                <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
+              ))}
+            </div>
+            <p className="muted reading-says">{READINGS.find((r) => r.id === readingId)?.says}</p>
+            <ul className="legend pick" aria-label="Legend. Pick an entry to dim everything else.">
+              {reading.swatches.map((s) => (
+                <li key={s.key}>
+                  <button className={only.size > 0 && !only.has(s.key) ? "off" : ""} aria-pressed={only.has(s.key)} onClick={() => toggleOnly(s.key)}>
+                    <i className={s.shape === "diamond" ? "diamond" : ""} style={{ background: s.color }} />
+                    <span>{s.label}</span>
+                    <span className="label">{s.count}</span>
+                  </button>
+                </li>
+              ))}
+              <li className="static"><i className="ring" />shared by several scopes, below ground</li>
+            </ul>
+            {only.size > 0 && <button className="link" onClick={() => setOnly(new Set())}>Show everything</button>}
+          </section>
+        ) : (
+          <section>
           <h2 className="label">legend</h2>
           <ul className="legend">
             <li><i style={{ background: TRUST_COLOR.user_explicit }} />you said it</li>
@@ -291,7 +333,8 @@ export function App() {
             <li><i style={{ background: "#1A1216" }} />person, project or tool</li>
             {view === "grove" && <li><i className="ring" />shared by several scopes, below ground</li>}
           </ul>
-        </section>
+          </section>
+        )}
         {stats && (
           <section>
             <h2 className="label">memory</h2>

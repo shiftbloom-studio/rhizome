@@ -7,6 +7,7 @@
 import { type CanopyHit, Voronoi3D } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useState } from "react";
 import { describeBuilding, toCanopy } from "./canopyData";
+import { lit, paint, type Reading } from "./readings";
 import type { Graph } from "./types";
 
 interface Props {
@@ -22,6 +23,9 @@ interface Props {
   onDepthChange: (depth: number) => void;
   /** Time dial, ms; null shows everything. */
   time: number | null;
+  /** What the colours say, and the classes picked in the legend: the rest dims. */
+  reading: Reading;
+  only: ReadonlySet<string>;
 }
 
 /** What the bar and the panels cover, so the grove fits the rest (they float over the canvas). */
@@ -35,8 +39,12 @@ function useInset(rightPanel: boolean) {
   return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
 }
 
-export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time }: Props) {
+export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only }: Props) {
   const data = useMemo(() => toCanopy(graph), [graph]);
+  const nodes = useMemo(() => paint(data.nodes, reading), [data, reading]);
+  const shown = useMemo(() => lit(reading, only, highlight), [reading, only, highlight]);
+  const strings = useMemo(() => ({ label: "Memory map", ...(only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [only, highlight]);
+  const classes = useMemo(() => new Map(reading.swatches.map((s) => [s.key, s.label] as const)), [reading]);
   const inset = useInset(rightPanel);
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
   const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
@@ -45,10 +53,10 @@ export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion
   return (
     <Voronoi3D
       regions={data.regions}
-      nodes={data.nodes}
+      nodes={nodes}
       hubs={data.hubs}
       links={data.links}
-      highlight={highlight}
+      highlight={shown}
       selected={selected}
       onSelect={(hit: CanopyHit | null) => {
         // Regions and buildings open the lens inside the view; only notes, conversations and entities open the detail panel.
@@ -60,7 +68,7 @@ export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion
       time={time}
       inset={inset}
       reducedMotion={reducedMotion}
-      strings={{ label: "Memory map" }}
+      strings={strings}
       renderTooltip={(hit) => {
         const building = hit.type === "node" || hit.type === "hub" ? undefined : data.buildings.get(hit.id);
         if (building) {
@@ -77,6 +85,7 @@ export function CanopyView({ graph, highlight, selected, onSelect, reducedMotion
           <div className="canopy-tip">
             <span className="label">{kinds.get(hit.id) ?? hit.type}</span>
             <span>{labels.get(hit.id)}</span>
+            {reading.id !== "source" && reading.id !== "kind" && classes.get(reading.keyOf.get(hit.id) ?? "") && <span className="label">{classes.get(reading.keyOf.get(hit.id)!)}</span>}
           </div>
         );
       }}
