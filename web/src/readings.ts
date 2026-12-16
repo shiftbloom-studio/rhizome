@@ -9,13 +9,14 @@ import type { NodeInput } from "@shiftbloom-studio/webgl-voronoi3d";
 import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
 import type { Graph, GraphNode } from "./types";
 
-export type ReadingId = "source" | "author" | "kind" | "age" | "state";
+export type ReadingId = "source" | "author" | "kind" | "age" | "care" | "state";
 
 export const READINGS: { id: ReadingId; name: string; says: string }[] = [
   { id: "source", name: "source", says: "Colour shows where a memory comes from: what you said, what you confirmed, what an agent concluded." },
   { id: "author", name: "author", says: "Colour shows which agent wrote a memory or held a conversation." },
   { id: "kind", name: "kind", says: "Colour shows what a memory is: a decision, a preference, a fact, something learned." },
   { id: "age", name: "age", says: "Colour shows how old a memory is. Fresh ones are bright." },
+  { id: "care", name: "care", says: "Colour shows when dreaming last read a memory to check it against its neighbours. Bright ones were looked after recently." },
   { id: "state", name: "state", says: "Colour shows what needs a look: memories that contradict another one, and those a newer one replaced." },
 ];
 
@@ -69,6 +70,13 @@ const AGE: (Class & { within: number })[] = [
   { key: "year", label: "this year", color: "#E3BFC8", shape: "leaf", within: 366 * DAY },
   { key: "older", label: "older", color: "#D8CDD0", shape: "leaf", within: Number.POSITIVE_INFINITY },
 ];
+/** When dreaming last read a note. A note it never read is not wrong, only unchecked. */
+const CARE: (Class & { within: number })[] = [
+  { key: "care-week", label: "looked after this week", color: "#FF2E52", shape: "leaf", within: 7 * DAY },
+  { key: "care-month", label: "looked after this month", color: "#FF8FAB", shape: "leaf", within: 31 * DAY },
+  { key: "care-older", label: "looked after longer ago", color: "#E3BFC8", shape: "leaf", within: Number.POSITIVE_INFINITY },
+];
+const UNREAD: Class = { key: "care-never", label: "not read by dreaming yet", color: OTHER, shape: "leaf" };
 const UNDATED: Class = { key: "undated", label: "no date", color: OTHER, shape: "leaf" };
 
 /** Authors beyond these share one class: a legend of twenty near-alike colours answers nothing. */
@@ -88,6 +96,15 @@ function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => C
       return AGE.find((c) => now - t <= c.within)!;
     };
   }
+  if (id === "care") {
+    return (n) => {
+      if (n.type === "episode") return CONVERSATION;
+      if (n.type === "entity") return ENTITY;
+      const t = n.dreamed_at ? Date.parse(n.dreamed_at) : Number.NaN;
+      if (!Number.isFinite(t)) return UNREAD;
+      return CARE.find((c) => now - t <= c.within)!;
+    };
+  }
   // author: the busiest agents get a colour of their own, most notes first.
   const counts = new Map<string, number>();
   for (const n of graph.nodes) if (n.type !== "entity" && n.agent) counts.set(n.agent, (counts.get(n.agent) ?? 0) + 1);
@@ -103,13 +120,13 @@ function classify(graph: Graph, id: ReadingId, now: number): (n: GraphNode) => C
 
 /** Legend order: a reading's own classes as listed, then the busiest first, conversations and entities last. */
 function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
-  const fixed = id === "source" ? SOURCE : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : [];
+  const fixed = id === "source" ? SOURCE : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : id === "care" ? CARE : [];
   const rank = (s: Swatch) => {
     const i = fixed.findIndex((c) => c.key === s.key);
     if (i >= 0) return i;
     if (s.key === CONVERSATION.key) return 1001;
     if (s.key === ENTITY.key) return 1002;
-    return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key ? 1000 : 500;
+    return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key || s.key === UNREAD.key ? 1000 : 500;
   };
   return (a, b) => rank(a) - rank(b) || b.count - a.count || byCodeUnit(a.key, b.key);
 }

@@ -406,7 +406,8 @@ export function App() {
           <section>
             <h2 className="label">read as</h2>
             <div className="chips" role="group" aria-label="What the colours show">
-              {READINGS.map((r) => (
+              {/* "care" only where dreaming has read a note: without dreaming it would show one grey class. */}
+              {READINGS.filter((r) => r.id !== "care" || readingId === "care" || graph?.nodes.some((n) => n.dreamed_at)).map((r) => (
                 <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
               ))}
             </div>
@@ -547,6 +548,10 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
         <>
           {" · "}
           <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
+          {" · audit trail as "}
+          <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
+          {" or "}
+          <a href="/ui/api/audit/export?format=jsonl" download title="The same audit trail, one JSON object per line">JSON Lines</a>
         </>
       )}
       {signOut && (

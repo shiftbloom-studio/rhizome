@@ -1654,7 +1654,7 @@ export class MemoryObject extends DurableObject<Env> {
     const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
     if (after === "") this.audit(client, "export", { section });
     if (section === "audit") {
-      const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 1000)).toArray();
+      const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
       return {
         audit: rows.map((r) => ({ seq: Number(r.seq), at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null })),
         next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
