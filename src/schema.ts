@@ -463,4 +463,41 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE dream_changes ADD COLUMN state TEXT NOT NULL DEFAULT 'done';
   `,
+  // 18: the touch log (src/touches.ts). Append-only, in order: every time a note was given
+  // to a connector (read), written, or changed (update), with the context it happened in.
+  // The ledger keeps only first and last per note and connector; this keeps the path, which
+  // cannot be rebuilt later. Writes and changes are logged by triggers so every path counts
+  // them; reads are logged where memory is handed out. A deleted note takes its touches along.
+  `
+  CREATE TABLE touches (
+    seq        INTEGER PRIMARY KEY,
+    at         INTEGER NOT NULL,
+    item_id    TEXT NOT NULL,
+    kind       TEXT NOT NULL, -- read | write | update
+    scope      TEXT NOT NULL,
+    client_id  TEXT,
+    agent      TEXT,
+    provider   TEXT,
+    session    TEXT,
+    via        TEXT
+  );
+  CREATE INDEX touches_item ON touches (item_id, seq);
+  CREATE INDEX touches_time ON touches (at);
+  CREATE TRIGGER touches_write AFTER INSERT ON items WHEN new.kind = 'note' BEGIN
+    INSERT INTO touches (at, item_id, kind, scope, client_id, agent, provider, via)
+    VALUES (new.created_at, new.id, 'write', new.scope, new.client_id, new.agent, new.provider, new.origin);
+  END;
+  CREATE TRIGGER touches_update AFTER UPDATE ON items WHEN new.kind = 'note' AND (
+    old.content IS NOT new.content OR old.status IS NOT new.status OR old.scope IS NOT new.scope
+    OR old.expired_at IS NOT new.expired_at OR old.valid_to IS NOT new.valid_to) BEGIN
+    INSERT INTO touches (at, item_id, kind, scope, via)
+    VALUES (CASE WHEN new.updated_at IS NOT old.updated_at THEN new.updated_at
+                 WHEN new.expired_at IS NOT old.expired_at AND new.expired_at IS NOT NULL THEN new.expired_at
+                 ELSE CAST(unixepoch('subsec') * 1000 AS INTEGER) END,
+            new.id, 'update', new.scope, new.status);
+  END;
+  CREATE TRIGGER touches_forget AFTER DELETE ON items BEGIN
+    DELETE FROM touches WHERE item_id = old.id;
+  END;
+  `,
 ];
