@@ -389,6 +389,8 @@ On Node the costs are your machine's. On Cloudflare, measured list prices on Wor
 
 ## Roadmap
 
+What is being built now, and what comes next: [docs/roadmap.md](docs/roadmap.md).
+
 | Milestone | Scope |
 | --- | --- |
 | M0 | Spike: model comparison, FTS5 in Durable Objects, Vectorize latency ([results](docs/m0-spike.md)) |
