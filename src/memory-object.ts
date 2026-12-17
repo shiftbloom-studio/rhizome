@@ -7,6 +7,7 @@ import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
+import { cellNotes, locate, mapCells, rebuildMap } from "./map";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
@@ -522,6 +523,11 @@ export function sameText(a: unknown, b: unknown): boolean {
   };
   return norm(a) === norm(b);
 }
+
+/** The export sections that come page by page beside exportPage (see exportSection). */
+export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger"] as const;
+export type ExportSection = (typeof EXPORT_SECTIONS)[number];
+export const isExportSection = (s: string | undefined): s is ExportSection => (EXPORT_SECTIONS as readonly (string | undefined)[]).includes(s);
 
 /** Characters of raw conversation per export page (see exportSection). */
 export const EXPORT_PAGE_CHARS = 4_000_000;
@@ -1776,12 +1782,73 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
-   * conversations as they were saved, `audit` is this memory's own log. `after` is the `next` of the page before.
+   * conversations as they were saved, `audit` is this memory's own log, `links` the typed edges
+   * between notes and conversations, `dreams` the dream journal and `ledger` which connector was
+   * given which memory. `after` is the `next` of the page before.
    */
-  async exportSection(client: Client, section: "conversations" | "audit", after = "", limit?: number) {
+  async exportSection(client: Client, section: ExportSection, after = "", limit?: number) {
     this.userId(client);
     const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
     if (after === "") this.audit(client, "export", { section });
+    if (section === "links") {
+      // A link leaves only when the client may read both ends; an end that no longer exists counts as unreadable.
+      const rows = this.sql
+        .exec(
+          `SELECT l.rowid AS rid, l.src, l.dst, l.kind, l.weight, l.created_at,
+                  COALESCE(si.scope, se.scope) AS src_scope, COALESCE(di.scope, de.scope) AS dst_scope
+           FROM links l
+           LEFT JOIN items si ON si.id = l.src LEFT JOIN episodes se ON se.id = l.src
+           LEFT JOIN items di ON di.id = l.dst LEFT JOIN episodes de ON de.id = l.dst
+           WHERE l.rowid > ? ORDER BY l.rowid LIMIT ?`,
+          Number(after) || 0,
+          size(1000, 5000),
+        )
+        .toArray();
+      return {
+        links: rows
+          .filter((r) => r.src_scope != null && r.dst_scope != null && can(client, "read", String(r.src_scope)) && can(client, "read", String(r.dst_scope)))
+          .map((r) => ({ src: String(r.src), dst: String(r.dst), kind: String(r.kind), weight: Number(r.weight), at: iso(r.created_at) })),
+        next: rows.length ? String(rows[rows.length - 1]!.rid) : null,
+      };
+    }
+    if (section === "dreams") {
+      const rows = this.sql.exec("SELECT * FROM dream_changes WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
+      return {
+        dreams: rows
+          .filter((r) => can(client, "read", String(r.scope)))
+          .map((r) => ({
+            seq: Number(r.seq), at: iso(r.at), run: r.run == null ? null : Number(r.run), action: String(r.action) as DreamAction,
+            state: String(r.state), note: String(r.note), other: r.other == null ? null : String(r.other), scope: String(r.scope),
+            reason: r.reason == null ? null : String(r.reason), model: r.model == null ? null : String(r.model),
+            detail: JSON.parse(String(r.detail)) as unknown, refs: JSON.parse(String(r.refs)) as string[],
+            undoneAt: r.undone_at == null ? null : iso(r.undone_at),
+          })),
+        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
+      };
+    }
+    if (section === "ledger") {
+      // deliveries has no rowid: the cursor is the last row's key, as JSON [item, client].
+      let key: [string, string] = ["", ""];
+      try {
+        const k = JSON.parse(after) as unknown;
+        if (Array.isArray(k) && k.length === 2) key = [String(k[0]), String(k[1])];
+      } catch {
+        // "" or a broken cursor starts at the beginning.
+      }
+      const rows = this.sql
+        .exec("SELECT * FROM deliveries WHERE (item_id, client_id) > (?, ?) ORDER BY item_id, client_id LIMIT ?", key[0], key[1], size(1000, 5000))
+        .toArray();
+      const last = rows[rows.length - 1];
+      return {
+        ledger: rows
+          .filter((r) => can(client, "read", String(r.scope)))
+          .map((r) => ({
+            item: String(r.item_id), client: String(r.client_id), agent: String(r.agent), provider: String(r.provider), scope: String(r.scope),
+            firstAt: iso(r.first_at), lastAt: iso(r.last_at), times: Number(r.times), correctedAt: r.corrected_at == null ? null : iso(r.corrected_at),
+          })),
+        next: last ? JSON.stringify([String(last.item_id), String(last.client_id)]) : null,
+      };
+    }
     if (section === "audit") {
       const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
       return {
@@ -1923,6 +1990,26 @@ export class MemoryObject extends DurableObject<Env> {
       edges.push({ source: String(m.ref), target: String(m.entity_id), kind: "mentions", weight: 0.5 });
     }
     return { nodes, edges, truncated };
+  }
+
+  /** The map's cells of the given scopes with their counts (src/map.ts). Its size does not grow with the notes. */
+  map(client: Client, scopes: string[]) {
+    this.userId(client);
+    const cells = mapCells(this.sql, scopes.filter((s) => can(client, "read", s)));
+    return { cells };
+  }
+
+  /** One page of the notes of a topic or building, newest first. */
+  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number) {
+    this.userId(client);
+    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit }) ?? null;
+  }
+
+  /** Where a note stands on the map: its cells from scope to building. */
+  mapLocate(client: Client, scopes: string[], id: string) {
+    this.userId(client);
+    const at = locate(this.sql, id);
+    return at && scopes.includes(at.scope) && can(client, "read", at.scope) ? at : null;
   }
 
   /** One node with its provenance, neighbours and history, for the explorer's detail panel. */
@@ -4781,6 +4868,9 @@ export class MemoryObject extends DurableObject<Env> {
 
     // 4b. fact keys for episodes extracted before keys existed, from the notes derived from them (no model call)
     report.keyed ??= this.backfillFactKeys();
+
+    // 4c. topics of the map: which things are districts, and the notes placed on them (src/map.ts)
+    if (!("mapped" in report)) this.ctx.storage.transactionSync(() => (report.mapped = rebuildMap(this.sql, now)));
 
     // 5. distilled profile and project summaries
     const model = this.env.REFLECTION_MODEL ?? DEFAULT_REFLECTION_MODEL;
