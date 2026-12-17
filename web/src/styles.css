@@ -206,3 +206,9 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 @media (max-width: 900px) { .explain { left: 16px !important; bottom: 16px !important; } }
 .canopy-tip { max-width: 280px; background: #fbf8f6; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; box-shadow: 0 6px 20px rgba(26, 18, 22, 0.08); }
 .canopy-tip span:last-child { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Bringing a folder in: the drop zone over the whole page while a folder is dragged in, and the panel. */
+.drop-zone { position: fixed; inset: 12px; z-index: 60; display: grid; place-items: center; border: 2px dashed var(--petal); border-radius: 22px; background: rgba(255, 255, 255, 0.82); backdrop-filter: blur(6px); pointer-events: none; }
+.drop-zone p { font-size: 18px; margin: 0; }
+.folder-import .field { display: grid; gap: 4px; margin: 12px 0; }
+.folder-import .field input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbf8f6; }

@@ -121,3 +121,55 @@ function clean(s: string): string {
 function headingText(raw: string): string {
   return trimEndChars(raw.trimEnd(), "#").trim();
 }
+
+// ---------------------------------------------------------------- folders
+//
+// A folder of Markdown and text files, brought in by a person (explorer). Every entry of a file
+// becomes a note that names the file it came from and carries the file's date.
+
+/** File types a folder import reads. Everything else in the folder is left out. */
+export const FOLDER_FILE = /\.(md|markdown|mdx|txt|text)$/i;
+/** Files per page of a folder import: a larger folder arrives in several pages. */
+export const MAX_FOLDER_FILES = 50;
+/** Characters per page of a folder import, all files together. */
+export const MAX_FOLDER_PAGE_CHARS = 1_000_000;
+const MAX_PATH_CHARS = 300;
+
+const FRONT_MATTER = /^---\n([\s\S]*?)\n(?:---|\.\.\.)\n?/;
+const FRONT_DATE = /^(?:date|created|updated):\s*["']?([^"'\n]+?)["']?\s*$/im;
+const NAME_DATE = /(?:^|[^0-9])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![0-9])/;
+
+/** A file path as the person sees it: forward slashes, no leading "./" or "/", no control characters. */
+export function cleanPath(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  const path = raw.replace(/\\/g, "/").replace(/[\u0000-\u001f\u007f]/g, "").replace(/^(?:\.\/|\/)+/, "").trim();
+  return path.length > MAX_PATH_CHARS ? `…${path.slice(-(MAX_PATH_CHARS - 1))}` : path;
+}
+
+/**
+ * Splits one file of a folder into note texts and finds its date: a `date:` (or `created:`,
+ * `updated:`) in the front matter, else a YYYY-MM-DD in the file name, else `modified` (what the
+ * browser says), else null. A date in the future or before 1970 does not count. Each note starts
+ * with the file's path in brackets, so it names where it came from.
+ */
+export function parseFolderFile(path: string, content: string, modified?: number, now = Date.now()): { date: number | null; notes: string[] } {
+  let text = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  let date: number | null = null;
+  const front = FRONT_MATTER.exec(text);
+  if (front) {
+    text = text.slice(front[0].length);
+    const d = FRONT_DATE.exec(front[1]!);
+    if (d) date = plausible(Date.parse(d[1]!), now);
+  }
+  if (date === null) {
+    const n = NAME_DATE.exec(path.split("/").pop() ?? "");
+    if (n) date = plausible(Date.UTC(Number(n[1]), Number(n[2]) - 1, Number(n[3])), now);
+  }
+  if (date === null && modified !== undefined) date = plausible(modified, now);
+  const notes = parseMemoryFile(text, "markdown").map((n) => `[${path}] ${n}`);
+  return { date, notes };
+}
+
+function plausible(ms: number, now: number): number | null {
+  return Number.isFinite(ms) && ms > 0 && ms <= now + 86_400_000 ? ms : null;
+}
