@@ -393,6 +393,15 @@ export function App() {
             </button>
           </section>
         )}
+        {stats?.modelsOff && (
+          <section>
+            <p className="muted">
+              This memory runs without a language model. Notes, keyword search, the map, import and export work as usual. Turned off: notes drawn
+              from conversations, records, settling contradictions, dreaming, nightly summaries and meaning-based search.
+              {stats.pendingVectors > 0 && ` ${stats.pendingVectors} ${stats.pendingVectors === 1 ? "note waits" : "notes wait"} to be made searchable by meaning once a model is on again.`}
+            </p>
+          </section>
+        )}
         {stats?.dreaming && (
           <section>
             <p className="muted">{dreamingLine(stats.dreaming)}</p>

@@ -94,6 +94,10 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
 
 Set `EXTRACTION=off` to store episodes without extraction (disputes are then only settled where trust decides), and `EXTRACTION_MODEL` or `REFLECTION_MODEL` to use other Workers AI models. At most `EXTRACTION_DAILY_LIMIT` episodes (default 200) per person and UTC day go through extraction; the rest are stored and searchable without extracted notes.
 
+### Without any model
+
+Set `MODELS=off` to run rhizome with no language model at all: nothing calls Workers AI, an OpenAI-compatible server or a dreamer. Notes, keyword search, the map in the explorer, import and export keep working. Off, whatever their own settings say: extraction from conversations, records and `query_records`, settling contradictions, dreaming, the nightly summaries, embeddings and reranking. Recall then finds notes and conversations by their words only. The nightly reflection still does its housekeeping, and the explorer says which parts are off. Notes written meanwhile wait for their vectors, and get them once `MODELS` is unset again. On Node the server then starts without `EMBEDDING_MODEL`, `EXTRACTION_MODEL` or an AI server.
+
 ### Dreamers
 
 Everything in the list above is generative work that nobody waits for, so it does not have to run where rhizome runs. With `DREAMERS=on` or `DREAMERS=only`, a dreamer does it: a small program on your own machine with a local model, which connects to rhizome, is handed one prompt after the other and sends the answers back. rhizome applies them with the same guards as for its own models.
@@ -323,6 +327,7 @@ Open http://localhost:8787 and sign in with `LOGIN_EMAIL` and `LOGIN_PASSWORD`. 
 Things worth knowing:
 
 * **Models.** `EMBEDDING_MODEL` and `EXTRACTION_MODEL` must be models your server serves. `bge-m3` matches the Worker's embeddings. Any chat model that writes JSON reliably works for extraction; smaller ones miss more facts. `EXTRACTION=off` stores conversations without extracting notes. `AI_PROVIDER=cloudflare` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` uses Workers AI and its default models from Node.
+* **No models.** `MODELS=off` starts the server without any AI server or model setting; see "Without any model" above for what still works.
 * **Dreamers.** With `DREAMERS=only` the server starts without `EXTRACTION_MODEL` or any other chat model, since a dreamer does that work (see [docs/dreamers.md](docs/dreamers.md)). `EMBEDDING_MODEL` is still required.
 * **Reranking** is optional: point `AI_RERANK_URL` at a `/rerank` endpoint (llama.cpp with `--reranking`, vLLM, TEI or Infinity). Without it, recall keeps the fused order of vector and full-text search.
 * **Reachable from elsewhere.** rhizome listens on `127.0.0.1` unless you set `HOST`. Put a reverse proxy with TLS in front (Caddy, nginx, Traefik) and set `PUBLIC_URL` to its address, because OAuth for Claude and ChatGPT needs an `https` URL they can reach. With `TRUST_PROXY=true` rhizome takes the client address from the last `X-Forwarded-For` entry, the one your proxy added; only set it when the proxy is the only way in.

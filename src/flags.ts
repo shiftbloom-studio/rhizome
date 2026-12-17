@@ -12,6 +12,8 @@
 // Flags are one value for the whole deployment, not per person: the Worker lists tools and the Durable
 // Object enforces them, and both must agree. Nothing about people is sent.
 
+import { modelsOff } from "./env";
+
 export const FLAGS = {
   LEDGER: "ledger",
   STANDING_ORDERS: "standing-orders",
@@ -25,7 +27,10 @@ export type FlagVar = keyof typeof FLAGS;
 
 /** The one call of stem's AppGateway that flags need (stem: src/gateway.ts). */
 export type StemFlags = { flags(): Promise<Record<string, boolean>> };
-export type FlagEnv = { STEM_FLAGS?: string; STEM?: StemFlags } & { [K in FlagVar]?: string };
+export type FlagEnv = { STEM_FLAGS?: string; STEM?: StemFlags; MODELS?: string } & { [K in FlagVar]?: string };
+
+/** Flags whose feature calls a model. MODELS=off turns them off, whatever env or stem says. */
+const NEED_MODELS: readonly FlagVar[] = ["DISPUTE_RESOLUTION", "DREAMING", "RECORDS"];
 type Values = Partial<Record<FlagVar, boolean>>;
 
 const TTL_MS = 60_000;
@@ -49,7 +54,7 @@ export function parseFlags(body: unknown): Values {
 }
 
 /** The env with every unset flag var resolved: the value from stem when there is one, otherwise "on".
- * Set vars and non-flag fields are untouched. */
+ * Set vars and non-flag fields are untouched, except that MODELS=off turns off the flags that need a model. */
 export function applyFlags<T extends FlagEnv>(env: T, values: Values | null): T {
   const from = stemFlags(env) ? values : null;
   let out: T | null = null;
@@ -57,6 +62,10 @@ export function applyFlags<T extends FlagEnv>(env: T, values: Values | null): T 
     if ((env[v] ?? "").trim() !== "") continue;
     out ??= { ...env };
     (out as FlagEnv)[v] = from?.[v] === false ? "off" : "on";
+  }
+  if (modelsOff(env)) {
+    out ??= { ...env };
+    for (const v of NEED_MODELS) (out as FlagEnv)[v] = "off";
   }
   return out ?? env;
 }
