@@ -14,6 +14,7 @@ All notable changes to this project are listed here.
 - Rate limiters have their own namespace ids.
 - Re-linking a person by hand ends the old stem account's access to that memory.
 - The analytics conversation id rotates every UTC day.
+- Refused admin tokens are counted per address and answered with a 429 after ten a minute; an admin created by a named admin can never outlive its creator; the audit trail export needs read access to every scope.
 
 ### Added
 - Dreaming care pass over all notes: a journal with a reason for each change and an undo, questions for changes it may not decide on, a journal panel in the explorer, re-reading of old notes after `DREAM_REVIEW_DAYS` (default 30), token cost logging, and rest on quiet days or when most proposals are rejected.
@@ -23,9 +24,11 @@ All notable changes to this project are listed here.
 - Sign-in modes via `AUTH_MODE`: `stem` (default), `password`, `proxy` or `access`. Password sign-in is rate limited.
 - stem sign-in and people sync: memories follow stem on every run, a suspension needs two consecutive looks, an operator can move a re-created stem account back to its memory, and an address already linked elsewhere gets its own page.
 - Feature flags can follow stem's operator dashboard (`STEM_FLAGS=on`).
+- Deleting one person's whole memory for good (`DELETE /v1/admin/users/:id`): a preview first, then a confirmation with the person's name, a step-wise deletion that resumes after failures, and an audit row that stays. With stem, remove the person from rhizome's organizations first.
+- The audit trail downloads as CSV or JSON Lines from the explorer.
 - Full export, including raw conversations, the activity log, walls and standing orders, with an "Export my memory" button in the explorer.
 - Optional anonymous MCP usage analytics (`MCP_ANALYTICS`, off by default): tool name, outcome and latency only.
-- Explorer: the memory is a 3D grove where large topics grow a city of buildings; colour by source, author, kind, age or state; the detail panel shows how a memory got here; shareable map links; opened parts of the map are described in words; the journal shows dreaming's questions and today's dreaming.
+- Explorer: the memory is a 3D grove where large topics grow a city of buildings; colour by source, author, kind, age, state, wall or when dreaming last looked after a memory; the detail panel shows how a memory got here; shareable map links; opened parts of the map are described in words; the journal shows dreaming's questions and today's dreaming.
 - Recall: conversations come back as turn cards, every recall step is on by default (`RECALL_FEATURES`), and a date range in the query is read as one time window.
 
 ### Changed
@@ -48,7 +51,7 @@ All notable changes to this project are listed here.
 - Open loops refuse due times outside the valid date range.
 
 ### Upgrade notes
-- Run `npm run migrate` on deploy: D1 migrations 0005 to 0008 add the stem people tables, pending memory state, admins and the admin audit log. Durable Object migrations apply on their own.
+- Run `npm run migrate` on deploy: D1 migrations 0005 to 0009 add the stem people tables, pending memory state, admins, the admin audit log and the person-deletion columns. Durable Object migrations apply on their own.
 - Sign-in defaults to `AUTH_MODE=stem`. If you sign in another way, set `AUTH_MODE` to `password`, `proxy` or `access`; password mode needs the `LOGIN_RATE_LIMITER` binding.
 - `POSTHOG_FLAGS` is gone: set the feature variables directly, or use `STEM_FLAGS=on` with the `STEM` binding.
 - Rate limiter namespace ids changed from 4201 and 4202 to 3101 and 3102; update custom `wrangler.jsonc` files.
