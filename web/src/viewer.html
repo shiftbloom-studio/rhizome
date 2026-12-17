@@ -1,0 +1,242 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- rhizome offline viewer: one file that shows an export without rhizome, without a network. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>rhizome memory</title>
+<style>
+:root { --ink: #1a1216; --ink60: rgba(26,18,22,.62); --ink40: rgba(26,18,22,.4); --line: rgba(26,18,22,.1); --paper: #f6f1ee; --panel: #eee6e2; --root: #c81040; --blush: #ffe9ef;
+  --sans: "General Sans", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, "SFMono-Regular", Menlo, monospace; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--panel); color: var(--ink); font: 15px/1.55 var(--sans); display: flex; flex-direction: column; }
+::selection { background: var(--blush); }
+a { color: var(--root); text-underline-offset: 3px; cursor: pointer; }
+button, input, select { font: inherit; color: inherit; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--paper); }
+header h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
+.label { font: 500 11px/1.3 var(--mono); letter-spacing: .14em; color: var(--ink60); }
+.muted { color: var(--ink60); }
+nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--paper); }
+nav button { border: 0; background: transparent; padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+nav button[aria-current="true"] { background: var(--ink); color: #fff; }
+main { flex: 1; display: grid; grid-template-columns: minmax(280px, 420px) 1fr; min-height: 0; }
+#list { overflow: auto; border-right: 1px solid var(--line); background: var(--paper); }
+#tools { position: sticky; top: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: var(--paper); border-bottom: 1px solid var(--line); }
+#tools input[type=search] { flex: 1 1 160px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+#tools select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+#rows { list-style: none; margin: 0; padding: 0; }
+#rows li { padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#rows li:hover, #rows li[aria-selected="true"] { background: var(--blush); }
+#rows li .t { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+#rows li.old .t { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--ink40); }
+#more { margin: 12px 14px; }
+#detail { overflow: auto; padding: 22px 28px 60px; }
+#detail h2 { font-size: 13px; font-weight: 500; font-family: var(--mono); letter-spacing: .14em; color: var(--ink60); margin: 28px 0 8px; }
+.body { white-space: pre-wrap; font-size: 17px; line-height: 1.5; margin: 6px 0 10px; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--ink60); }
+.chip { font: 12px var(--mono); background: var(--panel); border-radius: 4px; padding: 1px 6px; }
+.chip.warn { background: var(--blush); color: var(--root); }
+ol.history, ul.plain { list-style: none; padding: 0; margin: 0; }
+ol.history li, ul.plain li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+ol.history li.here { font-weight: 600; }
+.msg { margin: 8px 0; padding: 8px 12px; background: var(--paper); border-radius: 8px; white-space: pre-wrap; }
+.msg b { display: block; font: 500 11px var(--mono); letter-spacing: .12em; color: var(--ink60); }
+pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--paper); padding: 10px; border-radius: 8px; overflow: auto; }
+#open { max-width: 520px; margin: 12vh auto; padding: 28px; background: var(--paper); border-radius: 14px; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; } #list { max-height: 45vh; border-right: 0; border-bottom: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header><h1>rhizome memory</h1><span id="summary" class="muted"></span></header>
+<nav id="tabs"></nav>
+<main>
+  <section id="list"><div id="tools"></div><ul id="rows"></ul><button id="more" hidden>Show more</button></section>
+  <article id="detail"></article>
+</main>
+<!-- The export, as JSON. Empty in a viewer without data: it then asks for an export file. -->
+<script type="application/json" id="rhizome-data"></script>
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const PAGE = 300;
+  // Links that make up a note's history; the rest are shown as plain links.
+  const HISTORY = new Set(["supersedes", "merged_into", "reworded_from"]);
+  const TABS = [["notes", "Notes"], ["summaries", "Summaries"], ["conversations", "Conversations"], ["dreams", "Dream journal"], ["loops", "Loops and orders"]];
+
+  /** Element helper. Text is always set as text, never parsed as HTML. */
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === "onclick") el.addEventListener("click", v);
+      else if (k === "class") el.className = v;
+      else el.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
+    return el;
+  }
+  const when = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? String(iso) : d.toLocaleString(); };
+  const short = (s, n = 140) => { s = String(s ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+  const go = (hash) => { location.hash = hash; };
+
+  let D, items, convs, out, inn, notes, tab = "notes", shown = PAGE, query = "", scope = "", current = true;
+
+  function load(data) {
+    if (!data || data.format !== "rhizome-export") throw new Error("This is not a rhizome export.");
+    D = data;
+    for (const k of ["items", "blocks", "blockVersions", "conversations", "links", "dreams", "ledger", "loops", "orders", "walls", "audit"]) if (!Array.isArray(D[k])) D[k] = [];
+    items = new Map(D.items.map((i) => [i.id, i]));
+    convs = new Map(D.conversations.map((c) => [c.id, c]));
+    out = new Map(); inn = new Map();
+    for (const l of D.links) { (out.get(l.src) || out.set(l.src, []).get(l.src)).push(l); (inn.get(l.dst) || inn.set(l.dst, []).get(l.dst)).push(l); }
+    notes = D.items.filter((i) => i.kind === "note").sort((a, b) => String(b.tEvent).localeCompare(String(a.tEvent)));
+    const scopes = [...new Set(D.items.map((i) => i.scope).concat(D.conversations.map((c) => c.scope)))].sort();
+    $("summary").textContent = `${notes.length} notes · ${D.conversations.length} conversations · ${D.links.length} links · exported ${when(D.exportedAt)}`;
+    $("tabs").replaceChildren(...TABS.map(([id, name]) => h("button", { "data-tab": id, onclick: () => { tab = id; shown = PAGE; list(); } }, name)));
+    const search = h("input", { type: "search", placeholder: "Search", "aria-label": "Search" });
+    search.addEventListener("input", () => { query = search.value.toLowerCase(); shown = PAGE; list(); });
+    const pick = h("select", { "aria-label": "Scope" }, h("option", { value: "" }, "All scopes"), scopes.map((s) => h("option", { value: s }, s)));
+    pick.addEventListener("change", () => { scope = pick.value; shown = PAGE; list(); });
+    const cur = h("input", { type: "checkbox", checked: true });
+    cur.addEventListener("change", () => { current = cur.checked; shown = PAGE; list(); });
+    $("tools").replaceChildren(search, pick, h("label", { class: "muted" }, cur, " current only"));
+    $("more").onclick = () => { shown += PAGE; list(); };
+    window.addEventListener("hashchange", route);
+    list(); route();
+  }
+
+  function rows() {
+    const hit = (...texts) => !query || texts.some((t) => String(t ?? "").toLowerCase().includes(query));
+    const inScope = (s) => !scope || s === scope;
+    if (tab === "notes") return notes.filter((n) => inScope(n.scope) && (!current || n.status === "active" || n.status === "disputed") && hit(n.content))
+      .map((n) => ({ key: "note/" + n.id, text: n.content, sub: `${n.scope} · ${n.noteKind || "note"} · ${when(n.tEvent)}`, old: n.status !== "active" && n.status !== "disputed" }));
+    if (tab === "summaries") return D.blocks.filter((b) => inScope(b.scope) && hit(b.label, b.value))
+      .map((b) => ({ key: "summary/" + encodeURIComponent(b.scope) + "/" + encodeURIComponent(b.label), text: b.label + ": " + b.value, sub: `${b.scope} · version ${b.version}` }));
+    if (tab === "conversations") return [...D.conversations].sort((a, b) => String(b.at).localeCompare(String(a.at))).filter((c) => inScope(c.scope) && hit(c.agent, JSON.stringify(c.raw)))
+      .map((c) => ({ key: "conv/" + c.id, text: preview(c), sub: `${c.scope} · ${c.agent} · ${when(c.at)}` }));
+    if (tab === "dreams") return [...D.dreams].reverse().filter((d) => inScope(d.scope) && hit(d.reason, d.action) && (!current || !d.undoneAt))
+      .map((d) => ({ key: "note/" + d.note, text: `${d.action}: ${d.reason || "no reason given"}`, sub: `${d.scope} · ${d.state}${d.undoneAt ? " · undone" : ""} · ${when(d.at)}`, old: !!d.undoneAt }));
+    return D.loops.map((l) => ({ text: l.content, sub: `loop · ${l.scope} · ${l.closedAt ? "closed " + when(l.closedAt) : l.dueAt ? "due " + when(l.dueAt) : "open"}`, old: !!l.closedAt, s: l.scope, l }))
+      .concat(D.orders.map((o) => ({ text: o.says, sub: `standing order · ${o.scope} · ${o.action} · ${o.state}`, s: o.scope, o })))
+      .filter((r) => inScope(r.s) && hit(r.text) && (!current || !r.old));
+  }
+
+  function list() {
+    for (const b of $("tabs").children) b.setAttribute("aria-current", String(b.dataset.tab === tab));
+    const all = rows();
+    $("rows").replaceChildren(...all.slice(0, shown).map((r) => {
+      const li = h("li", { class: r.old ? "old" : null, "aria-selected": String(!!r.key && location.hash === "#" + r.key), onclick: () => r.key ? go(r.key) : show(plain(r)) }, h("div", { class: "t" }, short(r.text, 400)), h("div", { class: "label" }, r.sub));
+      return li;
+    }));
+    if (!all.length) $("rows").append(h("li", { class: "muted" }, "Nothing here."));
+    $("more").hidden = all.length <= shown;
+  }
+
+  function plain(r) {
+    const x = r.l || r.o;
+    return [h("p", { class: "body" }, r.text), h("div", { class: "meta" }, r.sub), r.l && r.l.outcome ? h("p", {}, "Outcome: ", r.l.outcome) : null, x ? h("pre", {}, JSON.stringify(x, null, 2)) : null];
+  }
+  const show = (...kids) => { $("detail").replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false)); $("detail").scrollTop = 0; };
+
+  function route() {
+    const [kind, ...rest] = decodeURIComponent(location.hash.slice(1)).split("/");
+    for (const li of $("rows").children) li.setAttribute("aria-selected", "false");
+    if (kind === "note") return show(note(rest.join("/")));
+    if (kind === "conv") return show(conversation(rest.join("/")));
+    if (kind === "summary") { const [s, ...l] = location.hash.slice(1).split("/").slice(1); return show(summary(decodeURIComponent(s), decodeURIComponent(l.join("/")))); }
+    show(h("p", { class: "muted" }, "Pick something on the left. Everything here is read from this file; nothing is sent anywhere."));
+  }
+
+  function ref(id) {
+    const i = items.get(id);
+    if (i) return h("a", { onclick: () => go("note/" + id) }, short(i.content));
+    const c = convs.get(id);
+    if (c) return h("a", { onclick: () => go("conv/" + id) }, `Conversation with ${c.agent}, ${when(c.at)}`);
+    return h("span", { class: "muted", title: "Not in this export" }, id);
+  }
+
+  /** Every note connected to this one by a history link, oldest first. */
+  function history(id) {
+    const seen = new Set([id]), queue = [id];
+    while (queue.length) {
+      const at = queue.shift();
+      const next = [...(out.get(at) || []), ...(inn.get(at) || [])].filter((l) => HISTORY.has(l.kind)).map((l) => (l.src === at ? l.dst : l.src));
+      const by = items.get(at)?.supersededBy; if (by) next.push(by);
+      for (const n of next) if (!seen.has(n) && items.has(n)) { seen.add(n); queue.push(n); }
+    }
+    return [...seen].map((x) => items.get(x)).filter(Boolean).sort((a, b) => String(a.tEvent).localeCompare(String(b.tEvent)));
+  }
+
+  function note(id) {
+    const n = items.get(id);
+    if (!n) return [h("p", { class: "muted" }, "This note is not in the export. It may have been forgotten, or it sits in a scope this export could not read.")];
+    const status = n.status === "active" ? null : h("span", { class: "chip warn" }, n.status);
+    const meta = h("div", { class: "meta" }, h("span", { class: "chip" }, n.scope), h("span", {}, n.noteKind || n.kind), status, h("span", {}, `by ${n.agent} (${n.provider})`), h("span", {}, `trust ${n.trust}`), h("span", {}, when(n.tEvent)),
+      n.validFrom || n.validTo ? h("span", {}, `true ${n.validFrom ? "from " + when(n.validFrom) : ""} ${n.validTo ? "until " + when(n.validTo) : ""}`) : null);
+    const hist = history(id);
+    const links = [...(out.get(id) || []).map((l) => [l, l.dst, l.kind]), ...(inn.get(id) || []).map((l) => [l, l.src, l.kind + " (from)"])].filter(([l]) => !HISTORY.has(l.kind));
+    const dreams = D.dreams.filter((d) => d.note === id || d.other === id || (d.refs || []).includes(id));
+    const given = D.ledger.filter((g) => g.item === id);
+    return [
+      h("p", { class: "body" }, n.content), meta,
+      n.episodeId ? h("p", {}, "From: ", ref(n.episodeId)) : null,
+      hist.length > 1 ? [h("h2", {}, "history"), h("ol", { class: "history" }, hist.map((v) => h("li", { class: v.id === id ? "here" : null }, h("div", {}, v.id === id ? v.content : ref(v.id)), h("div", { class: "label" }, `${when(v.tEvent)} · ${v.status}`))))] : null,
+      links.length ? [h("h2", {}, "links"), h("ul", { class: "plain" }, links.map(([l, other, kind]) => h("li", {}, h("span", { class: "chip" }, kind), " ", ref(other))))] : null,
+      dreams.length ? [h("h2", {}, "dream journal"), h("ul", { class: "plain" }, dreams.map((d) => h("li", {}, h("div", {}, `${d.action}${d.state !== "done" ? " (" + d.state + ")" : ""}: ${d.reason || "no reason given"}`), h("div", { class: "label" }, `${when(d.at)}${d.model ? " · " + d.model : ""}${d.undoneAt ? " · undone " + when(d.undoneAt) : ""}`), d.other && d.other !== id ? h("div", {}, "With: ", ref(d.other)) : null)))] : null,
+      given.length ? [h("h2", {}, "given to"), h("ul", { class: "plain" }, given.map((g) => h("li", {}, `${g.agent} (${g.provider}): ${g.times}× between ${when(g.firstAt)} and ${when(g.lastAt)}${g.correctedAt ? ", told of a change " + when(g.correctedAt) : ""}`)))] : null,
+    ];
+  }
+
+  function messages(raw) {
+    if (raw && Array.isArray(raw.messages)) return raw.messages.map((m) => h("div", { class: "msg" }, h("b", {}, m.role || ""), typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2)));
+    if (raw && typeof raw.text === "string") return [h("div", { class: "msg" }, raw.text)];
+    if (raw == null) return [h("p", { class: "muted" }, "The raw copy of this conversation was gone when the export was made.")];
+    return [h("pre", {}, JSON.stringify(raw, null, 2))];
+  }
+  function preview(c) {
+    const r = c.raw;
+    if (r && Array.isArray(r.messages) && r.messages[0]) return typeof r.messages[0].content === "string" ? r.messages[0].content : JSON.stringify(r.messages[0].content);
+    if (r && typeof r.text === "string") return r.text;
+    return `${c.chars} characters`;
+  }
+
+  function conversation(id) {
+    const c = convs.get(id);
+    if (!c) return [h("p", { class: "muted" }, "This conversation is not in the export.")];
+    const made = notes.filter((n) => n.episodeId === id);
+    return [
+      h("div", { class: "meta" }, h("span", { class: "chip" }, c.scope), h("span", {}, `${c.agent} (${c.provider}${c.model ? ", " + c.model : ""})`), h("span", {}, when(c.at))),
+      made.length ? [h("h2", {}, "notes from it"), h("ul", { class: "plain" }, made.map((n) => h("li", {}, ref(n.id))))] : null,
+      h("h2", {}, "conversation"), messages(c.raw),
+    ];
+  }
+
+  function summary(s, label) {
+    const b = D.blocks.find((x) => x.scope === s && x.label === label);
+    const versions = D.blockVersions.filter((v) => v.scope === s && v.label === label).sort((a, z) => z.version - a.version);
+    if (!b) return [h("p", { class: "muted" }, "Not in this export.")];
+    return [h("p", { class: "label" }, `${b.scope} · ${b.label}`), h("p", { class: "body" }, b.value), h("div", { class: "meta" }, `version ${b.version} · ${when(b.updatedAt)} · ${b.updatedBy}`),
+      versions.length ? [h("h2", {}, "earlier versions"), h("ol", { class: "history" }, versions.filter((v) => v.version !== b.version).map((v) => h("li", {}, h("div", { class: "body" }, v.value), h("div", { class: "label" }, `version ${v.version} · ${when(v.updatedAt)} · ${v.updatedBy}`))))] : null];
+  }
+
+  function ask(error) {
+    const input = h("input", { type: "file", accept: ".json,application/json" });
+    input.addEventListener("change", async () => {
+      try { $("open").remove(); load(JSON.parse(await input.files[0].text())); } catch (e) { document.body.append(ask(e.message)); }
+    });
+    return h("div", { id: "open" }, h("p", {}, "Open a rhizome export (the JSON file from “Export my memory”). It is read in this browser only."), input, error ? h("p", { class: "chip warn" }, error) : null);
+  }
+
+  const embedded = $("rhizome-data").textContent.trim();
+  if (embedded) { try { load(JSON.parse(embedded)); } catch (e) { document.body.append(ask(e.message)); } }
+  else document.body.append(ask());
+})();
+</script>
+</body>
+</html>
