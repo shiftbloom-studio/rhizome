@@ -7,6 +7,7 @@ import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
+import { cellNotes, locate, mapCells, rebuildMap } from "./map";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
@@ -1883,6 +1884,26 @@ export class MemoryObject extends DurableObject<Env> {
       edges.push({ source: String(m.ref), target: String(m.entity_id), kind: "mentions", weight: 0.5 });
     }
     return { nodes, edges, truncated };
+  }
+
+  /** The map's cells of the given scopes with their counts (src/map.ts). Its size does not grow with the notes. */
+  map(client: Client, scopes: string[]) {
+    this.userId(client);
+    const cells = mapCells(this.sql, scopes.filter((s) => can(client, "read", s)));
+    return { cells };
+  }
+
+  /** One page of the notes of a topic or building, newest first. */
+  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number) {
+    this.userId(client);
+    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit }) ?? null;
+  }
+
+  /** Where a note stands on the map: its cells from scope to building. */
+  mapLocate(client: Client, scopes: string[], id: string) {
+    this.userId(client);
+    const at = locate(this.sql, id);
+    return at && scopes.includes(at.scope) && can(client, "read", at.scope) ? at : null;
   }
 
   /** One node with its provenance, neighbours and history, for the explorer's detail panel. */
@@ -4741,6 +4762,9 @@ export class MemoryObject extends DurableObject<Env> {
 
     // 4b. fact keys for episodes extracted before keys existed, from the notes derived from them (no model call)
     report.keyed ??= this.backfillFactKeys();
+
+    // 4c. topics of the map: which things are districts, and the notes placed on them (src/map.ts)
+    if (!("mapped" in report)) this.ctx.storage.transactionSync(() => (report.mapped = rebuildMap(this.sql, now)));
 
     // 5. distilled profile and project summaries
     const model = this.env.REFLECTION_MODEL ?? DEFAULT_REFLECTION_MODEL;
