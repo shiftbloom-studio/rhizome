@@ -1,18 +1,37 @@
 # CLAUDE.md
 
-Notes for coding agents working in this repository.
+Notes for coding agents working in this repository. Humans: start with [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- Stack: one Cloudflare Worker (`src/index.ts`) with one Durable Object per person
-  (`src/memory-object.ts`, SQLite schema and migrations in `src/schema.ts`), and a Node build
-  (`src/node/`) that runs the same object on node:sqlite. Everything must work on both, and
-  without stem or canopy configured.
-- Node 26 (`engines`). Tests: `npx vitest run`; the web tests need `npm ci` in `web/` first.
-- Durable Object migrations are numbered by position in `MIGRATIONS`; parallel branches take the
-  next free number and renumber on merge.
-- Docs: `docs/` (map: `docs/map.md`, dreamers, standing orders, stem).
+## What this is
+
+rhizome is a long-term memory that a person and their agents share. One Durable Object per person (`src/memory-object.ts`) holds all of that person's memory in SQLite. A Hono app (`src/index.ts`) serves the API, the MCP server (`src/mcp.ts`) and the memory explorer (`web/`, React). The same code runs as a Cloudflare Worker and on Node (`src/node/` stands in for the Cloudflare bindings).
+
+Current work and what comes next: [docs/roadmap.md](docs/roadmap.md). Other docs live in `docs/`: the map (`docs/map.md`), dreamers, standing orders and stem.
+
+## Rules that matter here
+
+- Everything has to run on both the Worker and the Node build, with no stem and no canopy configured. Code that only runs on Node goes in `src/node/`.
+- Use Node 26. Run `npm run setup` once.
+- Before you push, check that `npm test` passes and that `npm run check` passes. `npm run check` needs `RHIZOME_HOSTNAME` and `RHIZOME_D1_DATABASE_ID` set; placeholders are enough for the dry run. `npm run build:node` builds the self-hosted server. Before you run the web tests, run `npm ci` in `web/`.
+- Write tests only for critical paths: sign-in and grants, deletion and take-back, the write chain and its checker. Durable Object tests use `test/support/fake-do.ts` (`fakeState`, `fakeEnv`), or the Node stand-ins in `src/node/`.
+- Use Conventional Commits and conventional branch names (`feature/…`, `fix/…`, `docs/…`). PRs are squash-merged.
+- Product text is English. Write it plainly, and never invent customers, numbers or testimonials.
+
+## Durable Object migrations
+
+- They live in the `MIGRATIONS` array in `src/schema.ts`. A migration's number is its position in that array, counting from 1, and the array is append-only.
+- Several PRs often add a migration at the same time. Take the next free number when you push, and expect to renumber it after a merge. When you do, merge `main` into your branch; don't rebase a branch that is already pushed.
+- D1 migrations of the control database are separate files in `migrations/`.
+
+## Gotchas
+
+- `MemoryObject.addNote` writes one note (there is no `remember` method on the object; that is the MCP tool's name). `importNotes` imports memory files from agents. `importFiles` imports a person's folder pages from the explorer.
+- The dream journal is the `dream_changes` table. Forgetting a note deletes every journal row whose `refs` name it. Folder imports are journal rows too (`action = 'import'`, empty `refs`), and "Take back" on one of them goes through `undoDream`.
+- The activity log (`audit`) stores ids and counts only, never memory text or file names.
+- If you change `DREAM_PROMPT`, every connected dreamer has to take the dream exam again. `test/support/dreamers.ts` compares a run on rhizome's own model with a run on a dreamer, row by row. Anything that is meant to differ between the two, such as token counts, has to be normalised there.
+- The features in `src/flags.ts` are on by default. Each one has an `=off` setting.
+- `MODELS=off` stops every model call. Notes, keyword search, import and export keep working without one.
 
 ## State and next steps
 
-- The server-side map (cells, counts, stable ids and sites, `/ui/api/map`, `/map/notes`,
-  `/map/locate`) is in `src/map.ts`; the explorer still draws from `/ui/api/graph` (max 2,000
-  notes). Moving the explorer to cells is the next step, see `docs/map.md`.
+- The server side of the map is in `src/map.ts`: cells with counts, stable ids and sites, at `/ui/api/map`, `/map/notes` and `/map/locate`. The explorer still draws from `/ui/api/graph`, which caps at 2,000 notes. The next step is to move the explorer to cells; see `docs/map.md`.
