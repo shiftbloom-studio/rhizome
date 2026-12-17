@@ -5,7 +5,7 @@
 
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
-import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, runAi, type Env } from "./env";
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
@@ -14,6 +14,7 @@ import { can, type Client } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { parseFolderFile } from "./importers";
+import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -642,7 +643,17 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private get extractionEnabled(): boolean {
-    return (this.env.EXTRACTION ?? "on") !== "off";
+    return !this.modelsOff && (this.env.EXTRACTION ?? "on") !== "off";
+  }
+
+  /** MODELS=off: no model call of any kind. The flag vars that need one read "off" (src/flags.ts). */
+  private get modelsOff(): boolean {
+    return modelsOff(this.env);
+  }
+
+  /** SQL condition on outbox rows the drain can do: with MODELS=off only deletes, as upserts need an embedding. */
+  private get outboxDoable(): string {
+    return this.modelsOff ? "op = 'delete'" : "1";
   }
 
   // ---------------------------------------------------------------- writes
@@ -814,18 +825,24 @@ export class MemoryObject extends DurableObject<Env> {
     let added = 0;
     let skipped = 0;
     this.ctx.storage.transactionSync(() => {
+      // Only the texts this page could repeat, not every note of the scope.
+      const parsed = files.map((f) => parseFolderFile(f.path, f.content, f.modified, now));
       const existing = new Set(
         this.sql
-          .exec("SELECT lower(content) AS c FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'", input.scope)
+          .exec(
+            `SELECT lower(content) AS c FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'
+               AND lower(content) IN (SELECT value FROM json_each(?))`,
+            input.scope, JSON.stringify(parsed.flatMap((p) => p.notes.map((n) => n.toLowerCase()))),
+          )
           .toArray()
           .map((r) => String(r.c)),
       );
-      for (const f of files) {
+      for (const [i, f] of files.entries()) {
         if (this.sql.exec("SELECT 1 FROM imported_files WHERE scope = ? AND path = ? AND hash = ?", input.scope, f.path, f.hash).toArray().length) {
           out.push({ path: f.path, added: 0, skipped: 0, unchanged: true });
           continue;
         }
-        const { date, notes } = parseFolderFile(f.path, f.content, f.modified, now);
+        const { date, notes } = parsed[i]!;
         const at = date ?? now;
         const ids: string[] = [];
         let same = 0;
@@ -1022,8 +1039,9 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const text = lines.join("\n\n");
     // Ledger: corrections first, then this call's notes count as given.
-    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now) : null;
+    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now, track.conversation) : null;
     if (track && this.ledgerOn) this.recordDeliveries(client, notes, now);
+    logReads(this.sql, client, notes, "context", track?.conversation, now);
     if (track) this.recordReads(client, track, [...notes.map((n) => n.scope), ...blocks.map((b) => b.scope), ...(fixes?.scopes ?? []), ...due.loops.map((l) => l.scope)], now);
     return {
       text,
@@ -1049,7 +1067,7 @@ export class MemoryObject extends DurableObject<Env> {
       return { items: [], text: "", tookMs: 0, sources: {}, ...notices };
     }
     // Ledger: told once, for calls from an agent's conversation about the present (not as of a past time).
-    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started) : null;
+    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started, input.track.conversation) : null;
     if (fixes?.scopes.length && input.track) this.recordReads(client, input.track, fixes.scopes, started);
     const told = fixes?.lines.length ? { corrections: fixes.lines } : {};
     const notices = { ...(gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {}), ...told };
@@ -1198,7 +1216,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
 
     const maxRrf = Math.max(...candidates.map((c) => c.score ?? 0), 1e-9);
-    if (input.rerank !== false && candidates.length > 1) {
+    if (input.rerank !== false && candidates.length > 1 && !this.modelsOff) {
       try {
         const res = await runAi<{ response?: { id: number; score: number }[] }>(
           this.env.AI,
@@ -1287,6 +1305,7 @@ export class MemoryObject extends DurableObject<Env> {
         now,
         JSON.stringify([...items.map((i) => i.id), ...recordShown.map((r) => r.id)]),
       );
+      logReads(this.sql, client, items, "recall", input.track?.conversation, now);
     }
     this.audit(client, "recall", { scopes, results: items.length });
     if (input.track) {
@@ -1409,7 +1428,7 @@ export class MemoryObject extends DurableObject<Env> {
       ...shareUnits(groups, MAX_CARD_UNITS - noteUnits.length, (u, i) => unitPriority(u, lead.get(episodes[i]!)!.content, terms)),
       ...noteUnits,
     ];
-    if (units.length === 0) return null;
+    if (units.length === 0 || this.modelsOff) return null;
 
     const res = await runAi<{ response?: { id: number; score: number }[] }>(this.env.AI, this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
       query,
@@ -1822,6 +1841,7 @@ export class MemoryObject extends DurableObject<Env> {
       failedJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts >= " + MAX_JOB_ATTEMPTS),
       lastReflection: this.meta("last_reflection_at"),
       bytes: this.ctx.storage.sql.databaseSize,
+      ...(this.modelsOff ? { modelsOff: true } : {}),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
     };
@@ -2158,7 +2178,7 @@ export class MemoryObject extends DurableObject<Env> {
    * version lies outside these scopes waits for a call that may read it.
    * Returns the lines for the agent and the scopes they come from.
    */
-  private takeCorrections(client: Client, scopes: string[], now: number): { lines: string[]; scopes: string[] } {
+  private takeCorrections(client: Client, scopes: string[], now: number, session?: string): { lines: string[]; scopes: string[] } {
     if (scopes.length === 0) return { lines: [], scopes: [] };
     const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
@@ -2218,6 +2238,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     for (const id of told) this.sql.exec("UPDATE deliveries SET corrected_at = ? WHERE item_id = ? AND client_id = ?", now, id, client.id);
     this.recordDeliveries(client, given, now);
+    logReads(this.sql, client, given, "correction", session, now);
     const lines = correctionLines(out);
     if (lines.length) this.audit(client, "ledger.correct", { replaced: out.replaced.length, deleted: out.deleted.length });
     return { lines, scopes: [...touched] };
@@ -2581,7 +2602,7 @@ export class MemoryObject extends DurableObject<Env> {
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
     if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge")) this.queueRecords();
 
-    const outboxPending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE attempts < ?", OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
+    const outboxPending = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE attempts < ? AND ${this.outboxDoable}`, OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
       await this.ctx.storage.setAlarm(Date.now() + 100);
       return;
@@ -2589,7 +2610,7 @@ export class MemoryObject extends DurableObject<Env> {
     const wake = this.scheduleIdleDream();
     const next = this.nextJobAt(mode);
     // Rows that were set aside get their next try with the next requeue.
-    const aside = this.sql.exec("SELECT 1 FROM outbox LIMIT 1").toArray().length > 0;
+    const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
     const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
     const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
@@ -2610,7 +2631,7 @@ export class MemoryObject extends DurableObject<Env> {
     let batch = this.sql
       // Rows that keep failing go last and alone. Backfill rows (created_at 0) go after anything written since.
       .exec(
-        "SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < ?1 ORDER BY (attempts >= ?2), (created_at = 0), seq LIMIT ?3",
+        `SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < ?1 AND ${this.outboxDoable} ORDER BY (attempts >= ?2), (created_at = 0), seq LIMIT ?3`,
         OUTBOX_MAX_ATTEMPTS,
         OUTBOX_ALONE_AFTER,
         OUTBOX_BATCH,
@@ -2697,6 +2718,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (now - Number(this.meta("outbox_requeue_at") ?? 0) < OUTBOX_REQUEUE_MS) return;
     this.setMeta("outbox_requeue_at", String(now));
     this.sql.exec("UPDATE outbox SET attempts = ? WHERE attempts >= ?", OUTBOX_MAX_ATTEMPTS - 1, OUTBOX_MAX_ATTEMPTS);
+    // MODELS=off: rows already queued wait for models; none are added meanwhile.
+    if (this.modelsOff) return;
     this.sql.exec(
       `INSERT INTO outbox (op, item_id, created_at)
        SELECT 'upsert', i.id, 0 FROM items i
@@ -2715,6 +2738,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private async embed(texts: string[]): Promise<number[][]> {
+    if (this.modelsOff) throw new ModelsOffError();
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += 50) {
       const part = texts.slice(i, i + 50).map((t) => t.slice(0, 8000));
@@ -2732,6 +2756,7 @@ export class MemoryObject extends DurableObject<Env> {
   private spent = { in: 0, out: 0 };
 
   private async generate(model: string, system: string, user: string, maxTokens: number, extra?: Record<string, unknown>, json = false): Promise<string> {
+    if (this.modelsOff) throw new ModelsOffError();
     if (this.dreamers !== "off") {
       // Dreamers (src/thoughts.ts): the answer comes from a thought, or the job waits for it.
       const thought = await this.think(system, user, maxTokens, { json, thinking: extra?.reasoning_effort !== "none", temperature: 0 });
@@ -3486,7 +3511,7 @@ export class MemoryObject extends DurableObject<Env> {
     const done = pumped && mine === 0 && soon === 0 && !more && exam.state !== "pending";
 
     // What is due and not waiting is the alarm's from here on.
-    const pendingVectors = this.sql.exec("SELECT 1 FROM outbox WHERE attempts < ? LIMIT 1", OUTBOX_MAX_ATTEMPTS).toArray().length;
+    const pendingVectors = this.sql.exec(`SELECT 1 FROM outbox WHERE attempts < ? AND ${this.outboxDoable} LIMIT 1`, OUTBOX_MAX_ATTEMPTS).toArray().length;
     const next = this.nextJobAt(mode);
     if (pendingVectors) await this.kick(100);
     else if (next !== null && next !== undefined) await this.kick(Math.max(Number(next) - Date.now(), 100));
@@ -4696,6 +4721,8 @@ export class MemoryObject extends DurableObject<Env> {
     report.restored ??= restored;
     // Ledger rows that were told long ago, or whose connector stopped asking for the memory.
     this.sql.exec("DELETE FROM deliveries WHERE corrected_at < ? OR (corrected_at IS NULL AND last_at < ?)", now - TOLD_TTL_MS, now - UNTOLD_TTL_MS);
+    // Touch log beyond its age or size (touches.ts).
+    pruneTouches(this.sql, now);
 
     // 2. duplicates among notes changed since the last run
     let merged = 0;
@@ -4722,6 +4749,12 @@ export class MemoryObject extends DurableObject<Env> {
     // that waits for a dreamer does the rest, and the time of the last reflection stays its own.
     if (ref === "tidy") {
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect.housekeeping', ?)", now, SYSTEM_REFLECTION, JSON.stringify(report));
+      return;
+    }
+    // MODELS=off: housekeeping is the whole reflection. It counts as one, so the next run looks only at what changed since.
+    if (this.modelsOff) {
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect.housekeeping', ?)", now, SYSTEM_REFLECTION, JSON.stringify({ ...report, modelsOff: true }));
+      this.setMeta("last_reflection_at", String(now));
       return;
     }
 

@@ -48,6 +48,8 @@ export interface Stats {
   failedJobs: number;
   lastReflection: string | null;
   bytes: number;
+  /** MODELS=off on this instance: no model is called. */
+  modelsOff?: boolean;
   /** Only with dreamers on: background work that waits for the person's own machine. */
   compute?: {
     mode: "on" | "only";
