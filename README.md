@@ -243,7 +243,7 @@ Every write to a memory is chained: adding, changing or deleting a note, a conve
 
 The chain holds no memory text. A row's entry carries SHA-256 over a random salt and the row's fields; the salt is kept next to the row and deleted with it. Forgetting stays a real delete: the chain keeps a `delete` entry for the ref, and without the salt nothing in it can be tied to the text again, not even by guessing. What the chain does keep after a forget is the ref, its times and how often it changed. Reads (recall counts, importance, when dreaming last looked) are not writes and are not chained.
 
-A memory that existed before the chain gets a start entry when it is upgraded and one `present` entry per row it holds, dated that day: nothing earlier is rewritten or back-dated. Writes are chained right after the call that made them, as a rule in its transaction; writes from the background work (extraction, dreaming, reflection) at the end of each background run. The hash formats are in `src/chain.ts`.
+A memory that existed before the chain gets a start entry when it is upgraded and one `present` entry per row it holds, dated that day: nothing earlier is rewritten or back-dated. Writes are chained right after the call that made them, as a rule in its transaction; writes from the background work (extraction, dreaming, reflection) at the end of each background run. The hash formats, limits and next steps are in [docs/write-chain.md](docs/write-chain.md).
 
 Cost: about 0.15 ms of CPU and half a kilobyte of storage per chained write, and a few more rows written (measured on the Node build).
 
