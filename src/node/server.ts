@@ -48,16 +48,18 @@ function fail(message: string): never {
 
 // ------------------------------------------------------------------ AI
 
+// MODELS=off: no model is called, so no AI server is needed (src/env.ts, Env.MODELS).
+const noModels = (vars.MODELS ?? "").trim().toLowerCase() === "off";
 const provider = (vars.AI_PROVIDER ?? "openai").toLowerCase();
 if (provider !== "openai" && provider !== "cloudflare") fail(`AI_PROVIDER must be "openai" or "cloudflare", not "${provider}"`);
 const ai: AiConfig =
   provider === "cloudflare"
     ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN }
     : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL };
-if (provider === "cloudflare" && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
+if (provider === "cloudflare" && !noModels && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
 // DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
 const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
-if (provider === "openai") {
+if (provider === "openai" && !noModels) {
   // The defaults are Workers AI model ids, which an OpenAI-compatible server doesn't know.
   if (!vars.EMBEDDING_MODEL) fail("set EMBEDDING_MODEL to an embedding model your AI server serves, e.g. bge-m3 on Ollama");
   if (dreamersOnly) {
@@ -191,7 +193,7 @@ const resumed = await memory.resumeAll();
 const users = (await control.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())?.n ?? 0;
 
 console.log(`rhizome listening on http://${host}:${port}${publicUrl ? ` (public URL ${publicUrl.origin})` : ""}`);
-console.log(`data in ${dataDir}, ${resumed} memory store(s), AI via ${provider === "openai" ? ai.baseUrl : "Workers AI REST"}`);
+console.log(`data in ${dataDir}, ${resumed} memory store(s), ${noModels ? "models off" : `AI via ${provider === "openai" ? ai.baseUrl : "Workers AI REST"}`}`);
 if (vars.DREAMERS) console.log(dreamersOnly ? "dreamers only: generative work waits for a dreamer, no chat model is called" : `dreamers: ${vars.DREAMERS}`);
 const problem = signInProblem(env);
 const mode = authMode(env);

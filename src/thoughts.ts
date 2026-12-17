@@ -11,6 +11,7 @@
 // and runs the jobs that wait for them; src/compute.ts is the HTTP side.
 
 import { DREAM_PROMPT, dreamInput, planDream, type DreamNote } from "./dreaming";
+import { modelsOff } from "./env";
 import { sha256Hex } from "./ids";
 import {
   DISPUTE_PROMPT,
@@ -31,7 +32,9 @@ import { RECORDS_PROMPT, recordsInput, validateRecords } from "./records";
 export type DreamersMode = "off" | "on" | "only";
 
 /** DREAMERS: unset or anything else than "on" and "only" is off. */
-export function dreamersMode(env: { DREAMERS?: string }): DreamersMode {
+export function dreamersMode(env: { DREAMERS?: string; MODELS?: string }): DreamersMode {
+  // MODELS=off: a dreamer runs a model too, so there are none.
+  if (modelsOff(env)) return "off";
   const v = (env.DREAMERS ?? "").trim().toLowerCase();
   return v === "on" || v === "only" ? v : "off";
 }
