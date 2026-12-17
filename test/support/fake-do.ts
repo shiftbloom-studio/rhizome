@@ -49,6 +49,15 @@ export function fakeState() {
         setAlarm: async (t: number) => {
           alarm = t;
         },
+        deleteAlarm: async () => {
+          alarm = null;
+        },
+        deleteAll: async () => {
+          const objects = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view', 'table') AND name NOT LIKE 'sqlite_%'").all() as { type: string; name: string; sql: string | null }[];
+          const rank = (o: { type: string; sql: string | null }) => (o.type !== "table" ? 0 : /^CREATE VIRTUAL/i.test(o.sql ?? "") ? 1 : 2);
+          for (const o of objects.sort((a, b) => rank(a) - rank(b))) db.exec(`DROP ${o.type.toUpperCase()} IF EXISTS "${o.name}"`);
+          alarm = null;
+        },
       },
       blockConcurrencyWhile: async (fn: () => Promise<void> | void) => fn(),
     },
@@ -78,7 +87,7 @@ export function fakeEnv(generate: (model: string, system: string, user: string) 
       EPISODES: {
         put: async (k: string, v: string) => void r2.set(k, v),
         get: async (k: string) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)!) } : null),
-        delete: async (k: string) => void r2.delete(k),
+        delete: async (k: string | string[]) => void (Array.isArray(k) ? k : [k]).forEach((x) => r2.delete(x)),
       },
       VECTORS: {
         upsert: async (rows: { id: string; values: number[]; metadata: Record<string, string> }[]) => rows.forEach((r) => vectors.set(r.id, r)),

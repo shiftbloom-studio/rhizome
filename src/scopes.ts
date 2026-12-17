@@ -50,6 +50,11 @@ function patternMatches(pattern: string, scope: string, agent: string): boolean 
   return pattern === scope;
 }
 
+/** True when the client may read every scope there is: the person's own explorer, or an agent given the same reach. */
+export function readsEverything(client: Client): boolean {
+  return ["profile", "project:*", "agent:*"].every((p) => client.grants.read.includes(p));
+}
+
 export function can(client: Client, access: Access, scope: string): boolean {
   if (!isValidScope(scope)) return false;
   const patterns = access === "read" ? client.grants.read : client.grants.write;
