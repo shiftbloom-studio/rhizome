@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 // The export as one HTML file: memory text must never end the data block or run as markup.
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
 
-const viewer = readFileSync(new URL("../web/src/viewer.html", import.meta.url), "utf8");
+const viewer = readFileSync(fileURLToPath(new URL("../web/src/viewer.html", import.meta.url).href), "utf8");
 
 describe("offline file", () => {
   it("embeds the export so that note text cannot leave the data block", () => {
