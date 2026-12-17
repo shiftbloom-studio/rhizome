@@ -463,4 +463,76 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE dream_changes ADD COLUMN state TEXT NOT NULL DEFAULT 'done';
   `,
+  // 18: the write chain (src/chain.ts). Triggers note every write to a note, an excerpt, a
+  // summary block or a conversation in chain_pending, in the same transaction as the write;
+  // the object then appends one hash entry per row that changed (chain), keeps each row's salt
+  // and latest leaf (chain_heads; deleting a row deletes its salt) and seals every UTC day
+  // (chain_seals). Rows that exist already are queued as "present": the chain starts today and
+  // says so, nothing earlier is rewritten or back-dated.
+  `
+  CREATE TABLE chain (
+    seq  INTEGER PRIMARY KEY,
+    at   INTEGER NOT NULL,
+    ref  TEXT NOT NULL,
+    op   TEXT NOT NULL,
+    leaf TEXT NOT NULL,
+    hash TEXT NOT NULL
+  );
+  CREATE INDEX chain_ref ON chain (ref, seq);
+  CREATE TABLE chain_heads (
+    key  TEXT PRIMARY KEY,
+    ref  TEXT NOT NULL UNIQUE,
+    salt TEXT NOT NULL,
+    leaf TEXT NOT NULL
+  );
+  CREATE TABLE chain_seals (
+    day       TEXT PRIMARY KEY,
+    first_seq INTEGER NOT NULL,
+    last_seq  INTEGER NOT NULL UNIQUE,
+    head      TEXT NOT NULL,
+    seal      TEXT NOT NULL,
+    sealed_at INTEGER NOT NULL
+  );
+  CREATE TABLE chain_pending (
+    seq  INTEGER PRIMARY KEY AUTOINCREMENT,
+    key  TEXT NOT NULL,
+    base INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO chain_pending (key, base) SELECT 'episode:' || id, 1 FROM episodes ORDER BY created_at, id;
+  INSERT INTO chain_pending (key, base) SELECT 'item:' || id, 1 FROM items ORDER BY created_at, id;
+  INSERT INTO chain_pending (key, base) SELECT 'block:' || scope || char(10) || label, 1 FROM blocks ORDER BY updated_at, scope, label;
+  CREATE TRIGGER chain_items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO chain_pending (key) VALUES ('item:' || new.id);
+  END;
+  CREATE TRIGGER chain_items_au AFTER UPDATE ON items WHEN old.id IS NOT new.id OR old.kind IS NOT new.kind OR old.episode_id IS NOT new.episode_id OR old.scope IS NOT new.scope OR old.content IS NOT new.content OR old.note_kind IS NOT new.note_kind OR old.trust IS NOT new.trust OR old.origin IS NOT new.origin OR old.status IS NOT new.status OR old.superseded_by IS NOT new.superseded_by OR old.client_id IS NOT new.client_id OR old.agent IS NOT new.agent OR old.provider IS NOT new.provider OR old.model IS NOT new.model OR old.t_event IS NOT new.t_event OR old.valid_from IS NOT new.valid_from OR old.valid_to IS NOT new.valid_to OR old.expired_at IS NOT new.expired_at BEGIN
+    INSERT INTO chain_pending (key) VALUES ('item:' || old.id);
+    INSERT INTO chain_pending (key) SELECT 'item:' || new.id WHERE new.id IS NOT old.id;
+  END;
+  CREATE TRIGGER chain_items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO chain_pending (key) VALUES ('item:' || old.id);
+  END;
+  CREATE TRIGGER chain_blocks_ai AFTER INSERT ON blocks BEGIN
+    INSERT INTO chain_pending (key) VALUES ('block:' || new.scope || char(10) || new.label);
+  END;
+  CREATE TRIGGER chain_blocks_au AFTER UPDATE ON blocks
+    WHEN old.scope IS NOT new.scope OR old.label IS NOT new.label OR old.value IS NOT new.value
+      OR old.description IS NOT new.description OR old.char_limit IS NOT new.char_limit BEGIN
+    INSERT INTO chain_pending (key) VALUES ('block:' || old.scope || char(10) || old.label);
+    INSERT INTO chain_pending (key) SELECT 'block:' || new.scope || char(10) || new.label
+      WHERE new.scope IS NOT old.scope OR new.label IS NOT old.label;
+  END;
+  CREATE TRIGGER chain_blocks_ad AFTER DELETE ON blocks BEGIN
+    INSERT INTO chain_pending (key) VALUES ('block:' || old.scope || char(10) || old.label);
+  END;
+  CREATE TRIGGER chain_episodes_ai AFTER INSERT ON episodes BEGIN
+    INSERT INTO chain_pending (key) VALUES ('episode:' || new.id);
+  END;
+  CREATE TRIGGER chain_episodes_au AFTER UPDATE ON episodes BEGIN
+    INSERT INTO chain_pending (key) VALUES ('episode:' || old.id);
+    INSERT INTO chain_pending (key) SELECT 'episode:' || new.id WHERE new.id IS NOT old.id;
+  END;
+  CREATE TRIGGER chain_episodes_ad AFTER DELETE ON episodes BEGIN
+    INSERT INTO chain_pending (key) VALUES ('episode:' || old.id);
+  END;
+  `,
 ];

@@ -7,6 +7,7 @@ import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
+import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
@@ -329,6 +330,12 @@ interface Dropped {
 }
 
 const OUTBOX_BATCH = 50;
+/** Chain entries written after one audited call; the alarm takes the rest (a migration queues every existing row). */
+const CHAIN_FLUSH_BATCH = 500;
+/** Chain entries one alarm writes before it hands over to the next. */
+const CHAIN_ALARM_BUDGET = 20_000;
+/** Entries per page when the chain is checked or exported. */
+const CHAIN_PAGE = 5_000;
 /** Failed tries after which a row is set aside until the next requeue. No row is ever given up. */
 const OUTBOX_MAX_ATTEMPTS = 8;
 /** From this many failed tries on a row is drained on its own, so one bad row cannot use up the tries of its batch. */
@@ -544,6 +551,8 @@ export class MemoryObject extends DurableObject<Env> {
       await this.flags.ready(env);
       // Migration 11 queued every item for Vectorize (event day) and the notes for records.
       if (from > 0 && from < 11 && MIGRATIONS.length >= 11 && this.meta("user_id")) await this.kick(1_000);
+      // Migration 18 queued every existing row for the write chain: the alarm chains them in batches.
+      if (this.meta("user_id") && this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length) await this.kick(1_000);
     });
   }
 
@@ -595,6 +604,204 @@ export class MemoryObject extends DurableObject<Env> {
       action,
       detail === undefined ? null : JSON.stringify(detail),
     );
+    // Every audited write is chained right here, in the same transaction when the caller has one.
+    this.chainFlush(CHAIN_FLUSH_BATCH);
+  }
+
+  // ---------------------------------------------------------------- write chain (src/chain.ts)
+
+  /**
+   * Turns pending writes (noted by triggers, migration 18) into chain entries: per row one
+   * entry with the row's salted leaf, `delete` (and the salt dropped) once the row is gone,
+   * nothing when the tracked fields did not change. Seals finished days first. Never throws:
+   * a write must not fail because of its receipt; what is left stays pending for the next run.
+   * Returns how many pending rows it took.
+   */
+  private chainFlush(limit: number): number {
+    if (this.wiping) return 0;
+    try {
+      const now = Date.now();
+      this.chainSealDue(now);
+      let tip = this.chainTip() ?? this.chainAppend(null, now, "", "start", "");
+      const pending = this.sql.exec("SELECT seq, key, base FROM chain_pending ORDER BY seq LIMIT ?", limit).toArray();
+      if (!pending.length) return 0;
+      const keys = new Map<string, boolean>();
+      for (const p of pending) keys.set(String(p.key), (keys.get(String(p.key)) ?? false) || Number(p.base) === 1);
+      for (const [key, base] of keys) tip = this.chainRecord(tip, key, base, now);
+      this.sql.exec("DELETE FROM chain_pending WHERE seq <= ?", Number(pending[pending.length - 1]!.seq));
+      return pending.length;
+    } catch (e) {
+      console.error("write chain: flush failed", e);
+      return 0;
+    }
+  }
+
+  /** Chains in batches until nothing is pending or the budget is spent; asks for another alarm then. */
+  private async chainDrain(): Promise<void> {
+    for (let done = 0; done < CHAIN_ALARM_BUDGET; ) {
+      const n = this.chainFlush(CHAIN_FLUSH_BATCH);
+      if (n < CHAIN_FLUSH_BATCH) return;
+      done += n;
+    }
+    await this.kick(1_000);
+  }
+
+  private chainTip(): ChainEntry | null {
+    const r = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain ORDER BY seq DESC LIMIT 1").toArray()[0];
+    return r ? chainEntry(r) : null;
+  }
+
+  private chainAppend(tip: ChainEntry | null, now: number, ref: string, op: ChainOp, leaf: string): ChainEntry {
+    // Time never runs backwards in the chain, so every day's entries sit together under one seal.
+    const e = { seq: (tip?.seq ?? 0) + 1, at: Math.max(now, tip?.at ?? 0), ref, op, leaf };
+    const entry = { ...e, hash: entryHash(tip?.hash ?? ZERO_HASH, e) };
+    this.sql.exec("INSERT INTO chain (seq, at, ref, op, leaf, hash) VALUES (?, ?, ?, ?, ?, ?)", entry.seq, entry.at, ref, op, leaf, entry.hash);
+    return entry;
+  }
+
+  /** The tracked fields of the row a chain key names, or null when it is gone. */
+  private chainRow(key: string): { kind: ChainKind; id: string; row: Record<string, unknown> | null } {
+    const colon = key.indexOf(":");
+    const kind = key.slice(0, colon) as ChainKind;
+    const id = key.slice(colon + 1);
+    const cols = CHAIN_FIELDS[kind].join(", ");
+    let row: Record<string, unknown> | undefined;
+    if (kind === "block") {
+      const nl = id.indexOf("\n");
+      row = this.sql.exec(`SELECT ${cols} FROM blocks WHERE scope = ? AND label = ?`, id.slice(0, nl), id.slice(nl + 1)).toArray()[0];
+    } else {
+      row = this.sql.exec(`SELECT ${cols} FROM ${kind === "item" ? "items" : "episodes"} WHERE id = ?`, id).toArray()[0];
+    }
+    return { kind, id, row: row ?? null };
+  }
+
+  private chainRecord(tip: ChainEntry, key: string, base: boolean, now: number): ChainEntry {
+    const { kind, id, row } = this.chainRow(key);
+    if (!CHAIN_FIELDS[kind]) return tip;
+    const head = this.sql.exec("SELECT ref, salt, leaf FROM chain_heads WHERE key = ?", key).toArray()[0];
+    if (!row) {
+      // Gone: one `delete` entry, and the salt goes with the row, so nothing left can be tied to its text.
+      if (!head) return tip;
+      this.sql.exec("DELETE FROM chain_heads WHERE key = ?", key);
+      return this.chainAppend(tip, now, String(head.ref), "delete", "");
+    }
+    if (head) {
+      const leaf = leafHash(String(head.salt), kind, row);
+      if (leaf === String(head.leaf)) return tip;
+      this.sql.exec("UPDATE chain_heads SET leaf = ? WHERE key = ?", leaf, key);
+      return this.chainAppend(tip, now, String(head.ref), "change", leaf);
+    }
+    const salt = newSalt();
+    // A block's ref is random: its natural key (scope and label) would put names into the chain.
+    const ref = kind === "block" ? `block:${newSalt()}` : `${kind}:${id}`;
+    const leaf = leafHash(salt, kind, row);
+    this.sql.exec("INSERT INTO chain_heads (key, ref, salt, leaf) VALUES (?, ?, ?, ?)", key, ref, salt, leaf);
+    return this.chainAppend(tip, now, ref, base ? "present" : "add", leaf);
+  }
+
+  /** Seals every finished UTC day that has entries and no seal yet. A day without writes gets no seal. */
+  private chainSealDue(now: number): void {
+    const today = utcDay(now);
+    const last = this.sql.exec("SELECT last_seq, seal FROM chain_seals ORDER BY last_seq DESC LIMIT 1").toArray()[0];
+    let from = last ? Number(last.last_seq) : 0;
+    let prev = last ? String(last.seal) : ZERO_HASH;
+    for (;;) {
+      const first = this.sql.exec("SELECT seq, at FROM chain WHERE seq > ? ORDER BY seq LIMIT 1", from).toArray()[0];
+      if (!first) return;
+      const day = utcDay(Number(first.at));
+      if (day >= today) return;
+      const end = Date.parse(`${day}T00:00:00Z`) + 86_400_000;
+      const lastOfDay = this.sql.exec("SELECT seq, hash FROM chain WHERE seq > ? AND at < ? ORDER BY seq DESC LIMIT 1", from, end).toArray()[0]!;
+      const s = { day, first: Number(first.seq), last: Number(lastOfDay.seq), head: String(lastOfDay.hash) };
+      const seal = sealHash(prev, s);
+      this.sql.exec(
+        "INSERT INTO chain_seals (day, first_seq, last_seq, head, seal, sealed_at) VALUES (?, ?, ?, ?, ?, ?)",
+        day, s.first, s.last, s.head, seal, now,
+      );
+      from = s.last;
+      prev = seal;
+    }
+  }
+
+  private chainSeals(limit = -1): ChainSeal[] {
+    return this.sql
+      .exec("SELECT day, first_seq, last_seq, head, seal FROM chain_seals ORDER BY last_seq DESC LIMIT ?", limit)
+      .toArray()
+      .map((r) => ({ day: String(r.day), first: Number(r.first_seq), last: Number(r.last_seq), head: String(r.head), seal: String(r.seal) }))
+      .reverse();
+  }
+
+  /** Where the chain stands: its length and tip, writes not chained yet, and the latest seals. */
+  async chainStatus(client: Client) {
+    this.userId(client);
+    this.chainFlush(CHAIN_FLUSH_BATCH);
+    const tip = this.chainTip();
+    const pending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM chain_pending").toArray()[0]!.n);
+    return {
+      entries: tip?.seq ?? 0,
+      tip: tip ? { seq: tip.seq, at: iso(tip.at), hash: tip.hash } : null,
+      started: this.chainStart(),
+      pending,
+      seals: this.chainSeals(30).map((s) => ({ ...s })),
+    };
+  }
+
+  private chainStart(): string | null {
+    const r = this.sql.exec("SELECT at FROM chain WHERE seq = 1").toArray()[0];
+    return r ? iso(r.at) : null;
+  }
+
+  /**
+   * Checks the whole chain: every entry against the one before it, every seal against its day,
+   * and every row that holds memory against its latest entry (a row changed behind the chain's
+   * back shows up here). Answers counts and refs, never memory text.
+   */
+  async chainVerify(client: Client) {
+    this.userId(client);
+    this.chainFlush(CHAIN_FLUSH_BATCH);
+    const walk = new ChainWalk(this.chainSeals());
+    for (let after = 0; ; ) {
+      const page = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq > ? ORDER BY seq LIMIT ?", after, CHAIN_PAGE).toArray().map(chainEntry);
+      walk.add(page);
+      if (page.length < CHAIN_PAGE) break;
+      after = page[page.length - 1]!.seq;
+    }
+    walk.finish();
+    let heads = 0;
+    for (let after = ""; ; ) {
+      const page = this.sql.exec("SELECT key, ref, salt, leaf FROM chain_heads WHERE key > ? ORDER BY key LIMIT ?", after, CHAIN_PAGE).toArray();
+      for (const h of page) {
+        heads++;
+        const key = String(h.key);
+        const { kind, row } = this.chainRow(key);
+        const last = this.sql.exec("SELECT op, leaf FROM chain WHERE ref = ? ORDER BY seq DESC LIMIT 1", String(h.ref)).toArray()[0];
+        if (!last || last.op === "delete" || String(last.leaf) !== String(h.leaf)) walk.problem(`${h.ref}: its latest chain entry does not match`);
+        const pending = this.sql.exec("SELECT 1 FROM chain_pending WHERE key = ? LIMIT 1", key).toArray().length > 0;
+        if (pending) continue;
+        if (!row) walk.problem(`${h.ref}: the row is gone but the chain has no delete for it`);
+        else if (leafHash(String(h.salt), kind, row) !== String(h.leaf)) walk.problem(`${h.ref}: the row was changed outside the chain`);
+      }
+      if (page.length < CHAIN_PAGE) break;
+      after = String(page[page.length - 1]!.key);
+    }
+    const unchained = Number(
+      this.sql
+        .exec(
+          `SELECT
+             (SELECT COUNT(*) FROM items i WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'item:' || i.id)
+                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'item:' || i.id))
+           + (SELECT COUNT(*) FROM episodes e WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'episode:' || e.id)
+                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'episode:' || e.id))
+           + (SELECT COUNT(*) FROM blocks b WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'block:' || b.scope || char(10) || b.label)
+                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'block:' || b.scope || char(10) || b.label)) AS n`,
+        )
+        .toArray()[0]!.n,
+    );
+    if (unchained) walk.problem(`${unchained} rows hold memory but have no chain entry`);
+    const pending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM chain_pending").toArray()[0]!.n);
+    const { entries, hash } = walk.tip;
+    this.audit(client, "chain.verify", { entries, ok: walk.problems.length === 0 });
+    return { ok: walk.problems.length === 0, entries, tip: hash, seals: this.chainSeals().length, rows: heads, pending, problems: walk.problems };
   }
 
   /** Makes sure the alarm runs within `delayMs`. */
@@ -1659,10 +1866,19 @@ export class MemoryObject extends DurableObject<Env> {
    * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
    * conversations as they were saved, `audit` is this memory's own log. `after` is the `next` of the page before.
    */
-  async exportSection(client: Client, section: "conversations" | "audit", after = "", limit?: number) {
+  async exportSection(client: Client, section: "conversations" | "audit" | "chain", after = "", limit?: number) {
     this.userId(client);
     const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
     if (after === "") this.audit(client, "export", { section });
+    if (section === "chain") {
+      // Hashes, refs and times only: what an offline check of the chain needs, and no memory text.
+      const rows = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(1000, CHAIN_PAGE)).toArray();
+      return {
+        chain: rows.map(chainEntry),
+        ...(after === "" ? { seals: this.chainSeals() } : {}),
+        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
+      };
+    }
     if (section === "audit") {
       const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
       return {
@@ -2446,6 +2662,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (this.wiping) return this.wipeStep();
     const userId = this.meta("user_id");
     if (!userId) return;
+    // The write chain needs no model and runs for suspended memories too: what was written gets chained and sealed.
+    await this.chainDrain();
     // Suspended in stem (src/people.ts): no background work until provision() lifts it.
     if (this.meta("suspended") === "1") return;
     // An exchange with a dreamer is running the same pipeline right now: look again when it is through.
@@ -6217,4 +6435,8 @@ export function fnv1a(text: string): string {
 /** A checksum of what a prompt shows of a note. It tells whether the note moved since; it is not the text. */
 function noteSum(scope: string, validFrom: number | null, content: string): string {
   return fnv1a(`${scope}\n${validFrom ?? ""}\n${content}`);
+}
+
+function chainEntry(r: Record<string, SqlStorageValue>): ChainEntry {
+  return { seq: Number(r.seq), at: Number(r.at), ref: String(r.ref), op: String(r.op) as ChainOp, leaf: String(r.leaf), hash: String(r.hash) };
 }

@@ -197,6 +197,17 @@ explorer.post("/reflect", async (c) => {
   return c.json(await memory(c.env, client).requestReflection(client), 202);
 });
 
+// The write chain: where it stands, and a full check of it (src/chain.ts).
+explorer.get("/chain", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).chainStatus(client));
+});
+
+explorer.get("/chain/verify", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).chainVerify(client));
+});
+
 // The dream journal: what dreaming changed and why, and the way to take one change back.
 explorer.get("/dreams", async (c) => {
   const client = c.get("client");

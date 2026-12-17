@@ -598,13 +598,13 @@ mem.get("/export", async (c) => {
     throw new HttpError(403, "export needs read access to profile and all projects");
   }
   const section = c.req.query("section");
-  if (section === "conversations" || section === "audit") {
-    // The activity log names scopes, agents and ids across the whole memory, so it needs read access to all of it.
-    if (section === "audit" && !readsEverything(client)) throw new HttpError(403, "the audit section needs read access to every scope (profile, project:*, agent:*)");
+  if (section === "conversations" || section === "audit" || section === "chain") {
+    // The activity log and the write chain name ids across the whole memory, so they need read access to all of it.
+    if (section !== "conversations" && !readsEverything(client)) throw new HttpError(403, `the ${section} section needs read access to every scope (profile, project:*, agent:*)`);
     const limit = c.req.query("limit");
     return c.json(await memory(c).exportSection(client, section, c.req.query("after") ?? "", limit === undefined ? undefined : Number(limit)));
   }
-  if (section !== undefined && section !== "memory") throw new HttpError(400, "section must be one of memory, conversations, audit");
+  if (section !== undefined && section !== "memory") throw new HttpError(400, "section must be one of memory, conversations, audit, chain");
   return c.json(await memory(c).exportPage(client, c.req.query("after") ?? "", Number(c.req.query("limit") ?? 500)));
 });
 
@@ -631,6 +631,20 @@ mem.post("/import", async (c) => {
 });
 
 mem.get("/stats", async (c) => c.json(await memory(c).stats(c.get("client"))));
+
+// The write chain (src/chain.ts): hashes over every write, sealed per UTC day. Like the audit
+// section it covers the whole memory, so it needs read access to every scope.
+mem.get("/chain", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "the write chain needs read access to every scope (profile, project:*, agent:*)");
+  return c.json(await memory(c).chainStatus(client));
+});
+
+mem.get("/chain/verify", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "the write chain needs read access to every scope (profile, project:*, agent:*)");
+  return c.json(await memory(c).chainVerify(client));
+});
 
 // Standing orders (src/orders.ts, docs/standing-orders.md). On by default; STANDING_ORDERS=off turns them off.
 // Agents may read, check and propose orders; only the person activates, disables or deletes them (explorer).
