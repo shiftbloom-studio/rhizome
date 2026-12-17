@@ -13,6 +13,7 @@ import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallNa
 import { can, type Client } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
 import { newId } from "./ids";
+import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -922,8 +923,9 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const text = lines.join("\n\n");
     // Ledger: corrections first, then this call's notes count as given.
-    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now) : null;
+    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now, track.conversation) : null;
     if (track && this.ledgerOn) this.recordDeliveries(client, notes, now);
+    logReads(this.sql, client, notes, "context", track?.conversation, now);
     if (track) this.recordReads(client, track, [...notes.map((n) => n.scope), ...blocks.map((b) => b.scope), ...(fixes?.scopes ?? []), ...due.loops.map((l) => l.scope)], now);
     return {
       text,
@@ -949,7 +951,7 @@ export class MemoryObject extends DurableObject<Env> {
       return { items: [], text: "", tookMs: 0, sources: {}, ...notices };
     }
     // Ledger: told once, for calls from an agent's conversation about the present (not as of a past time).
-    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started) : null;
+    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started, input.track.conversation) : null;
     if (fixes?.scopes.length && input.track) this.recordReads(client, input.track, fixes.scopes, started);
     const told = fixes?.lines.length ? { corrections: fixes.lines } : {};
     const notices = { ...(gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {}), ...told };
@@ -1187,6 +1189,7 @@ export class MemoryObject extends DurableObject<Env> {
         now,
         JSON.stringify([...items.map((i) => i.id), ...recordShown.map((r) => r.id)]),
       );
+      logReads(this.sql, client, items, "recall", input.track?.conversation, now);
     }
     this.audit(client, "recall", { scopes, results: items.length });
     if (input.track) {
@@ -2058,7 +2061,7 @@ export class MemoryObject extends DurableObject<Env> {
    * version lies outside these scopes waits for a call that may read it.
    * Returns the lines for the agent and the scopes they come from.
    */
-  private takeCorrections(client: Client, scopes: string[], now: number): { lines: string[]; scopes: string[] } {
+  private takeCorrections(client: Client, scopes: string[], now: number, session?: string): { lines: string[]; scopes: string[] } {
     if (scopes.length === 0) return { lines: [], scopes: [] };
     const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
@@ -2118,6 +2121,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     for (const id of told) this.sql.exec("UPDATE deliveries SET corrected_at = ? WHERE item_id = ? AND client_id = ?", now, id, client.id);
     this.recordDeliveries(client, given, now);
+    logReads(this.sql, client, given, "correction", session, now);
     const lines = correctionLines(out);
     if (lines.length) this.audit(client, "ledger.correct", { replaced: out.replaced.length, deleted: out.deleted.length });
     return { lines, scopes: [...touched] };
@@ -4596,6 +4600,8 @@ export class MemoryObject extends DurableObject<Env> {
     report.restored ??= restored;
     // Ledger rows that were told long ago, or whose connector stopped asking for the memory.
     this.sql.exec("DELETE FROM deliveries WHERE corrected_at < ? OR (corrected_at IS NULL AND last_at < ?)", now - TOLD_TTL_MS, now - UNTOLD_TTL_MS);
+    // Touch log beyond its age or size (touches.ts).
+    pruneTouches(this.sql, now);
 
     // 2. duplicates among notes changed since the last run
     let merged = 0;
