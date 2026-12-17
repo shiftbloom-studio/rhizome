@@ -202,7 +202,8 @@ export interface DreamChange {
   seq: number;
   at: string;
   run: number | null;
-  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup";
+  /** "import" is no dreaming: a folder the person brought in, listed so it can be taken back. */
+  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import";
   /** The note that changed: the dropped, replaced, reworded or re-filed note, or the new summary. */
   note: string;
   /** The note that was kept or took its place, or the earlier wording. */
@@ -214,6 +215,8 @@ export interface DreamChange {
   before: string | null;
   after: string | null;
   members?: string[];
+  /** Imports only: the folder, how many of its files were read, the notes they added and the ones already here. `kept`: notes a take-back left (other notes were merged into them). */
+  import?: { name: string; files: number; added: number; skipped: number; kept?: number };
   undone_at: string | null;
   can_undo: boolean;
   /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */

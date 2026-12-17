@@ -616,4 +616,20 @@ export const MIGRATIONS: string[] = [
     DELETE FROM touches WHERE item_id = old.id;
   END;
   `,
+  // 20: files a person brought in from a folder (explorer). A file seen before with the same
+  // content is skipped, so the same folder again adds nothing. `change` is the import's row in the
+  // dream journal (action 'import'), NULL when the file added no note; taking the import back
+  // deletes its notes and these rows.
+  `
+  CREATE TABLE imported_files (
+    scope  TEXT NOT NULL,
+    path   TEXT NOT NULL,
+    hash   TEXT NOT NULL,                 -- SHA-256 of the file's content, hex
+    change INTEGER,
+    ids    TEXT NOT NULL DEFAULT '[]',    -- JSON list of the notes the file added
+    at     INTEGER NOT NULL,
+    PRIMARY KEY (scope, path, hash)
+  );
+  CREATE INDEX imported_files_change ON imported_files (change);
+  `,
 ];

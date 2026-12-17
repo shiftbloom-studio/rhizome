@@ -10,6 +10,7 @@ import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./iden
 import { EXPORT_SECTIONS, isExportSection, type MemoryObject } from "./memory-object";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
+import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
 import { stemIssuer } from "./stem";
 
 type Explorer = { Bindings: Env; Variables: { client: Client; email: string } };
@@ -235,6 +236,40 @@ explorer.post("/dreams/:seq/undo", async (c) => {
   const res = await memory(c.env, client).undoDream(client, seq);
   if (!res) return json(c, 404, "not found");
   return res.undone ? c.json(res) : json(c, 409, res.why);
+});
+
+// A folder the person brings in: one page of its Markdown and text files per call. The first page
+// that adds a note opens a row in the dream journal; later pages name it in `change`.
+explorer.post("/imports", async (c) => {
+  const client = c.get("client");
+  const tooBig = (n: number) => n > MAX_FOLDER_PAGE_CHARS * 4;
+  if (tooBig(Number(c.req.header("content-length") ?? 0))) return json(c, 413, `a page holds at most ${MAX_FOLDER_PAGE_CHARS.toLocaleString("en")} characters; send fewer files at once`);
+  const raw = await c.req.text();
+  if (tooBig(raw.length)) return json(c, 413, `a page holds at most ${MAX_FOLDER_PAGE_CHARS.toLocaleString("en")} characters; send fewer files at once`);
+  let b: { scope?: unknown; name?: unknown; files?: unknown; change?: unknown };
+  try {
+    b = JSON.parse(raw) as typeof b;
+  } catch {
+    return json(c, 400, "the body must be JSON");
+  }
+  if (typeof b.scope !== "string" || !isValidScope(b.scope)) return json(c, 400, "scope must be profile, project:<slug> or agent:<slug>");
+  const name = typeof b.name === "string" ? cleanPath(b.name).slice(0, 120) : "";
+  if (!name) return json(c, 400, "name the folder");
+  if (b.change !== undefined && !Number.isInteger(b.change)) return json(c, 400, "change must be the number the first page returned");
+  if (!Array.isArray(b.files) || !b.files.length || b.files.length > MAX_FOLDER_FILES) return json(c, 400, `files must hold 1 to ${MAX_FOLDER_FILES} files`);
+  const files: { path: string; content: string; modified?: number }[] = [];
+  let chars = 0;
+  for (const f of b.files as { path?: unknown; content?: unknown; modified?: unknown }[]) {
+    const path = typeof f?.path === "string" ? cleanPath(f.path) : "";
+    if (!path || typeof f.content !== "string") return json(c, 400, "every file needs a path and its text as content");
+    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown and text files can be brought in`);
+    chars += f.content.length;
+    files.push({ path, content: f.content.slice(0, MAX_IMPORT_CHARS), ...(typeof f.modified === "number" && Number.isFinite(f.modified) ? { modified: f.modified } : {}) });
+  }
+  if (chars > MAX_FOLDER_PAGE_CHARS) return json(c, 413, `a page holds at most ${MAX_FOLDER_PAGE_CHARS.toLocaleString("en")} characters; send fewer files at once`);
+  const res = await memory(c.env, client).importFiles(client, { scope: b.scope, name, files, ...(b.change === undefined ? {} : { change: b.change as number }) });
+  if ("error" in res) return json(c, 409, res.error);
+  return c.json({ scope: b.scope, ...res });
 });
 
 // The person's yes or no to a question of dreaming (a journal row in state "asked").
