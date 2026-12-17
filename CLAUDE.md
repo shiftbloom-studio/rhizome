@@ -6,13 +6,13 @@ Notes for coding agents working in this repository. Humans: start with [README.m
 
 rhizome is a long-term memory that a person and their agents share. One Durable Object per person (`src/memory-object.ts`) holds all of that person's memory in SQLite. A Hono app (`src/index.ts`) serves the API, the MCP server (`src/mcp.ts`) and the memory explorer (`web/`, React). The same code runs as a Cloudflare Worker and on Node (`src/node/` stands in for the Cloudflare bindings).
 
-Current work and what comes next: [docs/roadmap.md](docs/roadmap.md).
+Current work and what comes next: [docs/roadmap.md](docs/roadmap.md). Other docs live in `docs/`: the map (`docs/map.md`), dreamers, standing orders and stem.
 
 ## Rules that matter here
 
 - Everything has to run on both the Worker and the Node build, with no stem and no canopy configured. Code that only runs on Node goes in `src/node/`.
 - Use Node 26. Run `npm run setup` once.
-- Before you push, check that `npm test` passes and that `npm run check` passes. `npm run check` needs `RHIZOME_HOSTNAME` and `RHIZOME_D1_DATABASE_ID` set; placeholders are enough for the dry run. `npm run build:node` builds the self-hosted server.
+- Before you push, check that `npm test` passes and that `npm run check` passes. `npm run check` needs `RHIZOME_HOSTNAME` and `RHIZOME_D1_DATABASE_ID` set; placeholders are enough for the dry run. `npm run build:node` builds the self-hosted server. Before you run the web tests, run `npm ci` in `web/`.
 - Write tests only for critical paths: sign-in and grants, deletion and take-back, the write chain and its checker. Durable Object tests use `test/support/fake-do.ts` (`fakeState`, `fakeEnv`), or the Node stand-ins in `src/node/`.
 - Use Conventional Commits and conventional branch names (`feature/…`, `fix/…`, `docs/…`). PRs are squash-merged.
 - Product text is English. Write it plainly, and never invent customers, numbers or testimonials.
@@ -31,3 +31,7 @@ Current work and what comes next: [docs/roadmap.md](docs/roadmap.md).
 - If you change `DREAM_PROMPT`, every connected dreamer has to take the dream exam again. `test/support/dreamers.ts` compares a run on rhizome's own model with a run on a dreamer, row by row. Anything that is meant to differ between the two, such as token counts, has to be normalised there.
 - The features in `src/flags.ts` are on by default. Each one has an `=off` setting.
 - `MODELS=off` stops every model call. Notes, keyword search, import and export keep working without one.
+
+## State and next steps
+
+- The server side of the map is in `src/map.ts`: cells with counts, stable ids and sites, at `/ui/api/map`, `/map/notes` and `/map/locate`. The explorer still draws from `/ui/api/graph`, which caps at 2,000 notes. The next step is to move the explorer to cells; see `docs/map.md`.

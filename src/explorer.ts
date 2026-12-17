@@ -7,7 +7,7 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
-import type { MemoryObject } from "./memory-object";
+import { EXPORT_SECTIONS, isExportSection, type MemoryObject } from "./memory-object";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { stemIssuer } from "./stem";
@@ -89,6 +89,30 @@ explorer.get("/graph", async (c) => {
   return c.json(await memory(c.env, client).graph(client, scopes, Number.isFinite(limit) ? limit : 900));
 });
 
+// The map at any size: cells with counts, the notes of one cell page by page, and where a note stands.
+explorer.get("/map", async (c) => {
+  const client = c.get("client");
+  const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
+  return c.json(await memory(c.env, client).map(client, scopes));
+});
+
+explorer.get("/map/notes", async (c) => {
+  const client = c.get("client");
+  const cell = c.req.query("cell") ?? "";
+  if (!cell || cell.length > 400) return json(c, 400, "cell is required");
+  const limit = Number(c.req.query("limit") ?? 200);
+  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200);
+  return page ? c.json(page) : json(c, 404, "no such topic or building");
+});
+
+explorer.get("/map/locate", async (c) => {
+  const client = c.get("client");
+  const id = c.req.query("id") ?? "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
+  const at = await memory(c.env, client).mapLocate(client, await allScopes(c.env, client), id);
+  return at ? c.json(at) : json(c, 404, "this note is not on the map");
+});
+
 explorer.post("/search", async (c) => {
   const client = c.get("client");
   const b = (await c.req.json().catch(() => ({}))) as { query?: unknown; scopes?: unknown; limit?: unknown };
@@ -150,8 +174,8 @@ explorer.get("/export", async (c) => {
   const client = c.get("client");
   const section = c.req.query("section") ?? "memory";
   const after = c.req.query("after") ?? "";
-  if (section === "conversations" || section === "audit") return c.json(await memory(c.env, client).exportSection(client, section, after));
-  if (section !== "memory") return json(c, 400, "section must be one of memory, conversations, audit");
+  if (isExportSection(section)) return c.json(await memory(c.env, client).exportSection(client, section, after));
+  if (section !== "memory") return json(c, 400, `section must be one of memory, ${EXPORT_SECTIONS.join(", ")}`);
   return c.json(await memory(c.env, client).exportPage(client, after));
 });
 

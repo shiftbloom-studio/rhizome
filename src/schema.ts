@@ -462,6 +462,122 @@ export const MIGRATIONS: string[] = [
   // notes changed before an answer came).
   `
   ALTER TABLE dream_changes ADD COLUMN state TEXT NOT NULL DEFAULT 'done';
+  `,  // 18: the map (src/map.ts). Every note stands on a topic of its scope (an entity, or "~" for
+  // other) and in the building of its kind there. map_cells keeps each cell's id, order and site for
+  // good; map_counts holds one counter per cell, state, source (trust) and month. Triggers keep the
+  // counters on every write path; reflection places notes on topics. Cell ids: s/<scope>,
+  // t/<scope>/<topic>, b/<scope>/<topic>/<kind>.
+  `
+  ALTER TABLE items ADD COLUMN topic TEXT NOT NULL DEFAULT '~';
+  CREATE INDEX items_map ON items (scope, topic, t_event DESC, id) WHERE kind = 'note';
+
+  CREATE TABLE map_cells (
+    id         TEXT PRIMARY KEY,
+    parent     TEXT,
+    level      INTEGER NOT NULL,              -- 0 scope, 1 topic, 2 building; deeper levels may follow
+    scope      TEXT NOT NULL,
+    topic      TEXT,
+    kind       TEXT,
+    label      TEXT NOT NULL,
+    ord        INTEGER NOT NULL,              -- position among its siblings in order of creation
+    site_x     REAL,                          -- stored place in the parent's frame, set once
+    site_y     REAL,
+    top        TEXT NOT NULL DEFAULT '[]',    -- JSON: names its newest notes mention most (reflection)
+    top_at     INTEGER,                       -- when reflection last set top
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX map_cells_parent ON map_cells (parent);
+  CREATE INDEX map_cells_scope ON map_cells (scope);
+
+  -- The things reflection chose as topics of each scope, with how many notes mention them.
+  CREATE TABLE map_topics (
+    scope TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    n     INTEGER NOT NULL,
+    PRIMARY KEY (scope, topic)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE map_counts (
+    scope  TEXT NOT NULL,
+    topic  TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    state  TEXT NOT NULL,
+    source TEXT NOT NULL,
+    month  INTEGER NOT NULL,                  -- months since January 1970 (UTC) of t_event
+    n      INTEGER NOT NULL,
+    t_min  INTEGER NOT NULL,
+    t_max  INTEGER NOT NULL,
+    PRIMARY KEY (scope, topic, kind, state, source, month)
+  ) WITHOUT ROWID;
+
+  INSERT INTO map_cells (id, parent, level, scope, label, ord, created_at)
+    SELECT 's/' || scope, NULL, 0, scope, scope, ROW_NUMBER() OVER (ORDER BY MIN(created_at), scope) - 1, MIN(created_at)
+    FROM items WHERE kind = 'note' GROUP BY scope;
+  INSERT INTO map_cells (id, parent, level, scope, topic, label, ord, created_at)
+    SELECT 't/' || scope || '/~', 's/' || scope, 1, scope, '~', 'other', 0, MIN(created_at)
+    FROM items WHERE kind = 'note' GROUP BY scope;
+  INSERT INTO map_cells (id, parent, level, scope, topic, kind, label, ord, created_at)
+    SELECT 'b/' || scope || '/~/' || k, 't/' || scope || '/~', 2, scope, '~', k, k,
+           ROW_NUMBER() OVER (PARTITION BY scope ORDER BY MIN(created_at), k) - 1, MIN(created_at)
+    FROM (SELECT scope, COALESCE(note_kind, 'note') AS k, created_at FROM items WHERE kind = 'note') GROUP BY scope, k;
+  INSERT INTO map_counts (scope, topic, kind, state, source, month, n, t_min, t_max)
+    SELECT scope, topic, COALESCE(note_kind, 'note'), status, trust,
+           (CAST(strftime('%Y', t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', t_event / 1000, 'unixepoch') AS INTEGER) - 1,
+           COUNT(*), MIN(t_event), MAX(t_event)
+    FROM items WHERE kind = 'note' GROUP BY 1, 2, 3, 4, 5, 6;
+
+  CREATE TRIGGER map_ai AFTER INSERT ON items WHEN new.kind = 'note' BEGIN
+    INSERT INTO map_cells (id, parent, level, scope, label, ord, created_at)
+      SELECT 's/' || new.scope, NULL, 0, new.scope, new.scope, (SELECT COUNT(*) FROM map_cells WHERE parent IS NULL), COALESCE(new.updated_at, new.created_at)
+      WHERE NOT EXISTS (SELECT 1 FROM map_cells WHERE id = 's/' || new.scope);
+    INSERT INTO map_cells (id, parent, level, scope, topic, label, ord, created_at)
+      SELECT 't/' || new.scope || '/' || new.topic, 's/' || new.scope, 1, new.scope, new.topic, COALESCE((SELECT name FROM entities WHERE id = new.topic), 'other'),
+             (SELECT COUNT(*) FROM map_cells WHERE parent = 's/' || new.scope), COALESCE(new.updated_at, new.created_at)
+      WHERE NOT EXISTS (SELECT 1 FROM map_cells WHERE id = 't/' || new.scope || '/' || new.topic);
+    INSERT INTO map_cells (id, parent, level, scope, topic, kind, label, ord, created_at)
+      SELECT 'b/' || new.scope || '/' || new.topic || '/' || COALESCE(new.note_kind, 'note'), 't/' || new.scope || '/' || new.topic, 2, new.scope, new.topic, COALESCE(new.note_kind, 'note'), COALESCE(new.note_kind, 'note'),
+             (SELECT COUNT(*) FROM map_cells WHERE parent = 't/' || new.scope || '/' || new.topic), COALESCE(new.updated_at, new.created_at)
+      WHERE NOT EXISTS (SELECT 1 FROM map_cells WHERE id = 'b/' || new.scope || '/' || new.topic || '/' || COALESCE(new.note_kind, 'note'));
+    INSERT INTO map_counts (scope, topic, kind, state, source, month, n, t_min, t_max)
+      VALUES (new.scope, new.topic, COALESCE(new.note_kind, 'note'), new.status, new.trust,
+              (CAST(strftime('%Y', new.t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', new.t_event / 1000, 'unixepoch') AS INTEGER) - 1, 1, new.t_event, new.t_event)
+      ON CONFLICT DO UPDATE SET n = n + 1, t_min = MIN(t_min, excluded.t_min), t_max = MAX(t_max, excluded.t_max);
+  END;
+  CREATE TRIGGER map_ad AFTER DELETE ON items WHEN old.kind = 'note' BEGIN
+    UPDATE map_counts SET n = n - 1 WHERE scope = old.scope AND topic = old.topic AND kind = COALESCE(old.note_kind, 'note') AND state = old.status AND source = old.trust
+      AND month = (CAST(strftime('%Y', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1;
+    DELETE FROM map_counts WHERE scope = old.scope AND topic = old.topic AND kind = COALESCE(old.note_kind, 'note') AND state = old.status AND source = old.trust
+      AND month = (CAST(strftime('%Y', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1 AND n <= 0;
+  END;
+  CREATE TRIGGER map_au AFTER UPDATE OF scope, topic, note_kind, status, trust, t_event ON items
+  WHEN new.kind = 'note' AND (old.scope IS NOT new.scope OR old.topic IS NOT new.topic OR old.note_kind IS NOT new.note_kind
+    OR old.status IS NOT new.status OR old.trust IS NOT new.trust OR old.t_event IS NOT new.t_event) BEGIN
+    UPDATE map_counts SET n = n - 1 WHERE scope = old.scope AND topic = old.topic AND kind = COALESCE(old.note_kind, 'note') AND state = old.status AND source = old.trust
+      AND month = (CAST(strftime('%Y', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1;
+    DELETE FROM map_counts WHERE scope = old.scope AND topic = old.topic AND kind = COALESCE(old.note_kind, 'note') AND state = old.status AND source = old.trust
+      AND month = (CAST(strftime('%Y', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', old.t_event / 1000, 'unixepoch') AS INTEGER) - 1 AND n <= 0;
+    INSERT INTO map_cells (id, parent, level, scope, label, ord, created_at)
+      SELECT 's/' || new.scope, NULL, 0, new.scope, new.scope, (SELECT COUNT(*) FROM map_cells WHERE parent IS NULL), COALESCE(new.updated_at, new.created_at)
+      WHERE NOT EXISTS (SELECT 1 FROM map_cells WHERE id = 's/' || new.scope);
+    INSERT INTO map_cells (id, parent, level, scope, topic, label, ord, created_at)
+      SELECT 't/' || new.scope || '/' || new.topic, 's/' || new.scope, 1, new.scope, new.topic, COALESCE((SELECT name FROM entities WHERE id = new.topic), 'other'),
+             (SELECT COUNT(*) FROM map_cells WHERE parent = 's/' || new.scope), COALESCE(new.updated_at, new.created_at)
+      WHERE NOT EXISTS (SELECT 1 FROM map_cells WHERE id = 't/' || new.scope || '/' || new.topic);
+    INSERT INTO map_cells (id, parent, level, scope, topic, kind, label, ord, created_at)
+      SELECT 'b/' || new.scope || '/' || new.topic || '/' || COALESCE(new.note_kind, 'note'), 't/' || new.scope || '/' || new.topic, 2, new.scope, new.topic, COALESCE(new.note_kind, 'note'), COALESCE(new.note_kind, 'note'),
+             (SELECT COUNT(*) FROM map_cells WHERE parent = 't/' || new.scope || '/' || new.topic), COALESCE(new.updated_at, new.created_at)
+      WHERE NOT EXISTS (SELECT 1 FROM map_cells WHERE id = 'b/' || new.scope || '/' || new.topic || '/' || COALESCE(new.note_kind, 'note'));
+    INSERT INTO map_counts (scope, topic, kind, state, source, month, n, t_min, t_max)
+      VALUES (new.scope, new.topic, COALESCE(new.note_kind, 'note'), new.status, new.trust,
+              (CAST(strftime('%Y', new.t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', new.t_event / 1000, 'unixepoch') AS INTEGER) - 1, 1, new.t_event, new.t_event)
+      ON CONFLICT DO UPDATE SET n = n + 1, t_min = MIN(t_min, excluded.t_min), t_max = MAX(t_max, excluded.t_max);
+  END;
+  -- A note on "other" moves to a topic of its scope as soon as it mentions one.
+  CREATE TRIGGER map_mention AFTER INSERT ON mentions BEGIN
+    UPDATE items SET topic = new.entity_id
+    WHERE id = new.ref AND kind = 'note' AND topic = '~'
+      AND EXISTS (SELECT 1 FROM map_topics WHERE scope = items.scope AND topic = new.entity_id);
+  END;
   `,
   // 18: the touch log (src/touches.ts). Append-only, in order: every time a note was given
   // to a connector (read), written, or changed (update), with the context it happened in.
