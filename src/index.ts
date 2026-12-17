@@ -7,7 +7,7 @@ import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import type { Env } from "./env";
-import { ForbiddenError, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
+import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
 import { can, isValidScope, isValidSlug, readsEverything, recallScopes, type Client, type Grants } from "./scopes";
 import { parseRangeBound } from "./timewindow";
 import { explorer } from "./explorer";
@@ -598,13 +598,13 @@ mem.get("/export", async (c) => {
     throw new HttpError(403, "export needs read access to profile and all projects");
   }
   const section = c.req.query("section");
-  if (section === "conversations" || section === "audit") {
+  if (isExportSection(section)) {
     // The activity log names scopes, agents and ids across the whole memory, so it needs read access to all of it.
     if (section === "audit" && !readsEverything(client)) throw new HttpError(403, "the audit section needs read access to every scope (profile, project:*, agent:*)");
     const limit = c.req.query("limit");
     return c.json(await memory(c).exportSection(client, section, c.req.query("after") ?? "", limit === undefined ? undefined : Number(limit)));
   }
-  if (section !== undefined && section !== "memory") throw new HttpError(400, "section must be one of memory, conversations, audit");
+  if (section !== undefined && section !== "memory") throw new HttpError(400, `section must be one of memory, ${EXPORT_SECTIONS.join(", ")}`);
   return c.json(await memory(c).exportPage(client, c.req.query("after") ?? "", Number(c.req.query("limit") ?? 500)));
 });
 
