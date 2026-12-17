@@ -12,10 +12,19 @@ describe("readings of the grove", () => {
   it("puts every node into exactly one class of every reading, and the legend counts them all", () => {
     for (const { id } of READINGS) {
       const r = readGraph(graph, id, now);
-      expect(r.keyOf.size).toBe(graph.nodes.length);
-      expect(r.swatches.reduce((sum, s) => sum + s.count, 0)).toBe(graph.nodes.length);
+      // At a glance reads notes only.
+      const count = id === "glance" ? graph.nodes.filter((n) => n.type === "note").length : graph.nodes.length;
+      expect(r.keyOf.size).toBe(count);
+      expect(r.swatches.reduce((sum, s) => sum + s.count, 0)).toBe(count);
       for (const key of r.keyOf.values()) expect(r.swatches.some((s) => s.key === key)).toBe(true);
     }
+  });
+
+  it("shows what needs a look at a glance: disputed first, conversations and entities left out", () => {
+    const r = readGraph(graph, "glance", now);
+    expect(r.swatches[0]).toMatchObject({ key: "disputed", count: 1 });
+    expect(r.keyOf.get("project:atlas/5")).toBe("superseded");
+    expect(graph.nodes.filter((n) => n.type !== "note").every((n) => !r.keyOf.has(n.id))).toBe(true);
   });
 
   it("names what needs a look first in the state reading", () => {
