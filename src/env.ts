@@ -12,6 +12,13 @@ export interface Env {
   /** Semantic index. Namespace = user id, metadata `scope` and `kind` are indexed, and `day` (event day) for VECTOR_FILTERS. */
   VECTORS: VectorizeIndex;
   AI: Ai;
+  /**
+   * "off": no model is ever called, neither Workers AI nor an OpenAI-compatible server nor a dreamer.
+   * Notes, keyword search, the map, import and export keep working; extraction, records, dispute
+   * settling, dreaming, nightly summaries, embeddings and reranking stop, whatever their own vars say.
+   * Notes written meanwhile get their vectors once models are on again. Default: models on.
+   */
+  MODELS?: string;
   /** Optional per-key rate limiter. */
   RATE_LIMITER?: RateLimit;
 
@@ -147,6 +154,19 @@ export interface Env {
 
 export const DEFAULT_EMBEDDING_MODEL = "@cf/baai/bge-m3";
 export const DEFAULT_RERANK_MODEL = "@cf/baai/bge-reranker-base";
+
+/** True when MODELS=off: nothing may call a model (see Env.MODELS). */
+export function modelsOff(env: { MODELS?: string }): boolean {
+  return (env.MODELS ?? "").trim().toLowerCase() === "off";
+}
+
+/** Thrown by a model call that MODELS=off forbids; callers that can do without a model catch it. */
+export class ModelsOffError extends Error {
+  constructor() {
+    super("models are off on this instance (MODELS=off)");
+    this.name = "ModelsOffError";
+  }
+}
 
 /** Workers AI call with a loose type: model ids are configuration, not literals. */
 export async function runAi<T>(ai: Ai, model: string, input: unknown): Promise<T> {

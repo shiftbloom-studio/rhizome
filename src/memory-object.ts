@@ -5,7 +5,7 @@
 
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
-import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, runAi, type Env } from "./env";
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
@@ -14,6 +14,7 @@ import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallNa
 import { can, type Client } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
 import { newId } from "./ids";
+import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -527,6 +528,11 @@ export function sameText(a: unknown, b: unknown): boolean {
   return norm(a) === norm(b);
 }
 
+/** The export sections that come page by page beside exportPage (see exportSection). */
+export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger", "chain"] as const;
+export type ExportSection = (typeof EXPORT_SECTIONS)[number];
+export const isExportSection = (s: string | undefined): s is ExportSection => (EXPORT_SECTIONS as readonly (string | undefined)[]).includes(s);
+
 /** Characters of raw conversation per export page (see exportSection). */
 export const EXPORT_PAGE_CHARS = 4_000_000;
 
@@ -847,7 +853,17 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private get extractionEnabled(): boolean {
-    return (this.env.EXTRACTION ?? "on") !== "off";
+    return !this.modelsOff && (this.env.EXTRACTION ?? "on") !== "off";
+  }
+
+  /** MODELS=off: no model call of any kind. The flag vars that need one read "off" (src/flags.ts). */
+  private get modelsOff(): boolean {
+    return modelsOff(this.env);
+  }
+
+  /** SQL condition on outbox rows the drain can do: with MODELS=off only deletes, as upserts need an embedding. */
+  private get outboxDoable(): string {
+    return this.modelsOff ? "op = 'delete'" : "1";
   }
 
   // ---------------------------------------------------------------- writes
@@ -1129,8 +1145,9 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const text = lines.join("\n\n");
     // Ledger: corrections first, then this call's notes count as given.
-    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now) : null;
+    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now, track.conversation) : null;
     if (track && this.ledgerOn) this.recordDeliveries(client, notes, now);
+    logReads(this.sql, client, notes, "context", track?.conversation, now);
     if (track) this.recordReads(client, track, [...notes.map((n) => n.scope), ...blocks.map((b) => b.scope), ...(fixes?.scopes ?? []), ...due.loops.map((l) => l.scope)], now);
     return {
       text,
@@ -1156,7 +1173,7 @@ export class MemoryObject extends DurableObject<Env> {
       return { items: [], text: "", tookMs: 0, sources: {}, ...notices };
     }
     // Ledger: told once, for calls from an agent's conversation about the present (not as of a past time).
-    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started) : null;
+    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started, input.track.conversation) : null;
     if (fixes?.scopes.length && input.track) this.recordReads(client, input.track, fixes.scopes, started);
     const told = fixes?.lines.length ? { corrections: fixes.lines } : {};
     const notices = { ...(gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {}), ...told };
@@ -1305,7 +1322,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
 
     const maxRrf = Math.max(...candidates.map((c) => c.score ?? 0), 1e-9);
-    if (input.rerank !== false && candidates.length > 1) {
+    if (input.rerank !== false && candidates.length > 1 && !this.modelsOff) {
       try {
         const res = await runAi<{ response?: { id: number; score: number }[] }>(
           this.env.AI,
@@ -1394,6 +1411,7 @@ export class MemoryObject extends DurableObject<Env> {
         now,
         JSON.stringify([...items.map((i) => i.id), ...recordShown.map((r) => r.id)]),
       );
+      logReads(this.sql, client, items, "recall", input.track?.conversation, now);
     }
     this.audit(client, "recall", { scopes, results: items.length });
     if (input.track) {
@@ -1516,7 +1534,7 @@ export class MemoryObject extends DurableObject<Env> {
       ...shareUnits(groups, MAX_CARD_UNITS - noteUnits.length, (u, i) => unitPriority(u, lead.get(episodes[i]!)!.content, terms)),
       ...noteUnits,
     ];
-    if (units.length === 0) return null;
+    if (units.length === 0 || this.modelsOff) return null;
 
     const res = await runAi<{ response?: { id: number; score: number }[] }>(this.env.AI, this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
       query,
@@ -1864,9 +1882,11 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
-   * conversations as they were saved, `audit` is this memory's own log. `after` is the `next` of the page before.
+   * conversations as they were saved, `audit` is this memory's own log, `links` the typed edges
+   * between notes and conversations, `dreams` the dream journal and `ledger` which connector was
+   * given which memory. `after` is the `next` of the page before.
    */
-  async exportSection(client: Client, section: "conversations" | "audit" | "chain", after = "", limit?: number) {
+  async exportSection(client: Client, section: ExportSection, after = "", limit?: number) {
     this.userId(client);
     const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
     if (after === "") this.audit(client, "export", { section });
@@ -1877,6 +1897,65 @@ export class MemoryObject extends DurableObject<Env> {
         chain: rows.map(chainEntry),
         ...(after === "" ? { seals: this.chainSeals() } : {}),
         next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
+      };
+    }
+    if (section === "links") {
+      // A link leaves only when the client may read both ends; an end that no longer exists counts as unreadable.
+      const rows = this.sql
+        .exec(
+          `SELECT l.rowid AS rid, l.src, l.dst, l.kind, l.weight, l.created_at,
+                  COALESCE(si.scope, se.scope) AS src_scope, COALESCE(di.scope, de.scope) AS dst_scope
+           FROM links l
+           LEFT JOIN items si ON si.id = l.src LEFT JOIN episodes se ON se.id = l.src
+           LEFT JOIN items di ON di.id = l.dst LEFT JOIN episodes de ON de.id = l.dst
+           WHERE l.rowid > ? ORDER BY l.rowid LIMIT ?`,
+          Number(after) || 0,
+          size(1000, 5000),
+        )
+        .toArray();
+      return {
+        links: rows
+          .filter((r) => r.src_scope != null && r.dst_scope != null && can(client, "read", String(r.src_scope)) && can(client, "read", String(r.dst_scope)))
+          .map((r) => ({ src: String(r.src), dst: String(r.dst), kind: String(r.kind), weight: Number(r.weight), at: iso(r.created_at) })),
+        next: rows.length ? String(rows[rows.length - 1]!.rid) : null,
+      };
+    }
+    if (section === "dreams") {
+      const rows = this.sql.exec("SELECT * FROM dream_changes WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
+      return {
+        dreams: rows
+          .filter((r) => can(client, "read", String(r.scope)))
+          .map((r) => ({
+            seq: Number(r.seq), at: iso(r.at), run: r.run == null ? null : Number(r.run), action: String(r.action) as DreamAction,
+            state: String(r.state), note: String(r.note), other: r.other == null ? null : String(r.other), scope: String(r.scope),
+            reason: r.reason == null ? null : String(r.reason), model: r.model == null ? null : String(r.model),
+            detail: JSON.parse(String(r.detail)) as unknown, refs: JSON.parse(String(r.refs)) as string[],
+            undoneAt: r.undone_at == null ? null : iso(r.undone_at),
+          })),
+        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
+      };
+    }
+    if (section === "ledger") {
+      // deliveries has no rowid: the cursor is the last row's key, as JSON [item, client].
+      let key: [string, string] = ["", ""];
+      try {
+        const k = JSON.parse(after) as unknown;
+        if (Array.isArray(k) && k.length === 2) key = [String(k[0]), String(k[1])];
+      } catch {
+        // "" or a broken cursor starts at the beginning.
+      }
+      const rows = this.sql
+        .exec("SELECT * FROM deliveries WHERE (item_id, client_id) > (?, ?) ORDER BY item_id, client_id LIMIT ?", key[0], key[1], size(1000, 5000))
+        .toArray();
+      const last = rows[rows.length - 1];
+      return {
+        ledger: rows
+          .filter((r) => can(client, "read", String(r.scope)))
+          .map((r) => ({
+            item: String(r.item_id), client: String(r.client_id), agent: String(r.agent), provider: String(r.provider), scope: String(r.scope),
+            firstAt: iso(r.first_at), lastAt: iso(r.last_at), times: Number(r.times), correctedAt: r.corrected_at == null ? null : iso(r.corrected_at),
+          })),
+        next: last ? JSON.stringify([String(last.item_id), String(last.client_id)]) : null,
       };
     }
     if (section === "audit") {
@@ -1938,6 +2017,7 @@ export class MemoryObject extends DurableObject<Env> {
       failedJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts >= " + MAX_JOB_ATTEMPTS),
       lastReflection: this.meta("last_reflection_at"),
       bytes: this.ctx.storage.sql.databaseSize,
+      ...(this.modelsOff ? { modelsOff: true } : {}),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
     };
@@ -2274,7 +2354,7 @@ export class MemoryObject extends DurableObject<Env> {
    * version lies outside these scopes waits for a call that may read it.
    * Returns the lines for the agent and the scopes they come from.
    */
-  private takeCorrections(client: Client, scopes: string[], now: number): { lines: string[]; scopes: string[] } {
+  private takeCorrections(client: Client, scopes: string[], now: number, session?: string): { lines: string[]; scopes: string[] } {
     if (scopes.length === 0) return { lines: [], scopes: [] };
     const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
@@ -2334,6 +2414,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     for (const id of told) this.sql.exec("UPDATE deliveries SET corrected_at = ? WHERE item_id = ? AND client_id = ?", now, id, client.id);
     this.recordDeliveries(client, given, now);
+    logReads(this.sql, client, given, "correction", session, now);
     const lines = correctionLines(out);
     if (lines.length) this.audit(client, "ledger.correct", { replaced: out.replaced.length, deleted: out.deleted.length });
     return { lines, scopes: [...touched] };
@@ -2699,7 +2780,7 @@ export class MemoryObject extends DurableObject<Env> {
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
     if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge")) this.queueRecords();
 
-    const outboxPending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE attempts < ?", OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
+    const outboxPending = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE attempts < ? AND ${this.outboxDoable}`, OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
       await this.ctx.storage.setAlarm(Date.now() + 100);
       return;
@@ -2707,7 +2788,7 @@ export class MemoryObject extends DurableObject<Env> {
     const wake = this.scheduleIdleDream();
     const next = this.nextJobAt(mode);
     // Rows that were set aside get their next try with the next requeue.
-    const aside = this.sql.exec("SELECT 1 FROM outbox LIMIT 1").toArray().length > 0;
+    const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
     const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
     const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
@@ -2728,7 +2809,7 @@ export class MemoryObject extends DurableObject<Env> {
     let batch = this.sql
       // Rows that keep failing go last and alone. Backfill rows (created_at 0) go after anything written since.
       .exec(
-        "SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < ?1 ORDER BY (attempts >= ?2), (created_at = 0), seq LIMIT ?3",
+        `SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < ?1 AND ${this.outboxDoable} ORDER BY (attempts >= ?2), (created_at = 0), seq LIMIT ?3`,
         OUTBOX_MAX_ATTEMPTS,
         OUTBOX_ALONE_AFTER,
         OUTBOX_BATCH,
@@ -2815,6 +2896,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (now - Number(this.meta("outbox_requeue_at") ?? 0) < OUTBOX_REQUEUE_MS) return;
     this.setMeta("outbox_requeue_at", String(now));
     this.sql.exec("UPDATE outbox SET attempts = ? WHERE attempts >= ?", OUTBOX_MAX_ATTEMPTS - 1, OUTBOX_MAX_ATTEMPTS);
+    // MODELS=off: rows already queued wait for models; none are added meanwhile.
+    if (this.modelsOff) return;
     this.sql.exec(
       `INSERT INTO outbox (op, item_id, created_at)
        SELECT 'upsert', i.id, 0 FROM items i
@@ -2833,6 +2916,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private async embed(texts: string[]): Promise<number[][]> {
+    if (this.modelsOff) throw new ModelsOffError();
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += 50) {
       const part = texts.slice(i, i + 50).map((t) => t.slice(0, 8000));
@@ -2850,6 +2934,7 @@ export class MemoryObject extends DurableObject<Env> {
   private spent = { in: 0, out: 0 };
 
   private async generate(model: string, system: string, user: string, maxTokens: number, extra?: Record<string, unknown>, json = false): Promise<string> {
+    if (this.modelsOff) throw new ModelsOffError();
     if (this.dreamers !== "off") {
       // Dreamers (src/thoughts.ts): the answer comes from a thought, or the job waits for it.
       const thought = await this.think(system, user, maxTokens, { json, thinking: extra?.reasoning_effort !== "none", temperature: 0 });
@@ -3604,7 +3689,7 @@ export class MemoryObject extends DurableObject<Env> {
     const done = pumped && mine === 0 && soon === 0 && !more && exam.state !== "pending";
 
     // What is due and not waiting is the alarm's from here on.
-    const pendingVectors = this.sql.exec("SELECT 1 FROM outbox WHERE attempts < ? LIMIT 1", OUTBOX_MAX_ATTEMPTS).toArray().length;
+    const pendingVectors = this.sql.exec(`SELECT 1 FROM outbox WHERE attempts < ? AND ${this.outboxDoable} LIMIT 1`, OUTBOX_MAX_ATTEMPTS).toArray().length;
     const next = this.nextJobAt(mode);
     if (pendingVectors) await this.kick(100);
     else if (next !== null && next !== undefined) await this.kick(Math.max(Number(next) - Date.now(), 100));
@@ -4814,6 +4899,8 @@ export class MemoryObject extends DurableObject<Env> {
     report.restored ??= restored;
     // Ledger rows that were told long ago, or whose connector stopped asking for the memory.
     this.sql.exec("DELETE FROM deliveries WHERE corrected_at < ? OR (corrected_at IS NULL AND last_at < ?)", now - TOLD_TTL_MS, now - UNTOLD_TTL_MS);
+    // Touch log beyond its age or size (touches.ts).
+    pruneTouches(this.sql, now);
 
     // 2. duplicates among notes changed since the last run
     let merged = 0;
@@ -4840,6 +4927,12 @@ export class MemoryObject extends DurableObject<Env> {
     // that waits for a dreamer does the rest, and the time of the last reflection stays its own.
     if (ref === "tidy") {
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect.housekeeping', ?)", now, SYSTEM_REFLECTION, JSON.stringify(report));
+      return;
+    }
+    // MODELS=off: housekeeping is the whole reflection. It counts as one, so the next run looks only at what changed since.
+    if (this.modelsOff) {
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect.housekeeping', ?)", now, SYSTEM_REFLECTION, JSON.stringify({ ...report, modelsOff: true }));
+      this.setMeta("last_reflection_at", String(now));
       return;
     }
 

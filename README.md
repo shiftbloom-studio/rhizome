@@ -94,6 +94,10 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
 
 Set `EXTRACTION=off` to store episodes without extraction (disputes are then only settled where trust decides), and `EXTRACTION_MODEL` or `REFLECTION_MODEL` to use other Workers AI models. At most `EXTRACTION_DAILY_LIMIT` episodes (default 200) per person and UTC day go through extraction; the rest are stored and searchable without extracted notes.
 
+### Without any model
+
+Set `MODELS=off` to run rhizome with no language model at all: nothing calls Workers AI, an OpenAI-compatible server or a dreamer. Notes, keyword search, the map in the explorer, import and export keep working. Off, whatever their own settings say: extraction from conversations, records and `query_records`, settling contradictions, dreaming, the nightly summaries, embeddings and reranking. Recall then finds notes and conversations by their words only. The nightly reflection still does its housekeeping, and the explorer says which parts are off. Notes written meanwhile wait for their vectors, and get them once `MODELS` is unset again. On Node the server then starts without `EMBEDDING_MODEL`, `EXTRACTION_MODEL` or an AI server.
+
 ### Dreamers
 
 Everything in the list above is generative work that nobody waits for, so it does not have to run where rhizome runs. With `DREAMERS=on` or `DREAMERS=only`, a dreamer does it: a small program on your own machine with a local model, which connects to rhizome, is handed one prompt after the other and sends the answers back. rhizome applies them with the same guards as for its own models.
@@ -199,7 +203,7 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
 | `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere |
 | `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown; optional `scope`, `kind`, `trust`, `fileName`) |
-| `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=chain` through the write chain (its first page also carries the day seals), `?section=audit` through the memory's activity log (both only for a client that reads every scope: `profile`, `project:*`, `agent:*`); a conversations page ends early once it holds about four million characters; follow `next` with `after`. The explorer's "Export my memory" saves all three as one JSON file |
+| `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log and `?section=chain` through the write chain, its first page with the day seals (both only for a client that reads every scope: `profile`, `project:*`, `agent:*`), `?section=links` through the typed links between notes and conversations (only where the client may read both ends), `?section=dreams` through the dream journal and `?section=ledger` through which connector was given which memory; a conversations page ends early once it holds about four million characters; follow `next` with `after`. The explorer's "Export my memory" saves every section as one JSON file |
 | `GET` | `/v1/memory/stats` | Counts and database size |
 | `GET` | `/v1/memory/chain` | Where the write chain stands: entries, tip, writes not chained yet, the last 30 day seals (needs read access to every scope) |
 | `GET` | `/v1/memory/chain/verify` | Checks the whole write chain and every row against it; answers `ok`, counts and problems by ref, never memory text (needs read access to every scope) |
@@ -335,6 +339,7 @@ Open http://localhost:8787 and sign in with `LOGIN_EMAIL` and `LOGIN_PASSWORD`. 
 Things worth knowing:
 
 * **Models.** `EMBEDDING_MODEL` and `EXTRACTION_MODEL` must be models your server serves. `bge-m3` matches the Worker's embeddings. Any chat model that writes JSON reliably works for extraction; smaller ones miss more facts. `EXTRACTION=off` stores conversations without extracting notes. `AI_PROVIDER=cloudflare` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` uses Workers AI and its default models from Node.
+* **No models.** `MODELS=off` starts the server without any AI server or model setting; see "Without any model" above for what still works.
 * **Dreamers.** With `DREAMERS=only` the server starts without `EXTRACTION_MODEL` or any other chat model, since a dreamer does that work (see [docs/dreamers.md](docs/dreamers.md)). `EMBEDDING_MODEL` is still required.
 * **Reranking** is optional: point `AI_RERANK_URL` at a `/rerank` endpoint (llama.cpp with `--reranking`, vLLM, TEI or Infinity). Without it, recall keeps the fused order of vector and full-text search.
 * **Reachable from elsewhere.** rhizome listens on `127.0.0.1` unless you set `HOST`. Put a reverse proxy with TLS in front (Caddy, nginx, Traefik) and set `PUBLIC_URL` to its address, because OAuth for Claude and ChatGPT needs an `https` URL they can reach. With `TRUST_PROXY=true` rhizome takes the client address from the last `X-Forwarded-For` entry, the one your proxy added; only set it when the proxy is the only way in.

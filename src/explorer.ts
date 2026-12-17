@@ -7,7 +7,7 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
-import type { MemoryObject } from "./memory-object";
+import { EXPORT_SECTIONS, isExportSection, type MemoryObject } from "./memory-object";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { stemIssuer } from "./stem";
@@ -150,8 +150,8 @@ explorer.get("/export", async (c) => {
   const client = c.get("client");
   const section = c.req.query("section") ?? "memory";
   const after = c.req.query("after") ?? "";
-  if (section === "conversations" || section === "audit") return c.json(await memory(c.env, client).exportSection(client, section, after));
-  if (section !== "memory") return json(c, 400, "section must be one of memory, conversations, audit");
+  if (isExportSection(section)) return c.json(await memory(c.env, client).exportSection(client, section, after));
+  if (section !== "memory") return json(c, 400, `section must be one of memory, ${EXPORT_SECTIONS.join(", ")}`);
   return c.json(await memory(c.env, client).exportPage(client, after));
 });
 
