@@ -1,0 +1,58 @@
+# Changelog
+
+All notable changes to this project are listed here.
+
+## 2.0.0 - 2026-12-17
+
+### Security
+- Each admin can have their own token, and every admin API call goes to an audit log that never holds memory content. The shared `ADMIN_TOKEN` still works as a fallback.
+- Standing-order patterns, the Hermes import, rollups and note wording run in linear time.
+- Dreaming no longer writes memory text to logs, and outside text is reduced to one line before it is logged.
+- The Cloudflare account id no longer appears in AI error messages or logs.
+- Sign-in redirect origins are checked by URL parsing; the token endpoint and every endpoint in stem's discovery document must sit on the issuer's origin.
+- The explorer page uses a per-request CSP nonce.
+- Rate limiters have their own namespace ids.
+- Re-linking a person by hand ends the old stem account's access to that memory.
+- The analytics conversation id rotates every UTC day.
+- Refused admin tokens are counted per address and answered with a 429 after ten a minute; an admin created by a named admin can never outlive its creator; the audit trail export needs read access to every scope.
+
+### Added
+- Dreaming care pass over all notes: a journal with a reason for each change and an undo, questions for changes it may not decide on, a journal panel in the explorer, re-reading of old notes after `DREAM_REVIEW_DAYS` (default 30), token cost logging, and rest on quiet days or when most proposals are rejected.
+- Dreamers: run dreaming work on your own machine (`DREAMERS=on`), with an exam for each dreamer and a view of the kinds of work none of your dreamers can do.
+- Records ("memory as a database"): typed records per note, a `records` recall step and an MCP `query_records` tool.
+- Standing orders, open loops with due dates, a ledger that tells connectors when memory they were given changes, and dispute resolution. All are on by default; an environment variable you set wins.
+- Sign-in modes via `AUTH_MODE`: `stem` (default), `password`, `proxy` or `access`. Password sign-in is rate limited.
+- stem sign-in and people sync: memories follow stem on every run, a suspension needs two consecutive looks, an operator can move a re-created stem account back to its memory, and an address already linked elsewhere gets its own page.
+- Feature flags can follow stem's operator dashboard (`STEM_FLAGS=on`).
+- Deleting one person's whole memory for good (`DELETE /v1/admin/users/:id`): a preview first, then a confirmation with the person's name, a step-wise deletion that resumes after failures, and an audit row that stays. With stem, remove the person from rhizome's organizations first.
+- The audit trail downloads as CSV or JSON Lines from the explorer.
+- Full export, including raw conversations, the activity log, walls and standing orders, with an "Export my memory" button in the explorer.
+- Optional anonymous MCP usage analytics (`MCP_ANALYTICS`, off by default): tool name, outcome and latency only.
+- Explorer: the memory is a 3D grove where large topics grow a city of buildings; colour by source, author, kind, age, state, wall or when dreaming last looked after a memory; the detail panel shows how a memory got here; shareable map links; opened parts of the map are described in words; the journal shows dreaming's questions and today's dreaming.
+- Recall: conversations come back as turn cards, every recall step is on by default (`RECALL_FEATURES`), and a date range in the query is read as one time window.
+
+### Changed
+- Relicensed under the MIT License.
+- PostHog feature flags (`POSTHOG_FLAGS`) are removed; flags are plain variables, optionally driven by stem. Usage analytics is unchanged.
+- Dreaming merges and rewrites are more careful: equal wording only, guarded names, negation and dates, earlier wordings kept, and no superseding within one conversation.
+- The explorer graph shows the 900 most important notes.
+- Dependencies updated to their latest versions, including Hono 5 and an ES2025 build target.
+
+### Fixed
+- Forgetting a memory removes it everywhere, including digests and their history; digest writes are guarded against concurrent edits.
+- Each schema migration runs in one transaction.
+- Vector outbox rows survive embedding outages, and jobs outlast long model outages.
+- Extraction handles each episode once, and two alarms never run at once on Node.
+- Reflection archives chunks only after a year without use.
+- Dreaming walks notes written in the same moment in a fixed order, retries failed groups and embeds new rollups before it moves on.
+- Explorer: leaving the graph view no longer throws, older Safari can draw the grove, history links and overlays display correctly.
+- Notes no longer take card places from conversations in recall.
+- Sign-in and consent pages stack correctly on narrow screens, and "Sign in again" returns you to where you were going.
+- Open loops refuse due times outside the valid date range.
+
+### Upgrade notes
+- Run `npm run migrate` on deploy: D1 migrations 0005 to 0009 add the stem people tables, pending memory state, admins, the admin audit log and the person-deletion columns. Durable Object migrations apply on their own.
+- Sign-in defaults to `AUTH_MODE=stem`. If you sign in another way, set `AUTH_MODE` to `password`, `proxy` or `access`; password mode needs the `LOGIN_RATE_LIMITER` binding.
+- `POSTHOG_FLAGS` is gone: set the feature variables directly, or use `STEM_FLAGS=on` with the `STEM` binding.
+- Rate limiter namespace ids changed from 4201 and 4202 to 3101 and 3102; update custom `wrangler.jsonc` files.
+- `LEDGER`, `STANDING_ORDERS`, `OPEN_LOOPS`, `DISPUTE_RESOLUTION`, `RECORDS` and all recall steps are on when unset; set them to turn any off.
