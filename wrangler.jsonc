@@ -51,6 +51,8 @@
     "STEM_FLAGS": "<STEM_FLAGS?>",
     // Dreamers: "on" or "only" hands background model work to a dreamer on the person's own machine (docs/dreamers.md). Empty: off.
     "DREAMERS": "<DREAMERS?>",
+    // "off": no model is ever called (no extraction, records, dreaming, summaries, embeddings or reranking). Empty: models on.
+    "MODELS": "<MODELS?>",
     // "on": recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README). Empty: off.
     "VECTOR_FILTERS": "<VECTOR_FILTERS?>"
   },
