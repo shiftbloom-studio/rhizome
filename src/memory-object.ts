@@ -14,7 +14,8 @@ import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Or
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { can, type Client } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
-import { newId } from "./ids";
+import { newId, sha256Hex } from "./ids";
+import { parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
@@ -460,7 +461,8 @@ interface Pin {
 }
 
 /** What dreaming can do to a note, as the dream journal names it. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup";
+/** "import" is no dreaming: a folder a person brought in, listed in the journal so it can be taken back. */
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import";
 
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
@@ -1004,6 +1006,110 @@ export class MemoryObject extends DurableObject<Env> {
     });
     if (ids.length) await this.kick();
     return inside ? { added: ids.length, skipped, ids, scope: inside, heldFor: target } : { added: ids.length, skipped, ids };
+  }
+
+  /**
+   * One page of a folder a person brings in (explorer). Every entry of a file becomes a note that
+   * names the file and carries its date (parseFolderFile). A file already brought in with the same
+   * content is skipped whole, and a note whose exact text the scope has is skipped, so the same
+   * folder again adds nothing. The first page that adds a note opens one row in the dream journal
+   * (action 'import'); later pages pass its `change` and add to it, and "Take back" there deletes
+   * every note of the import (undoDream).
+   */
+  async importFiles(
+    client: Client,
+    input: { scope: string; name: string; files: { path: string; content: string; modified?: number }[]; change?: number },
+  ): Promise<
+    | { change: number | null; added: number; skipped: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }
+    | { error: string }
+  > {
+    this.userId(client);
+    if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
+    if (input.change !== undefined) {
+      const row = this.sql.exec("SELECT action, scope, undone_at FROM dream_changes WHERE seq = ?", input.change).toArray()[0];
+      if (!row || row.action !== "import" || row.scope !== input.scope) return { error: "this import is not open; start it again" };
+      if (row.undone_at != null) return { error: "this import was taken back" };
+    }
+    const files = await Promise.all(input.files.map(async (f) => ({ ...f, hash: await sha256Hex(f.content) })));
+    const now = Date.now();
+    const trust: Trust = "user_confirmed";
+    let change = input.change ?? null;
+    const out: { path: string; added: number; skipped: number; unchanged?: true }[] = [];
+    let added = 0;
+    let skipped = 0;
+    this.ctx.storage.transactionSync(() => {
+      // Only the texts this page could repeat, not every note of the scope.
+      const parsed = files.map((f) => parseFolderFile(f.path, f.content, f.modified, now));
+      const existing = new Set(
+        this.sql
+          .exec(
+            `SELECT lower(content) AS c FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'
+               AND lower(content) IN (SELECT value FROM json_each(?))`,
+            input.scope, JSON.stringify(parsed.flatMap((p) => p.notes.map((n) => n.toLowerCase()))),
+          )
+          .toArray()
+          .map((r) => String(r.c)),
+      );
+      for (const [i, f] of files.entries()) {
+        if (this.sql.exec("SELECT 1 FROM imported_files WHERE scope = ? AND path = ? AND hash = ?", input.scope, f.path, f.hash).toArray().length) {
+          out.push({ path: f.path, added: 0, skipped: 0, unchanged: true });
+          continue;
+        }
+        const { date, notes } = parsed[i]!;
+        const at = date ?? now;
+        const ids: string[] = [];
+        let same = 0;
+        for (const content of notes) {
+          if (existing.has(content.toLowerCase())) {
+            same++;
+            continue;
+          }
+          existing.add(content.toLowerCase());
+          const id = newId();
+          this.sql.exec(
+            `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                                origin, importance, updated_at)
+             VALUES (?, 'note', NULL, ?, ?, 'note', ?, ?, ?, ?, NULL, ?, ?, 'import', ?, ?)`,
+            id, input.scope, content, trust, client.id, client.agent, client.provider, at, now,
+            importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: at }, now),
+            now,
+          );
+          this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
+          ids.push(id);
+        }
+        if (ids.length && change === null) {
+          change = Number(
+            this.sql
+              .exec(
+                "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, NULL, 'import', '', NULL, ?, NULL, NULL, ?, '[]') RETURNING seq",
+                now, input.scope, JSON.stringify({ import: { name: input.name, files: 0, added: 0, skipped: 0 } }),
+              )
+              .toArray()[0]!.seq,
+          );
+        }
+        this.sql.exec(
+          "INSERT INTO imported_files (scope, path, hash, change, ids, at) VALUES (?, ?, ?, ?, ?, ?)",
+          input.scope, f.path, f.hash, ids.length ? change : null, JSON.stringify(ids), now,
+        );
+        out.push({ path: f.path, added: ids.length, skipped: same });
+        added += ids.length;
+        skipped += same;
+      }
+      if (change !== null) {
+        const row = this.sql.exec("SELECT detail FROM dream_changes WHERE seq = ?", change).toArray()[0]!;
+        const sum = (JSON.parse(String(row.detail)) as { import: { name: string; files: number; added: number; skipped: number } }).import;
+        const read = out.filter((f) => !f.unchanged).length;
+        this.sql.exec(
+          "UPDATE dream_changes SET detail = ? WHERE seq = ?",
+          JSON.stringify({ import: { ...sum, files: sum.files + read, added: sum.added + added, skipped: sum.skipped + skipped } }),
+          change,
+        );
+      }
+      // Ids and counts only, like the rest of the log: file names can say a lot.
+      this.audit(client, "notes.import", { scope: input.scope, added, skipped, files: files.length, change });
+    });
+    if (added) await this.kick();
+    return { change, added, skipped, files: out };
   }
 
   async putBlock(
@@ -6191,6 +6297,7 @@ export class MemoryObject extends DurableObject<Env> {
   private undoBlocked(c: Record<string, SqlStorageValue>): string | null {
     if (c.state !== "done") return "not a change";
     if (c.undone_at != null) return "already undone";
+    if (c.action === "import") return null;
     const item = (id: unknown) => this.sql.exec("SELECT status, superseded_by, note_kind FROM items WHERE id = ?", String(id)).toArray()[0];
     const note = item(c.note);
     if (!note) return "the note is gone";
@@ -6227,7 +6334,10 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((c) => can(client, "read", String(c.scope)))
       .slice(0, n)
       .map((c) => {
-        const d = JSON.parse(String(c.detail)) as { before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string };
+        const d = JSON.parse(String(c.detail)) as {
+          before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string;
+          import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+        };
         const question = c.state !== "done";
         const rewrite = c.action === "rewrite" && !question;
         const kind = c.action === "kind";
@@ -6245,6 +6355,7 @@ export class MemoryObject extends DurableObject<Env> {
           ...(d.blocked ? { blocked: d.blocked } : {}),
           can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
           ...(d.members ? { members: d.members } : {}),
+          ...(d.import ? { import: d.import } : {}),
           undone_at: c.undone_at == null ? null : iso(c.undone_at),
           can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
         };
@@ -6263,6 +6374,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", String(c.scope))) throw new ForbiddenError(String(c.scope));
     const why = this.undoBlocked(c);
     if (why) return { undone: false, why };
+    if (c.action === "import") return this.takeBackImport(client, seq);
     const now = Date.now();
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
@@ -6314,6 +6426,53 @@ export class MemoryObject extends DurableObject<Env> {
       // Ids only, like the rest of the log.
       this.audit(client, "dream.undo", { change: seq, action: c.action, note, ...(other ? { other } : {}) });
     });
+    this.queueRecords();
+    await this.kick();
+    return { undone: true };
+  }
+
+  /**
+   * Takes a folder import back: its notes are deleted like forget deletes them, and its files are
+   * forgotten, so the folder can be brought in again. A note that a note of the person or of an
+   * agent was merged into stays (deleting it would take theirs too), and the journal row counts it.
+   */
+  private async takeBackImport(client: Client, seq: number): Promise<{ undone: true }> {
+    const now = Date.now();
+    const ids = [
+      ...new Set(
+        this.sql
+          .exec("SELECT ids FROM imported_files WHERE change = ?", seq)
+          .toArray()
+          .flatMap((r) => JSON.parse(String(r.ids)) as string[]),
+      ),
+    ];
+    const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
+    let kept = 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const id of ids) {
+        const n = this.sql.exec("SELECT scope FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
+        if (!n) continue;
+        const theirs = this.sql
+          .exec("SELECT 1 FROM items WHERE superseded_by = ? AND status = 'superseded' AND origin != 'import' LIMIT 1", id)
+          .toArray().length;
+        if (theirs || !can(client, "write", String(n.scope))) {
+          kept++;
+          continue;
+        }
+        this.dropNote(id, now, dropped);
+      }
+      this.sql.exec("DELETE FROM imported_files WHERE change = ?", seq);
+      const row = this.sql.exec("SELECT detail FROM dream_changes WHERE seq = ?", seq).toArray()[0];
+      const d = JSON.parse(String(row?.detail ?? "{}")) as { import?: Record<string, unknown> };
+      this.sql.exec(
+        "UPDATE dream_changes SET undone_at = ?, detail = ? WHERE seq = ?",
+        now, JSON.stringify({ ...d, import: { ...d.import, kept } }), seq,
+      );
+      this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
+      this.dropOrphanEntities();
+      this.dropThoughts();
+    });
+    this.afterDrop(dropped);
     this.queueRecords();
     await this.kick();
     return { undone: true };

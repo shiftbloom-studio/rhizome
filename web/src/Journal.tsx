@@ -11,6 +11,10 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { tim
 
 /** What a change did, as one line, and the words over its two texts. */
 export function describeChange(c: DreamChange): { did: string; before: string; after: string } {
+  if (c.action === "import") {
+    const i = c.import ?? { name: "a folder", files: 0, added: 0, skipped: 0 };
+    return { did: `you brought in ${i.name}: ${count(i.added, "note", "notes")} from ${count(i.files, "file", "files")}`, before: "", after: "" };
+  }
   if (c.action === "merge") return { did: "merged a note into one that says the same", before: "dropped", after: "kept" };
   if (c.action === "supersede") return { did: "marked a note as replaced by a newer one", before: "was", after: "now" };
   if (c.action === "rewrite") return { did: "reworded a note so it stands on its own", before: "was", after: "now" };
@@ -56,7 +60,7 @@ export const made = (changes: DreamChange[]): DreamChange[] => changes.filter((c
 export function touched(changes: DreamChange[]): Set<string> {
   const out = new Set<string>();
   for (const c of made(changes)) {
-    if (c.undone_at) continue;
+    if (c.undone_at || c.action === "import") continue;
     out.add(c.note);
     if (c.other) out.add(c.other);
     for (const m of c.members ?? []) out.add(m);
@@ -86,7 +90,7 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
         <span className="label">dream journal · {changes.length} {changes.length === 1 ? "change" : "changes"}</span>
         <button className="close" onClick={onClose} aria-label="Close journal">×</button>
       </header>
-      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced and rewords unclear notes. Every change is listed here with its reason, and lit on the map.</p>
+      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced and rewords unclear notes. Every change is listed here with its reason, and lit on the map. Folders you bring in are listed too, so you can take them back.</p>
       {questions.length > 0 && (
         <div className="asks">
           <h4 className="label">{questions.length === 1 ? "dreaming asks you" : `dreaming asks you · ${questions.length}`}</h4>
@@ -134,7 +138,7 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
         {changes.map((c) => {
           const words = describeChange(c);
           const head = day(c.at) === last ? null : (last = day(c.at));
-          const textual = c.action !== "kind";
+          const textual = c.action !== "kind" && c.action !== "import";
           return (
             <li key={c.seq} className={c.undone_at ? "undone" : ""}>
               {head && <h4 className="label">{head}</h4>}
@@ -156,9 +160,12 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
                     <span className="text">{c.after}</span>
                   </button>
                 )}
-                {!textual && <button onClick={() => onSelect(c.note)}><span className="label">note</span><span className="text">open it</span></button>}
+                {c.action === "import" && c.undone_at && c.import?.kept ? (
+                  <p className="muted">{count(c.import.kept, "note stayed", "notes stayed")}: other notes were merged into {c.import.kept === 1 ? "it" : "them"}.</p>
+                ) : null}
+                {c.action === "kind" && <button onClick={() => onSelect(c.note)}><span className="label">note</span><span className="text">open it</span></button>}
                 <p className="foot-line">
-                  <span className="label">{c.model ?? "dreaming"}</span>
+                  <span className="label">{c.action === "import" ? "import" : (c.model ?? "dreaming")}</span>
                   {c.undone_at ? <span className="muted">taken back on {day(c.undone_at)}</span> : c.can_undo ? <button className="link" onClick={() => onUndo(c.seq)}>Take back</button> : null}
                 </p>
               </article>

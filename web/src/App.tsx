@@ -12,6 +12,7 @@ import type { DreamChange, Graph, Me, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import viewerHtml from "./viewer.html?raw";
 
@@ -51,6 +52,14 @@ export function App() {
   const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  // A folder the person dropped or picked, waiting to be brought in (FolderImport).
+  const [importing, setImporting] = useState<{ name: string; files: Picked[] } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const folderInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // React does not know the folder picker's attribute; set it on the element.
+    folderInput.current?.setAttribute("webkitdirectory", "");
+  });
   const [view, setView] = useState<View>(opened.view ?? savedView);
   const [depth, setDepth] = useState(opened.depth ?? 0);
   const [timeStep, setTimeStep] = useState(Math.min(opened.time ?? TIME_STEPS, TIME_STEPS));
@@ -201,13 +210,31 @@ export function App() {
     }
   };
   const undoDream = async (seq: number) => {
+    const isImport = journal?.changes.find((c) => c.seq === seq)?.action === "import";
     try {
       await api.undoDream(seq);
-      setNotice("Taken back. The notes are as they were, and dreaming will not propose this again.");
+      setNotice(isImport ? "Taken back. The notes of this import are deleted; the folder can be brought in again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
       await Promise.all([openJournal(), load()]);
     } catch (err) {
       // The notes have moved on since: the server says what stands in the way, in a few words.
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
+    }
+  };
+  const openFolder = (picked: { name: string; files: Picked[] }) => {
+    setImporting(picked);
+    setJournal(null);
+    setSelected(null);
+    setResult(null);
+  };
+  const isFileDrag = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
+  const onDrop = async (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    try {
+      openFolder(await fromDrop(e.dataTransfer));
+    } catch (err) {
+      setNotice(`The folder could not be read: ${(err as Error).message}`);
     }
   };
   const answerDream = async (seq: number, apply: boolean) => {
@@ -300,7 +327,23 @@ export function App() {
   const empty = graph && graph.nodes.length === 0;
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      onDragOver={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => void onDrop(e)}
+    >
+      {dragging && (
+        <div className="drop-zone" aria-hidden="true">
+          <p>Drop a folder to bring its Markdown and text files in</p>
+        </div>
+      )}
       <div className="stage">
         {visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
@@ -347,6 +390,17 @@ export function App() {
         </form>
         <div className="who">
           <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.dreaming?.questions ? ` · ${stats.dreaming.questions} ${stats.dreaming.questions === 1 ? "question" : "questions"}` : ""}</button>
+          <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
+          <input
+            ref={folderInput}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files?.length) openFolder(fromInput(e.target.files));
+              e.target.value = "";
+            }}
+          />
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label">{me.email}</span>
@@ -498,6 +552,18 @@ export function App() {
             ))}
           </ol>
         </section>
+      )}
+
+      {importing && !selected && !result && !journal && (
+        <FolderImport
+          key={importing.name + importing.files.length}
+          name={importing.name}
+          files={importing.files}
+          onClose={() => setImporting(null)}
+          onDone={(added) => {
+            if (added) void load();
+          }}
+        />
       )}
 
       {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onClose={() => setJournal(null)} />}
