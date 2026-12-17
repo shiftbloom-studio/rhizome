@@ -108,8 +108,10 @@ describe("write chain", () => {
 
   it("starts a chain for an existing memory without back-dating it", async () => {
     const { db, state } = fakeState();
-    for (const m of MIGRATIONS.slice(0, 17)) db.exec(m);
-    db.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '17'), ('user_id', 'u1')");
+    // The migration before the chain's (its number may move when other migrations land first).
+    const before = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE chain ("));
+    for (const m of MIGRATIONS.slice(0, before)) db.exec(m);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?), ('user_id', 'u1')").run(String(before));
     const add = db.prepare(
       `INSERT INTO items (id, kind, scope, content, trust, client_id, agent, provider, t_event, created_at) VALUES (?, 'note', 'profile', ?, 'user_explicit', 'c1', 'a', 'p', ?, ?)`,
     );
