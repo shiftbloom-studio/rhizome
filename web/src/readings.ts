@@ -9,9 +9,10 @@ import type { NodeInput } from "@shiftbloom-studio/webgl-voronoi3d";
 import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
 import type { Graph, GraphNode } from "./types";
 
-export type ReadingId = "source" | "author" | "kind" | "age" | "care" | "state" | "wall";
+export type ReadingId = "glance" | "source" | "author" | "kind" | "age" | "care" | "state" | "wall";
 
 export const READINGS: { id: ReadingId; name: string; says: string }[] = [
+  { id: "glance", name: "at a glance", says: "Ordinary memories stay pale. New ones are red, ones that contradict another are amber, replaced and old ones grey. Conversations and entities stay off the map." },
   { id: "source", name: "source", says: "Colour shows where a memory comes from: what you said, what you confirmed, what an agent concluded." },
   { id: "author", name: "author", says: "Colour shows which agent wrote a memory or held a conversation." },
   { id: "kind", name: "kind", says: "Colour shows what a memory is: a decision, a preference, a fact, something learned." },
@@ -65,6 +66,16 @@ const STATE: Class[] = [
 ];
 
 const DAY = 86_400_000;
+/** The calm default: only what needs a look stands out, everything ordinary stays pale. Notes only. */
+const GLANCE: (Class & { within?: number })[] = [
+  { key: "disputed", label: "contradicts another memory", color: "#F0A30A", shape: "leaf" },
+  { key: "new", label: "new this month", color: "#FF2E52", shape: "leaf", within: 31 * DAY },
+  { key: "ordinary", label: "in use", color: "#F4D3DB", shape: "leaf" },
+  { key: "superseded", label: "replaced by a newer one", color: "#A79CA0", shape: "leaf" },
+  { key: "old", label: "older than half a year", color: "#CFC6C9", shape: "leaf", within: 183 * DAY },
+];
+const glance = (key: string): Class => GLANCE.find((c) => c.key === key)!;
+
 const AGE: (Class & { within: number })[] = [
   { key: "week", label: "this week", color: "#FF2E52", shape: "leaf", within: 7 * DAY },
   { key: "month", label: "this month", color: "#FF8FAB", shape: "leaf", within: 31 * DAY },
@@ -94,6 +105,16 @@ function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n
   if (id === "source") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(SOURCE, n.trust, "another source"));
   if (id === "kind") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(KIND, n.kind, "another kind"));
   if (id === "state") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(STATE, n.status, "another state"));
+  if (id === "glance") {
+    return (n) => {
+      if (n.status === "disputed") return glance("disputed");
+      if (n.status === "superseded") return glance("superseded");
+      const t = n.t ? Date.parse(n.t) : Number.NaN;
+      if (Number.isFinite(t) && now - t <= GLANCE[1]!.within!) return glance("new");
+      if (Number.isFinite(t) && now - t > GLANCE[4]!.within!) return glance("old");
+      return glance("ordinary");
+    };
+  }
   if (id === "age") {
     return (n) => {
       const t = n.t ? Date.parse(n.t) : Number.NaN;
@@ -136,7 +157,7 @@ function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n
 
 /** Legend order: a reading's own classes as listed, then the busiest first, conversations and entities last. */
 function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
-  const fixed = id === "source" ? SOURCE : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : id === "care" ? CARE : [];
+  const fixed = id === "glance" ? GLANCE : id === "source" ? SOURCE : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : id === "care" ? CARE : [];
   const rank = (s: Swatch) => {
     const i = fixed.findIndex((c) => c.key === s.key);
     if (i >= 0) return i;
@@ -154,6 +175,8 @@ export function readGraph(graph: Graph, id: ReadingId, now: number, walls: WallL
   const swatches = new Map<string, Swatch>();
   const keyOf = new Map<string, string>();
   for (const n of graph.nodes) {
+    // At a glance reads notes only: conversations and entities get no class and stay off the map.
+    if (id === "glance" && n.type !== "note") continue;
     const c = classOf(n);
     keyOf.set(n.id, c.key);
     const s = swatches.get(c.key);

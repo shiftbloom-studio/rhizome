@@ -39,7 +39,7 @@ const join = (v: readonly string[]): string => v.map(encodeURIComponent).join(",
 export function encodeView(s: Partial<ViewState>): string {
   const p = new URLSearchParams();
   if (s.view && s.view !== "grove") p.set("view", s.view);
-  if (s.reading && s.reading !== "source") p.set("read", s.reading);
+  if (s.reading && s.reading !== "glance") p.set("read", s.reading);
   if (s.only?.length) p.set("only", join(s.only));
   if (s.scopes) p.set("scopes", join(s.scopes));
   if (s.depth) p.set("depth", String(Math.round(s.depth * 100) / 100));

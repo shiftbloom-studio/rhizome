@@ -54,7 +54,7 @@ export function App() {
   const [timeStep, setTimeStep] = useState(Math.min(opened.time ?? TIME_STEPS, TIME_STEPS));
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
-  const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "source");
+  const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
   const chooseView = (v: View) => {

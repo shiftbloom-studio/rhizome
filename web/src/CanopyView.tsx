@@ -33,6 +33,12 @@ interface Props {
   walls: Wall[];
 }
 
+/**
+ * Topic names outside the lens are promised from zoom 10 instead of 3.6: the tables reserved for them shrink, and
+ * the room goes to the notes, which get bigger leaves. Inside the lens every topic name shows as before.
+ */
+const PARAMS = { focusZoom: 10 };
+
 /** What the bar and the panels cover, so the grove fits the rest (they float over the canvas). */
 function useInset(rightPanel: boolean) {
   const [wide, setWide] = useState(() => typeof window === "undefined" || window.innerWidth > 900);
@@ -52,7 +58,15 @@ export function CanopyView({ graph, highlight, changed, selected, onSelect, redu
     if (wallOf.size === 0) return plain;
     return { ...plain, regions: plain.regions.map((r) => (wallOf.has(r.id) ? { ...r, caption: `${r.caption ?? ""} · wall ${wallOf.get(r.id)}`.replace(/^ · /, "") } : r)) };
   }, [plain, walls]);
-  const nodes = useMemo(() => paint(data.nodes, reading), [data, reading]);
+  // At a glance draws notes only: conversations and entities are not leaves on the overview.
+  const notesOnly = reading.id === "glance";
+  const drawn = useMemo(() => {
+    if (!notesOnly) return data;
+    const kept = data.nodes.filter((n) => reading.keyOf.has(n.id));
+    const ids = new Set([...kept.map((n) => n.id), ...data.hubs.map((h) => h.id)]);
+    return { ...data, nodes: kept, links: data.links.filter((l) => ids.has(l.source) && ids.has(l.target)) };
+  }, [data, notesOnly, reading]);
+  const nodes = useMemo(() => paint(drawn.nodes, reading), [drawn, reading]);
   // A search or a legend pick is a question of its own; without one, the open journal lights what it lists.
   const marks = changed && !highlight && only.size === 0 ? changed : null;
   const shown = useMemo(() => (marks ? new Set(marks) : lit(reading, only, highlight)), [marks, reading, only, highlight]);
@@ -86,8 +100,9 @@ export function CanopyView({ graph, highlight, changed, selected, onSelect, redu
       onFocusChange={setFocus}
       regions={data.regions}
       nodes={nodes}
-      hubs={data.hubs}
-      links={data.links}
+      hubs={drawn.hubs}
+      links={drawn.links}
+      params={PARAMS}
       highlight={shown}
       selected={selected}
       onSelect={(hit: CanopyHit | null) => {
