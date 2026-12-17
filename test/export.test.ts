@@ -62,7 +62,7 @@ describe("full export", () => {
       const out: unknown[] = [];
       let after = "";
       for (;;) {
-        const page = (await mo.exportSection(who, section, after, 1)) as Record<string, unknown[]> & { next: string | null };
+        const page = (await mo.exportSection(who, section, after, 1)) as unknown as Record<string, unknown[]> & { next: string | null };
         out.push(...page[section]!);
         if (!page.next) return out as Record<string, unknown>[];
         after = page.next;
