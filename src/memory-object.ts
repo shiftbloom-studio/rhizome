@@ -580,6 +580,7 @@ export class MemoryObject extends DurableObject<Env> {
     } catch {
       version = 0; // meta table does not exist yet
     }
+    version = this.repairMigrationOrder(version);
     for (let i = version; i < MIGRATIONS.length; i++) {
       // One transaction per migration, together with its version: a migration that stops half
       // way leaves nothing behind, so the next start runs it again from a clean state.
@@ -592,6 +593,29 @@ export class MemoryObject extends DurableObject<Env> {
       });
     }
     return version;
+  }
+
+  /**
+   * The touch log shipped briefly as migration 18; the map migration was then put in front of it,
+   * so the touch log became 19. An object that ran that build is at version 18 with `touches`
+   * but without the map, and would run CREATE TABLE touches again on every start. Run the map
+   * migration for it and go on after the touch log. Returns the version to continue from.
+   */
+  private repairMigrationOrder(version: number): number {
+    if (version !== 18 || !MIGRATIONS[17]?.includes("ADD COLUMN topic") || !MIGRATIONS[18]?.includes("CREATE TABLE touches")) return version;
+    const hasTouches = this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'touches'").toArray().length > 0;
+    let hasTopic = true;
+    try {
+      this.sql.exec("SELECT topic FROM items LIMIT 0");
+    } catch {
+      hasTopic = false;
+    }
+    if (!hasTouches || hasTopic) return version;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(MIGRATIONS[17]!);
+      this.sql.exec("UPDATE meta SET value = '19' WHERE key = 'schema_version'");
+    });
+    return 19;
   }
 
   private userId(client: Client): string {
