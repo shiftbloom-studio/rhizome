@@ -468,24 +468,44 @@ export const MIGRATIONS: string[] = [
   // The ledger keeps only first and last per note and connector; this keeps the path, which
   // cannot be rebuilt later. Writes and changes are logged by triggers so every path counts
   // them; reads are logged where memory is handed out. A deleted note takes its touches along.
+  // contexts: each distinct context tuple once (the atom format's context slots; '' = not
+  // known). coarse is the part paths between contexts are computed on: project and agent.
   `
+  CREATE TABLE contexts (
+    id             INTEGER PRIMARY KEY,
+    sphere         TEXT NOT NULL DEFAULT '',
+    project        TEXT NOT NULL DEFAULT '',
+    repo           TEXT NOT NULL DEFAULT '',
+    machine        TEXT NOT NULL DEFAULT '',
+    agent          TEXT NOT NULL DEFAULT '',
+    client         TEXT NOT NULL DEFAULT '',
+    model          TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    coarse         TEXT NOT NULL,
+    created_at     INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX contexts_tuple ON contexts (sphere, project, repo, machine, agent, client, model, prompt_version);
   CREATE TABLE touches (
     seq        INTEGER PRIMARY KEY,
     at         INTEGER NOT NULL,
     item_id    TEXT NOT NULL,
     kind       TEXT NOT NULL, -- read | write | update
     scope      TEXT NOT NULL,
-    client_id  TEXT,
-    agent      TEXT,
-    provider   TEXT,
+    context_id INTEGER,       -- NULL for updates: who changed a note is not known here
     session    TEXT,
     via        TEXT
   );
   CREATE INDEX touches_item ON touches (item_id, seq);
   CREATE INDEX touches_time ON touches (at);
   CREATE TRIGGER touches_write AFTER INSERT ON items WHEN new.kind = 'note' BEGIN
-    INSERT INTO touches (at, item_id, kind, scope, client_id, agent, provider, via)
-    VALUES (new.created_at, new.id, 'write', new.scope, new.client_id, new.agent, new.provider, new.origin);
+    INSERT OR IGNORE INTO contexts (project, agent, client, model, coarse, created_at)
+    VALUES (CASE WHEN new.scope LIKE 'project:%' THEN substr(new.scope, 9) ELSE '' END, new.agent, new.client_id, coalesce(new.model, ''),
+            (CASE WHEN new.scope LIKE 'project:%' THEN substr(new.scope, 9) ELSE '' END) || '|' || new.agent, new.created_at);
+    INSERT INTO touches (at, item_id, kind, scope, context_id, via)
+    VALUES (new.created_at, new.id, 'write', new.scope,
+            (SELECT id FROM contexts WHERE sphere = '' AND project = (CASE WHEN new.scope LIKE 'project:%' THEN substr(new.scope, 9) ELSE '' END)
+               AND repo = '' AND machine = '' AND agent = new.agent AND client = new.client_id AND model = coalesce(new.model, '') AND prompt_version = ''),
+            new.origin);
   END;
   CREATE TRIGGER touches_update AFTER UPDATE ON items WHEN new.kind = 'note' AND (
     old.content IS NOT new.content OR old.status IS NOT new.status OR old.scope IS NOT new.scope

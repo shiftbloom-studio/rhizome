@@ -66,6 +66,7 @@ function setup(ledger: string | undefined) {
 }
 
 type Touch = { seq: number; item_id: string; kind: string; agent: string | null; session: string | null; via: string | null };
+const LOG = "SELECT t.seq, t.item_id, t.kind, c.agent, t.session, t.via FROM touches t LEFT JOIN contexts c ON c.id = t.context_id ORDER BY t.seq";
 
 describe("touch log", () => {
   beforeEach(() => {
@@ -81,7 +82,7 @@ describe("touch log", () => {
     await say(mo, claudeCode, "profile", "switching: BUN for every project from today on");
     const bun = db.prepare("SELECT id FROM items WHERE kind = 'note' AND content = ?").get(BUN) as { id: string };
 
-    const log = db.prepare("SELECT seq, item_id, kind, agent, session, via FROM touches ORDER BY seq").all() as Touch[];
+    const log = db.prepare(LOG).all() as Touch[];
     const of = (id: string) => log.filter((t) => t.item_id === id).map((t) => [t.kind, t.agent, t.via]);
     expect(of(pnpm.id)).toEqual([
       ["write", "claude-code", "extracted"],
@@ -95,6 +96,8 @@ describe("touch log", () => {
     expect(seqOf(bun.id, "write")).toBeLessThan(seqOf(pnpm.id, "update"));
     // Bumping access counts is not a change.
     expect(log.filter((t) => t.kind === "update")).toHaveLength(1);
+    // Each distinct context is stored once.
+    expect(db.prepare("SELECT agent, coarse FROM contexts WHERE agent = 'chatgpt'").all()).toEqual([{ agent: "chatgpt", coarse: "|chatgpt" }]);
 
     await tool(mo, claudeCode, "forget", { id: bun.id });
     expect(db.prepare("SELECT COUNT(*) AS n FROM touches WHERE item_id = ?").get(bun.id)).toEqual({ n: 0 });
