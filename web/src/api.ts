@@ -31,7 +31,7 @@ type ExportPage = Record<string, unknown> & { next: string | null };
 /** Pages through every section of the export and answers them as one document. */
 async function exportAll(): Promise<Record<string, unknown>> {
   const out: Record<string, unknown[]> = {};
-  for (const section of ["memory", "conversations", "audit", "links", "dreams", "ledger"]) {
+  for (const section of ["memory", "conversations", "audit", "links", "dreams", "ledger", "chain"]) {
     let after = "";
     for (;;) {
       const { next, ...page } = await call<ExportPage>("GET", `/export?section=${section}&after=${encodeURIComponent(after)}`);
