@@ -12,6 +12,8 @@ import type { DreamChange, Graph, Me, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { offlineFile } from "./offline";
+import viewerHtml from "./viewer.html?raw";
 
 const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -521,14 +523,19 @@ function Wordmark() {
 function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
   const [exporting, setExporting] = useState(false);
   // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
-  const exportMemory = async () => {
+  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone.
+  const exportMemory = async (as: "file" | "json") => {
     setExporting(true);
     try {
       const data = await api.exportAll();
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const day = new Date().toISOString().slice(0, 10);
+      const blob = as === "file"
+        ? new Blob([offlineFile(viewerHtml, data)], { type: "text/html" })
+        : new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `rhizome-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = as === "file" ? `rhizome-memory-${day}.html` : `rhizome-export-${day}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -555,7 +562,9 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
       {onExportError && (
         <>
           {" · "}
-          <button type="button" className="link" onClick={() => void exportMemory()} disabled={exporting} title="Download everything in your memory as one JSON file">{exporting ? "Exporting" : "Export my memory"}</button>
+          <button type="button" className="link" onClick={() => void exportMemory("file")} disabled={exporting} title="Download everything in your memory as one file that opens offline in any browser">{exporting ? "Exporting" : "Export my memory"}</button>
+          {" or as "}
+          <button type="button" className="link" onClick={() => void exportMemory("json")} disabled={exporting} title="The same export as plain JSON, for scripts and imports">JSON</button>
           {" · audit trail as "}
           <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
           {" or "}
