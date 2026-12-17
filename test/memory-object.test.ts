@@ -147,6 +147,22 @@ describe("schema migrations", () => {
   });
 });
 
+describe("migration order repair", () => {
+  it("brings an object that ran the touch log as migration 18 up to date without running it twice", async () => {
+    const { db, state } = fakeState();
+    for (let i = 0; i < 17; i++) db.exec(MIGRATIONS[i]!);
+    db.exec(MIGRATIONS[18]!); // the touch log, as the earlier build numbered it
+    db.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '18') ON CONFLICT (key) DO UPDATE SET value = excluded.value");
+    db.exec("INSERT INTO meta (key, value) VALUES ('user_id', 'u1')");
+    const mo = new MemoryObject(state as never, fakeEnv(() => "").env as never);
+    const column = db.prepare("SELECT 1 AS ok FROM pragma_table_info('items') WHERE name = 'topic'").get();
+    expect(column).toEqual({ ok: 1 });
+    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
+    await mo.addNote(claude, { content: "The repair keeps writes working.", scope: "profile" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM touches WHERE kind = 'write'").get()).toEqual({ n: 1 });
+  });
+});
+
 describe("MemoryObject pipeline", () => {
   let mo: MemoryObject;
   let fake: ReturnType<typeof fakeEnv>;
