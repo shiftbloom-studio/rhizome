@@ -67,6 +67,8 @@ pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--paper
   const PAGE = 300;
   // Links that make up a note's history; the rest are shown as plain links.
   const HISTORY = new Set(["supersedes", "merged_into", "reworded_from"]);
+  // Links whose name reads the wrong way round for a person: [from the source, from the target].
+  const LINK = { supports: ["a reason for", "rests on"] };
   const TABS = [["notes", "Notes"], ["summaries", "Summaries"], ["conversations", "Conversations"], ["dreams", "Dream journal"], ["loops", "Loops and orders"]];
 
   /** Element helper. Text is always set as text, never parsed as HTML. */
@@ -121,7 +123,7 @@ pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--paper
     if (tab === "conversations") return [...D.conversations].sort((a, b) => String(b.at).localeCompare(String(a.at))).filter((c) => inScope(c.scope) && hit(c.agent, JSON.stringify(c.raw)))
       .map((c) => ({ key: "conv/" + c.id, text: preview(c), sub: `${c.scope} · ${c.agent} · ${when(c.at)}` }));
     if (tab === "dreams") return [...D.dreams].reverse().filter((d) => inScope(d.scope) && hit(d.reason, d.action) && (!current || !d.undoneAt))
-      .map((d) => ({ key: "note/" + d.note, text: `${d.action}: ${d.reason || "no reason given"}`, sub: `${d.scope} · ${d.state}${d.undoneAt ? " · undone" : ""} · ${when(d.at)}`, old: !!d.undoneAt }));
+      .map((d) => ({ key: "note/" + d.note, text: d.action === "reason" ? `question: a reason was ${d.other ? "replaced" : "forgotten"} for "${items.get(d.note)?.content || "a decision"}"` : `${d.action}: ${d.reason || "no reason given"}`, sub: `${d.scope} · ${d.state}${d.undoneAt ? " · undone" : ""} · ${when(d.at)}`, old: !!d.undoneAt }));
     return D.loops.map((l) => ({ text: l.content, sub: `loop · ${l.scope} · ${l.closedAt ? "closed " + when(l.closedAt) : l.dueAt ? "due " + when(l.dueAt) : "open"}`, old: !!l.closedAt, s: l.scope, l }))
       .concat(D.orders.map((o) => ({ text: o.says, sub: `standing order · ${o.scope} · ${o.action} · ${o.state}`, s: o.scope, o })))
       .filter((r) => inScope(r.s) && hit(r.text) && (!current || !r.old));
@@ -180,7 +182,7 @@ pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--paper
     const meta = h("div", { class: "meta" }, h("span", { class: "chip" }, n.scope), h("span", {}, n.noteKind || n.kind), status, h("span", {}, `by ${n.agent} (${n.provider})`), h("span", {}, `trust ${n.trust}`), h("span", {}, when(n.tEvent)),
       n.validFrom || n.validTo ? h("span", {}, `true ${n.validFrom ? "from " + when(n.validFrom) : ""} ${n.validTo ? "until " + when(n.validTo) : ""}`) : null);
     const hist = history(id);
-    const links = [...(out.get(id) || []).map((l) => [l, l.dst, l.kind]), ...(inn.get(id) || []).map((l) => [l, l.src, l.kind + " (from)"])].filter(([l]) => !HISTORY.has(l.kind));
+    const links = [...(out.get(id) || []).map((l) => [l, l.dst, LINK[l.kind]?.[0] || l.kind]), ...(inn.get(id) || []).map((l) => [l, l.src, LINK[l.kind]?.[1] || l.kind + " (from)"])].filter(([l]) => !HISTORY.has(l.kind));
     const dreams = D.dreams.filter((d) => d.note === id || d.other === id || (d.refs || []).includes(id));
     const given = D.ledger.filter((g) => g.item === id);
     return [
