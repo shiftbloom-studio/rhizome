@@ -95,6 +95,11 @@ export interface Env {
    * closes every share and hides the feature.
    */
   SHARING?: string;
+  /**
+   * Which fields atoms have (src/atoms.ts, docs/atoms.md): a JSON object laid over the shipped default.
+   * An override in the control database's settings wins. Default: the shipped fields.
+   */
+  ATOM_FIELDS?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
   RECORDS_MODEL?: string;
   /**
