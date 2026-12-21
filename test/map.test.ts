@@ -124,11 +124,25 @@ describe("map", () => {
     expect(at.get("project:c")!.placed).toBeUndefined();
   });
 
+  it("counts what the person typed or brought in, and never an agent's word for it", () => {
+    const m = memory();
+    const by = (id: string, client: string, origin: string) => m.db.prepare("UPDATE items SET client_id = ?, origin = ? WHERE id = ?").run(client, origin, id);
+    const ids = Array.from({ length: 5 }, () => m.note("project:a"));
+    by(ids[0]!, "web:u1", "user");
+    by(ids[1]!, "web:u1", "import");
+    by(ids[2]!, "c1", "user"); // a connector that says "user" is still an agent
+    by(ids[3]!, "web:u1", "user");
+    m.db.prepare("UPDATE items SET status = 'archived' WHERE id = ?").run(ids[3]!);
+    const cells = mapCells(m.sql, ["project:a"], NOW);
+    for (const id of [scopeCell("project:a"), topicCell("project:a", "~"), buildingCell("project:a", "~", "fact")])
+      expect(cells.find((c) => c.id === id)!.said).toEqual({ user: 1, file: 1, agent: 2 });
+  });
+
   it("migration 18 maps a memory that already has notes", () => {
     const m = memory(17);
     m.note("profile", "preference");
     m.note("profile", "preference", Date.UTC(2024, 1, 1));
-    m.state.storage.sql.exec(MIGRATIONS[17]!);
+    for (const later of MIGRATIONS.slice(17)) m.state.storage.sql.exec(later);
     expect(mapCells(m.sql, ["profile"], NOW).map((c) => [c.id, c.notes])).toEqual([
       [scopeCell("profile"), 2],
       [topicCell("profile", "~"), 2],
