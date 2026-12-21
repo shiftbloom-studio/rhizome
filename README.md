@@ -164,7 +164,7 @@ How to register rhizome in stem, move existing people over and what people see: 
 | --- | --- |
 | `get_context` | Profile, working style and, with a `project`, its summary and most trusted notes. For the start of a task |
 | `recall` | Hybrid search across the profile, the agent's own notes and every project it may read, or one `project`. Optional `queries` (other wordings or parts of the question), a `from`/`to` time range and `as_of` |
-| `remember` | Stores one note. `said_by_user: true` marks it as something the person said, which wins conflicts |
+| `remember` | Stores one note. `said_by_user: true` marks it as something the person said, which wins conflicts. `reasons` names the notes a decision rests on; a decision stored without any is answered with the notes this conversation was given that share words with it, and calling again with the same text and `reasons` adds them |
 | `save_conversation` | Stores a conversation verbatim; notes are extracted from it in the background |
 | `import_memory_file` | Imports a `CLAUDE.md`, `AGENTS.md`, Hermes `MEMORY.md` or `USER.md`, or any Markdown notes. Each bullet or paragraph becomes a note, and a second import of the same file adds nothing |
 | `forget` | Deletes a note or a conversation by id |

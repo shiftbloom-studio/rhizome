@@ -96,6 +96,21 @@ describe("reasons of decisions", () => {
     expect(open()).toMatchObject([{ note: d, other: null }]);
   });
 
+  it("proposes the notes an agent was given, and takes the reasons in a second call", async () => {
+    const agent: Client = { ...me, id: "c1", agent: "claude", provider: "anthropic" };
+    const price = await add("The Hetzner host costs 20 euros a month.");
+    await add("Lunch is at noon.");
+    const track = { conversation: "s1" };
+    expect((await mo.addNote(agent, { scope: "project:shop", content: "Unrelated to anything given.", kind: "decision", track })).given).toBeUndefined();
+    await mo.recall(agent, { query: "Hetzner host costs, lunch noon", scopes: ["project:shop"], track });
+    const content = "We stay with the Hetzner host.";
+    const first = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track });
+    expect(first.given).toEqual([{ id: price, content: "The Hetzner host costs 20 euros a month." }]);
+    const second = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track, reasons: [price] });
+    expect(second.id).toBe(first.id);
+    expect(links(first.id)).toEqual([price]);
+  });
+
   it("keeps reasons a client may not read to itself", async () => {
     const secret = await add("The salary budget is 1.", undefined, "agent:hr");
     const d = await add("We hire one person.", [secret]);

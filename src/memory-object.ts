@@ -481,6 +481,10 @@ interface ReasonEffects {
 
 /** Notes one decision can rest on. */
 export const MAX_REASONS = 20;
+/** Notes proposed as reasons to an agent that remembers a decision without any. */
+const PROPOSED_REASONS = 5;
+/** The newest touches looked through for the notes a conversation was given. */
+const PROPOSE_TOUCHES = 2000;
 
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
@@ -969,7 +973,7 @@ export class MemoryObject extends DurableObject<Env> {
     return inside ? { id, chunks: parts.length, scope: inside, wanted } : { id, chunks: parts.length };
   }
 
-  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string }> {
+  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }> {
     this.userId(client);
     const content = input.content.trim();
     if (!content) throw new Error("note is empty");
@@ -981,6 +985,22 @@ export class MemoryObject extends DurableObject<Env> {
     const target = input.scope;
     const inside = input.track ? this.writeInside(client, input.track, target, now) : null;
     if (inside) input = { ...input, scope: inside };
+    const where = inside ? { scope: inside, heldFor: target } : {};
+    // An agent names the reasons in a second call, with the same words: they go to the decision it already wrote.
+    const written = input.track && reasons.length
+      ? this.sql.exec("SELECT id FROM items WHERE kind = 'note' AND note_kind = 'decision' AND status IN ('active', 'disputed') AND scope = ? AND content = ? ORDER BY created_at DESC LIMIT 1", input.scope, content).toArray()[0]
+      : undefined;
+    if (written) {
+      const decision = String(written.id);
+      const added = reasons.filter((r) => r !== decision);
+      this.ctx.storage.transactionSync(() => {
+        for (const r of added) this.link(r, decision, "supports", 1, now);
+        this.askAboutReasons(decision, now);
+        this.audit(client, "reasons.add", { id: decision, reasons: added });
+      });
+      return { id: decision, ...where };
+    }
+    const given = input.track && input.kind === "decision" && !reasons.length ? this.givenNotes(client, input.track, content, now) : [];
     this.ctx.storage.transactionSync(() => {
       this.insertNote(client, id, { ...input, content }, now);
       if (inside) this.hold(id, inside, target, "remember", now);
@@ -989,7 +1009,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
     });
     await this.kick();
-    return inside ? { id, scope: inside, heldFor: target } : { id };
+    return { id, ...where, ...(given.length ? { given } : {}) };
   }
 
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
@@ -6395,6 +6415,30 @@ export class MemoryObject extends DurableObject<Env> {
     }
     if (out.size > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
     return [...out];
+  }
+
+  /**
+   * The notes this conversation was given lately that share most words with a decision, as
+   * proposals for its reasons. Without a conversation handle, what the connector was given within
+   * WINDOW_MS counts. Read from the touch log, no model involved.
+   */
+  private givenNotes(client: Client, track: Tracked, decision: string, now: number): { id: string; content: string }[] {
+    const terms = keywordTerms(decision);
+    return this.sql
+      .exec(
+        `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?) t
+         JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
+         WHERE t.kind = 'read' AND t.client_id = ? AND (t.at > ? OR (t.session = ? AND t.at > ?))
+         GROUP BY i.id ORDER BY last DESC`,
+        PROPOSE_TOUCHES, client.id, now - WINDOW_MS, track.conversation ?? null, now - HANDLE_TTL_MS,
+      )
+      .toArray()
+      .filter((r) => can(client, "read", String(r.scope)))
+      .map((r) => ({ id: String(r.id), content: String(r.content), shared: keywordCoverage(terms, String(r.content)) }))
+      .filter((r) => r.shared > 0)
+      .sort((a, b) => b.shared - a.shared)
+      .slice(0, PROPOSED_REASONS)
+      .map(({ id, content }) => ({ id, content }));
   }
 
   /** Sets what a decision rests on. Reasons the client cannot read stay as they are. Null when there is no such note. */
