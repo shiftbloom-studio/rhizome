@@ -6597,6 +6597,22 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * Puts a note in the person's words in the place of another, inside the caller's transaction. It
+   * keeps the scope and kind, the reasons as they are now, and an open dispute, which only Confirm ends.
+   */
+  private replaceNote(client: Client, old: string, id: string, content: string, now: number): void {
+    const was = this.sql.exec("SELECT scope, note_kind, status FROM items WHERE id = ?", old).toArray()[0]!;
+    this.insertNote(client, id, { scope: String(was.scope), content, kind: String(was.note_kind ?? "note") as NoteKind, trust: "user_explicit" }, now);
+    for (const r of new Set(this.reasonsOf(old).map((x) => this.latest(x.id)))) if (r !== old) this.link(r, id, "supports", 1, now);
+    if (was.status === "disputed") {
+      this.sql.exec("INSERT OR IGNORE INTO links (src, dst, kind, weight, created_at) SELECT ?1, dst, kind, weight, ?3 FROM links WHERE src = ?2 AND kind = 'contradicts'", id, old, now);
+      this.sql.exec("INSERT OR IGNORE INTO links (src, dst, kind, weight, created_at) SELECT src, ?1, kind, weight, ?3 FROM links WHERE dst = ?2 AND kind = 'contradicts'", id, old, now);
+      this.sql.exec("UPDATE items SET status = 'disputed' WHERE id = ?", id);
+    }
+    this.supersede(old, id, now);
+  }
+
+  /**
    * The person's answer to a changed reason. Keep: the decision stands, and rests on the current
    * version of the reason too. Revise: a new decision in the person's words takes its place, with
    * its reasons as they are now; decisions that rest on the old one are asked about in turn.
@@ -6628,15 +6644,11 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const content = input.content.trim();
     if (!content) throw new Error("the revised decision is empty");
-    const was = this.sql.exec("SELECT scope, content, note_kind FROM items WHERE id = ?", old).toArray()[0]!;
-    if (sameText(content, String(was.content))) return { answered: false, why: "the decision reads the same; keep it instead" };
+    if (sameText(content, String(this.sql.exec("SELECT content FROM items WHERE id = ?", old).toArray()[0]!.content))) return { answered: false, why: "the decision reads the same; keep it instead" };
     const id = newId();
     this.ctx.storage.transactionSync(() => {
-      this.insertNote(client, id, { scope: String(was.scope), content, kind: String(was.note_kind ?? "decision") as NoteKind, trust: "user_explicit" }, now);
-      const reasons = [...new Set(this.reasonsOf(old).map((r) => this.latest(r.id)))].filter((r) => r !== old);
-      for (const r of reasons) this.link(r, id, "supports", 1, now);
       answer("accepted", id);
-      this.supersede(old, id, now);
+      this.replaceNote(client, old, id, content, now);
     });
     this.queueRecords();
     await this.kick();
