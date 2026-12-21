@@ -4,10 +4,11 @@ A hash chain over every write to a memory, with a seal per UTC day. Code: `src/c
 
 ## How it works
 
-- Triggers on `items`, `blocks` and `episodes` add a row to `chain_pending` in the same transaction as the write. The trigger on `items` updates ignores bookkeeping columns (access counts, importance, `dreamed_at`).
+- Triggers on `items`, `atoms`, `blocks` and `episodes` add a row to `chain_pending` in the same transaction as the write. The trigger on `items` updates ignores bookkeeping columns (access counts, importance, `dreamed_at`).
 - `chainFlush` runs at the end of `audit()` and at the start of every alarm. For each changed row it appends one entry with the fields `seq, at, ref, op, leaf, hash`. Ops are `start`, `present`, `add`, `change` and `delete`.
 - `leaf = SHA-256("rhizome.leaf.v1\n" + salt + "\n" + JSON([kind, ...fields]))`. The fields per kind are listed in `CHAIN_FIELDS`. The salt is 16 random bytes per row, kept in `chain_heads` and deleted together with the row.
 - A note written by somebody other than the holder has `author` as one more field at the end, under the tag `rhizome.leaf.v2`. Every other row keeps `v1`, so older chains check as before.
+- An atom's leaf covers its columns and, as `fields`, all its other values. The names in it are the ones it was written with. Its confirmations and importance are bookkeeping and left out.
 - `hash = SHA-256("rhizome.entry.v1\n" + prev + "\n" + JSON([seq, at, ref, op, leaf]))`. The first `prev` is 64 zeros.
 - `seal = SHA-256("rhizome.seal.v1\n" + previous seal + "\n" + JSON([day, first, last, head]))`. One seal is written per finished UTC day that has entries, at the first flush or alarm after midnight.
 - A memory that existed before the chain starts with `start`, followed by one `present` entry per existing row. These are dated the upgrade day and nothing is back-dated.

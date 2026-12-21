@@ -977,4 +977,34 @@ export const MIGRATIONS: string[] = [
     DELETE FROM people WHERE id = old.author AND NOT EXISTS (SELECT 1 FROM items WHERE author = old.author);
   END;
   `,
+  // 25: atoms in the touch log (src/touches.ts) and the write chain (src/chain.ts), the same way as
+  // notes. Atoms that exist already are queued for the chain as "present", like every row was when the
+  // chain began; the touch log starts today for them. An atom's fields are written with it and never
+  // changed, so the trigger on atoms covers them too.
+  `
+  CREATE TRIGGER touches_atom_write AFTER INSERT ON atoms BEGIN
+    INSERT INTO touches (at, item_id, kind, scope, client_id, agent, provider, session, via)
+    VALUES (new.recorded_at, new.id, 'write', new.scope, new.client_id, new.agent, new.provider, new.session, new.producer);
+  END;
+  CREATE TRIGGER touches_atom_update AFTER UPDATE ON atoms WHEN old.claim IS NOT new.claim OR old.state IS NOT new.state
+    OR old.scope IS NOT new.scope OR old.expired_at IS NOT new.expired_at OR old.valid_to IS NOT new.valid_to BEGIN
+    INSERT INTO touches (at, item_id, kind, scope, via)
+    VALUES (CASE WHEN new.expired_at IS NOT old.expired_at AND new.expired_at IS NOT NULL THEN new.expired_at
+                 ELSE CAST(unixepoch('subsec') * 1000 AS INTEGER) END,
+            new.id, 'update', new.scope, new.state);
+  END;
+  CREATE TRIGGER touches_atom_forget AFTER DELETE ON atoms BEGIN
+    DELETE FROM touches WHERE item_id = old.id;
+  END;
+  INSERT INTO chain_pending (key, base) SELECT 'atom:' || id, 1 FROM atoms ORDER BY seq;
+  CREATE TRIGGER chain_atoms_ai AFTER INSERT ON atoms BEGIN
+    INSERT INTO chain_pending (key) VALUES ('atom:' || new.id);
+  END;
+  CREATE TRIGGER chain_atoms_au AFTER UPDATE ON atoms WHEN old.scope IS NOT new.scope OR old.claim IS NOT new.claim OR old.mode IS NOT new.mode OR old.holder IS NOT new.holder OR old.said_by IS NOT new.said_by OR old.source_kind IS NOT new.source_kind OR old.trust IS NOT new.trust OR old.sensitivity IS NOT new.sensitivity OR old.sphere IS NOT new.sphere OR old.machine IS NOT new.machine OR old.occurred_at IS NOT new.occurred_at OR old.precision IS NOT new.precision OR old.valid_from IS NOT new.valid_from OR old.valid_to IS NOT new.valid_to OR old.expired_at IS NOT new.expired_at OR old.state IS NOT new.state OR old.superseded_by IS NOT new.superseded_by OR old.episode_id IS NOT new.episode_id OR old.session IS NOT new.session OR old.client_id IS NOT new.client_id OR old.agent IS NOT new.agent OR old.provider IS NOT new.provider OR old.producer IS NOT new.producer OR old.model IS NOT new.model BEGIN
+    INSERT INTO chain_pending (key) VALUES ('atom:' || new.id);
+  END;
+  CREATE TRIGGER chain_atoms_ad AFTER DELETE ON atoms BEGIN
+    INSERT INTO chain_pending (key) VALUES ('atom:' || old.id);
+  END;
+  `,
 ];

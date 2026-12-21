@@ -600,7 +600,7 @@ export function sameText(a: unknown, b: unknown): boolean {
 }
 
 /** The export sections that come page by page beside exportPage (see exportSection). */
-export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger", "chain"] as const;
+export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"] as const;
 export type ExportSection = (typeof EXPORT_SECTIONS)[number];
 export const isExportSection = (s: string | undefined): s is ExportSection => (EXPORT_SECTIONS as readonly (string | undefined)[]).includes(s);
 
@@ -777,6 +777,7 @@ export class MemoryObject extends DurableObject<Env> {
     const colon = key.indexOf(":");
     const kind = key.slice(0, colon) as ChainKind;
     const id = key.slice(colon + 1);
+    if (kind === "atom") return { kind, id, row: this.atoms.chained(id) };
     const cols = [...CHAIN_FIELDS[kind], ...(kind === "item" ? ["author"] : [])].join(", ");
     let row: Record<string, unknown> | undefined;
     if (kind === "block") {
@@ -905,6 +906,8 @@ export class MemoryObject extends DurableObject<Env> {
                 AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'item:' || i.id))
            + (SELECT COUNT(*) FROM episodes e WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'episode:' || e.id)
                 AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'episode:' || e.id))
+           + (SELECT COUNT(*) FROM atoms a WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'atom:' || a.id)
+                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'atom:' || a.id))
            + (SELECT COUNT(*) FROM blocks b WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'block:' || b.scope || char(10) || b.label)
                 AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'block:' || b.scope || char(10) || b.label)) AS n`,
         )
@@ -1114,7 +1117,7 @@ export class MemoryObject extends DurableObject<Env> {
     };
 
     const errors: AtomError[] = [];
-    const atoms: { atom: NormalAtom; scope: string }[] = [];
+    const atoms: { atom: NormalAtom; scope: string; /** Where it was meant to go, when a wall keeps it. */ wanted?: string }[] = [];
     const refs = new Set<string>();
     if (!input.atoms.length || input.atoms.length > MAX_ATOMS) return { ok: false, errors: [{ atom: -1, field: "atoms", message: `must be a list of 1 to ${MAX_ATOMS}` }] };
     const inUse = new Set(activeFields(registry.registry).map((f) => f.key));
@@ -1148,7 +1151,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (errors.length) return { ok: false, errors: errors.slice(0, MAX_ATOMS) };
     for (const a of atoms) {
       const project = a.atom.values.find((v) => v.field === "project");
-      a.scope = keepInside(a.scope, project?.kind === "name" ? project.text : undefined);
+      const inside = keepInside(a.scope, project?.kind === "name" ? project.text : undefined);
+      if (inside !== a.scope) a.wanted = a.scope;
+      a.scope = inside;
     }
     const blocked = atoms.findIndex((a) => !can(client, "write", a.scope));
     if (blocked >= 0) return { ok: false, errors: [{ atom: blocked, field: "scope", message: `it has to stay behind a wall, and this connection may not write to ${atoms[blocked]!.scope}` }] };
@@ -1164,6 +1169,11 @@ export class MemoryObject extends DurableObject<Env> {
         { client, atoms, registry, producer: "agent", machine: connectionName(client), session: input.sessionId, model: input.model, episode, now },
         (to) => this.linkTarget(client, to),
       );
+      // Kept behind a wall: the person can release it to where it was meant to go, as with a note.
+      out.forEach((w, i) => {
+        const wanted = atoms[i]!.wanted;
+        if (wanted !== undefined && w.outcome !== "same" && w.outcome !== "past") this.hold(w.id, w.scope, wanted, "record", now);
+      });
       const count = (o: string) => out.filter((w) => w.outcome === o).length;
       this.audit(client, "atoms.add", { ids: out.filter((w) => w.outcome !== "same").map((w) => w.id), same: count("same"), replaced: count("update"), disputed: count("contradiction") });
       this.queueAtomVectors();
@@ -2269,8 +2279,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
    * conversations as they were saved, `audit` is this memory's own log, `links` the typed edges
-   * between notes and conversations, `dreams` the dream journal and `ledger` which connector was
-   * given which memory. `after` is the `next` of the page before.
+   * between notes and conversations, `dreams` the dream journal, `ledger` which connector was
+   * given which memory and `atoms` the claims with typed fields (docs/atoms.md). `after` is the `next` of the page before.
    */
   async exportSection(client: Client, section: ExportSection, after = "", limit?: number) {
     this.userId(client);
@@ -2284,6 +2294,10 @@ export class MemoryObject extends DurableObject<Env> {
         ...(after === "" ? { seals: this.chainSeals() } : {}),
         next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
       };
+    }
+    if (section === "atoms") {
+      const page = this.atoms.page(Number(after) || 0, size(500, 2000), (s) => can(client, "read", s));
+      return { atoms: page.atoms, ...(after === "" ? { registries: this.atoms.registries() } : {}), next: page.next };
     }
     if (section === "links") {
       // A link leaves only when the client may read both ends; an end that no longer exists counts as unreadable.
@@ -2765,7 +2779,7 @@ export class MemoryObject extends DurableObject<Env> {
     return last.scope;
   }
 
-  private hold(itemId: string, fromScope: string, toScope: string, via: "extraction" | "remember" | "import", now: number): void {
+  private hold(itemId: string, fromScope: string, toScope: string, via: "extraction" | "remember" | "import" | "record", now: number): void {
     this.sql.exec(
       "INSERT INTO promotions (item_id, from_scope, to_scope, via, created_at) VALUES (?, ?, ?, ?, ?)",
       itemId, fromScope, toScope, via, now,
@@ -2875,14 +2889,15 @@ export class MemoryObject extends DurableObject<Env> {
       }));
   }
 
-  /** Facts kept inside a wall that wanted to go elsewhere, oldest first. Forgotten notes drop out. */
+  /** Facts kept inside a wall that wanted to go elsewhere, oldest first. Forgotten notes and atoms drop out. */
   listHeld(client: Client) {
     this.userId(client);
     return this.sql
       .exec(
-        `SELECT p.seq, p.item_id, p.from_scope, p.to_scope, p.via, p.created_at, i.content, i.note_kind, i.status FROM promotions p
-         JOIN items i ON i.id = p.item_id
-         WHERE p.state = 'held' ORDER BY p.seq LIMIT 500`,
+        `SELECT p.seq, p.item_id, p.from_scope, p.to_scope, p.via, p.created_at,
+                COALESCE(i.content, a.claim) AS content, COALESCE(i.note_kind, a.mode) AS note_kind, COALESCE(i.status, a.state) AS status
+         FROM promotions p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN atoms a ON a.id = p.item_id
+         WHERE p.state = 'held' AND (i.id IS NOT NULL OR a.id IS NOT NULL) ORDER BY p.seq LIMIT 500`,
       )
       .toArray()
       .map((r) => ({
@@ -2906,7 +2921,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const row = this.sql
       .exec(
-        "SELECT p.item_id, p.from_scope, p.to_scope, i.scope FROM promotions p JOIN items i ON i.id = p.item_id WHERE p.seq = ? AND p.state = 'held'",
+        "SELECT p.item_id, p.from_scope, p.to_scope, COALESCE(i.scope, a.scope) AS scope FROM promotions p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN atoms a ON a.id = p.item_id WHERE p.seq = ? AND p.state = 'held' AND (i.id IS NOT NULL OR a.id IS NOT NULL)",
         id,
       )
       .toArray()[0];
@@ -2916,7 +2931,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", scope)) throw new ForbiddenError(scope);
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
-      if (decision === "release" && String(row.scope) !== scope) {
+      if (decision === "release" && isAtomId(itemId)) this.atoms.move(itemId, scope, now);
+      else if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
         // Questions about the decision's reasons are read and answered where the decision is.
         this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action = 'reason'", scope, itemId);
