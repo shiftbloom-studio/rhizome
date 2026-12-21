@@ -135,11 +135,11 @@ export function mapCellsAsOf(sql: SqlStorage, scopes: string[], { at, clock }: A
   const scopeJson = JSON.stringify(scopes);
   const cells = readCells(sql, scopes);
   const b = bucketOf(at);
-  const month = bucketOf(at - 30 * DAY), year = bucketOf(at - 365 * DAY);
+  const month = bucketOf(at - 30 * DAY), half = bucketOf(at - 182 * DAY), year = bucketOf(at - 365 * DAY);
   const spans = new Map<string, [number, number]>();
   for (const c of cells.values()) c.top = [];
 
-  const add = (r: Row, age?: "month" | "year" | "older") => {
+  const add = (r: Row, age?: keyof MapCell["ages"]) => {
     const scope = String(r.scope), topic = String(r.topic), kind = String(r.kind), source = String(r.source), n = Number(r.n);
     for (const id of [scopeCell(scope), topicCell(scope, topic), buildingCell(scope, topic, kind)]) {
       const c = cells.get(id);
@@ -150,8 +150,9 @@ export function mapCellsAsOf(sql: SqlStorage, scopes: string[], { at, clock }: A
       if (age) c.ages[age] += n;
       else {
         c.ages.month += Number(r.month);
+        c.ages.half += Number(r.half);
         c.ages.year += Number(r.year);
-        c.ages.older += n - Number(r.month) - Number(r.year);
+        c.ages.older += n - Number(r.month) - Number(r.half) - Number(r.year);
       }
       if (n <= 0) continue;
       const lo = Math.min(Number(r.t_min), at), hi = Math.min(Number(r.t_max), at);
@@ -163,9 +164,10 @@ export function mapCellsAsOf(sql: SqlStorage, scopes: string[], { at, clock }: A
   for (const r of sql
     .exec(
       `SELECT scope, topic, kind, source, SUM(n) AS n, SUM(CASE WHEN b_from >= ?4 THEN n ELSE 0 END) AS month,
-              SUM(CASE WHEN b_from >= ?5 AND b_from < ?4 THEN n ELSE 0 END) AS year, MIN(t_min) AS t_min, MAX(t_max) AS t_max
+              SUM(CASE WHEN b_from >= ?5 AND b_from < ?4 THEN n ELSE 0 END) AS half,
+              SUM(CASE WHEN b_from >= ?6 AND b_from < ?5 THEN n ELSE 0 END) AS year, MIN(t_min) AS t_min, MAX(t_max) AS t_max
        FROM map_spans WHERE clock = ?1 AND scope IN (SELECT value FROM json_each(?2)) AND b_from < ?3 AND b_to > ?3 GROUP BY 1, 2, 3, 4`,
-      clock, scopeJson, b, month, year,
+      clock, scopeJson, b, month, half, year,
     )
     .toArray()) add(r);
   // Ends later in this bucket.
@@ -174,11 +176,12 @@ export function mapCellsAsOf(sql: SqlStorage, scopes: string[], { at, clock }: A
   for (const r of sql
     .exec(
       `SELECT ${PLACE}, COUNT(*) AS n, SUM(COALESCE(${start} >> 31, -${NO_END}) >= ?4) AS month,
-              SUM(COALESCE(${start} >> 31, -${NO_END}) >= ?5 AND ${start} >> 31 < ?4) AS year,
+              SUM(COALESCE(${start} >> 31, -${NO_END}) >= ?5 AND ${start} >> 31 < ?4) AS half,
+              SUM(COALESCE(${start} >> 31, -${NO_END}) >= ?6 AND ${start} >> 31 < ?5) AS year,
               MIN(COALESCE(${start}, t_event)) AS t_min, MAX(COALESCE(${start}, t_event)) AS t_max
        FROM items INDEXED BY ${byEnd} WHERE kind = 'note' AND ${end} > ?1 AND ${end} < ?2 AND scope IN (SELECT value FROM json_each(?3))
          AND ${END[clock]("items")} IS NOT NULL AND ${isLive(clock, "items", "?1")} GROUP BY 1, 2, 3, 4`,
-      at, (b + 1) * BUCKET, scopeJson, month, year,
+      at, (b + 1) * BUCKET, scopeJson, month, half, year,
     )
     .toArray()) add(r);
   // Started earlier in this bucket and ends in a later one.

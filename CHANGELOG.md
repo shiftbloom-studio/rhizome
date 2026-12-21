@@ -11,6 +11,7 @@ All notable changes to this project are listed here.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 
 ### Changed
+- The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ## 2.0.0 - 2026-12-17

@@ -9,6 +9,7 @@ import { mapTime } from "./as-of";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject } from "./memory-object";
+import { MAX_NODES } from "./map";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
@@ -113,6 +114,23 @@ explorer.get("/map/notes", async (c) => {
   return page ? c.json(page) : json(c, 404, "no such topic or building");
 });
 
+// The notes, conversations and links the map draws when a scope is opened: at most `limit` notes, spread over its topics.
+explorer.get("/map/district", async (c) => {
+  const client = c.get("client");
+  const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
+  if (!scope) return json(c, 404, "no such scope");
+  const limit = Number(c.req.query("limit") ?? 1200);
+  return c.json(await memory(c.env, client).mapDistrict(client, scope, Number.isFinite(limit) ? limit : 1200));
+});
+
+// Named notes and conversations with their place on the map: search hits, and the note a link opens.
+explorer.get("/map/nodes", async (c) => {
+  const client = c.get("client");
+  const ids = (c.req.query("ids") ?? "").split(",").filter((id) => id && id.length <= 100).slice(0, MAX_NODES);
+  if (ids.length === 0) return json(c, 400, "ids is required");
+  return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids));
+});
+
 explorer.get("/map/locate", async (c) => {
   const client = c.get("client");
   const id = c.req.query("id") ?? "";
@@ -148,6 +166,17 @@ explorer.post("/items/:id/confirm", async (c) => {
   const client = c.get("client");
   const res = await memory(c.env, client).confirm(client, c.req.param("id"));
   return res ? c.json(res) : json(c, 404, "not found");
+});
+
+/** New words for a note: they take its place, and the old note stays in the history. */
+explorer.post("/items/:id/revise", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown };
+  const content = typeof b.content === "string" ? b.content.trim() : "";
+  if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
+  const res = await memory(c.env, client).revise(client, c.req.param("id"), content);
+  if (!res) return json(c, 404, "not found");
+  return res.revised ? c.json(res) : json(c, 409, res.why);
 });
 
 /** What a decision rests on: the whole list of note ids. */

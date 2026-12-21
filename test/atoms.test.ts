@@ -17,7 +17,6 @@ const EXAMPLE = {
   claim: "Deploying rhizome from the laptop failed because the wrangler login had expired.",
   mode: "event",
   holder: "user",
-  said_by: "agent",
   source_kind: "witnessed",
   sensitivity: "general",
   sphere: "work",
@@ -111,7 +110,7 @@ describe("validateAtom", () => {
   });
 
   it("fills defaults that claim nothing extra", () => {
-    const a = good({ claim: "  The build   is slow. ", mode: "opinion", said_by: "user" });
+    const a = good({ claim: "  The build   is slow. ", mode: "opinion", said_by_user: true });
     expect(a.core).toMatchObject({ claim: "The build is slow.", holder: "user", source_kind: "told", sensitivity: "general", occurred_at: null, precision: null });
     expect(good({ claim: "x", mode: "fact" }).core).toMatchObject({ holder: "agent", said_by: "agent", source_kind: "inferred" });
   });
