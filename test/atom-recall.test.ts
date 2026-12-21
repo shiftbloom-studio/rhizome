@@ -60,6 +60,12 @@ describe("atoms in recall", () => {
     const got = await ids("releases");
     expect(got).toEqual(expect.arrayContaining([note.id, other.id]));
     expect(got).not.toContain(twin.id);
+    // Notes leave the subject out. The opposite is not the same.
+    const short = await mo.addNote(client, { scope: "profile", content: "Likes tabs.", trust: "user_explicit" });
+    const [likes, done] = [await record(tabs(1)), await mo.addNote(client, { scope: "profile", content: "No longer likes tabs.", trust: "user_explicit" })];
+    expect((await ids("tabs")).sort()).toEqual([likes.id, done.id].sort());
+    expect(mo.context(client, ["profile"], 2000).notes.map((n) => n.id)).not.toContain(likes.id);
+    expect(mo.context(client, ["profile"], 2000).notes.map((n) => n.id)).toContain(short.id);
   });
 
   it("answers for a past day with what held then", async () => {

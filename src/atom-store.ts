@@ -77,6 +77,14 @@ export const claimForm = (claim: string) => {
   while (end > 0 && ".!?".includes(s[end - 1]!)) end--;
   return s.slice(0, end);
 };
+/**
+ * The forms under which a note and an atom say the same: the same words anywhere, or, inside one scope,
+ * the same words but for the subject that notes leave out ("Likes tabs." and "The user likes tabs.").
+ */
+export const tellings = (i: { scope: string; content: string; claim?: string }): string[] => {
+  const form = claimForm(i.claim ?? i.content);
+  return [form, `${i.scope}\n${form.replace(/^(the )?user /, "")}`];
+};
 const claimKey = (claim: string) => createHash("sha256").update(claimForm(claim)).digest("hex").slice(0, 32);
 const num = (v: SqlStorageValue | undefined): number | null => (v === null || v === undefined ? null : Number(v));
 

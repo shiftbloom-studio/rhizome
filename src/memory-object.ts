@@ -8,7 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
-import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
+import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap } from "./map";
@@ -1512,8 +1512,8 @@ export class MemoryObject extends DurableObject<Env> {
       : [];
     // Atoms stand in one order with the notes. What both say in the same words is told once.
     if (scopes.length && this.atomsOn) {
-      const said = new Set(candidates.map((n) => claimForm(n.content)));
-      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !said.has(claimForm(a.claim!))));
+      const said = new Set(candidates.flatMap(tellings));
+      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !tellings(a).some((t) => said.has(t))));
       const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
       candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
     }
@@ -1720,10 +1720,11 @@ export class MemoryObject extends DurableObject<Env> {
       });
       // The same words as a note and as an atom are told once, by the one that is trusted more.
       const rank = (i: MemoryItem) => TRUST_RANK[i.trust] ?? 0;
-      const same = (n: MemoryItem) => added.find((a) => claimForm(a.claim!) === claimForm(n.content));
-      const notes = candidates.filter((c) => c.kind !== "note" || (!splits.has(c.id) && !(same(c) && rank(same(c)!) >= rank(c))));
-      const kept = new Set(notes.filter((c) => c.kind === "note").map((c) => claimForm(c.content)));
-      candidates = [...notes, ...added.filter((a) => !kept.has(claimForm(a.claim!)))];
+      const byWords = new Map(added.flatMap((a) => tellings(a).map((t) => [t, a] as const)));
+      const twinOf = (n: MemoryItem) => tellings(n).map((t) => byWords.get(t)).find((a) => a && rank(a) >= rank(n));
+      const notes = candidates.filter((c) => c.kind !== "note" || (!splits.has(c.id) && !twinOf(c)));
+      const kept = new Set(notes.filter((c) => c.kind === "note").flatMap(tellings));
+      candidates = [...notes, ...added.filter((a) => !tellings(a).some((t) => kept.has(t)))];
     }
 
     // Rows under a label the query asks for are an answer, also when the window holds no excerpt:
