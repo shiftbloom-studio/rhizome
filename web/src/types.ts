@@ -239,13 +239,28 @@ export interface Strike {
 }
 
 /** One change dreaming made to the memory (the dream journal). */
+/** What moving a note to the profile would do. */
+export interface MovePreview {
+  from: string;
+  /** The note and its other versions. */
+  notes: number;
+  conversations: number;
+  /** Notes that stay in the project although their conversation leaves it. */
+  others: number;
+  /** Summaries of dreaming that quote it: deleted. */
+  summaries: number;
+  /** What stays in the project and says the same. */
+  alike: { id: string; type: "note" | "block" | "loop" | "order" | "atom"; label: string }[];
+}
+
 export interface DreamChange {
   seq: number;
   at: string;
   run: number | null;
   /** "import" is no dreaming: a folder the person brought in, listed so it can be taken back. */
+  /** "move" is no dreaming either: a note the person moved out of a project to the profile. */
   /** "reason" is a question about a decision: one of its reasons was replaced or forgotten. */
-  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason";
+  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
   /** The note that changed: the dropped, replaced, reworded or re-filed note, or the new summary. */
   note: string;
   /** The note that was kept or took its place, or the earlier wording. */
@@ -259,6 +274,8 @@ export interface DreamChange {
   members?: string[];
   /** Imports only: the folder, how many of its files were read, the notes they added and the ones already here. `kept`: notes a take-back left (other notes were merged into them). */
   import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+  /** Moves only: the project the note was in, and how many conversations left it too. */
+  move?: { from: string; conversations: number };
   undone_at: string | null;
   can_undo: boolean;
   /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */
