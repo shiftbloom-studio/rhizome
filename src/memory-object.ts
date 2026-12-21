@@ -8,6 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
+import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { cellNotes, locate, mapCells, rebuildMap } from "./map";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
@@ -2302,16 +2303,20 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** The map's cells of the given scopes with their counts (src/map.ts). Its size does not grow with the notes. */
-  map(client: Client, scopes: string[]) {
+  map(client: Client, scopes: string[], at: MapTime = {}) {
     this.userId(client);
-    const cells = mapCells(this.sql, scopes.filter((s) => can(client, "read", s)));
-    return { cells };
+    const readable = scopes.filter((s) => can(client, "read", s));
+    if (at.asOf) return { cells: mapCellsAsOf(this.sql, readable, at.asOf), asOf: iso(at.asOf.at), clock: at.asOf.clock, first: firstDay(this.sql, readable, at.asOf.clock) };
+    const cells = mapCells(this.sql, readable);
+    if (at.since === undefined) return { cells };
+    markChanged(this.sql, cells, readable, at.since);
+    return { cells, since: iso(at.since) };
   }
 
   /** One page of the notes of a topic or building, newest first. */
-  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number) {
+  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number, at: MapTime = {}) {
     this.userId(client);
-    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit }) ?? null;
+    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit, ...at }) ?? null;
   }
 
   /** Where a note stands on the map: its cells from scope to building. */
@@ -6171,13 +6176,13 @@ export class MemoryObject extends DurableObject<Env> {
         const before = newId();
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at)
+                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic)
            SELECT ?, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ? FROM items WHERE id = ?`,
+                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ?, known_from, topic FROM items WHERE id = ?`,
           before, now, now, w.id,
         );
         this.link(w.id, before, "reworded_from", 1, now);
-        this.sql.exec("UPDATE items SET content = ?, updated_at = ? WHERE id = ?", w.content, now, w.id);
+        this.sql.exec("UPDATE items SET content = ?, updated_at = ?, known_from = ? WHERE id = ?", w.content, now, now, w.id);
         // New wording, new embedding: the outbox embeds it again and updates the index.
         this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", w.id);
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
@@ -6835,7 +6840,7 @@ export class MemoryObject extends DurableObject<Env> {
         // the wording that was taken back, so the row still shows both; forget deletes it with the note.
         const reworded = String(this.sql.exec("SELECT content FROM items WHERE id = ?", note).toArray()[0]!.content);
         this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify({ ...d, reworded }), seq);
-        this.sql.exec("UPDATE items SET content = (SELECT content FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
+        this.sql.exec("UPDATE items SET (content, known_from) = (SELECT content, known_from FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
         this.dropDerived(other);
         this.sql.exec("DELETE FROM items WHERE id = ?", other);
         this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", note);
