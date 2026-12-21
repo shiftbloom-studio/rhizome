@@ -107,6 +107,12 @@ describe("record", () => {
     expect(all("SELECT pole, flips FROM cores").map((c) => ({ ...c }))).toEqual([{ pole: "-", flips: 1 }]);
   });
 
+  it("counts a later conversation once, however often its hook sends the claim", async () => {
+    const send = (sessionId: string) => mo.recordAtoms(client, { atoms: [likes(1)], scope: "profile", sessionId, transcript: { text: "user: tabs please" } });
+    for (const s of ["s1", "s2", "s2", "s3", "s2"]) await send(s);
+    expect(all("SELECT confirmations FROM atoms")[0]!.confirmations).toBe(3);
+  });
+
   it("counts what an agent files as reported, also when it says the person said it", async () => {
     await record({ atoms: [likes(1)] });
     expect({ ...all("SELECT said_by, trust, holder, source_kind FROM atoms")[0] }).toEqual({ said_by: "agent", trust: "user_explicit", holder: "user", source_kind: "told" });
