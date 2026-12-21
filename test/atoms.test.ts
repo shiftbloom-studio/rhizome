@@ -148,8 +148,8 @@ describe("atom store migration", () => {
     expect(db.prepare("SELECT * FROM items").all()).toEqual(before);
     await mo.addNote(client, { scope: "profile", content: "Likes coffee." });
 
-    db.exec(`INSERT INTO atoms (id, scope, claim, mode, holder, said_by, source_kind, trust, sensitivity, sphere, occurred_at, precision, recorded_at, client_id, agent, provider, producer, registry)
-             VALUES ('atom_1', 'profile', 'Likes oolong.', 'preference', 'user', 'user', 'told', 'user_explicit', 'general', 'personal', 1, 'day', 1, 'c1', 'a', 'p', 'agent', 'r')`);
+    db.exec(`INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, occurred_at, precision, recorded_at, client_id, agent, provider, producer, registry)
+             VALUES ('atom_1', 'profile', 'Likes oolong.', 'k', 'preference', 'user', 'user', 'told', 'user_explicit', 'general', 'personal', 1, 'day', 1, 'c1', 'a', 'p', 'agent', 'r')`);
     db.exec("INSERT INTO atom_values (atom_id, field, pos, num) VALUES ('atom_1', 'valence', 0, 2)");
     db.exec("INSERT INTO atom_links (src, dst, rel, set_by, created_at) VALUES ('atom_1', 'n1', 'source', 'agent', 1), ('atom_2', 'atom_1', 'because', 'agent', 1)");
     db.exec("INSERT INTO atom_vectors (atom_id, model, claim) VALUES ('atom_1', 'm', x'01')");

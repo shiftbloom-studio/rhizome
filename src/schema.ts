@@ -745,6 +745,7 @@ export const MIGRATIONS: string[] = [
     id            TEXT NOT NULL UNIQUE,   -- atom_...
     scope         TEXT NOT NULL,
     claim         TEXT NOT NULL,
+    claim_key     TEXT NOT NULL,          -- hash of the claim's comparison form, to find repeats
     mode          TEXT NOT NULL,
     holder        TEXT NOT NULL,          -- user, agent or a name
     said_by       TEXT NOT NULL,
@@ -779,6 +780,7 @@ export const MIGRATIONS: string[] = [
     last_accessed INTEGER
   );
   CREATE INDEX atoms_scope ON atoms (scope, state, occurred_at DESC);
+  CREATE INDEX atoms_claim ON atoms (scope, claim_key);
   CREATE INDEX atoms_mode ON atoms (mode, occurred_at);
   CREATE INDEX atoms_core ON atoms (core_id, seq) WHERE core_id IS NOT NULL;
   CREATE INDEX atoms_episode ON atoms (episode_id) WHERE episode_id IS NOT NULL;
@@ -799,7 +801,7 @@ export const MIGRATIONS: string[] = [
     INSERT INTO atoms_fts (rowid, claim) VALUES (new.seq, new.claim);
   END;
 
-  -- Every field outside the core: a name (vocab), a number (times are ms) or a text. A reference
+  -- Every field outside the core, and the core fields that are names (holder, machine, agent): a name (vocab), a number (times are ms) or a text. A reference
   -- has its type in vocab_id and its id in text.
   CREATE TABLE atom_values (
     atom_id  TEXT NOT NULL,

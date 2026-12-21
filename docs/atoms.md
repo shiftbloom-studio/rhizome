@@ -61,7 +61,7 @@ A row `atom_fields` in the control database's `settings` table wins over the var
 ## Store
 
 - `atoms`: one row per atom, core fields as columns. `state` says whether it is current; `status` is a field of its own.
-- `atom_values`: every other field as rows, a name, a number or a text.
+- `atom_values`: every other field as rows, a name, a number or a text. Core fields that are names (`holder`, `machine`, `agent`) have a row here too, so all names can be joined the same way.
 - `vocab`: every name once, so spellings of one thing can be folded together.
 - `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`).
 - `atom_vectors`: the claim and the frame as int8 vectors. `atoms_fts`: full text over claims.
