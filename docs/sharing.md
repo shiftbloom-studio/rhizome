@@ -2,7 +2,13 @@
 
 Someone goes on leave, and a colleague needs what they know about one project. In rhizome the person opens that project of their memory to the colleague until a date. The colleague reads it, and cannot change anything.
 
-This is the server side, with an API for signed-in people. The explorer has no page for it yet.
+## In the explorer
+
+**Sharing** in the bar opens the window for both sides.
+
+* To share, pick the project, the colleague's address and the last day. The next page names the person and shows every note they will read, the summary and the open tasks, beside a count of what stays private. It comes from the same code that answers the colleague. Nothing is open until you confirm there. The share ends at the end of the last day, in your time zone.
+* The list says who can read what and until when, and whether they opened it. "What was read" names the notes they opened. "End access" closes it at once. "See it as ..." shows the project the way the colleague sees it.
+* The colleague finds the project in the same window, or through the link you copy for them. The link names the share and opens nothing by itself. The page has a dark bar with the holder's name, the map, a list and a word search, and says on every note who wrote it. When the share ends while the page is open, the notes are taken off it within half a minute.
 
 ## Rules
 
@@ -48,11 +54,14 @@ All paths are under `/ui/api`, for the signed-in person.
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | `/shares` | `given` (with reads per day) and `received` |
+| `POST` | `/shares/person` | `email`: the name behind an address. Counts as one of the ten tries |
+| `GET` | `/shares/preview?scope=` | What a share of this project would show, and counts of what stays closed. Opens nothing |
+| `GET` | `/shares/:id/activity` | What was read through a share, by day, for the holder. Also after it ended |
 | `POST` | `/shares` | `scope`, `email`, `purpose` (`absence`, `role_change` or `shared_work`), `until`, optional `from`. Times carry their time zone. Ten tries a minute |
 | `PATCH` | `/shares/:id` | `until`: a new end date |
 | `DELETE` | `/shares/:id` | Ends it, from either side |
 | `GET` | `/shared/:id` | The overview: map, summary, open loops |
-| `GET` | `/shared/:id/notes?cell=` | The notes of one place on the map, in pages |
+| `GET` | `/shared/:id/notes?cell=` | The notes of one place on the map, in pages. `s/<scope>` lists the whole project |
 | `GET` | `/shared/:id/note?id=` | One note with its versions and links |
 | `POST` | `/shared/:id/search` | `query`, optional `limit` |
 

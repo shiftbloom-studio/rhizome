@@ -113,6 +113,8 @@ export interface Me {
   account?: string | null;
   stats?: Stats;
   scopes?: string[];
+  /** Projects can be shared here (docs/sharing.md). */
+  sharing?: boolean;
 }
 
 export interface MemoryItem {
