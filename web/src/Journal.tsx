@@ -195,20 +195,42 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
   );
 }
 
+/** The words of a note, to be changed. */
+export function ReviseForm({ was, save, label, onSave, onCancel }: { was: string; save: string; label: string; onSave: (content: string) => void; onCancel: () => void }) {
+  const [draft, setDraft] = useState(was);
+  const text = draft.trim();
+  return (
+    <form
+      className="revise"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (text) onSave(text);
+      }}
+    >
+      <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} maxLength={8000} aria-label={label} autoFocus />
+      <p className="foot-line answer">
+        <button className="btn" type="submit" disabled={!text || text === was.trim()}>{save}</button>
+        <button className="btn ghost" type="button" onClick={onCancel}>Cancel</button>
+      </p>
+    </form>
+  );
+}
+
 /** A decision whose reason was replaced or forgotten: does it still stand? */
-function ReasonQuestion({ change: c, onSelect, onAnswer }: { change: DreamChange; onSelect: (id: string) => void; onAnswer: Props["onAnswerReason"] }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const text = draft?.trim() ?? "";
+export function ReasonQuestion({ change: c, open = true, onSelect, onAnswer }: { change: DreamChange; /** Show the decision's own text (not on its own card). */ open?: boolean; onSelect: (id: string) => void; onAnswer: Props["onAnswerReason"] }) {
+  const [revising, setRevising] = useState(false);
   return (
     <article>
       <p className="did">
         <span className="label">{day(c.at)} · {c.scope}</span>
         {c.other ? "A reason for this decision was replaced. Does it still stand?" : "A reason for this decision was forgotten. Does it still stand?"}
       </p>
-      <button onClick={() => onSelect(c.note)}>
-        <span className="label">the decision</span>
-        <span className="text">{c.decision}</span>
-      </button>
+      {open && (
+        <button onClick={() => onSelect(c.note)}>
+          <span className="label">the decision</span>
+          <span className="text">{c.decision}</span>
+        </button>
+      )}
       {c.was && c.before && (
         <button onClick={() => onSelect(c.was!)}>
           <span className="label">the reason was</span>
@@ -223,25 +245,13 @@ function ReasonQuestion({ change: c, onSelect, onAnswer }: { change: DreamChange
       )}
       {!c.can_answer ? (
         <p className="muted">This part of the memory is not yours to change.</p>
-      ) : draft === null ? (
+      ) : !revising ? (
         <p className="foot-line answer">
           <button className="btn" onClick={() => onAnswer(c.seq)}>Keep</button>
-          <button className="btn ghost" onClick={() => setDraft(c.decision ?? "")}>Revise</button>
+          <button className="btn ghost" onClick={() => setRevising(true)}>Revise</button>
         </p>
       ) : (
-        <form
-          className="revise"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (text) onAnswer(c.seq, text);
-          }}
-        >
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} maxLength={8000} aria-label="The decision as it reads now" autoFocus />
-          <p className="foot-line answer">
-            <button className="btn" type="submit" disabled={!text || text === c.decision?.trim()}>Save the new decision</button>
-            <button className="btn ghost" type="button" onClick={() => setDraft(null)}>Cancel</button>
-          </p>
-        </form>
+        <ReviseForm was={c.decision ?? ""} save="Save the new decision" label="The decision as it reads now" onSave={(t) => onAnswer(c.seq, t)} onCancel={() => setRevising(false)} />
       )}
     </article>
   );

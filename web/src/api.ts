@@ -50,6 +50,10 @@ export const api = {
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),
+  /** New words take the place of a note; answers the new note's id. */
+  revise: (id: string, content: string) => call<{ note: string }>("POST", `/items/${encodeURIComponent(id)}/revise`, { content }),
+  /** The whole list of notes a decision rests on. */
+  setReasons: (id: string, reasons: string[]) => call<{ id: string; reasons: string[] }>("PUT", `/items/${encodeURIComponent(id)}/reasons`, { reasons }),
   forget: (id: string) => call<{ deleted: number }>("DELETE", `/items/${encodeURIComponent(id)}`),
   previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
   moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
