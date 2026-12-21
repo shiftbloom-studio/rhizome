@@ -31,6 +31,7 @@ const RELEASED = [
   "5e294ac98753c681", // 20: folder imports
   "c7e80c6ed2234993", // 21: write chain
   "7770d70ea0488b44", // 22: author
+  "5d5c78a33d84f887", // 23: guest list
 ];
 
 const hash = (sql: string) => createHash("sha256").update(sql).digest("hex").slice(0, 16);

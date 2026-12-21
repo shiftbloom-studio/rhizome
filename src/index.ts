@@ -17,6 +17,7 @@ import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } 
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
 import { mcpResponse, rpcError } from "./mcp";
+import { endShareAsAdmin, listSharesForAdmin, ShareError } from "./shares";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
 import { authMode } from "./identity";
 import { login } from "./login";
@@ -46,6 +47,7 @@ app.onError((err, c) => {
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
   if (err instanceof ForbiddenError) return c.json({ error: err.message }, 403);
   if (err instanceof SuspendedError) return c.json({ error: err.message }, 403);
+  if (err instanceof ShareError) return c.json({ error: err.message }, err.status);
   if (err instanceof StemUnavailable) return c.json({ error: err.message }, 503);
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON body" }, 400);
   const message = err instanceof Error ? err.message : String(err);
@@ -395,6 +397,19 @@ admin.delete("/clients/:id/keys/:prefix", async (c) => {
 admin.delete("/clients/:id", async (c) => {
   await revokeClient(c.env, c.req.param("id"));
   return c.json({ revoked: true });
+});
+
+// Shares between people (src/shares.ts): who opened which project to whom, and ending one. Metadata only; an
+// admin can neither open nor extend nor read a share.
+admin.get("/shares", async (c) => {
+  const limit = c.req.query("limit");
+  if (limit !== undefined && !/^\d{1,4}$/.test(limit)) throw new HttpError(400, "limit must be a number");
+  return c.json(await listSharesForAdmin(c.env, { limit: limit === undefined ? undefined : Number(limit), before: c.req.query("before"), user: c.req.query("user") }));
+});
+
+admin.delete("/shares/:id", async (c) => {
+  if (!(await endShareAsAdmin(c.env, c.get("admin"), c.req.param("id")))) throw new HttpError(404, "no open share with this id");
+  return c.json({ ended: true });
 });
 
 app.route("/v1/admin", admin);

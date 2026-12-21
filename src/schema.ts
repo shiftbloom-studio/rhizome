@@ -718,4 +718,21 @@ export const MIGRATIONS: string[] = [
     DELETE FROM people WHERE id = old.author AND NOT EXISTS (SELECT 1 FROM items WHERE author = old.author);
   END;
   `,
+  // 23: the guest list of a memory (src/guest.ts, docs/sharing.md): who may read which project until
+  // when. The control database holds the same share; a read needs both. `wanted` is the scope a loop
+  // was meant for when a wall kept it in its project: such a loop is personal. For loops from before,
+  // the walls of today are the only sign, so an open one in a walled project counts as personal.
+  `
+  CREATE TABLE guests (
+    share     TEXT PRIMARY KEY,
+    guest     TEXT NOT NULL,
+    scope     TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at   INTEGER NOT NULL,
+    ended_at  INTEGER
+  );
+  ALTER TABLE loops ADD COLUMN wanted TEXT;
+  UPDATE loops SET wanted = '?' WHERE scope IN (SELECT scope FROM walls);
+  CREATE INDEX audit_guests ON audit (at) WHERE substr(client_id, 1, 6) = 'guest:';
+  `,
 ];

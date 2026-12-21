@@ -51,7 +51,7 @@ describe("upgrade to stem", () => {
       const auth = { authorization: `Bearer ${key.apiKey}`, "content-type": "application/json" };
 
       // The migration, as `npm run migrate` applies it before the deploy.
-      expect(control.migrate(MIGRATIONS)).toEqual(["0005_stem.sql", "0006_stem_missing.sql", "0007_memory_pending.sql", "0008_admins.sql", "0009_user_deletion.sql"]);
+      expect(control.migrate(MIGRATIONS)).toEqual(["0005_stem.sql", "0006_stem_missing.sql", "0007_memory_pending.sql", "0008_admins.sql", "0009_user_deletion.sql", "0012_shares.sql"]);
       expect((await call("/v1/memory/notes", { method: "POST", headers: auth, body: JSON.stringify({ content: "Prefers tea to coffee.", kind: "preference" }) })).status).toBe(201);
 
       // Before the switch, the operator looks at preflight.
