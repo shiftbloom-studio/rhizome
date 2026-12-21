@@ -309,7 +309,7 @@ export interface ChecklistPage {
   projects: string[];
   project: {
     scope: string;
-    finds: { notes: number; decisions: number; withReasons: number; topics: string[]; from: string | null; to: string | null };
+    finds: { notes: number; decisions: number; topics: string[]; from: string | null; to: string | null };
     /** Set when the lists were made from the newest notes only. */
     newest?: number;
     lists: Record<"names" | "source" | "open" | "conflict", { items: Finding[]; more: boolean }>;

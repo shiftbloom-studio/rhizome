@@ -43,7 +43,7 @@ describe("the holder's checklist", () => {
     expect(refs("source")).toEqual([`why:${bare}`, `reported:${claim}`]);
     expect(refs("open")).toEqual([`loop:${loop}`]);
     expect(look().lists.conflict.items).toHaveLength(1);
-    expect(look().finds).toMatchObject({ notes: 11, decisions: 3, withReasons: 2 });
+    expect(look().finds).toMatchObject({ notes: 11, decisions: 3 });
 
     mo.confirm(me, claim);
     mo.confirm(me, a);
@@ -80,11 +80,11 @@ describe("the holder's checklist", () => {
     expect([...refs("names"), ...refs("source")]).toEqual([]);
     expect(look().settled).toMatchObject([{ kind: "name", text: "ZKB", as: "dismissed", why: "Everyone in the shop knows" }, { kind: "why", ref: d, as: "handed" }]);
 
-    // Not in the journal, not in an agent's export, and the activity log holds no name.
+    // Not in the journal, not in an agent's export, and the activity log says nothing of it.
     expect(mo.dreams(me)).toEqual([]);
     expect(await mo.exportSection(agent, "dreams")).toMatchObject({ dreams: [] });
     expect((await mo.exportSection(me, "dreams") as { dreams: unknown[] }).dreams).toHaveLength(2);
-    expect(JSON.stringify(db.prepare("SELECT detail FROM audit").all()).toLowerCase()).not.toContain("zkb");
+    expect(JSON.stringify(await mo.exportSection(agent, "audit")).toLowerCase()).not.toMatch(/zkb|checklist|dismiss|"hand/);
 
     await mo.settleFinding(me, shop, "why", d, { do: "reopen" });
     expect(refs("source")).toEqual([`why:${d}`]);

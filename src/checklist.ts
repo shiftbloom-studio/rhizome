@@ -254,7 +254,6 @@ export function checklist(sql: SqlStorage, scope: string, opts: { limit: number;
     finds: {
       notes,
       decisions: decisions.length,
-      withReasons: decisions.filter((d) => withReasons.has(d.id)).length,
       topics: cells.filter((c) => c.level === "topic" && c.topic !== "~").sort((a, b) => b.notes - a.notes).slice(0, 5).map((c) => c.label),
       from: rows.length ? new Date(rows.at(-1)!.at).toISOString() : null,
       to: rows.length ? new Date(rows[0]!.at).toISOString() : null,

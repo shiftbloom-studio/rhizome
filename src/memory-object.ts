@@ -9,7 +9,8 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOf
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
-import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
+import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
+import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap, renameTopics } from "./map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
@@ -382,6 +383,8 @@ const OUTBOX_BATCH = 50;
 const CHAIN_FLUSH_BATCH = 500;
 /** Chain entries one alarm writes before it hands over to the next. */
 const CHAIN_ALARM_BUDGET = 20_000;
+/** Chain entries a forget writes itself, so its receipt is whole when it answers. */
+const CHAIN_FORGET_BUDGET = 5_000;
 /** Entries per page when the chain is checked or exported. */
 const CHAIN_PAGE = 5_000;
 /** Failed tries after which a row is set aside until the next requeue. No row is ever given up. */
@@ -849,6 +852,126 @@ export class MemoryObject extends DurableObject<Env> {
       .toArray()
       .map((r) => ({ day: String(r.day), first: Number(r.first_seq), last: Number(r.last_seq), head: String(r.head), seal: String(r.seal) }))
       .reverse();
+  }
+
+  /** Chains what is pending, up to `budget` rows, inside the caller's transaction. True when nothing is left. */
+  private chainCatchUp(budget: number): boolean {
+    const left = () => this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length > 0;
+    for (let done = 0; done < budget && left(); ) {
+      const n = this.chainFlush(CHAIN_FLUSH_BATCH);
+      if (!n) break;
+      done += n;
+    }
+    return !left();
+  }
+
+  /**
+   * Runs a forget inside the caller's transaction and answers which chain entries it wrote, first
+   * and last. Null when other writes were still waiting to be chained (right after an upgrade) or
+   * the forget is too large to chain at once: its entries cannot be told apart then, and the
+   * receipt covers the row it was asked for alone.
+   */
+  private chainedForget(act: () => void): [number, number] | null {
+    const clean = this.chainCatchUp(CHAIN_FORGET_BUDGET);
+    const before = this.chainTip()?.seq ?? 0;
+    act();
+    const whole = this.chainCatchUp(CHAIN_FORGET_BUDGET);
+    const after = this.chainTip()?.seq ?? 0;
+    return clean && whole && after > before ? [before + 1, after] : null;
+  }
+
+  private recoveryDays(): number {
+    return recoveryDays(this.env.RECOVERY_DAYS, typeof this.ctx.storage.getCurrentBookmark === "function");
+  }
+
+  /** The `delete` entries of the forget that `last` belongs to; `last` alone when the activity log does not name them. */
+  private chainDeletions(last: ChainEntry): ChainEntry[] {
+    const around = 600_000;
+    const act = this.sql
+      .exec("SELECT detail FROM audit WHERE at BETWEEN ? AND ? AND action IN ('forget.item', 'forget.episode')", last.at - around, last.at + around)
+      .toArray()
+      .map((r) => (JSON.parse(String(r.detail ?? "{}")) as { chain?: [number, number] | null }).chain)
+      .find((c) => c && c[0] <= last.seq && last.seq <= c[1]);
+    if (!act) return [last];
+    return this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? AND op = 'delete' ORDER BY seq", act[0], act[1]).toArray().map(chainEntry);
+  }
+
+  private chainLast(id: string): ChainEntry | null {
+    const r = this.sql
+      .exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE ref IN (?, ?) ORDER BY seq DESC LIMIT 1", `item:${id}`, `episode:${id}`)
+      .toArray()[0];
+    return r ? chainEntry(r) : null;
+  }
+
+  /** What a forget of `id` answers about its receipt; null when the row was never chained. */
+  private deletionNotice(id: string): DeletionNotice | null {
+    const last = this.chainLast(id);
+    if (last?.op !== "delete") return null;
+    const gone = this.chainDeletions(last);
+    const deletedAt = gone[gone.length - 1]!.at;
+    const days = this.recoveryDays();
+    return { ref: last.ref, rows: gone.length, deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days) };
+  }
+
+  /** The chain from entry `from` to the end of its day, with that day's seal and all later ones. Null when it is too long. */
+  private receiptWalk(from: number): ReceiptWalk | null {
+    const seals = this.chainSeals().filter((s) => s.last >= from);
+    const to = seals[0]?.last ?? this.chainTip()!.seq;
+    if (to - from >= RECEIPT_MAX_ENTRIES) return null;
+    const prev = this.sql.exec("SELECT hash FROM chain WHERE seq = ?", from - 1).toArray()[0];
+    const prevSeal = this.sql.exec("SELECT seal FROM chain_seals WHERE last_seq < ? ORDER BY last_seq DESC LIMIT 1", from).toArray()[0];
+    const entries = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? ORDER BY seq", from, to).toArray();
+    return {
+      prev: prev ? String(prev.hash) : ZERO_HASH,
+      entries: entries.map((r) => walkEntry(chainEntry(r))),
+      prevSeal: prevSeal ? String(prevSeal.seal) : ZERO_HASH,
+      seals,
+    };
+  }
+
+  /**
+   * The receipt for a note, an excerpt or a conversation's record, by its id: a record receipt
+   * while it exists, a deletion receipt once it is forgotten (src/receipts.ts). It names ids and
+   * times of other writes of that day, so callers need read access to every scope.
+   */
+  async receipt(client: Client, id: string): Promise<{ receipt: Receipt } | { status: 404 | 409; error: string }> {
+    this.userId(client);
+    this.chainFlush(CHAIN_FLUSH_BATCH);
+    const last = this.chainLast(id);
+    if (!last) return { status: 404, error: "the write chain has no entry for this id" };
+    const tooLong = { status: 409 as const, error: `more than ${RECEIPT_MAX_ENTRIES} writes followed on the same day, too many for one receipt` };
+    const base = { format: RECEIPT_FORMAT, issuedAt: Date.now(), ref: last.ref } as const;
+    if (last.op === "delete") {
+      const gone = this.chainDeletions(last);
+      const walk = this.receiptWalk(gone[0]!.seq);
+      if (!walk) return tooLong;
+      const deletedAt = gone[gone.length - 1]!.at;
+      const days = this.recoveryDays();
+      this.audit(client, "receipt", { id });
+      return { receipt: { ...base, type: "deletion", refs: gone.map((g) => g.ref), deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days), walk } };
+    }
+    const { kind, row } = this.chainRow(last.ref);
+    const head = this.sql.exec("SELECT salt FROM chain_heads WHERE key = ?", last.ref).toArray()[0];
+    if (!row || !head || leafHash(String(head.salt), kind, row) !== last.leaf) {
+      const waiting = this.sql.exec("SELECT 1 FROM chain_pending WHERE key = ? LIMIT 1", last.ref).toArray().length > 0;
+      return { status: 409, error: waiting ? "the latest change is not in the write chain yet, try again in a minute" : "this does not match its latest chain entry, so there is no receipt for it" };
+    }
+    const walk = this.receiptWalk(last.seq);
+    if (!walk) return tooLong;
+    const first = this.sql.exec("SELECT op, at FROM chain WHERE ref = ? ORDER BY seq LIMIT 1", last.ref).toArray()[0]!;
+    const count = this.sql.exec("SELECT COUNT(*) AS n FROM chain WHERE ref = ?", last.ref).toArray()[0]!;
+    const receipt: Receipt = {
+      ...base,
+      type: "record",
+      kind,
+      salt: String(head.salt),
+      // The author only where the leaf covers one (rhizome.leaf.v2, src/chain.ts).
+      fields: Object.fromEntries([...CHAIN_FIELDS[kind], ...(kind === "item" && row.author != null ? ["author"] : [])].map((f) => [f, canonical(row[f])])),
+      history: { op: String(first.op) as ChainOp, at: Number(first.at), entries: Number(count.n) },
+      walk,
+    };
+    this.audit(client, "receipt", { id });
+    return { receipt };
   }
 
   /** Where the chain stands: its length and tip, writes not chained yet, and the latest seals. */
@@ -2211,8 +2334,9 @@ export class MemoryObject extends DurableObject<Env> {
    * Hard delete of one item, or of an episode with its chunks, its raw copy and the
    * notes that were taken from it alone. An excerpt id removes only that excerpt from
    * search: the conversation it came from still holds the text, so its id is returned.
+   * `receipt` names the day recovery copies end; the full receipt comes from `receipt()`.
    */
-  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }> {
+  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
     if (isAtomId(id)) return this.forgetAtom(client, id);
@@ -2227,22 +2351,24 @@ export class MemoryObject extends DurableObject<Env> {
       let atoms = 0;
       this.ctx.storage.transactionSync(() => {
         atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
-        for (const n of notes) this.dropNote(n.id, now, dropped);
-        for (const c of chunks) this.dropDerived(c);
-        this.dropDerived(id);
-        this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
-        this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
-        for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
-        // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
-        this.enqueue("purge", r2Key);
-        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted, ...(atoms ? { atoms } : {}) });
+        const chain = this.chainedForget(() => {
+          for (const n of notes) this.dropNote(n.id, now, dropped);
+          for (const c of chunks) this.dropDerived(c);
+          this.dropDerived(id);
+          this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
+          this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
+          for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
+          // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
+          this.enqueue("purge", r2Key);
+        });
+        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted, chain, ...(atoms ? { atoms } : {}) });
         this.dropOrphanEntities();
         this.dropThoughts();
       });
       this.afterDrop(dropped, id);
       await this.purge(r2Key);
       await this.kick();
-      return { deleted: chunks.length + 1 + dropped.deleted + atoms };
+      return { deleted: chunks.length + 1 + dropped.deleted + atoms, receipt: this.deletionNotice(id) };
     }
     const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
     if (!item) return { deleted: 0 };
@@ -2264,14 +2390,15 @@ export class MemoryObject extends DurableObject<Env> {
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
       dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
-      this.dropNote(target, now, dropped);
-      this.audit(client, "forget.item", { id });
+      const chain = this.chainedForget(() => this.dropNote(target, now, dropped));
+      this.audit(client, "forget.item", { id, chain });
       this.dropOrphanEntities();
       this.dropThoughts();
     });
     this.afterDrop(dropped);
     await this.kick();
-    return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id) } : { deleted: dropped.deleted };
+    const receipt = this.deletionNotice(id);
+    return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id), receipt } : { deleted: dropped.deleted, receipt };
   }
 
   /** Forgets the atoms that were taken from these conversations and notes and from nothing else. */
@@ -6978,13 +7105,9 @@ export class MemoryObject extends DurableObject<Env> {
         if (settledKey(was, ref) === settledKey(kind, ref)) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
       }
     };
-    // A name can hold memory text, so the activity log names only ids.
-    const log = (more: Record<string, unknown> = {}) => this.audit(client, "checklist", { kind, do: input.do, ...(kind === "name" ? {} : { id: ref }), ...more });
     if (input.do === "reopen") {
-      this.ctx.storage.transactionSync(() => {
-        clear();
-        log();
-      });
+      // Setting a finding aside or taking that back changes no memory and is for the person alone, so the activity log says nothing of it.
+      this.ctx.storage.transactionSync(clear);
       return { settled: true };
     }
     const about = findingText(this.sql, scope, kind, ref);
@@ -6998,10 +7121,7 @@ export class MemoryObject extends DurableObject<Env> {
     };
     const self = kind === "name" ? [] : [ref];
     if (input.do !== "answer") {
-      this.ctx.storage.transactionSync(() => {
-        keep(input.do === "hand" ? "handed" : "dismissed", input.do === "dismiss" ? input.why : null, self);
-        log();
-      });
+      this.ctx.storage.transactionSync(() => keep(input.do === "hand" ? "handed" : "dismissed", input.do === "dismiss" ? input.why : null, self));
       return { settled: true };
     }
     // The other kinds are answered on the note itself: Confirm, or Keep and Revise.
@@ -7024,7 +7144,9 @@ export class MemoryObject extends DurableObject<Env> {
       // A closed loop and a project with a new note are settled by that. The others are remembered, as long as the answer exists.
       if (kind === "name" || kind === "why") keep("answered", null, [...self, made]);
       else clear();
-      log({ made });
+      // Logged like any other note and closed loop, not as an answer to a finding.
+      this.audit(client, "note.add", { id: made, scope });
+      if (kind === "loop") this.audit(client, "loop.close", { id: ref });
     });
     await this.kick();
     return { settled: true, note: made };

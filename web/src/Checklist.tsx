@@ -131,10 +131,10 @@ export function Checklist({ scope, onScope, onSelect, onChanged, onError, onClos
 }
 
 function Finds({ project: { finds, newest }, onSaid }: { project: NonNullable<ChecklistPage["project"]>; onSaid: string }) {
-  const why = finds.decisions === 0 ? "" : `, among them ${count(finds.decisions, "decision", "decisions")}, ${finds.withReasons === finds.decisions ? (finds.decisions === 1 ? "with its reason" : "all with their reasons") : `${finds.withReasons.toLocaleString()} with ${finds.withReasons === 1 ? "its reason" : "their reasons"}`}`;
+  const decisions = finds.decisions === 0 ? "" : `, among them ${count(finds.decisions, "decision", "decisions")}`;
   return (
     <p className="finds">
-      In {onSaid}, somebody else would find {count(finds.notes, "note", "notes")}{why}.
+      In {onSaid}, somebody else would find {count(finds.notes, "note", "notes")}{decisions}.
       {finds.from && finds.to && (day(finds.from) === day(finds.to) ? ` All are from ${day(finds.to)}.` : ` They run from ${day(finds.from)} to ${day(finds.to)}.`)}
       {finds.topics.length > 0 && ` Most are about ${finds.topics.join(", ")}.`}
       {newest && ` The lists below come from the newest ${newest.toLocaleString()} notes.`}

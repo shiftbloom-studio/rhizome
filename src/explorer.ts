@@ -15,6 +15,7 @@ import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
 import { stemIssuer } from "./stem";
+import { DATA_SLOT, offlineFile } from "../web/src/offline";
 
 type Explorer = { Bindings: Env; Variables: { client: Client; email: string } };
 export const explorer = new Hono<Explorer>();
@@ -208,6 +209,26 @@ explorer.delete("/items/:id", async (c) => {
   const client = c.get("client");
   const res = await memory(c.env, client).forget(client, c.req.param("id"));
   return res.deleted ? c.json(res) : json(c, 404, "not found");
+});
+
+// The receipt as one file: the checker page with the receipt inside. It prints, and it checks
+// itself offline. The same page without a receipt is at /check.html.
+explorer.get("/items/:id/receipt.html", async (c) => {
+  const client = c.get("client");
+  const id = c.req.param("id");
+  const res = await memory(c.env, client).receipt(client, id);
+  if ("error" in res) return json(c, res.status, res.error);
+  // Static assets answer /check.html with a redirect to /check on Cloudflare.
+  let page = await c.env.ASSETS?.fetch(new URL("/check.html", c.req.url).href);
+  const moved = page?.headers.get("location");
+  if (page && page.status >= 300 && page.status < 400 && moved) page = await c.env.ASSETS!.fetch(new URL(moved, c.req.url).href);
+  const html = page?.ok ? await page.text() : "";
+  if (!html.includes(DATA_SLOT)) return json(c, 404, "this server has no checker page (run npm run build:web)");
+  const name = `rhizome-${res.receipt.type === "deletion" ? "deletion-" : ""}receipt-${id.replace(/[^A-Za-z0-9_-]/g, "")}.html`;
+  // Not sent as text/html: Cloudflare adds a script of its own to HTML on the way, and this file is to be kept.
+  return new Response(offlineFile(html, res.receipt), {
+    headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox" },
+  });
 });
 
 explorer.post("/notes", async (c) => {
