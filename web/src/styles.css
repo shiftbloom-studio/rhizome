@@ -118,6 +118,10 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .journal .text.before, .asks .text.before, .reasons .before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
 :is(.journal, .detail) .foot-line { margin: 0; display: flex; justify-content: space-between; align-items: center; }
 .journal .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
+.journal .change-lines { display: grid; gap: 2px; }
+.journal .change-lines button:not(.link) { border: 0; border-radius: 6px; padding: 2px 0; background: none; }
+.journal .change-lines button:hover .text { text-decoration: underline; }
+.journal .change-lines button:hover .text.before { text-decoration: line-through underline; }
 .journal li.undone article { opacity: 0.6; }
 .journal > .btn { margin-top: 12px; }
 :is(.journal, .detail) .asks { margin-bottom: 16px; }
@@ -198,11 +202,14 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .toast { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 50; animation: unfurl 600ms var(--ease); }
 
 @media (max-width: 900px) {
-  .bar { flex-wrap: wrap; }
+  .bar { flex-wrap: wrap; gap: 12px 20px; }
+  /* One row that scrolls sideways: the bar keeps its height, so the panels below it start under it. */
+  .who { width: 100%; overflow-x: auto; }
+  .who .btn { flex: none; }
   .who .label { display: none; }
   .side { display: none; }
   .past-day { display: block; }
-  .results, .detail { left: 16px; width: auto; top: 140px; }
+  .results, .detail { left: 16px; width: auto; top: 200px; }
   .empty { padding-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

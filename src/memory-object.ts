@@ -2847,7 +2847,7 @@ export class MemoryObject extends DurableObject<Env> {
     const neighbours = () => {
       const rows = this.sql
         .exec(
-          `SELECT l.kind, l.weight, l.src, l.dst,
+          `SELECT l.kind, l.weight, l.src, l.dst, l.created_at, i.origin, i.client_id, i.agent, i.kind AS item_kind, i.author,
                   COALESCE(i.content, e.preview) AS label, COALESCE(i.scope, e.scope) AS scope, i.status AS status, i.trust AS trust,
                   CASE WHEN i.id IS NOT NULL THEN 'note' ELSE 'episode' END AS type
            FROM links l
@@ -2870,6 +2870,9 @@ export class MemoryObject extends DurableObject<Env> {
           scope: r.scope === null ? null : String(r.scope),
           status: r.status === null ? null : String(r.status),
           trust: r.trust === null ? null : String(r.trust),
+          at: iso(r.created_at),
+          // Whose hand the note is in; a note of somebody else is not the reader's own.
+          ...(r.item_kind === "note" && r.author == null ? { saidBy: saidBy(r), agent: String(r.agent) } : {}),
         }));
     };
     const entitiesOf = (ref: string) =>
@@ -2884,7 +2887,7 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
-        ...(item.kind === "note" ? this.decisionCard(client, id, item.note_kind === "decision") : {}),
+        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id) } : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
@@ -6955,7 +6958,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
       change = Number(this.sql.exec("SELECT MAX(seq) AS seq FROM dream_changes WHERE state = 'done' AND note = ? AND action = ?", note, c.action).toArray()[0]?.seq);
     }
-    this.sql.exec("UPDATE dream_changes SET state = ? WHERE seq = ?", apply ? "accepted" : "declined", seq);
+    this.sql.exec("UPDATE dream_changes SET state = ?, detail = json_set(detail, '$.answered', ?) WHERE seq = ?", apply ? "accepted" : "declined", now, seq);
     this.audit(client, "dream.answer", { change: seq, action: c.action, apply, ...(change ? { made: change } : {}) });
     if (apply) {
       this.queueRecords();
@@ -7078,6 +7081,22 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((c) => this.reasonReadable(client, c))
       .map((c) => this.journalRow(client, c));
     return { reasons, questions };
+  }
+
+  /** What the journal knows about how this note changed: answers to a changed reason, for the old and the new decision, and what dreaming replaced it for. Oldest first. */
+  private trail(client: Client, id: string) {
+    return this.sql
+      .exec(
+        `SELECT * FROM dream_changes
+         WHERE (action = 'reason' AND state IN ('accepted', 'declined')
+                AND (note = ?1 OR (note IN (SELECT dst FROM links WHERE src = ?1 AND kind = 'supersedes') AND json_extract(detail, '$.made') = ?1)))
+            OR (note = ?1 AND action IN ('merge', 'supersede') AND state = 'done' AND undone_at IS NULL)
+         ORDER BY seq`,
+        id,
+      )
+      .toArray()
+      .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
+      .map((c) => this.journalRow(client, c));
   }
 
   /** The person rewrites a note: their words take its place, and the old note stays in the history. Decisions that rest on it are asked about. */
@@ -7283,7 +7302,10 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     const old = String(c.note);
     const answer = (state: "accepted" | "declined", made?: string) => {
-      this.sql.exec("UPDATE dream_changes SET state = ? WHERE seq = ?", state, seq);
+      // The new decision is among the row's refs: forgetting it takes the row along.
+      const detail = JSON.stringify({ ...(JSON.parse(String(c.detail)) as object), answered: now, ...(made ? { made } : {}) });
+      const refs = JSON.stringify([...(JSON.parse(String(c.refs)) as string[]), ...(made ? [made] : [])]);
+      this.sql.exec("UPDATE dream_changes SET state = ?, detail = ?, refs = ? WHERE seq = ?", state, detail, refs, seq);
       this.audit(client, "reason.answer", { change: seq, answer: input.answer, note: old, ...(made ? { made } : {}) });
     };
     if (input.answer === "keep") {
@@ -7337,13 +7359,21 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The dream journal for the explorer: what dreaming changed, why (the model's words), the
-   * text before and after, and whether it can still be undone. Newest first; `before` pages.
+   * text before and after, and whether it can still be undone. Newest first, an answered question
+   * at the time of its answer; `before` (the seq of the last row seen) pages.
    */
   dreams(client: Client, limit = 50, before?: number) {
     this.userId(client);
     const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
     return this.sql
-      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
+      .exec(
+        `WITH rows AS (SELECT *, COALESCE(json_extract(detail, '$.answered'), at) AS happened FROM dream_changes)
+         SELECT * FROM rows
+         WHERE ?1 IS NULL OR (happened, seq) < (SELECT happened, seq FROM rows WHERE seq = ?1)
+            OR (seq < ?1 AND NOT EXISTS (SELECT 1 FROM rows WHERE seq = ?1))
+         ORDER BY happened DESC, seq DESC`,
+        before !== undefined && Number.isFinite(before) ? before : null,
+      )
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
       .slice(0, n)
@@ -7357,7 +7387,7 @@ export class MemoryObject extends DurableObject<Env> {
       return r ? String(r.content) : null;
     };
     const d = JSON.parse(String(c.detail)) as {
-      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string;
+      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string;
       import?: { name: string; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
     };
     const question = c.state !== "done";
@@ -7378,7 +7408,9 @@ export class MemoryObject extends DurableObject<Env> {
       can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
       // A changed reason: `note` is the decision, `was` the reason as the decision had it and `other`
       // what replaced it. Both are missing when the reason was forgotten.
-      ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}) } : {}),
+      // Answered with other words: `made` is the new decision and `revised` its text.
+      ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}), ...(d.made ? { made: d.made, revised: text(d.made) } : {}) } : {}),
+      ...(d.answered ? { answered_at: iso(d.answered) } : {}),
       ...(d.members ? { members: d.members } : {}),
       ...(d.import ? { import: d.import } : {}),
       ...(d.move ? { move: { from: d.move.from, conversations: d.move.conversations.length } } : {}),
