@@ -579,7 +579,7 @@ export const MIGRATIONS: string[] = [
       AND EXISTS (SELECT 1 FROM map_topics WHERE scope = items.scope AND topic = new.entity_id);
   END;
   `,
-  // 18: the touch log (src/touches.ts). Append-only, in order: every time a note was given
+  // 19: the touch log (src/touches.ts). Append-only, in order: every time a note was given
   // to a connector (read), written, or changed (update), with the context it happened in.
   // The ledger keeps only first and last per note and connector; this keeps the path, which
   // cannot be rebuilt later. Writes and changes are logged by triggers so every path counts
