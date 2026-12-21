@@ -8,10 +8,10 @@
 // waits for the network or a model. Everything after that is logged to ~/.claude/rhizome-hook.log;
 // no error reaches the session.
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { answerSchema, askClaude, checkAtoms, tie } from "./atoms.mjs";
 import { knownSecrets, redact } from "./redact.mjs";
@@ -151,10 +151,27 @@ async function atomSchema(cfg) {
   return schema;
 }
 
+/** The git config of the repository around a folder. A worktree's `.git` is a file that points to it. */
+function gitConfig(cwd) {
+  let dir = resolve(cwd);
+  while (!existsSync(join(dir, ".git"))) {
+    if (dir === dirname(dir)) return "";
+    dir = dirname(dir);
+  }
+  let git = join(dir, ".git");
+  if (statSync(git).isFile()) {
+    git = resolve(dir, readFileSync(git, "utf8").replace("gitdir:", "").trim());
+    const common = join(git, "commondir");
+    if (existsSync(common)) git = resolve(git, readFileSync(common, "utf8").trim());
+  }
+  return readFileSync(join(git, "config"), "utf8");
+}
+
 /** owner/name of the origin remote. Never the URL itself, which can carry a login. */
 function repoOf(cwd) {
   try {
-    const url = execFileSync("git", ["-C", cwd, "config", "--get", "remote.origin.url"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    const origin = gitConfig(cwd).split(/^\[/m).find((part) => part.startsWith('remote "origin"]'));
+    const url = /^\s*url\s*=(.*)$/m.exec(origin ?? "")?.[1].trim() ?? "";
     return /[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1];
   } catch {
     return undefined;
