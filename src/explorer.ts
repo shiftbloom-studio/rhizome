@@ -5,6 +5,7 @@
 // The explorer acts as the owner and sees every scope, including agents' private ones.
 
 import { Hono, type Context } from "hono";
+import { mapTime } from "./as-of";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject } from "./memory-object";
@@ -99,15 +100,19 @@ explorer.get("/graph", async (c) => {
 explorer.get("/map", async (c) => {
   const client = c.get("client");
   const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
-  return c.json(await memory(c.env, client).map(client, scopes));
+  const at = mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+  if (typeof at === "string") return json(c, 400, at);
+  return c.json(await memory(c.env, client).map(client, scopes, at));
 });
 
 explorer.get("/map/notes", async (c) => {
   const client = c.get("client");
   const cell = c.req.query("cell") ?? "";
   if (!cell || cell.length > 400) return json(c, 400, "cell is required");
+  const at = mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+  if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 200);
-  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200);
+  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200, at);
   return page ? c.json(page) : json(c, 404, "no such topic or building");
 });
 
