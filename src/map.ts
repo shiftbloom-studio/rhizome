@@ -12,7 +12,7 @@
 // both, also while it is empty. The hierarchy is a parent chain with a level, so deeper levels (floors,
 // sub-topics) can be added without changing the answer's shape.
 
-import { disputedAt, isLive, knownSince, type MapTime } from "./as-of";
+import { disputedAt, isLive, knownSince, mapCellsAsOf, type MapTime } from "./as-of";
 
 /** A thing becomes a topic of a scope from this many notes that mention it. */
 export const MIN_TOPIC = 4;
@@ -232,6 +232,16 @@ export interface MapNote {
   changed?: boolean;
 }
 
+/** SQL: the note stands on the map, today or at the time asked for (parameter `at`, see timeArg). */
+export const onMap = ({ asOf }: MapTime, at: string) => (asOf ? isLive(asOf.clock, "items", at) : "status != 'archived'");
+/** SQL columns `status`, as it was at that time, and `changed`: new or reworded since then. */
+export const stateThen = ({ asOf, since }: MapTime, at: string) =>
+  `${asOf ? `CASE WHEN ${disputedAt(asOf.clock, "items", at)} THEN 'disputed' ELSE 'active' END AS status` : "status"}, ${since === undefined ? "NULL" : knownSince("items", at)} AS changed`;
+/** SQL: the conversation had been held then; on the clock of what was known, also saved. */
+export const heldThen = ({ asOf }: MapTime, at: string) => (asOf ? `${asOf.clock === "known" ? "MAX(t_event, created_at)" : "t_event"} <= ${at}` : "1");
+/** The value of the parameter those three share. None when the question names no time: then none of them uses it. */
+export const timeArg = ({ asOf, since }: MapTime): number[] => (asOf ? [asOf.at] : since === undefined ? [] : [since]);
+
 /**
  * One page of the notes of a topic or building, newest first (event time), archived notes left out.
  * The order is the index order, so a page reads only the rows it returns, also in a cell of 100,000.
@@ -251,13 +261,12 @@ export function cellNotes(
   const { asOf, since } = opts;
   const rows = sql
     .exec(
-      `SELECT id, content, note_kind, trust, ${asOf ? `CASE WHEN ${disputedAt(asOf.clock, "items", "?7")} THEN 'disputed' ELSE 'active' END AS status` : "status"},
-              ${since === undefined ? "NULL" : knownSince("items", "?7")} AS changed, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+      `SELECT id, content, note_kind, trust, ${stateThen(opts, "?7")}, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
        WHERE kind = 'note' AND scope = ?1 AND topic = ?2 ${byKind ? "AND COALESCE(note_kind, 'note') = ?3" : ""}
-         AND ${asOf ? isLive(asOf.clock, "items", "?7") : "status != 'archived'"}
+         AND ${onMap(opts, "?7")}
          AND (?4 IS NULL OR t_event < ?4 OR (t_event = ?4 AND id < ?5))
        ORDER BY t_event DESC, id DESC LIMIT ?6`,
-      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, ...(asOf ? [asOf.at] : since === undefined ? [] : [since]),
+      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, ...timeArg(opts),
     )
     .toArray();
   const page = rows.slice(0, limit);
@@ -279,7 +288,8 @@ export const MAX_DISTRICT = 2000;
 export const MAX_NODES = 100;
 /** Disputed notes an opened scope draws before the others: they are what needs a look. */
 const DISPUTED_FIRST = 100;
-const NOTE_COLUMNS = "id, scope, topic, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id";
+export const noteColumns = (time: MapTime, at: string) =>
+  `id, scope, topic, content, note_kind, trust, ${stateThen(time, at)}, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id`;
 /** The largest kept topic a conversation mentions, or null: it stands on the scope itself. */
 const EPISODE_COLUMNS = `id, scope, agent, provider, t_event, preview, chars,
   (SELECT k.topic FROM mentions m JOIN map_topics k ON k.scope = episodes.scope AND k.topic = m.entity_id
@@ -288,41 +298,57 @@ const EPISODE_COLUMNS = `id, scope, agent, provider, t_event, preview, chars,
 /**
  * The notes an opened scope draws: disputed ones first, then the newest of every topic, each topic with its
  * share of the scope, so the district keeps the proportions it has on the overview. A topic is read in index
- * order, so this costs about the rows it returns, whatever the scope holds. Conversations: the newest third as many.
+ * order, so this costs about the rows it returns, whatever the scope holds; for a past day it skips over the
+ * notes that came later. Conversations: the newest third as many.
  */
-export function districtRows(sql: SqlStorage, scope: string, wanted = 1200): { notes: Row[]; episodes: Row[]; truncated: boolean } {
+export function districtRows(sql: SqlStorage, scope: string, wanted = 1200, time: MapTime = {}): { notes: Row[]; episodes: Row[]; truncated: boolean } {
   const limit = Math.min(Math.max(Math.floor(wanted), 50), MAX_DISTRICT);
-  const topics = sql.exec("SELECT topic, SUM(n) AS n FROM map_counts WHERE scope = ? AND state != 'archived' GROUP BY topic ORDER BY topic", scope).toArray();
-  const total = topics.reduce((s, r) => s + Number(r.n), 0);
+  const { asOf } = time;
+  const topics: { topic: string; n: number }[] = asOf
+    ? mapCellsAsOf(sql, [scope], asOf).flatMap((c) => (c.level === "topic" ? [{ topic: c.topic!, n: c.notes }] : []))
+    : sql.exec("SELECT topic, SUM(n) AS n FROM map_counts WHERE scope = ? AND state != 'archived' GROUP BY topic ORDER BY topic", scope).toArray().map((r) => ({ topic: String(r.topic), n: Number(r.n) }));
+  const total = topics.reduce((s, r) => s + r.n, 0);
   const notes = new Map<string, Row>();
   const take = (rows: Row[]) => {
     for (const r of rows) notes.set(String(r.id), r);
   };
-  if (total > limit) take(sql.exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE status = 'disputed' AND kind = 'note' AND scope = ? ORDER BY t_event DESC LIMIT ?`, scope, DISPUTED_FIRST).toArray());
+  if (total > limit) {
+    // On a past day: the notes that contradicted another one then, found by their links.
+    const from = asOf
+      ? `(SELECT src AS side FROM links INDEXED BY links_contradicts WHERE kind = 'contradicts' UNION SELECT dst FROM links INDEXED BY links_contradicts WHERE kind = 'contradicts')
+         CROSS JOIN items ON items.id = side WHERE kind = 'note' AND ${onMap(time, "?3")} AND ${disputedAt(asOf.clock, "items", "?3")}`
+      : "items WHERE status = 'disputed' AND kind = 'note'";
+    take(sql.exec(`SELECT ${noteColumns(time, "?3")} FROM ${from} AND scope = ?1 ORDER BY t_event DESC LIMIT ?2`, scope, DISPUTED_FIRST, ...timeArg(time)).toArray());
+  }
   for (const r of topics) {
-    const share = total <= limit ? Number(r.n) : Math.max(1, Math.floor((limit * Number(r.n)) / total));
+    const share = total <= limit ? r.n : Math.max(1, Math.floor((limit * r.n) / total));
     take(
       sql
-        .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE kind = 'note' AND scope = ? AND topic = ? AND status != 'archived' ORDER BY t_event DESC, id DESC LIMIT ?`, scope, r.topic, share)
+        .exec(`SELECT ${noteColumns(time, "?4")} FROM items WHERE kind = 'note' AND scope = ?1 AND topic = ?2 AND ${onMap(time, "?4")} ORDER BY t_event DESC, id DESC LIMIT ?3`, scope, r.topic, share, ...timeArg(time))
         .toArray(),
     );
   }
-  const episodes = sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE scope = ? ORDER BY t_event DESC LIMIT ?`, scope, Math.round(limit / 3)).toArray();
+  const episodes = sql
+    .exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE scope = ?1 AND ${heldThen(time, "?3")} ORDER BY t_event DESC LIMIT ?2`, scope, Math.round(limit / 3), ...(asOf ? [asOf.at] : []))
+    .toArray();
   return { notes: [...notes.values()], episodes, truncated: total > notes.size };
 }
 
 /**
- * Notes and conversations by id, those in the given scopes only. Archived notes are not on the map.
+ * Notes and conversations by id, those in the given scopes only, and those on the map: no archived notes,
+ * for a past day only what stood on it then.
  * The `+` keeps SQLite on the id: by the index on kind or scope it would read every note of the memory.
  */
-export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[]): { notes: Row[]; episodes: Row[] } {
+export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[], time: MapTime = {}): { notes: Row[]; episodes: Row[] } {
   const wanted = JSON.stringify(ids.slice(0, MAX_NODES));
   const inside = JSON.stringify(scopes);
   return {
     notes: sql
-      .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE +kind = 'note' AND status != 'archived' AND id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside)
+      .exec(`SELECT ${noteColumns(time, "?3")} FROM items WHERE +kind = 'note' AND ${onMap(time, "?3")} AND id IN (SELECT value FROM json_each(?1)) AND +scope IN (SELECT value FROM json_each(?2))`, wanted, inside, ...timeArg(time))
       .toArray(),
-    episodes: sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside).toArray(),
+    episodes: sql
+      .exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?1)) AND ${heldThen(time, "?3")} AND +scope IN (SELECT value FROM json_each(?2))`, wanted, inside, ...(time.asOf ? [time.asOf.at] : []))
+      .toArray(),
   };
 }
 
@@ -335,7 +361,7 @@ const TOP_SAMPLE = 500;
  * SQL: the note `t` is an earlier wording or a merged duplicate of the note that replaced it. The
  * mentions are with that note, so `t` stands where it stands, and past days keep it in its district.
  */
-const FOLLOWS = (t: string) => `(${t}.status = 'superseded' AND EXISTS (SELECT 1 FROM items n WHERE n.id = ${t}.superseded_by AND n.scope = ${t}.scope
+export const FOLLOWS = (t: string) => `(${t}.status = 'superseded' AND EXISTS (SELECT 1 FROM items n WHERE n.id = ${t}.superseded_by AND n.scope = ${t}.scope
   AND (EXISTS (SELECT 1 FROM links l WHERE l.src = n.id AND l.dst = ${t}.id AND l.kind = 'reworded_from')
     OR EXISTS (SELECT 1 FROM links l WHERE l.src = ${t}.id AND l.dst = n.id AND l.kind = 'merged_into'))))`;
 

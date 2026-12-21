@@ -4,6 +4,7 @@ import { api } from "./api";
 import { TRUST_COLOR } from "./colors";
 import { DecisionCard } from "./Decision";
 import { ReviseForm } from "./Journal";
+import { type Moment, sayDay } from "./moment";
 import { STORY_KINDS, type Step, storyOf } from "./story";
 import type { Detail, MemoryItem, MovePreview, Neighbour } from "./types";
 
@@ -33,7 +34,7 @@ function saidBy(item: MemoryItem): string {
 
 const date = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; onClose: () => void; onSelect: (id: string) => void; onChanged: (msg: string) => void }) {
+export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: string; past: Moment | null; onClose: () => void; onSelect: (id: string) => void; onChanged: (msg: string) => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmForget, setConfirmForget] = useState(false);
@@ -96,6 +97,7 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
   return (
     <aside className="detail" aria-label="Details">
       <button className="close" onClick={onClose} aria-label="Close details">×</button>
+      {past && detail && <p className="muted small">As it stands today. The map shows {sayDay(past.day)}.</p>}
       {error && <p className="muted">{error}</p>}
       {!detail && !error && !gone && <p className="label">loading</p>}
       {gone && (

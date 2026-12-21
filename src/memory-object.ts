@@ -12,7 +12,7 @@ import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type Writ
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
-import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap, renameTopics } from "./map";
+import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, rebuildMap, renameTopics, timeArg } from "./map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
@@ -348,6 +348,8 @@ export interface GraphNode {
   topic?: string;
   /** Notes only: whose hand it is in, see saidBy. */
   said_by?: SaidBy;
+  /** Notes only, in answers that compare with an earlier time: new or reworded since then. */
+  changed?: boolean;
 }
 
 export interface GraphEdge {
@@ -2696,43 +2698,53 @@ export class MemoryObject extends DurableObject<Env> {
   // ------------------------------------------------------------ explorer
 
   /** Nodes and edges for the memory explorer: notes, episodes and the entities they mention. */
-  graph(client: Client, scopes: string[], limit = 900): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
+  graph(client: Client, scopes: string[], limit = 900, at: MapTime = {}): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
     this.userId(client);
     if (scopes.length === 0) return { nodes: [], edges: [], truncated: false };
     const scopeJson = JSON.stringify(scopes);
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id FROM items
-         WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
-         ORDER BY importance DESC, t_event DESC LIMIT ?`,
+        // The choice comes first, so the state then is only worked out for the notes that are drawn.
+        `SELECT ${noteColumns(at, "?3")} FROM items WHERE id IN (
+           SELECT id FROM items WHERE kind = 'note' AND ${onMap(at, "?3")} AND scope IN (SELECT value FROM json_each(?1))
+           ORDER BY importance DESC, t_event DESC LIMIT ?2)
+         ORDER BY importance DESC, t_event DESC`,
         scopeJson,
         noteLimit + 1,
+        ...timeArg(at),
       )
-      .toArray();
+      .toArray()
+      // Without its place: this map finds its topics in the links.
+      .map(({ topic: _, ...n }) => n);
     const truncated = notes.length > noteLimit;
     const episodes = this.sql
       .exec(
         `SELECT id, scope, agent, provider, t_event, preview, chars FROM episodes
-         WHERE scope IN (SELECT value FROM json_each(?)) ORDER BY t_event DESC LIMIT ?`,
+         WHERE scope IN (SELECT value FROM json_each(?1)) AND ${heldThen(at, "?3")} ORDER BY t_event DESC LIMIT ?2`,
         scopeJson,
         Math.round(noteLimit / 3),
+        ...(at.asOf ? [at.asOf.at] : []),
       )
       .toArray();
-    return this.graphOf(notes.slice(0, noteLimit), episodes, truncated);
+    return this.graphOf(notes.slice(0, noteLimit), episodes, truncated, at);
   }
 
-  /** The graph of these notes and conversations: them, the things they mention, and the links between all of it. */
-  private graphOf(notes: Record<string, SqlStorageValue>[], episodes: Record<string, SqlStorageValue>[], truncated: boolean): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
+  /**
+   * The graph of these notes and conversations: them, the things they mention, and the links between all of it.
+   * For a past day a thing weighs as much as these notes mention it, and links found later are left out.
+   */
+  private graphOf(notes: Record<string, SqlStorageValue>[], episodes: Record<string, SqlStorageValue>[], truncated: boolean, { asOf, since }: MapTime = {}): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
     const nodes: GraphNode[] = [];
     for (const n of notes) {
       nodes.push({
         id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
-        dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
+        dreamed_at: n.dreamed_at == null || (asOf && Number(n.dreamed_at) > asOf.at) ? null : iso(n.dreamed_at),
         ...(n.topic == null ? {} : { topic: String(n.topic) }),
         said_by: saidBy(n),
+        ...(since === undefined ? {} : { changed: Number(n.changed) === 1 }),
       });
     }
     for (const e of episodes) {
@@ -2743,18 +2755,28 @@ export class MemoryObject extends DurableObject<Env> {
       });
     }
     const ids = JSON.stringify(nodes.map((n) => n.id));
+    // Who mentions what, among the ids in ?1. An earlier wording has no mentions of its own: they went to the note
+    // that took its place. The joins are in this order so that both parts read by id.
+    const mentions = `SELECT ref, entity_id FROM mentions WHERE ref IN (SELECT value FROM json_each(?1))${
+      asOf
+        ? ` UNION ALL
+          SELECT i.id, n.entity_id FROM json_each(?1) j CROSS JOIN items i ON i.id = j.value CROSS JOIN mentions n ON n.ref = i.superseded_by
+          WHERE ${FOLLOWS("i")} AND NOT EXISTS (SELECT 1 FROM mentions o WHERE o.ref = i.id)`
+        : ""
+    }`;
     const entities = this.sql
       .exec(
-        `SELECT e.id, e.name, e.type, e.mentions, e.last_seen, COUNT(*) AS visible FROM mentions m JOIN entities e ON e.id = m.entity_id
-         WHERE m.ref IN (SELECT value FROM json_each(?)) GROUP BY e.id ORDER BY visible DESC LIMIT 300`,
+        `SELECT e.id, e.name, e.type, e.mentions, e.last_seen, COUNT(*) AS visible FROM (${mentions}) m JOIN entities e ON e.id = m.entity_id
+         GROUP BY e.id ORDER BY visible DESC LIMIT 300`,
         ids,
       )
       .toArray();
     for (const e of entities) {
+      const mentioned = Number(asOf ? e.visible : e.mentions);
       nodes.push({
         id: String(e.id), type: "entity", label: String(e.name), scope: null, kind: String(e.type), trust: null, status: null,
-        importance: Math.min(1, 0.3 + Math.log2(1 + Number(e.mentions)) / 6), agent: null, provider: null, t: iso(e.last_seen),
-        weight: Number(e.mentions),
+        importance: Math.min(1, 0.3 + Math.log2(1 + mentioned) / 6), agent: null, provider: null, t: asOf ? null : iso(e.last_seen),
+        weight: mentioned,
       });
     }
     const all = JSON.stringify(nodes.map((n) => n.id));
@@ -2762,15 +2784,15 @@ export class MemoryObject extends DurableObject<Env> {
     const edges: GraphEdge[] = this.sql
       .exec(
         `SELECT src, dst, kind, weight FROM links
-         WHERE src IN (SELECT value FROM json_each(?1)) AND +dst IN (SELECT value FROM json_each(?1))`,
+         WHERE src IN (SELECT value FROM json_each(?1)) AND +dst IN (SELECT value FROM json_each(?1))${asOf?.clock === "known" ? " AND created_at <= ?2" : ""}`,
         all,
+        ...(asOf?.clock === "known" ? [asOf.at] : []),
       )
       .toArray()
       .map((l) => ({ source: String(l.src), target: String(l.dst), kind: String(l.kind), weight: Number(l.weight) }));
     for (const m of this.sql
       .exec(
-        `SELECT ref, entity_id FROM mentions
-         WHERE ref IN (SELECT value FROM json_each(?1)) AND +entity_id IN (SELECT value FROM json_each(?1))`,
+        `SELECT ref, entity_id FROM (${mentions}) WHERE +entity_id IN (SELECT value FROM json_each(?1))`,
         all,
       )
       .toArray()) {
@@ -2783,26 +2805,27 @@ export class MemoryObject extends DurableObject<Env> {
   map(client: Client, scopes: string[], at: MapTime = {}) {
     this.userId(client);
     const readable = scopes.filter((s) => can(client, "read", s));
-    if (at.asOf) return { cells: mapCellsAsOf(this.sql, readable, at.asOf), asOf: iso(at.asOf.at), clock: at.asOf.clock, first: firstDay(this.sql, readable, at.asOf.clock) };
+    const first = { known: firstDay(this.sql, readable, "known"), true: firstDay(this.sql, readable, "true") };
+    if (at.asOf) return { cells: mapCellsAsOf(this.sql, readable, at.asOf), first, asOf: iso(at.asOf.at), clock: at.asOf.clock };
     const cells = mapCells(this.sql, readable);
-    if (at.since === undefined) return { cells };
+    if (at.since === undefined) return { cells, first };
     markChanged(this.sql, cells, readable, at.since);
-    return { cells, since: iso(at.since) };
+    return { cells, first, since: iso(at.since) };
   }
 
   /** What the map draws of one opened scope: a share of every topic's notes, with their links (src/map.ts). */
-  mapDistrict(client: Client, scope: string, limit?: number) {
+  mapDistrict(client: Client, scope: string, limit?: number, at: MapTime = {}) {
     this.userId(client);
     if (!can(client, "read", scope)) return null;
-    const { notes, episodes, truncated } = districtRows(this.sql, scope, limit);
-    return this.graphOf(notes, episodes, truncated);
+    const { notes, episodes, truncated } = districtRows(this.sql, scope, limit, at);
+    return this.graphOf(notes, episodes, truncated, at);
   }
 
   /** Notes and conversations by id, each with the topic it stands on: search hits and links that point at the map. */
-  mapNodes(client: Client, scopes: string[], ids: string[]) {
+  mapNodes(client: Client, scopes: string[], ids: string[], at: MapTime = {}) {
     this.userId(client);
-    const { notes, episodes } = nodeRows(this.sql, scopes.filter((s) => can(client, "read", s)), ids);
-    return this.graphOf(notes, episodes, false);
+    const { notes, episodes } = nodeRows(this.sql, scopes.filter((s) => can(client, "read", s)), ids, at);
+    return this.graphOf(notes, episodes, false, at);
   }
 
   /** One page of the notes of a topic or building, newest first. */
