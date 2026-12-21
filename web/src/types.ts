@@ -17,6 +17,31 @@ export interface GraphNode {
   /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
   dreamed_at?: string | null;
   weight: number;
+  /** The topic it stands on, where the server places it (large memories). */
+  topic?: string;
+  /** Only on marks of a large memory's overview: how many notes this leaf stands for. */
+  stands?: number;
+}
+
+/** A cell of the map (src/map.ts): a scope, a topic in it, or the notes of one kind on a topic, with counts. */
+export interface MapCell {
+  id: string;
+  parent: string | null;
+  level: "scope" | "topic" | "building";
+  scope: string;
+  topic?: string;
+  kind?: string;
+  label: string;
+  ord: number;
+  site: [number, number];
+  notes: number;
+  states: Record<string, number>;
+  sources: Record<string, number>;
+  kinds?: Record<string, number>;
+  ages: { month: number; half: number; year: number; older: number };
+  from: string;
+  to: string;
+  top: string[];
 }
 
 export interface GraphEdge {

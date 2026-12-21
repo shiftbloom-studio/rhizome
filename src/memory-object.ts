@@ -8,7 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
-import { cellNotes, locate, mapCells, rebuildMap } from "./map";
+import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap } from "./map";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
@@ -305,6 +305,8 @@ export interface GraphNode {
   weight: number;
   /** Notes only: when dreaming last read the note, or null when it never has. */
   dreamed_at?: string | null;
+  /** The topic it stands on (src/map.ts), in answers for one district or for named ids. */
+  topic?: string;
 }
 
 export interface GraphEdge {
@@ -2222,20 +2224,26 @@ export class MemoryObject extends DurableObject<Env> {
         Math.round(noteLimit / 3),
       )
       .toArray();
+    return this.graphOf(notes.slice(0, noteLimit), episodes, truncated);
+  }
+
+  /** The graph of these notes and conversations: them, the things they mention, and the links between all of it. */
+  private graphOf(notes: Record<string, SqlStorageValue>[], episodes: Record<string, SqlStorageValue>[], truncated: boolean): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
     const nodes: GraphNode[] = [];
-    for (const n of notes.slice(0, noteLimit)) {
+    for (const n of notes) {
       nodes.push({
         id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
         dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
+        ...(n.topic == null ? {} : { topic: String(n.topic) }),
       });
     }
     for (const e of episodes) {
       nodes.push({
         id: String(e.id), type: "episode", label: String(e.preview).slice(0, 220), scope: String(e.scope), kind: "episode",
         trust: null, status: null, importance: 0.3, agent: String(e.agent), provider: String(e.provider), t: iso(e.t_event),
-        weight: Number(e.chars),
+        weight: Number(e.chars), ...(e.topic == null ? {} : { topic: String(e.topic) }),
       });
     }
     const ids = JSON.stringify(nodes.map((n) => n.id));
@@ -2279,6 +2287,21 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const cells = mapCells(this.sql, scopes.filter((s) => can(client, "read", s)));
     return { cells };
+  }
+
+  /** What the map draws of one opened scope: a share of every topic's notes, with their links (src/map.ts). */
+  mapDistrict(client: Client, scope: string, limit?: number) {
+    this.userId(client);
+    if (!can(client, "read", scope)) return null;
+    const { notes, episodes, truncated } = districtRows(this.sql, scope, limit);
+    return this.graphOf(notes, episodes, truncated);
+  }
+
+  /** Notes and conversations by id, each with the topic it stands on: search hits and links that point at the map. */
+  mapNodes(client: Client, scopes: string[], ids: string[]) {
+    this.userId(client);
+    const { notes, episodes } = nodeRows(this.sql, scopes.filter((s) => can(client, "read", s)), ids);
+    return this.graphOf(notes, episodes, false);
   }
 
   /** One page of the notes of a topic or building, newest first. */
@@ -2807,7 +2830,13 @@ export class MemoryObject extends DurableObject<Env> {
   scopes(client: Client): string[] {
     this.userId(client);
     return this.sql
-      .exec("SELECT scope FROM items UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope")
+      // From one scope to the next along the index: every request asks for this, and a large memory has a million items.
+      .exec(
+        `WITH RECURSIVE s(scope) AS (
+           SELECT MIN(scope) FROM items
+           UNION ALL SELECT (SELECT MIN(scope) FROM items WHERE scope > s.scope) FROM s WHERE s.scope IS NOT NULL)
+         SELECT scope FROM s WHERE scope IS NOT NULL UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope`,
+      )
       .toArray()
       .map((r) => String(r.scope))
       .filter((s) => can(client, "read", s));
