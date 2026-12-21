@@ -78,6 +78,10 @@ describe("receipts", () => {
       edit(copy);
       expect(check(copy).problems, String(edit)).not.toEqual([]);
     }
+    // JSON reads 1e999 as Infinity, which JSON.stringify would hash like the recorded null.
+    const overflow = JSON.parse(JSON.stringify(r).replace('"superseded_by":null', '"superseded_by":1e999'));
+    expect(overflow.fields.superseded_by).toBe(Infinity);
+    expect(checker.check(overflow).problems).not.toHaveLength(0);
     for (const junk of [null, 1, {}, { ...r, walk: null }, { ...r, walk: { ...r.walk, entries: [[1]] } }]) expect(check(junk).problems).not.toEqual([]);
   });
 

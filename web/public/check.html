@@ -129,7 +129,7 @@ const rhizomeCheck = (() => {
       const [, at, ref, op, leaf] = list[0], names = FIELDS[r.kind];
       out.entry = { seq: list[0][0], at };
       const values = names && r.fields && typeof r.fields === "object" ? names.map((f) => r.fields[f]) : null;
-      if (!values || !same(Object.keys(r.fields).sort(), [...names].sort()) || !values.every((v) => v === null || typeof v === "string" || typeof v === "number") || typeof r.salt !== "string") {
+      if (!values || !same(Object.keys(r.fields).sort(), [...names].sort()) || !values.every((v) => v === null || typeof v === "string" || Number.isFinite(v)) || typeof r.salt !== "string") {
         bad("The fields of the record are not the ones the chain covers.");
       } else if (sha256("rhizome.leaf.v1\n" + r.salt + "\n" + JSON.stringify([r.kind, ...values])) !== leaf) {
         bad("The text or a detail shown here is not what was recorded.");
@@ -193,7 +193,7 @@ if (typeof document !== "undefined") (() => {
   const isTime = (t) => Number.isInteger(t) && Math.abs(t) <= 8.64e15;
   const when = (t) => (isTime(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "unknown");
   const facts = (rows) => h("dl", {}, rows.filter((r) => r && r[1] !== null && r[1] !== undefined && r[1] !== "").flatMap(([k, v, c]) => [h("dt", {}, k), h("dd", c ? { class: c } : {}, String(v))]));
-  const NAME = { item: "note", episode: "conversation" };
+  const NAME = { item: "note", gone: "note or excerpt", episode: "conversation" };
   const LABEL = { content: "text", note_kind: "kind of note", trust: "source", t_event: "from", client_id: "written through", agent: "agent", provider: "provider", model: "model", origin: "origin", status: "status", scope: "scope", episode_id: "conversation", session_id: "session", superseded_by: "replaced by", valid_from: "true from", valid_to: "true until", expired_at: "ended", r2_key: "raw copy", chars: "characters", kind: "kind" };
   const TIMES = new Set(["t_event", "valid_from", "valid_to", "expired_at"]);
   const n = (x, one) => `${x} ${one}${x === 1 ? "" : "s"}`;
@@ -241,7 +241,7 @@ if (typeof document !== "undefined") (() => {
     const res = rhizomeCheck.check(r);
     if (!res.entry) return start(res.problems[0]);
     const deletion = r.type === "deletion";
-    const name = NAME[deletion ? r.ref.split(":")[0] : r.kind] ?? "record";
+    const name = NAME[!deletion ? r.kind : r.ref.startsWith("item:") ? "gone" : r.ref.split(":")[0]] ?? "record";
     const excerpt = !deletion && r.fields && r.fields.kind === "chunk";
     const title = deletion ? `Receipt for a deleted ${name}` : `Receipt for a ${excerpt ? "conversation excerpt" : name}`;
     document.title = title;
@@ -250,7 +250,7 @@ if (typeof document !== "undefined") (() => {
       parts.push(h("h2", {}, "What was deleted"),
         facts([["id", r.ref, "hash"], ["deleted", when(r.deletedAt)], ["deleted together", Array.isArray(r.refs) ? n(r.refs.length, "record") : null], ["recovery copies", r.recoveryEnds ? `end on ${r.recoveryEnds}` : "none kept by this server"]]),
         h("h2", {}, "What that means"),
-        h("p", {}, "The records were deleted together with the random salt their hashes were made with. What is left in the chain is their ids, times and hashes. Without the salt, a guess at the text cannot be tested against those hashes."),
+        h("p", {}, "The check covers one thing: the chain records these deletions at this time. The rest is stated by the server and cannot be seen from a receipt: that it removed the records together with the random salt their hashes were made with. What is left in the chain is their ids, times and hashes. Without the salt, a guess at the text cannot be tested against those hashes."),
         r.recoveryEnds
           ? h("p", {}, `The database can be restored to any moment of the past ${n(Number(r.recoveryDays), "day")}. Until ${r.recoveryEnds}, whoever runs the server could still bring the records and their salt back that way.`)
           : h("p", {}, "This server keeps no recovery copies of its database itself. Backups made by the person who runs it are not covered here."),

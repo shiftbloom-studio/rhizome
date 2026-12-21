@@ -180,8 +180,9 @@ explorer.get("/items/:id/receipt.html", async (c) => {
   const html = page?.ok ? await page.text() : "";
   if (!html.includes(DATA_SLOT)) return json(c, 404, "this server has no checker page (run npm run build:web)");
   const name = `rhizome-${res.receipt.type === "deletion" ? "deletion-" : ""}receipt-${id.replace(/[^A-Za-z0-9_-]/g, "")}.html`;
+  // Not sent as text/html: Cloudflare adds a script of its own to HTML on the way, and this file is to be kept.
   return new Response(offlineFile(html, res.receipt), {
-    headers: { "content-type": "text/html; charset=utf-8", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox" },
+    headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox" },
   });
 });
 
