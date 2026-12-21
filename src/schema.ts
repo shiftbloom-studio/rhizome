@@ -963,4 +963,10 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (clock, scope, topic, kind, source, b_from, b_to)
   ) WITHOUT ROWID;
   ` + spanTriggers("known") + spanTriggers("true"),
+  // 24: the notes in the person's own hand (saidBy: typed in the explorer, or from a folder they brought
+  // in), so the map counts them per building without reading the agents' notes.
+  `
+  CREATE INDEX items_said ON items (scope, topic, note_kind, origin)
+    WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*';
+  `,
 ];

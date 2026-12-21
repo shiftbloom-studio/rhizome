@@ -98,7 +98,7 @@ const CARE: (Class & { within: number })[] = [
   { key: "care-older", label: "looked after longer ago", color: "#E3BFC8", shape: "leaf", within: Number.POSITIVE_INFINITY },
 ];
 const UNREAD: Class = { key: "care-never", label: "not read by dreaming yet", color: OTHER, shape: "leaf" };
-/** The overview of a large memory counts notes by source, kind, state and age; who wrote or typed them shows in an opened district. */
+/** The overview of a large memory counts notes by source, kind, state, age and whose hand they are in; which agent wrote them shows in an opened district. */
 const UNOPENED: Class = { key: "unopened", label: "open a district to see", color: "#E4DADD", shape: "leaf" };
 const UNDATED: Class = { key: "undated", label: "no date", color: OTHER, shape: "leaf" };
 
@@ -114,7 +114,7 @@ export type WallList = readonly { name: string; scopes: readonly string[] }[];
 function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n: GraphNode) => Class {
   const pick = (list: Class[], key: string | null, rest: string): Class => list.find((c) => c.key === key) ?? { key: "other", label: rest, color: OTHER, shape: "leaf" };
   if (id === "source") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(SOURCE, n.trust, "another source"));
-  if (id === "said") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : n.stands ? UNOPENED : pick(SAID, n.said_by ? `said-${n.said_by}` : null, "not known"));
+  if (id === "said") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : n.stands && !n.said_by ? UNOPENED : pick(SAID, n.said_by ? `said-${n.said_by}` : null, "not known"));
   if (id === "kind") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(KIND, n.kind, "another kind"));
   if (id === "state") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(STATE, n.status, "another state"));
   if (id === "glance") {
@@ -169,9 +169,14 @@ function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n
   };
 }
 
+/** The classes a reading always has, in the order of its legend. */
+function classesOf(id: ReadingId): readonly Class[] {
+  return id === "glance" ? GLANCE : id === "source" ? SOURCE : id === "said" ? SAID : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : id === "care" ? CARE : [];
+}
+
 /** Legend order: a reading's own classes as listed, then the busiest first, conversations and entities last. */
 function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
-  const fixed = id === "glance" ? GLANCE : id === "source" ? SOURCE : id === "said" ? SAID : id === "kind" ? KIND : id === "state" ? STATE : id === "age" ? AGE : id === "care" ? CARE : [];
+  const fixed = classesOf(id);
   const rank = (s: Swatch) => {
     const i = fixed.findIndex((c) => c.key === s.key);
     if (i >= 0) return i;
@@ -202,8 +207,8 @@ export function readGraph(graph: Graph, id: ReadingId, now: number, walls: WallL
 
 /**
  * The reading of a large memory: the leaves of `drawn` get their classes, but the legend counts every note of
- * the memory. `marks` is the overview without an opened district. Sources, kinds and states are counted on the
- * server and exact; the rest follows from the marks and says so.
+ * the memory. `marks` is the overview without an opened district. Sources, kinds, states and whose hand a note is in
+ * are counted on the server and exact, also where they are too few for a mark; the rest follows from the marks and says so.
  */
 export function readCity(drawn: Graph, marks: Graph, cells: readonly MapCell[], id: ReadingId, now: number, walls: WallList = []): Reading {
   const here = readGraph(drawn, id, now, walls);
@@ -211,14 +216,14 @@ export function readCity(drawn: Graph, marks: Graph, cells: readonly MapCell[], 
   const exact = new Map<string, number>();
   for (const c of cells) {
     if (c.level !== "scope") continue;
-    const counts = id === "source" ? c.sources : id === "kind" ? c.kinds : id === "state" ? c.states : id === "glance" ? { disputed: c.states.disputed ?? 0, superseded: c.states.superseded ?? 0 } : {};
+    const counts = id === "source" ? c.sources : id === "kind" ? c.kinds : id === "state" ? c.states : id === "said" ? Object.fromEntries(Object.entries(c.said ?? {}).map(([k, n]) => [`said-${k}`, n])) : id === "glance" ? { disputed: c.states.disputed ?? 0, superseded: c.states.superseded ?? 0 } : {};
     for (const [key, n] of Object.entries(counts ?? {})) exact.set(key, (exact.get(key) ?? 0) + n);
   }
   const swatches = new Map(here.swatches.map((s) => [s.key, s]));
   for (const s of all.swatches) swatches.set(s.key, { ...s, about: true });
   for (const [key, count] of exact) {
-    const s = swatches.get(key);
-    if (s) swatches.set(key, { ...s, count, about: false });
+    const s = swatches.get(key) ?? classesOf(id).find((c) => c.key === key);
+    if (s && count > 0) swatches.set(key, { ...s, count, about: false });
   }
   return { id, swatches: [...swatches.values()].sort(order(id)), keyOf: here.keyOf };
 }

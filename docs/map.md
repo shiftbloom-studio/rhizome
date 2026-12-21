@@ -23,7 +23,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 
 | Endpoint | Answer |
 | --- | --- |
-| `GET /ui/api/map?scopes=a,b` | `{ cells }`: every non-empty cell with notes, states, sources, kinds, ages (this calendar month / the five before / the six before those / older), time range, top names, site |
+| `GET /ui/api/map?scopes=a,b` | `{ cells }`: every non-empty cell with notes, states, sources, kinds, `said` (typed by the person, from their folder, reported by an agent), ages (this calendar month / the five before / the six before those / older), time range, top names, site |
 | `GET /ui/api/map/notes?cell=&cursor=&limit=` | one page (max 500) of a topic's or building's notes, newest first, and `next` |
 | `GET /ui/api/map/district?scope=&limit=` | a scope's own notes as a graph with their links: contradicting notes first, then the newest of every topic in proportion to its size (default 1,200, max 2,000) |
 | `GET /ui/api/map/nodes?ids=a,b` | single notes (max 100) with the topic they stand on, to show a search hit that is not loaded |
@@ -34,13 +34,13 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 - Up to 2,000 notes the map is drawn note by note from `/ui/api/graph` (`web/src/canopyData.ts`), with
   sub-topics, links and conversations.
 - Above that it is drawn from cells (`web/src/cityData.ts`). Every leaf is a mark that stands for about the
-  same number of notes and carries their state, source and age in proportion; a contradiction always gets a
-  mark in its building. The line below the map says how many notes a leaf stands for.
+  same number of notes and carries their state, source and age in proportion; a contradiction gets a
+  mark wherever its building has more than one. The line below the map says how many notes a leaf stands for.
 - An opened district loads its own notes and shows its buildings. The other districts keep their marks.
   Regions come from the cells alone, so loading notes never changes them.
 - Search hits, a note from a link and the notes of the open journal are fetched one by one and drawn at
   their place. Choosing one opens its district and flies to it.
-- The legend counts states, sources and kinds exactly. Numbers read off the marks are written with "≈".
+- The legend counts states, sources, kinds and typed or reported notes exactly. Numbers read off the marks are written with "≈".
 - The time slider only fades marks by age on a large memory; the captions keep the count of today.
 
 ## As of any day
@@ -54,7 +54,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 
 The map answer also says `first`, the earliest day of that clock, where a dial can start.
 
-An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes. Some things are today's: the district a note stands in, its project, kind and trust. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
+An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes; `said` is absent. Some things are today's: the district a note stands in, its project, kind and trust. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
 
 `map_spans` (migration 23) counts notes per building, source and clock by the bucket (2^31 ms, 24.9 days) their time starts and ends in; triggers keep it. The notes that start or end inside the asked bucket are looked up by index, from the side of the day that holds fewer, so every day is exact and a big import on one day does not slow it down. `items.known_from` says since when a note has its present wording.
 
