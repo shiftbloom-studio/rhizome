@@ -5,7 +5,7 @@ import { TRUST_COLOR } from "./colors";
 import { DecisionCard } from "./Decision";
 import { ReviseForm } from "./Journal";
 import { STORY_KINDS, type Step, storyOf } from "./story";
-import type { Detail, Neighbour } from "./types";
+import type { Detail, MemoryItem, Neighbour } from "./types";
 
 const RELATION: Record<string, { out: string; in: string }> = {
   supersedes: { out: "replaces", in: "replaced by" },
@@ -23,6 +23,13 @@ const TRUST_LABEL: Record<string, string> = {
   agent_inference: "an agent concluded it",
   tool: "from a tool",
 };
+
+/** Whether the person typed a note or an agent reported it. */
+function saidBy(item: MemoryItem): string {
+  if (item.saidBy === "user") return "typed by you";
+  if (item.saidBy === "file") return "from a folder you brought in";
+  return item.trust === "user_explicit" ? `reported by ${item.agent}, as your words` : `reported by ${item.agent}`;
+}
 
 const date = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -55,7 +62,8 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
     setDetail(await api.detail(id));
   };
 
-  const reload = () => void api.detail(id).then(setDetail).catch((e) => setError(String(e.message)));
+  // An answer for a card that was left in the meantime is dropped: Forget and Revise act on the open one.
+  const reload = () => void api.detail(id).then((d) => setDetail((shown) => (shown && "item" in shown && shown.item.id === id ? d : shown))).catch((e) => setError(String(e.message)));
   const failed = (e: unknown) => onChanged(`Not changed: ${(e as Error).message}.`);
   const revise = async (content: string) => {
     try {
@@ -99,6 +107,7 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
           <dl className="facts">
             <dt>source</dt>
             <dd><i className="dot" style={{ background: TRUST_COLOR[detail.item.trust] }} />{TRUST_LABEL[detail.item.trust] ?? detail.item.trust}</dd>
+            {detail.item.saidBy && <><dt>said by</dt><dd>{saidBy(detail.item)}</dd></>}
             <dt>written by</dt><dd>{detail.item.agent} · {detail.item.provider}{detail.item.origin === "extracted" ? " (extracted)" : detail.item.origin === "import" ? " (imported)" : ""}</dd>
             <dt>when</dt><dd>{date(detail.item.tEvent)}</dd>
             <dt>importance</dt><dd><span className="meter"><span style={{ width: `${Math.round(detail.item.importance * 100)}%` }} /></span>{detail.item.importance.toFixed(2)}</dd>

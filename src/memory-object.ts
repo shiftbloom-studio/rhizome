@@ -269,6 +269,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
+  /** Notes only: whose hand it is in, see saidBy. */
+  saidBy: SaidBy | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;
@@ -305,6 +307,8 @@ export interface GraphNode {
   weight: number;
   /** Notes only: when dreaming last read the note, or null when it never has. */
   dreamed_at?: string | null;
+  /** Notes only: whose hand it is in, see saidBy. */
+  said_by?: SaidBy;
 }
 
 export interface GraphEdge {
@@ -389,6 +393,11 @@ function recallCondition(t: string, window?: { from: number; to: number }, asOf?
   }
   return { sql: parts.join(" AND "), args };
 }
+/**
+ * How far a stored importance may lag behind the decayed one before reflection writes it. Decay moves
+ * most memories by a thousandth or two a night; writing each step would rewrite the whole memory nightly.
+ */
+const IMPORTANCE_LAG = 0.01;
 const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
@@ -481,6 +490,10 @@ interface ReasonEffects {
 
 /** Notes one decision can rest on. */
 export const MAX_REASONS = 20;
+/** Notes proposed as reasons to an agent that remembers a decision without any. */
+const PROPOSED_REASONS = 5;
+/** The newest touches looked through for the notes a conversation was given. */
+const PROPOSE_TOUCHES = 2000;
 
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
@@ -634,6 +647,12 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("UPDATE meta SET value = '19' WHERE key = 'schema_version'");
     });
     return 19;
+  }
+
+  /** For the health check (src/health.ts): an answer means this memory started. Gives nothing away. */
+  ping(): true {
+    this.sql.exec("SELECT 1 FROM items LIMIT 1").toArray();
+    return true;
   }
 
   private userId(client: Client): string {
@@ -969,7 +988,7 @@ export class MemoryObject extends DurableObject<Env> {
     return inside ? { id, chunks: parts.length, scope: inside, wanted } : { id, chunks: parts.length };
   }
 
-  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string }> {
+  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }> {
     this.userId(client);
     const content = input.content.trim();
     if (!content) throw new Error("note is empty");
@@ -981,6 +1000,24 @@ export class MemoryObject extends DurableObject<Env> {
     const target = input.scope;
     const inside = input.track ? this.writeInside(client, input.track, target, now) : null;
     if (inside) input = { ...input, scope: inside };
+    const where = inside ? { scope: inside, heldFor: target } : {};
+    // An agent names the reasons in a second call, with the same words: they go to the decision it already wrote.
+    const written = input.track && reasons.length
+      ? this.sql.exec("SELECT id FROM items WHERE kind = 'note' AND note_kind = 'decision' AND status IN ('active', 'disputed') AND client_id = ? AND scope = ? AND content = ? ORDER BY created_at DESC LIMIT 1", client.id, input.scope, content).toArray()[0]
+      : undefined;
+    if (written) {
+      const decision = String(written.id);
+      const had = new Set(this.reasonsOf(decision).map((r) => r.id));
+      const added = reasons.filter((r) => r !== decision && !had.has(r));
+      if (added.length && had.size + added.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
+      this.ctx.storage.transactionSync(() => {
+        for (const r of added) this.link(r, decision, "supports", 1, now);
+        this.askAboutReasons(decision, now);
+        this.audit(client, "reasons.add", { id: decision, reasons: added });
+      });
+      return { id: decision, ...where };
+    }
+    const given = input.track && input.kind === "decision" && !reasons.length ? this.givenNotes(client, input.track, input.scope, content, now) : [];
     this.ctx.storage.transactionSync(() => {
       this.insertNote(client, id, { ...input, content }, now);
       if (inside) this.hold(id, inside, target, "remember", now);
@@ -989,7 +1026,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
     });
     await this.kick();
-    return inside ? { id, scope: inside, heldFor: target } : { id };
+    return { id, ...where, ...(given.length ? { given } : {}) };
   }
 
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
@@ -2195,7 +2232,7 @@ export class MemoryObject extends DurableObject<Env> {
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id FROM items
          WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
          ORDER BY importance DESC, t_event DESC LIMIT ?`,
         scopeJson,
@@ -2218,6 +2255,7 @@ export class MemoryObject extends DurableObject<Env> {
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
         dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
+        said_by: saidBy(n),
       });
     }
     for (const e of episodes) {
@@ -5069,7 +5107,7 @@ export class MemoryObject extends DurableObject<Env> {
     let restored = 0;
     if (!("archived" in report)) this.ctx.storage.transactionSync(() => {
       for (const r of this.sql
-        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, created_at, updated_at, last_accessed, status FROM items WHERE status != 'superseded'")
+        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, created_at, updated_at, last_accessed, status, importance FROM items WHERE status != 'superseded'")
         .toArray()) {
         const input = {
           trust: String(r.trust), kind: r.kind as "chunk" | "note", confirmations: Number(r.confirmations), accessCount: Number(r.access_count),
@@ -5085,8 +5123,10 @@ export class MemoryObject extends DurableObject<Env> {
             // The index may have dropped the vector while the chunk was archived: write it again.
             this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", r.id, Date.now());
           }
+          this.sql.exec("UPDATE items SET importance = ?, status = ? WHERE id = ?", value, status, r.id);
+        } else if (Math.abs(value - Number(r.importance)) >= IMPORTANCE_LAG) {
+          this.sql.exec("UPDATE items SET importance = ? WHERE id = ?", value, r.id);
         }
-        this.sql.exec("UPDATE items SET importance = ?, status = ? WHERE id = ?", value, status, r.id);
       }
     });
     report.archived ??= archived;
@@ -6403,6 +6443,36 @@ export class MemoryObject extends DurableObject<Env> {
     return [...out];
   }
 
+  /**
+   * The notes this conversation was given lately that share most words with a decision, as
+   * proposals for its reasons. With a conversation handle only that conversation's reads count:
+   * others of the same connector stay out. Without one, what the connector was given within
+   * WINDOW_MS counts, and no note from behind another wall than the decision's. Read from the
+   * touch log, no model involved.
+   */
+  private givenNotes(client: Client, track: Tracked, scope: string, decision: string, now: number): { id: string; content: string }[] {
+    const terms = keywordTerms(decision);
+    const walls = this.walls();
+    const wall = wallOf(scope, walls);
+    const [session, since] = track.conversation ? [track.conversation, now - HANDLE_TTL_MS] : [null, now - WINDOW_MS];
+    return this.sql
+      .exec(
+        `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?1) t
+         JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
+         WHERE t.kind = 'read' AND t.client_id = ?2 AND t.at > ?3 AND (?4 IS NULL OR t.session = ?4)
+         GROUP BY i.id ORDER BY last DESC`,
+        PROPOSE_TOUCHES, client.id, since, session,
+      )
+      .toArray()
+      .filter((r) => can(client, "read", String(r.scope)) && [null, wall].includes(wallOf(String(r.scope), walls)))
+      .filter((r) => !sameText(r.content, decision))
+      .map((r) => ({ id: String(r.id), content: String(r.content), shared: keywordCoverage(terms, String(r.content)) }))
+      .filter((r) => r.shared > 0)
+      .sort((a, b) => b.shared - a.shared)
+      .slice(0, PROPOSED_REASONS)
+      .map(({ id, content }) => ({ id, content }));
+  }
+
   /** Sets what a decision rests on. Reasons the client cannot read stay as they are. Null when there is no such note. */
   setReasons(client: Client, id: string, reasons: string[]): { id: string; reasons: string[] } | null {
     this.userId(client);
@@ -7056,6 +7126,18 @@ function toLoop(r: Row) {
   };
 }
 
+/**
+ * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
+ * from a folder the person brought in there, `agent` reported it. Only the explorer's own sign-in
+ * counts for the person: what an agent files as said by them (trust user_explicit) is still the
+ * agent's report, and so is a note of a connector that calls itself "web".
+ */
+export type SaidBy = "user" | "file" | "agent";
+export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
+  if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
+  return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
+}
+
 function toItem(r: Row): MemoryItem {
   return {
     id: String(r.id),
@@ -7070,6 +7152,7 @@ function toItem(r: Row): MemoryItem {
     tEvent: iso(r.t_event),
     status: String(r.status ?? "active"),
     origin: String(r.origin ?? "agent"),
+    saidBy: r.kind === "note" ? saidBy(r) : null,
     importance: Number(r.importance ?? 0.5),
     confirmations: Number(r.confirmations ?? 1),
     supersededBy: (r.superseded_by as string | null) ?? null,

@@ -124,6 +124,24 @@ describe("reasons of decisions", () => {
     expect(open()).toMatchObject([{ note: d, other: null }]);
   });
 
+  it("proposes the notes an agent was given, and takes the reasons in a second call", async () => {
+    const agent: Client = { ...me, id: "c1", agent: "claude", provider: "anthropic" };
+    const price = await add("The Hetzner host costs 20 euros a month.");
+    await add("Lunch is at noon.");
+    const track = { conversation: "s1" };
+    expect((await mo.addNote(agent, { scope: "project:shop", content: "Unrelated to anything given.", kind: "decision", track })).given).toBeUndefined();
+    await mo.recall(agent, { query: "Hetzner host costs, lunch noon", scopes: ["project:shop"], track });
+    const content = "We stay with the Hetzner host.";
+    const first = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track });
+    expect(first.given).toEqual([{ id: price, content: "The Hetzner host costs 20 euros a month." }]);
+    // Another conversation of the same connector was not given it.
+    const other = { conversation: "s2" };
+    expect((await mo.addNote(agent, { scope: "project:shop", content: "The Hetzner host is fine.", kind: "decision", track: other })).given).toBeUndefined();
+    const second = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track, reasons: [price] });
+    expect(second.id).toBe(first.id);
+    expect(links(first.id)).toEqual([price]);
+  });
+
   it("revises a note by hand: the old one becomes history, its decisions are asked, a decision takes its reasons along", async () => {
     const a = await add("The team is two people.");
     const d = await add("We work without tickets.", [a]);

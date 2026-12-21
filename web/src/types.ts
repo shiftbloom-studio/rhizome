@@ -16,6 +16,8 @@ export interface GraphNode {
   t: string | null;
   /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
   dreamed_at?: string | null;
+  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. Absent on older servers. */
+  said_by?: "user" | "file" | "agent";
   weight: number;
 }
 
@@ -101,6 +103,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
+  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. */
+  saidBy?: "user" | "file" | "agent" | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;
