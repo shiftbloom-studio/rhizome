@@ -54,6 +54,8 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .search input::placeholder { color: var(--ink40); }
 .search kbd { font: 11px var(--mono); color: var(--ink40); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 .who { display: flex; align-items: center; gap: 14px; }
+/* For what stands in the side panel, which narrow screens do not show. */
+.who .narrow { display: none; }
 
 .side { position: absolute; top: 92px; left: 16px; bottom: 16px; width: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; padding: 20px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; z-index: 20; }
 .side h2 { margin: 0 0 10px; }
@@ -198,7 +200,10 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
   .bar { flex-wrap: wrap; }
   .who .label { display: none; }
   .side { display: none; }
-  .results, .detail { left: 16px; width: auto; top: 140px; }
+  .who { flex-wrap: wrap; }
+  .who .narrow { display: inline-block; }
+  /* The header wraps to a height of its own here, so an open panel lies over it: its close button is never covered. */
+  .results, .detail { left: 16px; width: auto; top: 16px; z-index: 40; }
   .empty { padding-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

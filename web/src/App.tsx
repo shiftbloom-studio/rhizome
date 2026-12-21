@@ -311,6 +311,14 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const toggleChecklist = () => {
+    const projects = scopes?.filter((s) => s.startsWith("project:"));
+    setChecking(checking ? null : { scope: projects?.length === 1 ? projects[0]! : null });
+    setJournal(null);
+    setImporting(null);
+    setSelected(null);
+    setResult(null);
+  };
   const openFolder = (picked: { name: string; files: Picked[] }) => {
     setImporting(picked);
     setChecking(null);
@@ -498,6 +506,7 @@ export function App() {
         </form>
         <div className="who">
           <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
+          {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
             ref={folderInput}
@@ -640,14 +649,7 @@ export function App() {
             <button
               className="btn ghost"
               aria-pressed={checking !== null}
-              onClick={() => {
-                const picked = scopes?.filter((s) => s.startsWith("project:"));
-                setChecking(checking ? null : { scope: picked?.length === 1 ? picked[0]! : null });
-                setJournal(null);
-                setImporting(null);
-                setSelected(null);
-                setResult(null);
-              }}
+              onClick={toggleChecklist}
             >
               {checking ? "Close the checklist" : "Look through a project"}
             </button>
