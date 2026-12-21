@@ -57,6 +57,7 @@ function marksOf(c: MapCell, unit: number, now: number): GraphNode[] {
   const m = Math.max(1, Math.round(c.notes / unit));
   const states = deal(["active", "disputed", "superseded", ...Object.keys(c.states)].filter((k, i, all) => k !== "archived" && all.indexOf(k) === i).map((k) => [k, c.states[k] ?? 0] as const), m, "disputed");
   const sources = deal(Object.entries(c.sources), m);
+  const said = c.said ? deal(Object.entries(c.said), m, "user") : [];
   const ages = deal([["month", c.ages.month], ["half", c.ages.half], ["year", c.ages.year], ["older", c.ages.older]], m);
   const from = Date.parse(c.from), to = Date.parse(c.to);
   const d = new Date(now);
@@ -74,6 +75,7 @@ function marksOf(c: MapCell, unit: number, now: number): GraphNode[] {
     return {
       id: `mark:${c.id}:${i}`, type: "note", label: `${plural(stands, "note", "notes")} · ${c.kind}`, scope: c.scope, topic: c.topic, kind: c.kind ?? "note",
       trust: sources[i] ?? null, status: states[i] ?? "active", importance: 0.5, agent: null, provider: null, t: new Date(t).toISOString(), weight: 1, stands,
+      ...(said[i] ? { said_by: said[i] as GraphNode["said_by"] } : {}),
     };
   });
 }
