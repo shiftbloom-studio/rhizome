@@ -7,7 +7,7 @@ import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
-import { activeFields, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
+import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { cellNotes, locate, mapCells, rebuildMap } from "./map";
@@ -1028,9 +1028,12 @@ export class MemoryObject extends DurableObject<Env> {
     const projectScope = input.project ? `project:${input.project}` : null;
     const walled = new Set<string>();
     // Walls rule 3: what a conversation inside a wall, or work in a walled project, says stays there.
-    const keepInside = (target: string): string => {
+    // An atom can name its project itself, as a name rather than a slug.
+    const keepInside = (target: string, named?: string): string => {
+      const own = named === undefined ? [] : [named.toLowerCase(), fold(named).replaceAll(" ", "-")].map((n) => `project:${n}`);
       const inside =
-        (input.track ? this.writeInside(client, input.track, target, now) : null) ?? (projectScope && heldTarget(projectScope, target, walls) !== null ? projectScope : null);
+        (input.track ? this.writeInside(client, input.track, target, now) : null) ??
+        [projectScope, ...own].find((p) => p !== null && heldTarget(p, target, walls) !== null) ?? null;
       if (inside === null) return target;
       walled.add(target);
       return inside;
@@ -1069,7 +1072,10 @@ export class MemoryObject extends DurableObject<Env> {
       if (missing) errors.push({ atom: atoms.findIndex((a) => a.atom === atom), ...(atom.ref !== undefined ? { ref: atom.ref } : {}), field: "links", message: `nothing found under ${missing.to}` });
     }
     if (errors.length) return { ok: false, errors: errors.slice(0, MAX_ATOMS) };
-    for (const a of atoms) a.scope = keepInside(a.scope);
+    for (const a of atoms) {
+      const project = a.atom.values.find((v) => v.field === "project");
+      a.scope = keepInside(a.scope, project?.kind === "name" ? project.text : undefined);
+    }
     const blocked = atoms.findIndex((a) => !can(client, "write", a.scope));
     if (blocked >= 0) return { ok: false, errors: [{ atom: blocked, field: "scope", message: `it has to stay behind a wall, and this connection may not write to ${atoms[blocked]!.scope}` }] };
 
@@ -1986,8 +1992,8 @@ export class MemoryObject extends DurableObject<Env> {
       const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
       let atoms = 0;
       this.ctx.storage.transactionSync(() => {
+        atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
         for (const n of notes) this.dropNote(n.id, now, dropped);
-        atoms = this.atoms.forget(this.atoms.ofEpisode(id).filter((a) => can(client, "write", this.atoms.scopeOf(a)!)));
         for (const c of chunks) this.dropDerived(c);
         this.dropDerived(id);
         this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
@@ -2023,6 +2029,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
+      dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
       this.dropNote(target, now, dropped);
       this.audit(client, "forget.item", { id });
       this.dropOrphanEntities();
@@ -2031,6 +2038,11 @@ export class MemoryObject extends DurableObject<Env> {
     this.afterDrop(dropped);
     await this.kick();
     return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id) } : { deleted: dropped.deleted };
+  }
+
+  /** Forgets the atoms that were taken from these conversations and notes and from nothing else. */
+  private dropAtomsFrom(client: Client, sources: string[]): number {
+    return this.atoms.forget(this.atoms.takeFrom(sources).filter((a) => can(client, "write", this.atoms.scopeOf(a)!)));
   }
 
   private async forgetAtom(client: Client, id: string): Promise<{ deleted: number }> {

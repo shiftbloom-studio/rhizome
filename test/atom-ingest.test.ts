@@ -121,6 +121,26 @@ describe("record", () => {
     const r = await record({ project: "acme", atoms: [{ claim: "The budget is 60,000 euros.", mode: "fact", scope: "profile" }] });
     expect(r.atoms[0]!.scope).toBe("project:acme");
     expect(r.walled).toEqual(["profile"]);
+    // The project can also stand in the atom alone.
+    const named = await record({ atoms: [{ claim: "The deadline is in May.", mode: "fact", context: { project: "Acme" } }] });
+    expect(named.atoms[0]!.scope).toBe("project:acme");
+  });
+
+  it("forgets atoms with the note or conversation they came from, unless another one says so too", async () => {
+    const note = await mo.addNote(client, { scope: "profile", content: "Is allergic to nuts." });
+    await record({ atoms: [{ claim: "The user is allergic to nuts.", mode: "fact", links: [{ to: note.id, rel: "source" }] }] });
+    await mo.forget(client, note.id);
+    expect(count("atoms") + count("vocab")).toBe(0);
+
+    const say = async (sessionId: string) => {
+      const res = await mo.recordAtoms(client, { atoms: [likes(1)], scope: "profile", sessionId, transcript: { text: "user: tabs please" } });
+      return res.ok ? res.episode! : "";
+    };
+    const [first, second] = [await say("s1"), await say("s2")];
+    await mo.forget(client, first);
+    expect(count("atoms")).toBe(1);
+    await mo.forget(client, second);
+    expect(count("atoms") + count("vocab") + count("atom_links")).toBe(0);
   });
 
   it("forgets an atom with its names, core, links and vectors, and brings back what it replaced", async () => {
