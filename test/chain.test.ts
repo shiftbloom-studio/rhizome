@@ -106,6 +106,22 @@ describe("write chain", () => {
     expect(check.problems.join("\n")).toMatch(/covers entries that are missing|latest chain entry does not match/);
   });
 
+  it("covers the author of a foreign note and leaves every other leaf as it was", async () => {
+    const { db, mo } = setup();
+    const { id: own } = await mo.addNote(web, { scope: "project:billing", content: "Invoices go out on the first.", author: { id: "u1", name: "Holder" } });
+    const { id } = await mo.addNote(web, { scope: "project:billing", content: "Dunning starts after 14 days.", author: { id: "u2", name: "Anna" } });
+    const authorOf = async (x: string) => ((await mo.detail(web, x)) as { item: { author: unknown } }).item.author;
+    expect(await authorOf(own)).toBeNull();
+    expect(await authorOf(id)).toEqual({ id: "u2", name: "Anna" });
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+    db.prepare("UPDATE items SET author = NULL WHERE id = ?").run(id);
+    expect((await mo.chainVerify(web)).problems).toEqual([`item:${id}: the row was changed outside the chain`]);
+    // The name goes with the author's last note.
+    db.prepare("UPDATE items SET author = 'u2' WHERE id = ?").run(id);
+    await mo.forget(web, id);
+    expect(db.prepare("SELECT * FROM people").all()).toEqual([]);
+  });
+
   it("starts a chain for an existing memory without back-dating it", async () => {
     const { db, state } = fakeState();
     // The migration before the chain's (its number may move when other migrations land first).
