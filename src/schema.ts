@@ -963,7 +963,21 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (clock, scope, topic, kind, source, b_from, b_to)
   ) WITHOUT ROWID;
   ` + spanTriggers("known") + spanTriggers("true"),
-  // 24: the notes in the person's own hand (saidBy: typed in the explorer, or from a folder they brought
+  // 24: the author of a note, once a memory can hold notes somebody else wrote. NULL is the holder,
+  // so every existing row is right as it stands. Set on insert and never changed. `people` keeps the
+  // names of foreign authors, so a name outlives the account; it goes with the author's last note.
+  `
+  ALTER TABLE items ADD COLUMN author TEXT;
+  CREATE INDEX items_author ON items (author) WHERE author IS NOT NULL;
+  CREATE TABLE people (
+    id   TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+  );
+  CREATE TRIGGER items_author_ad AFTER DELETE ON items WHEN old.author IS NOT NULL BEGIN
+    DELETE FROM people WHERE id = old.author AND NOT EXISTS (SELECT 1 FROM items WHERE author = old.author);
+  END;
+  `,
+  // 25: the notes in the person's own hand (saidBy: typed in the explorer, or from a folder they brought
   // in), so the map counts them per building without reading the agents' notes.
   `
   CREATE INDEX items_said ON items (scope, topic, note_kind, origin)

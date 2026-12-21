@@ -156,7 +156,7 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
   return inOrder(out);
 }
 
-/** Only the person's own notes are read, from an index that holds nothing else (migration 24); the rest are the agents'. */
+/** Only the person's own notes are read, from an index that holds nothing else (migration 25); the rest are the agents'. */
 function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: string) {
   for (const c of cells.values()) c.said = { user: 0, file: 0, agent: c.notes };
   for (const r of sql

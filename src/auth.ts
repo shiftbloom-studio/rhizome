@@ -18,13 +18,13 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
   if (!key.startsWith(KEY_PREFIX)) return null;
   const hash = await sha256Hex(key);
   const row = await env.CONTROL_DB.prepare(
-    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, u.suspended_at
+    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, k.label, u.suspended_at
        FROM api_keys k JOIN clients c ON c.id = k.client_id JOIN users u ON u.id = c.user_id
       WHERE k.hash = ? AND k.revoked_at IS NULL AND c.revoked_at IS NULL
         AND (k.expires_at IS NULL OR k.expires_at > ?)`,
   )
     .bind(hash, Date.now())
-    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; suspended_at: number | null }>();
+    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; label: string | null; suspended_at: number | null }>();
   if (!row) return null;
   if (row.suspended_at) throw new SuspendedError();
   const now = Date.now();
@@ -33,7 +33,7 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
     if (ctx) ctx.waitUntil(touch);
     else await touch;
   }
-  return { id: row.id, userId: row.user_id, name: row.name, agent: row.agent, provider: row.provider, grants: parseGrants(row.grants) };
+  return { id: row.id, userId: row.user_id, name: row.name, agent: row.agent, provider: row.provider, grants: parseGrants(row.grants), ...(row.label && row.label !== "oauth" ? { label: row.label } : {}) };
 }
 
 export function parseGrants(json: string): Grants {
