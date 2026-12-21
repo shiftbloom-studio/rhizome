@@ -5,11 +5,14 @@
 // Authentication happens before this module: the caller passes the client that
 // the bearer token (API key or OAuth access token) belongs to.
 
+import type { DeletionNotice } from "./receipts";
 import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
-import type { MemoryItem, NoteKind, Trust } from "./memory-object";
+import type { AtomError, MemoryItem, NoteKind, RecordAtomsInput, RecordAtomsResult, Trust } from "./memory-object";
 import { MAX_REASONS, NOTE_KINDS } from "./memory-object";
 import { agentScope, can, isValidSlug, recallScopes, type Client } from "./scopes";
 import { isValidDue, MAX_LOOP_CHARS, MAX_OUTCOME_CHARS } from "./loops";
+import { activeFields, GROUPS, MAX_ATOM_LINKS, MAX_NAME_CHARS, offered, RELATIONS, type Field, type Registry } from "./atoms";
+import { connectionName, MAX_ATOMS } from "./atom-store";
 import type { McpStat } from "./analytics";
 import { parseRangeBound } from "./timewindow";
 import type { Tracked } from "./walls";
@@ -42,7 +45,7 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
   ): Promise<{ added: number; skipped: number; scope?: string; heldFor?: string }>;
-  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }>;
+  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }>;
   scopes(client: Client): Promise<string[]> | string[];
   /** Open loops (OPEN_LOOPS=on). */
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
@@ -51,6 +54,8 @@ export interface MemoryApi {
   listOrders?(client: Client, scopes: string[]): Promise<{ version: string; orders: Order[] }> | { version: string; orders: Order[] };
   addOrder?(client: Client, input: { scope: string; rule: unknown; state?: OrderState }): Promise<Order> | Order;
   checkToolCall?(client: Client, scopes: string[], call: ToolCall, session?: string): Promise<Decision | null> | Decision | null;
+  /** Atoms (ATOMS=on, src/atoms.ts). */
+  recordAtoms?(client: Client, input: RecordAtomsInput): Promise<RecordAtomsResult>;
   /** Records (RECORDS=on, src/records.ts). */
   queryRecords?(
     client: Client,
@@ -68,6 +73,8 @@ export interface McpOptions {
   intent?: boolean;
   /** Offer query_records (RECORDS=on). */
   records?: boolean;
+  /** Offer record (ATOMS=on), with these fields. */
+  atoms?: Registry;
 }
 
 interface JsonRpcRequest {
@@ -373,6 +380,71 @@ export const RECORD_TOOLS = [
   },
 ] as const;
 
+/** One field as JSON Schema. Every value comes with its description, so an agent sees the instance's own lists. */
+function fieldSchema(f: Field): Record<string, unknown> {
+  const list = offered(f);
+  const described = list.length ? `${f.description} ${list.map((v) => `${v.key}: ${v.description}`).join(" ")}` : f.description;
+  const one = (description?: string): Record<string, unknown> => {
+    const d = description ? { description } : {};
+    if (f.type === "enum") return { type: "string", enum: list.map((v) => v.key), ...d };
+    if (f.type === "scale" || f.type === "number") {
+      return { type: f.type === "scale" ? "integer" : "number", ...(f.min !== undefined ? { minimum: f.min } : {}), ...(f.max !== undefined ? { maximum: f.max } : {}), ...d };
+    }
+    if (f.type === "ref") {
+      return { type: "object", properties: { type: { type: "string", enum: list.map((v) => v.key) }, id: { type: "string", maxLength: 500 } }, required: ["type", "id"], additionalProperties: false, ...d };
+    }
+    return { type: "string", ...(f.type === "date" ? {} : { maxLength: f.type === "entity" ? MAX_NAME_CHARS : f.maxLength }), ...d };
+  };
+  return f.many === undefined ? one(described) : { type: "array", maxItems: f.many, items: one(), description: described };
+}
+
+/** The record tool. Its atom schema is built from the instance's field registry. */
+export function recordTool(registry: Registry) {
+  const fields = activeFields(registry).filter((f) => f.filledBy !== "server");
+  const properties: Record<string, unknown> = {
+    ref: { type: "string", maxLength: 40, description: "Your own short label, e.g. a1, so other atoms of this call can link to it." },
+  };
+  for (const f of fields.filter((x) => !x.group)) properties[f.key] = fieldSchema(f);
+  for (const g of GROUPS) {
+    const inside = fields.filter((f) => f.group === g);
+    if (inside.length) properties[g] = { type: "object", properties: Object.fromEntries(inside.map((f) => [f.key, fieldSchema(f)])), additionalProperties: false };
+  }
+  properties.said_by_user = { type: "boolean", default: false, description: "true only when the person said this explicitly in their own words." };
+  properties.scope = { ...scopeProp, description: `Where it belongs. ${scopeProp.description} Left out: the project when the call names one, else profile.` };
+  properties.links = {
+    type: "array",
+    maxItems: MAX_ATOM_LINKS,
+    items: { type: "object", properties: { to: { type: "string", description: "A ref of this call, or the id of an atom, note or conversation." }, rel: { type: "string", enum: RELATIONS } }, required: ["to", "rel"], additionalProperties: false },
+    description: "How it relates to others, read from this atom: because (its cause), supports (it is a reason for the other), led_to, part_of, refines, contradicts, same_as, blocked_by, source (what it was taken from).",
+  };
+  return {
+    name: "record",
+    title: "Record atoms",
+    description:
+      "Stores what a stretch of work or a conversation showed as atoms: single claims with typed fields. One claim per atom, in English, clear without the conversation. " +
+      "For work, record what you saw, what was decided and why, what happened with its outcome, and what was learned, linked with because and led_to. " +
+      "Leave a field out when you do not know it. If one atom is wrong none is stored, and the answer says what to correct. Never record secrets or credentials.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        atoms: { type: "array", minItems: 1, maxItems: MAX_ATOMS, items: { type: "object", properties, required: ["claim", "mode"], additionalProperties: false } },
+        project: projectProp,
+        conversation: conversationProp,
+        model: { type: "string", maxLength: 200, description: "The model you are." },
+      },
+      required: ["atoms"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  };
+}
+
+/** What is wrong with a list of atoms, one line per problem. */
+export function atomErrorText(errors: AtomError[]): string {
+  const where = (e: AtomError) => [...(e.atom >= 0 ? [`atom ${e.atom + 1}${e.ref ? ` (${e.ref})` : ""}`] : []), ...(e.field ? [e.field] : [])].join(", ");
+  return errors.map((e) => `${where(e)}: ${e.message}`).join("\n");
+}
+
 class ToolError extends Error {}
 class RpcError extends Error {
   constructor(public code: number, message: string) {
@@ -441,6 +513,7 @@ const text = (t: string, structured?: Record<string, unknown>): ToolResult => ({
 async function callTool(memory: MemoryApi, client: Client, name: string, args: Record<string, unknown>, opts: McpOptions): Promise<ToolResult> {
   if ((name === "open_loop" || name === "close_loop") && opts.loops && memory.openLoop && memory.closeLoop) return loopTool(memory, client, name, args);
   if (opts.orders && ORDER_TOOLS.some((t) => t.name === name)) return orderTool(memory, client, name, args);
+  if (name === "record" && opts.atoms && memory.recordAtoms) return atomsTool(memory, client, args);
   if (name === "query_records" && opts.records && memory.queryRecords) return recordsTool(memory, client, args);
   switch (name) {
     case "get_context": {
@@ -455,6 +528,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
         const orders = ordersText((await memory.listOrders(client, orderScopes(client, proj))).orders);
         if (orders) parts.push(orders);
       }
+      if (opts.atoms) parts.push(`This connection is called "${connectionName(client)}". record files atoms under that machine unless you name another one.`);
       const extra = {
         ...(res.conversation ? { conversation: res.conversation } : {}),
         ...(res.notices?.length ? { notices: res.notices } : {}),
@@ -584,7 +658,8 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (res.episode) {
         return text(`Removed the excerpt ${id} from search. The conversation ${res.episode} still holds its text: forget that id to delete it for good.`, { episode: res.episode });
       }
-      return text(`Forgot ${id}.`);
+      const ends = res.receipt?.recoveryEnds;
+      return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}`);
     }
     default:
       throw new RpcError(-32602, `unknown tool: ${name}`);
@@ -629,6 +704,24 @@ async function orderTool(memory: MemoryApi, client: Client, name: string, args: 
     default:
       throw new RpcError(-32602, `unknown tool: ${name}`);
   }
+}
+
+async function atomsTool(memory: MemoryApi, client: Client, args: Record<string, unknown>): Promise<ToolResult> {
+  if (!Array.isArray(args.atoms)) throw new ToolError("atoms must be a list");
+  const proj = project(args.project);
+  const res = await memory.recordAtoms!(client, {
+    atoms: args.atoms,
+    scope: proj ? `project:${proj}` : "profile",
+    project: proj,
+    sessionId: str(args.conversation, "conversation", 200)?.trim() || undefined,
+    model: str(args.model, "model", 200),
+    track: track(args),
+  });
+  if (!res.ok) throw new ToolError(`Nothing was recorded.\n${atomErrorText(res.errors)}`);
+  const said = { new: "new", same: "known already", update: "replaces", contradiction: "disagrees with", past: "already replaced by" } as const;
+  const lines = res.atoms.map((a) => `- ${a.ref ? `${a.ref}: ` : ""}${a.id} (${a.scope}) ${said[a.outcome]}${a.others ? ` ${a.others.join(", ")}` : ""}`);
+  const walled = res.walled ? `\nKept behind a wall instead of ${res.walled.join(", ")}: this work or conversation is inside it.` : "";
+  return text(`Recorded ${res.atoms.length} atom${res.atoms.length === 1 ? "" : "s"}.\n${lines.join("\n")}${walled}`, { atoms: res.atoms, ...(res.walled ? { walled: res.walled } : {}) });
 }
 
 function recordOut(r: RecordRow) {
@@ -757,7 +850,7 @@ async function handle(memory: MemoryApi, client: Client, req: JsonRpcRequest, ve
     case "ping":
       return {};
     case "tools/list": {
-      const tools = [...TOOLS, ...(opts.loops ? LOOP_TOOLS : []), ...(opts.orders ? ORDER_TOOLS : []), ...(opts.records && memory.queryRecords ? RECORD_TOOLS : [])];
+      const tools = [...TOOLS, ...(opts.loops ? LOOP_TOOLS : []), ...(opts.orders ? ORDER_TOOLS : []), ...(opts.records && memory.queryRecords ? RECORD_TOOLS : []), ...(opts.atoms && memory.recordAtoms ? [recordTool(opts.atoms)] : [])];
       if (!opts.intent) return { tools };
       return {
         tools: tools.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties, intent: intentProp } } })),

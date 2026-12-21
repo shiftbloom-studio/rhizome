@@ -19,6 +19,11 @@ export interface Env {
    * Notes written meanwhile get their vectors once models are on again. Default: models on.
    */
   MODELS?: string;
+  /**
+   * Days your backups of the database reach back, for deletion receipts (src/receipts.ts). On
+   * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
+   */
+  RECOVERY_DAYS?: string;
   /** Optional per-key rate limiter. */
   RATE_LIMITER?: RateLimit;
 
@@ -94,6 +99,11 @@ export interface Env {
    * An override in the control database's settings wins. Default: the shipped fields.
    */
   ATOM_FIELDS?: string;
+  /**
+   * "on": agents can write atoms (src/atoms.ts), with the MCP tool `record` and POST /v1/memory/atoms.
+   * Default: off, because recall does not read atoms yet.
+   */
+  ATOMS?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
   RECORDS_MODEL?: string;
   /**

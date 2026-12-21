@@ -16,7 +16,9 @@ import { LEGAL_PATHS, legalPage } from "./legal";
 import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
-import { mcpResponse, rpcError } from "./mcp";
+import { atomErrorText, mcpResponse, rpcError } from "./mcp";
+import { loadRegistry } from "./atoms";
+import { atomsEnabled } from "./atom-store";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
 import { authMode } from "./identity";
 import { login } from "./login";
@@ -38,7 +40,7 @@ type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; audi
 const app = new Hono<App>();
 
 class HttpError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 413 | 429, message: string) {
+  constructor(public status: 400 | 401 | 403 | 404 | 409 | 413 | 429, message: string) {
     super(message);
   }
 }
@@ -118,7 +120,7 @@ app.post("/mcp", async (c) => {
     return rpcError(null, -32700, "parse error");
   }
   const stub = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on" };
+  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
   if (!analyticsHost(c.env)) return mcpResponse(stub, client, raw, VERSION, undefined, opts);
   // Anonymous usage analytics (MCP_ANALYTICS=on): sent after the answer, never in its way.
   const stats: McpStat[] = [];
@@ -469,6 +471,45 @@ mem.post("/notes", async (c) => {
   return c.json(res, 201);
 });
 
+/** Atoms (docs/atoms.md), all of them or none. Takes the same atoms as the MCP tool record, for hooks and scripts. */
+mem.post("/atoms", async (c) => {
+  if (!atomsEnabled(c.env)) throw new HttpError(404, "atoms are off");
+  const client = c.get("client");
+  const b = await body<{
+    atoms?: unknown;
+    scope?: string;
+    project?: unknown;
+    context?: Record<string, unknown> | null;
+    session?: { id?: unknown; agent?: unknown; model?: unknown } | null;
+    transcript?: { messages?: unknown; text?: unknown } | null;
+  }>(c, 1024 * 1024);
+  if (!Array.isArray(b?.atoms)) throw new HttpError(400, "atoms must be a list");
+  for (const k of ["context", "session", "transcript"] as const) if (b[k] && (typeof b[k] !== "object" || Array.isArray(b[k]))) throw new HttpError(400, `${k} must be an object`);
+  const context = b.context ?? {};
+  const extra = Object.keys(context).find((k) => !["machine", "agent", "project", "repo"].includes(k));
+  if (extra !== undefined) throw new HttpError(400, `context takes machine, agent, project and repo, not ${extra}`);
+  const project = b.project ?? undefined;
+  if (project !== undefined && (typeof project !== "string" || !isValidSlug(project))) throw new HttpError(400, "invalid project");
+  const messages = b.transcript?.messages ?? undefined;
+  if (messages !== undefined && (!Array.isArray(messages) || messages.length > 500 || messages.some((m) => typeof m?.role !== "string" || typeof m?.content !== "string"))) {
+    throw new HttpError(400, "transcript.messages must be a list of at most 500 messages with role and content strings");
+  }
+  const sessionId = str(b.session?.id ?? undefined, "session.id", 200);
+  const res = await memory(c).recordAtoms(client, {
+    atoms: b.atoms,
+    scope: writableScope(client, b.scope ?? (project ? `project:${project}` : undefined)),
+    project,
+    context: { agent: b.session?.agent, ...context },
+    sessionId,
+    model: str(b.session?.model ?? undefined, "session.model", 200),
+    transcript: b.transcript ? { messages: (messages as { role: string; content: string }[] | undefined)?.map((m) => ({ role: m.role.slice(0, 32), content: m.content })), text: str(b.transcript.text ?? undefined, "transcript.text", 500_000) } : undefined,
+    // A hook speaks for an agent's session, which may have been given walled memory without naming itself.
+    track: { conversation: sessionId, window: true },
+  });
+  if (!res.ok) return c.json({ error: atomErrorText(res.errors), errors: res.errors }, 400);
+  return c.json({ atoms: res.atoms, episode: res.episode, walled: res.walled }, 201);
+});
+
 mem.post("/recall", async (c) => {
   const client = c.get("client");
   const b = await body<{
@@ -597,6 +638,16 @@ mem.delete("/items/:id", async (c) => {
   return c.json(res);
 });
 
+// The receipt of a note, an excerpt or a conversation's record (src/receipts.ts): what the write chain
+// holds about it, or about its deletion. It names other ids of that day, like the chain itself.
+mem.get("/items/:id/receipt", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "a receipt needs read access to every scope (profile, project:*, agent:*)");
+  const res = await memory(c).receipt(client, c.req.param("id"));
+  if ("error" in res) throw new HttpError(res.status, res.error);
+  return c.json(res.receipt);
+});
+
 mem.get("/export", async (c) => {
   const client = c.get("client");
   if (!client.grants.read.includes("project:*") || !can(client, "read", "profile")) {
@@ -707,21 +758,31 @@ mem.post("/orders/check", async (c) => {
 app.route("/v1/memory", mem);
 app.route("/v1/compute", compute);
 
+const CHECKER_PATHS = ["/check", "/check.html"];
+
 /** The explorer's policy (also in web/public/_headers, which covers everything but the page itself). */
 const EXPLORER_CSP =
   "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * The receipt checker (web/public/check.html) is one file with its script inside, so that it also
+ * works saved to disk. Its policy allows no request at all, and the sandbox gives it an origin of
+ * its own: nothing in a receipt someone opens there can reach the explorer's session.
+ */
+const CHECKER_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-modals allow-downloads";
 
 /**
  * Gives the explorer page a fresh script nonce. Cloudflare's bot detection injects an
  * inline script into HTML and adds the nonce it finds in this header to it, so the
  * policy can stay strict without 'unsafe-inline'. The page's own scripts are files.
  */
-export function withScriptNonce(res: Response): Response {
+export function withScriptNonce(res: Response, path = "/"): Response {
   if (!(res.headers.get("content-type") ?? "").startsWith("text/html")) return res;
   const bytes = crypto.getRandomValues(new Uint8Array(18));
   const nonce = btoa(String.fromCharCode(...bytes));
   const out = new Response(res.body, res);
-  out.headers.set("content-security-policy", EXPLORER_CSP.replace("{nonce}", nonce));
+  out.headers.set("content-security-policy", CHECKER_PATHS.includes(path) ? CHECKER_CSP : EXPLORER_CSP.replace("{nonce}", nonce));
   out.headers.set("cache-control", "no-store");
   return out;
 }
@@ -730,7 +791,7 @@ app.notFound(async (c) => {
   // Everything else is the explorer's single-page app.
   const api = ["/v1/", "/ui/api/", "/oauth/", "/.well-known/", "/auth/"].some((p) => c.req.path.startsWith(p));
   if (c.env.ASSETS && (c.req.method === "GET" || c.req.method === "HEAD") && !api) {
-    return withScriptNonce(await c.env.ASSETS.fetch(c.req.raw));
+    return withScriptNonce(await c.env.ASSETS.fetch(c.req.raw), c.req.path);
   }
   return c.json({ error: "not found" }, 404);
 });

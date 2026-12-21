@@ -1,0 +1,304 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- rhizome receipt checker: one file that checks a receipt from the write chain without rhizome and without a network. Formats: docs/write-chain.md -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>rhizome receipt</title>
+<style>
+:root { --ink: #1a1216; --ink60: rgba(26,18,22,.66); --line: rgba(26,18,22,.14); --paper: #f6f1ee; --panel: #eee6e2; --root: #c81040;
+  --sans: "General Sans", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, "SFMono-Regular", Menlo, monospace; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 20px 80px; background: var(--panel); color: var(--ink); font: 15px/1.55 var(--sans); }
+main { max-width: 760px; margin: 0 auto; padding: 36px 40px 40px; background: var(--paper); }
+h1 { margin: 0 0 20px; font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+h2 { margin: 32px 0 8px; font-size: 16px; font-weight: 600; }
+p { margin: 0 0 10px; max-width: 66ch; }
+button, input { font: inherit; color: inherit; }
+button { border: 1px solid var(--ink); border-radius: 999px; background: transparent; padding: 7px 16px; cursor: pointer; }
+button:hover { background: var(--ink); color: #fff; }
+:focus-visible { outline: 2px solid var(--root); outline-offset: 2px; }
+.muted { color: var(--ink60); }
+.verdict { border: 1px solid var(--ink); padding: 14px 18px; margin: 0 0 24px; }
+.verdict strong { display: block; font-size: 18px; font-weight: 600; }
+.verdict p { margin: 4px 0 0; }
+.verdict ul { margin: 6px 0 0; padding-left: 18px; }
+.verdict.bad { border-color: var(--root); }
+.verdict.bad strong { color: var(--root); }
+.body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 1.5; max-width: none; }
+dl { display: grid; grid-template-columns: 150px 1fr; gap: 6px 16px; margin: 0; }
+dt { color: var(--ink60); }
+dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.hash { font: 13px/1.5 var(--mono); }
+input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: 13px var(--mono); }
+label { display: block; margin-bottom: 6px; }
+#seal-answer { margin-top: 8px; min-height: 1.5em; }
+#seal-answer.bad { color: var(--root); }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
+.drop { outline: 2px dashed var(--root); outline-offset: -8px; }
+@media (max-width: 560px) { body { padding: 0; } main { padding: 24px 18px 48px; } dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
+@media print { body, main { background: #fff; padding: 0; max-width: none; } .screen { display: none !important; } h2 { break-after: avoid; } dl > div, .verdict { break-inside: avoid; } }
+@page { margin: 18mm; }
+</style>
+</head>
+<body>
+<main id="main"><p>This page needs JavaScript to check a receipt. It sends nothing anywhere.</p></main>
+<input type="file" id="file" accept=".html,.json,text/html,application/json" aria-label="Receipt file" hidden>
+<!-- The receipt, as JSON. Empty in the checker on its own: it then asks for a receipt file. -->
+<script type="application/json" id="rhizome-data"></script>
+<script>
+"use strict";
+// ---------------------------------------------------------------- the check (no DOM below this line until "the page")
+const rhizomeCheck = (() => {
+  const ZERO = "0".repeat(64);
+  const HEX = /^[0-9a-f]{64}$/;
+  const OPS = ["start", "present", "add", "change", "delete"];
+  const FIELDS = {
+    item: ["kind", "episode_id", "scope", "content", "note_kind", "trust", "origin", "status", "superseded_by", "client_id", "agent", "provider", "model", "t_event", "valid_from", "valid_to", "expired_at"],
+    episode: ["scope", "session_id", "client_id", "agent", "provider", "model", "t_event", "r2_key", "chars"],
+  };
+
+  // SHA-256 (FIPS 180-4), written out: browsers offer crypto.subtle only on secure origins.
+  const K = new Uint32Array(64), H0 = new Uint32Array(8);
+  for (let n = 2, i = 0; i < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+    if (!prime) continue;
+    if (i < 8) H0[i] = frac(n, 2);
+    K[i++] = frac(n, 3);
+  }
+  // The first 32 bits of the fractional part of the square or cube root of n, in whole numbers.
+  function frac(n, root) {
+    const target = BigInt(n) << BigInt(32 * root);
+    let lo = 0n, hi = 1n << 40n;
+    while (hi - lo > 1n) { const mid = (lo + hi) >> 1n; if (mid ** BigInt(root) <= target) lo = mid; else hi = mid; }
+    return Number(lo & 0xffffffffn);
+  }
+  const W = new Uint32Array(64), utf8 = new TextEncoder();
+  function sha256(text) {
+    const data = utf8.encode(text), size = ((data.length + 72) >> 6) << 6;
+    const buf = new Uint8Array(size), view = new DataView(buf.buffer), h = Uint32Array.from(H0);
+    buf.set(data);
+    buf[data.length] = 0x80;
+    view.setUint32(size - 8, Math.floor(data.length / 0x20000000));
+    view.setUint32(size - 4, (data.length << 3) >>> 0);
+    const r = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let p = 0; p < size; p += 64) {
+      for (let i = 0; i < 16; i++) W[i] = view.getUint32(p + i * 4);
+      for (let i = 16; i < 64; i++) {
+        const a = W[i - 15], b = W[i - 2];
+        W[i] = W[i - 16] + (r(a, 7) ^ r(a, 18) ^ (a >>> 3)) + W[i - 7] + (r(b, 17) ^ r(b, 19) ^ (b >>> 10));
+      }
+      let [a, b, c, d, e, f, g, k] = h;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (k + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0;
+        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        k = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+    }
+    return Array.from(h, (x) => x.toString(16).padStart(8, "0")).join("");
+  }
+
+  const isTime = (t) => Number.isInteger(t) && Math.abs(t) <= 8.64e15;
+  const day = (t) => new Date(t).toISOString().slice(0, 10);
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  /** Checks one receipt. `problems` is empty when it fits together; `sealed` is the seal of its day, or null while that day was not over. */
+  function check(r) {
+    const problems = [];
+    const bad = (text) => { if (problems.length < 20 && !problems.includes(text)) problems.push(text); };
+    const out = { problems, sealed: null, seals: [], entry: null };
+    if (!r || typeof r !== "object" || r.format !== "rhizome.receipt.v1" || (r.type !== "record" && r.type !== "deletion")) {
+      bad("This is not a rhizome receipt this page can read.");
+      return out;
+    }
+    const w = r.walk, list = w && w.entries, seals = w && w.seals;
+    const okEntry = (e) => Array.isArray(e) && e.length === 5 && Number.isInteger(e[0]) && isTime(e[1]) && typeof e[2] === "string" && OPS.includes(e[3]) && typeof e[4] === "string";
+    const okSeal = (s) => s && typeof s.day === "string" && Number.isInteger(s.first) && Number.isInteger(s.last) && HEX.test(s.head) && HEX.test(s.seal);
+    if (!Array.isArray(list) || !list.length || !list.every(okEntry) || !Array.isArray(seals) || !seals.every(okSeal) || !HEX.test(w.prev) || !HEX.test(w.prevSeal) || typeof r.ref !== "string") {
+      bad("The receipt is damaged: its chain entries cannot be read.");
+      return out;
+    }
+
+    // 1. What the receipt is about has to be in its entries.
+    if (r.type === "record") {
+      const [, at, ref, op, leaf] = list[0];
+      // A note somebody else than the holder wrote has its author as one more field, under a tag of its own.
+      const authored = r.kind === "item" && !!r.fields && typeof r.fields.author === "string";
+      const names = authored ? [...FIELDS.item, "author"] : FIELDS[r.kind];
+      out.entry = { seq: list[0][0], at };
+      const values = names && r.fields && typeof r.fields === "object" ? names.map((f) => r.fields[f]) : null;
+      if (!values || !same(Object.keys(r.fields).sort(), [...names].sort()) || !values.every((v) => v === null || typeof v === "string" || Number.isFinite(v)) || typeof r.salt !== "string") {
+        bad("The fields of the record are not the ones the chain covers.");
+      } else if (sha256(`rhizome.leaf.v${authored ? 2 : 1}\n` + r.salt + "\n" + JSON.stringify([r.kind, ...values])) !== leaf) {
+        bad("The text or a detail shown here is not what was recorded.");
+      }
+      if (ref !== r.ref || ref.split(":")[0] !== r.kind || (op !== "add" && op !== "change" && op !== "present")) bad("The first entry does not belong to this record.");
+      if (list.slice(1).some((e) => e[2] === r.ref)) bad("The record was written again later the same day.");
+    } else {
+      const refs = Array.isArray(r.refs) ? r.refs : [];
+      const gone = new Map();
+      for (const e of list) { if (e[3] === "delete") gone.set(e[2], e); else gone.delete(e[2]); }
+      if (!refs.includes(r.ref) || new Set(refs).size !== refs.length) bad("The list of deleted records does not fit the receipt.");
+      for (const ref of refs) if (!gone.has(ref)) bad(`The chain entries do not show ${ref} as deleted.`);
+      if (list[0][3] !== "delete" || !refs.includes(list[0][2])) bad("The first entry is not one of the deletions.");
+      const mine = refs.map((x) => gone.get(x)).filter(Boolean);
+      if (mine.length) out.entry = { seq: mine[0][0], at: mine[0][1] };
+      if (!mine.length || r.deletedAt !== Math.max(...mine.map((e) => e[1]))) bad("The time of the deletion is not the one in the chain.");
+      const days = r.recoveryDays, ends = Number.isInteger(days) && days > 0 && days <= 36500 && isTime(r.deletedAt) ? day(r.deletedAt + days * 86400000) : null;
+      if (!Number.isInteger(days) || days < 0 || r.recoveryEnds !== ends) bad("The day recovery copies end does not fit the time of the deletion.");
+    }
+
+    // 2. Every entry has to follow from the one before it.
+    let hash = w.prev;
+    const today = day(list[0][1]);
+    list.forEach((e, i) => {
+      const before = list[i - 1];
+      if (before && e[0] !== before[0] + 1) bad(`Entry ${before[0] + 1} is missing.`);
+      if (before && e[1] < before[1]) bad(`Entry ${e[0]} is dated before the entry ahead of it.`);
+      if (day(e[1]) !== today) bad(`Entry ${e[0]} is from another day.`);
+      hash = sha256("rhizome.entry.v1\n" + hash + "\n" + JSON.stringify(e));
+    });
+
+    // 3. The last one has to be what the day's seal closes over, and every later seal has to follow from that one.
+    let prev = w.prevSeal;
+    seals.forEach((s, i) => {
+      const before = seals[i - 1];
+      if (sha256("rhizome.seal.v1\n" + prev + "\n" + JSON.stringify([s.day, s.first, s.last, s.head])) !== s.seal) bad(`The seal of ${s.day} does not match its contents.`);
+      if (before && (s.first !== before.last + 1 || s.day <= before.day)) bad(`The seal of ${s.day} does not follow the one before it.`);
+      prev = s.seal;
+    });
+    const s = seals[0], end = list[list.length - 1];
+    if (s) {
+      if (s.day !== today || s.first > list[0][0] || s.last !== end[0] || s.head !== hash) bad(`The entries do not lead to the seal of ${s.day}.`);
+      if (!problems.length) { out.sealed = s; out.seals = seals; }
+    }
+    return out;
+  }
+  return { check, sha256, ZERO };
+})();
+globalThis.rhizomeCheck = rhizomeCheck;
+
+// ---------------------------------------------------------------- the page
+if (typeof document !== "undefined") (() => {
+  const $ = (id) => document.getElementById(id);
+  /** Text from a receipt only ever becomes a text node. */
+  const h = (tag, attrs = {}, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) if (typeof v === "function") el.addEventListener(k, v); else el.setAttribute(k, v);
+    el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+    return el;
+  };
+  const isTime = (t) => Number.isInteger(t) && Math.abs(t) <= 8.64e15;
+  const when = (t) => (isTime(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "unknown");
+  const facts = (rows) => h("dl", {}, rows.filter((r) => r && r[1] !== null && r[1] !== undefined && r[1] !== "").flatMap(([k, v, c]) => [h("dt", {}, k), h("dd", c ? { class: c } : {}, String(v))]));
+  const NAME = { item: "note", gone: "note or excerpt", episode: "conversation" };
+  const LABEL = { content: "text", author: "written by", note_kind: "kind of note", trust: "source", t_event: "from", client_id: "written through", agent: "agent", provider: "provider", model: "model", origin: "origin", status: "status", scope: "scope", episode_id: "conversation", session_id: "session", superseded_by: "replaced by", valid_from: "true from", valid_to: "true until", expired_at: "ended", r2_key: "raw copy", chars: "characters", kind: "kind" };
+  const TIMES = new Set(["t_event", "valid_from", "valid_to", "expired_at"]);
+  const n = (x, one) => `${x} ${one}${x === 1 ? "" : "s"}`;
+
+  const pick = () => $("file").click();
+  const openButton = (text) => h("button", { type: "button", class: "screen", click: pick }, text);
+
+  function start(problem) {
+    document.title = "Check a rhizome receipt";
+    $("main").replaceChildren(
+      h("h1", {}, "Check a receipt"),
+      problem ? h("div", { class: "verdict bad", role: "alert" }, h("strong", {}, problem)) : "",
+      h("p", {}, "Open a receipt saved from rhizome, as HTML or JSON. This page computes every hash itself and compares the result with the seal of the day."),
+      h("p", { class: "muted" }, "It works offline and sends nothing anywhere."),
+      h("div", { class: "row" }, openButton("Open a receipt")),
+    );
+  }
+
+  function verdict(r, res) {
+    if (res.problems.length) return h("div", { class: "verdict bad", role: "status" }, h("strong", {}, "This receipt does not check out"), h("ul", {}, res.problems.map((p) => h("li", {}, p))));
+    if (!res.sealed) {
+      const id = r.ref.slice(r.ref.indexOf(":") + 1);
+      return h("div", { class: "verdict", role: "status" }, h("strong", {}, "Fits together, but has no seal yet"),
+        h("p", {}, `The day it was written on was not over when this was saved. Save it again after midnight UTC, on your rhizome at /ui/api/items/${id}/receipt.html, to get it with the seal.`));
+    }
+    return h("div", { class: "verdict", role: "status" }, h("strong", {}, "This receipt checks out"), h("p", {}, `It leads to the seal of ${res.sealed.day}. Compare that seal with one you did not get with this receipt.`));
+  }
+
+  function sealBox(res) {
+    const answer = h("p", { id: "seal-answer", role: "status" });
+    const input = h("input", { type: "text", id: "seal-input", spellcheck: "false", autocomplete: "off" });
+    input.addEventListener("input", () => {
+      const value = input.value.replace(/\s+/g, "").toLowerCase();
+      const hit = res.seals.find((s) => s.seal === value);
+      answer.className = value && !hit ? "bad" : "";
+      answer.textContent = !value ? "" : hit ? `Same seal as the one of ${hit.day} in this receipt.`
+        : value.length === 64 ? `Not in this receipt. It holds the seals from ${res.seals[0].day} to ${res.seals[res.seals.length - 1].day}. If yours is from one of these days, the two do not come from the same record.`
+        : "A seal has 64 characters.";
+    });
+    return h("section", { class: "screen" }, h("h2", {}, "Compare the seal"),
+      h("label", { for: "seal-input" }, `Paste a seal you already have, from ${res.sealed.day} or any later day this receipt covers.`), input, answer);
+  }
+
+  function show(r) {
+    const res = rhizomeCheck.check(r);
+    if (!res.entry) return start(res.problems[0]);
+    const deletion = r.type === "deletion";
+    const name = NAME[!deletion ? r.kind : r.ref.startsWith("item:") ? "gone" : r.ref.split(":")[0]] ?? "record";
+    const excerpt = !deletion && r.fields && r.fields.kind === "chunk";
+    const title = deletion ? `Receipt for a deleted ${name}` : `Receipt for a ${excerpt ? "conversation excerpt" : name}`;
+    document.title = title;
+    const parts = [h("h1", {}, title), verdict(r, res)];
+    if (deletion) {
+      parts.push(h("h2", {}, "What was deleted"),
+        facts([["id", r.ref, "hash"], ["deleted", when(r.deletedAt)], ["deleted together", Array.isArray(r.refs) ? n(r.refs.length, "record") : null], ["recovery copies", r.recoveryEnds ? `end on ${r.recoveryEnds}` : "none kept by this server"]]),
+        h("h2", {}, "What that means"),
+        h("p", {}, "The check covers one thing: the chain records these deletions at this time. The rest is stated by the server and cannot be seen from a receipt: that it removed the records together with the random salt their hashes were made with. What is left in the chain is their ids, times and hashes. Without the salt, a guess at the text cannot be tested against those hashes."),
+        r.recoveryEnds
+          ? h("p", {}, `The database can be restored to any moment of the past ${n(Number(r.recoveryDays), "day")}. Until ${r.recoveryEnds}, whoever runs the server could still bring the records and their salt back that way.`)
+          : h("p", {}, "This server keeps no recovery copies of its database itself. Backups made by the person who runs it are not covered here."),
+        h("p", {}, "Other records can mention the same thing, for example the conversation a note was taken from, or a summary. They are only gone if they are in the list below. The length of time recovery copies are kept is stated by the server; the chain does not record it."),
+        h("h2", {}, "Deleted records"), h("p", { class: "hash" }, (Array.isArray(r.refs) ? r.refs : []).join("\n").split("\n").flatMap((x) => [x, h("br")])));
+    } else {
+      const f = r.fields && typeof r.fields === "object" ? r.fields : {};
+      if (typeof f.content === "string") parts.push(h("p", { class: "body" }, f.content));
+      parts.push(facts(Object.keys(f).filter((k) => k !== "content" && k !== "kind").map((k) => [LABEL[k] ?? k, TIMES.has(k) && typeof f[k] === "number" ? when(f[k]) : f[k]])));
+      parts.push(h("h2", {}, "What that means"),
+        h("p", {}, `The ${excerpt ? "excerpt" : name} read exactly like this when it was recorded on ${when(res.entry.at)}. Changing the text, a detail or the date afterwards would lead to a different seal.`),
+        h("p", {}, "The time comes from the server that keeps the memory. No outside service has confirmed it. The receipt says nothing about whether the text is true, or whether a newer version exists by now."));
+    }
+    const hist = !deletion && r.history && typeof r.history === "object" ? r.history : null;
+    parts.push(h("h2", {}, "In the chain"), facts([
+      ["entry", res.entry.seq], ["recorded", when(res.entry.at)], !deletion && ["id", r.ref, "hash"],
+      ["sealed day", res.sealed ? res.sealed.day : "not sealed yet"], res.sealed && ["seal", res.sealed.seal, "hash"], ["receipt saved", when(r.issuedAt)],
+      hist && ["first recorded", `${when(hist.at)}${hist.op === "present" ? " (already there when the chain began)" : ""}`], hist && ["entries in total", Number(hist.entries)],
+    ]));
+    if (hist) parts.push(h("p", { class: "muted", style: "margin-top:10px" }, "The last three lines are stated by the server and are not part of the check."));
+    if (res.sealed) parts.push(sealBox(res));
+    parts.push(h("p", { class: "muted screen", style: "margin-top:28px" }, "This page came with its receipt if you opened a receipt file. To check without relying on whoever sent it, open the file in a copy of the checker you got yourself."));
+    parts.push(h("div", { class: "row screen" }, h("button", { type: "button", click: () => window.print() }, "Print"), openButton("Open another receipt")));
+    $("main").replaceChildren(...parts.filter(Boolean));
+  }
+
+  async function read(file) {
+    try {
+      let text = await file.text();
+      // A saved receipt is this page with the receipt in its data block; its markup is parsed, never run.
+      if (/^\s*</.test(text)) text = new DOMParser().parseFromString(text, "text/html").getElementById("rhizome-data")?.textContent ?? "";
+      show(JSON.parse(text));
+    } catch {
+      start("This file is not a rhizome receipt.");
+    }
+  }
+  $("file").addEventListener("change", (e) => { if (e.target.files[0]) void read(e.target.files[0]); e.target.value = ""; });
+  addEventListener("dragover", (e) => { e.preventDefault(); $("main").classList.add("drop"); });
+  addEventListener("dragleave", () => $("main").classList.remove("drop"));
+  addEventListener("drop", (e) => { e.preventDefault(); $("main").classList.remove("drop"); if (e.dataTransfer.files[0]) void read(e.dataTransfer.files[0]); });
+
+  const data = $("rhizome-data").textContent.trim();
+  if (!data) start();
+  else try { show(JSON.parse(data)); } catch { start("The receipt in this file is damaged."); }
+})();
+</script>
+</body>
+</html>
