@@ -17,6 +17,10 @@ export function describeChange(c: DreamChange): { did: string; before: string; a
     const i = c.import ?? { name: "a folder", files: 0, added: 0, skipped: 0 };
     return { did: `you brought in ${i.name}: ${count(i.added, "note", "notes")} from ${count(i.files, "file", "files")}`, before: "", after: "" };
   }
+  if (c.action === "move") {
+    const n = c.move?.conversations ?? 0;
+    return { did: `you moved a note out of ${c.move?.from ?? "a project"} to your profile${n ? `, and ${count(n, "conversation", "conversations")} out of the project` : ""}`, before: "note", after: "" };
+  }
   if (c.action === "merge") return { did: "merged a note into one that says the same", before: "dropped", after: "kept" };
   if (c.action === "supersede") return { did: "marked a note as replaced by a newer one", before: "was", after: "now" };
   if (c.action === "rewrite") return { did: "reworded a note so it stands on its own", before: "was", after: "now" };
@@ -164,7 +168,7 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
                 {textual && c.before && (
                   <button onClick={() => onSelect(c.action === "rewrite" && c.other ? c.other : c.note)}>
                     <span className="label">{words.before}</span>
-                    <span className="text before">{c.before}</span>
+                    <span className={c.action === "move" ? "text" : "text before"}>{c.before}</span>
                   </button>
                 )}
                 {textual && c.after && (
@@ -174,11 +178,11 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
                   </button>
                 )}
                 {c.action === "import" && c.undone_at && c.import?.kept ? (
-                  <p className="muted">{count(c.import.kept, "note stayed", "notes stayed")}: other notes were merged into {c.import.kept === 1 ? "it" : "them"}.</p>
+                  <p className="muted">{count(c.import.kept, "note stayed", "notes stayed")}: other notes were merged into {c.import.kept === 1 ? "it" : "them"}, or you moved {c.import.kept === 1 ? "it" : "them"}.</p>
                 ) : null}
                 {c.action === "kind" && <button onClick={() => onSelect(c.note)}><span className="label">note</span><span className="text">open it</span></button>}
                 <p className="foot-line">
-                  <span className="label">{c.action === "import" ? "import" : (c.model ?? "dreaming")}</span>
+                  <span className="label">{c.action === "import" || c.action === "move" ? c.action : (c.model ?? "dreaming")}</span>
                   {c.undone_at ? <span className="muted">taken back on {day(c.undone_at)}</span> : c.can_undo ? <button className="link" onClick={() => onUndo(c.seq)}>Take back</button> : null}
                 </p>
               </article>

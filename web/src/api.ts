@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
+import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -51,6 +51,8 @@ export const api = {
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),
   forget: (id: string) => call<{ deleted: number }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
+  moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind }),
   blocks: () => call<{ blocks: Block[] }>("GET", "/blocks"),
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),

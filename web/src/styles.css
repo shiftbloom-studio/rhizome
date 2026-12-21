@@ -161,7 +161,9 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .transcript { display: grid; gap: 8px; margin: 10px 0 14px; }
 .msg { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--panel); font-size: 14px; white-space: pre-wrap; display: grid; gap: 4px; }
 .msg.user { background: var(--blush); }
-.actions { display: flex; gap: 8px; margin-top: 18px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.actions .move { flex-basis: 100%; order: 1; display: grid; gap: 8px; justify-items: start; }
+.actions .move .neighbours { width: 100%; }
 
 .landmark { font: 500 11px var(--mono); letter-spacing: 0.08em; color: var(--ink); background: rgba(255, 255, 255, 0.8); padding: 2px 7px; border-radius: 999px; white-space: nowrap; transform: translateY(-16px); display: inline-block; transition: opacity 240ms var(--ease); }
 .landmark.faded { opacity: 0.15; }
