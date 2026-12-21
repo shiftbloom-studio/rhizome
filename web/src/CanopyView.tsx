@@ -67,6 +67,9 @@ function useInset(rightPanel: boolean) {
   return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
 }
 
+/** How long the map has to stand still before its places are kept. */
+const SETTLED_MS = 1500;
+
 export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only, walls }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
   const sent = useRef(new Set<string>());
@@ -76,12 +79,18 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   );
   // Scopes stand where they stood on earlier visits; the server keeps the place each one is first drawn at.
   const [sites] = useState(() => Object.fromEntries(cells.filter((c) => c.placed).map((c) => [regionId(c.scope), c.site])));
+  // Only the layout that stays is kept: once the fonts are in, titles need less room and the map may be laid out anew.
+  const settling = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(settling.current), []);
   const keep = (drawn: Record<string, [number, number]>) => {
-    const news = cells.filter((c) => c.level === "scope" && !c.placed && !sent.current.has(c.scope) && drawn[regionId(c.scope)]);
-    if (news.length === 0) return;
-    for (const c of news) sent.current.add(c.scope);
-    // Not kept is not lost: the next visit draws and sends them again.
-    api.place(Object.fromEntries(news.map((c) => [c.scope, drawn[regionId(c.scope)]!]))).catch(() => {});
+    clearTimeout(settling.current);
+    settling.current = setTimeout(() => {
+      const news = cells.filter((c) => c.level === "scope" && !c.placed && !sent.current.has(c.scope) && drawn[regionId(c.scope)]);
+      if (news.length === 0) return;
+      for (const c of news) sent.current.add(c.scope);
+      // Not kept is not lost: the next visit draws and sends them again.
+      api.place(Object.fromEntries(news.map((c) => [c.scope, drawn[regionId(c.scope)]!]))).catch(() => {});
+    }, SETTLED_MS);
   };
   // A project behind a wall names the wall in its title, whatever the colours show.
   const data = useMemo(() => {
