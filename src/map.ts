@@ -64,8 +64,11 @@ export interface MapCell {
   sources: Record<string, number>;
   /** Only on scopes and topics: a building holds one kind. */
   kinds?: Record<string, number>;
-  /** Notes written in the last 30 days, the last 365 days, and before (by month, so within a month of the edge). */
-  ages: { month: number; year: number; older: number };
+  /**
+   * Notes by age: this month, up to half a year, up to a year, and before. Counted by
+   * calendar month, so a note may stand on the other side of an edge by up to a month.
+   */
+  ages: { month: number; half: number; year: number; older: number };
   /** Earliest and latest event time, ISO. Kept on write; after a delete it is right to the month. */
   from: string;
   to: string;
@@ -97,12 +100,19 @@ export function readCells(sql: SqlStorage, scopes: string[], write = true): Map<
       id: String(r.id), parent: r.parent == null ? null : String(r.parent), level, scope: String(r.scope),
       ...(r.topic == null ? {} : { topic: String(r.topic) }), ...(r.kind == null ? {} : { kind: String(r.kind) }),
       label: String(r.label), ord: Number(r.ord), site: sites.get(String(r.id)) ?? [Number(r.site_x), Number(r.site_y)],
-      notes: 0, states: {}, sources: {}, ...(level === "building" ? {} : { kinds: {} }), ages: { month: 0, year: 0, older: 0 },
+      notes: 0, states: {}, sources: {}, ...(level === "building" ? {} : { kinds: {} }), ages: { month: 0, half: 0, year: 0, older: 0 },
       from: "", to: "", top: parseTop(r.top),
     });
   }
   return cells;
 }
+
+/** The rows of map_counts, counted from the notes themselves and without those in ?3. */
+const COUNTS_WITHOUT = `(
+         SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, status AS state, trust AS source,
+                (CAST(strftime('%Y', t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', t_event / 1000, 'unixepoch') AS INTEGER) - 1 AS month,
+                1 AS n, t_event AS t_min, t_event AS t_max FROM items
+         WHERE kind = 'note' AND scope IN (SELECT value FROM json_each(?1)) AND id NOT IN (SELECT value FROM json_each(?3)))`;
 
 /**
  * The cells of the given scopes with their counts. The answer grows with the number of cells, not
@@ -119,19 +129,17 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hi
   const t = new Map<string, [number, number]>();
   for (const r of sql
     .exec(
-      hidden
-        ? `SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, status AS state, trust AS source,
-                  (CAST(strftime('%Y', t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', t_event / 1000, 'unixepoch') AS INTEGER) - 1 AS month,
-                  COUNT(*) AS n, MIN(t_event) AS t_min, MAX(t_event) AS t_max FROM items
-           WHERE kind = 'note' AND scope IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3, 4, 5, 6`
-        : `SELECT scope, topic, kind, state, source, month, SUM(n) AS n, MIN(t_min) AS t_min, MAX(t_max) AS t_max FROM map_counts
-       WHERE scope IN (SELECT value FROM json_each(?)) GROUP BY scope, topic, kind, state, source, month`,
-      scopeJson, ...(hidden ? [JSON.stringify(hidden)] : []),
+      // The age is summed here and not below: a memory of many years has a row for every month of every building.
+      `SELECT scope, topic, kind, state, source,
+              CASE WHEN month >= ?2 THEN 'month' WHEN month > ?2 - 6 THEN 'half' WHEN month > ?2 - 12 THEN 'year' ELSE 'older' END AS age,
+              SUM(n) AS n, MIN(t_min) AS t_min, MAX(t_max) AS t_max FROM ${hidden ? COUNTS_WITHOUT : "map_counts"}
+       WHERE scope IN (SELECT value FROM json_each(?1)) GROUP BY scope, topic, kind, state, source, age`,
+      scopeJson, thisMonth, ...(hidden ? [JSON.stringify(hidden)] : []),
     )
     .toArray()) {
     const scope = String(r.scope), topic = String(r.topic), kind = String(r.kind), state = String(r.state), source = String(r.source);
     const n = Number(r.n);
-    const age = thisMonth - Number(r.month);
+    const age = String(r.age) as keyof MapCell["ages"];
     for (const id of [scopeCell(scope), topicCell(scope, topic), buildingCell(scope, topic, kind)]) {
       const c = cells.get(id);
       if (!c) continue;
@@ -140,9 +148,7 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hi
       c.notes += n;
       c.sources[source] = (c.sources[source] ?? 0) + n;
       if (c.kinds) c.kinds[kind] = (c.kinds[kind] ?? 0) + n;
-      if (age <= 0) c.ages.month += n;
-      else if (age < 12) c.ages.year += n;
-      else c.ages.older += n;
+      c.ages[age] += n;
       const span = t.get(id);
       const lo = Number(r.t_min), hi = Number(r.t_max);
       t.set(id, span ? [Math.min(span[0], lo), Math.max(span[1], hi)] : [lo, hi]);
@@ -254,6 +260,58 @@ export function cellNotes(
       ...(since === undefined ? {} : { changed: Number(n.changed) === 1 }),
     })),
     next: rows.length > limit && last ? encodeCursor({ t: Number(last.t_event), id: String(last.id) }) : null,
+  };
+}
+
+/** Most notes one opened scope draws, and most ids `nodeRows` answers. */
+export const MAX_DISTRICT = 2000;
+export const MAX_NODES = 100;
+/** Disputed notes an opened scope draws before the others: they are what needs a look. */
+const DISPUTED_FIRST = 100;
+const NOTE_COLUMNS = "id, scope, topic, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id";
+/** The largest kept topic a conversation mentions, or null: it stands on the scope itself. */
+const EPISODE_COLUMNS = `id, scope, agent, provider, t_event, preview, chars,
+  (SELECT k.topic FROM mentions m JOIN map_topics k ON k.scope = episodes.scope AND k.topic = m.entity_id
+   WHERE m.ref = episodes.id ORDER BY k.n DESC, k.topic LIMIT 1) AS topic`;
+
+/**
+ * The notes an opened scope draws: disputed ones first, then the newest of every topic, each topic with its
+ * share of the scope, so the district keeps the proportions it has on the overview. A topic is read in index
+ * order, so this costs about the rows it returns, whatever the scope holds. Conversations: the newest third as many.
+ */
+export function districtRows(sql: SqlStorage, scope: string, wanted = 1200): { notes: Row[]; episodes: Row[]; truncated: boolean } {
+  const limit = Math.min(Math.max(Math.floor(wanted), 50), MAX_DISTRICT);
+  const topics = sql.exec("SELECT topic, SUM(n) AS n FROM map_counts WHERE scope = ? AND state != 'archived' GROUP BY topic ORDER BY topic", scope).toArray();
+  const total = topics.reduce((s, r) => s + Number(r.n), 0);
+  const notes = new Map<string, Row>();
+  const take = (rows: Row[]) => {
+    for (const r of rows) notes.set(String(r.id), r);
+  };
+  if (total > limit) take(sql.exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE status = 'disputed' AND kind = 'note' AND scope = ? ORDER BY t_event DESC LIMIT ?`, scope, DISPUTED_FIRST).toArray());
+  for (const r of topics) {
+    const share = total <= limit ? Number(r.n) : Math.max(1, Math.floor((limit * Number(r.n)) / total));
+    take(
+      sql
+        .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE kind = 'note' AND scope = ? AND topic = ? AND status != 'archived' ORDER BY t_event DESC, id DESC LIMIT ?`, scope, r.topic, share)
+        .toArray(),
+    );
+  }
+  const episodes = sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE scope = ? ORDER BY t_event DESC LIMIT ?`, scope, Math.round(limit / 3)).toArray();
+  return { notes: [...notes.values()], episodes, truncated: total > notes.size };
+}
+
+/**
+ * Notes and conversations by id, those in the given scopes only. Archived notes are not on the map.
+ * The `+` keeps SQLite on the id: by the index on kind or scope it would read every note of the memory.
+ */
+export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[]): { notes: Row[]; episodes: Row[] } {
+  const wanted = JSON.stringify(ids.slice(0, MAX_NODES));
+  const inside = JSON.stringify(scopes);
+  return {
+    notes: sql
+      .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE +kind = 'note' AND status != 'archived' AND id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside)
+      .toArray(),
+    episodes: sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside).toArray(),
   };
 }
 

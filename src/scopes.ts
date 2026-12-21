@@ -27,6 +27,8 @@ export interface Client {
   agent: string;
   provider: string;
   grants: Grants;
+  /** Label of the API key this call came in with, e.g. "laptop". */
+  label?: string;
 }
 
 export function isValidScope(scope: string): boolean {
