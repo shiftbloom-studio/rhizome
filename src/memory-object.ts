@@ -2254,6 +2254,9 @@ export class MemoryObject extends DurableObject<Env> {
     const scope = String(row.scope);
     if (!scope.startsWith("project:")) return { why: "only a note of a project can be moved to the profile" };
     for (const s of [scope, "profile"]) if (!can(client, "write", s)) throw new ForbiddenError(s);
+    // What a colleague wrote stays in the project, also as an earlier wording or a merged duplicate: all of it would move along.
+    const foreign = this.sql.exec("SELECT 1 FROM items WHERE author IS NOT NULL AND id IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify(versionsOf(this.sql, id, scope)));
+    if (foreign.toArray().length) return { why: "only the person who wrote a note can move it to their profile" };
     return scope;
   }
 
