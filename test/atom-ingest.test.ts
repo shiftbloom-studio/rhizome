@@ -229,8 +229,10 @@ describe("POST /v1/memory/atoms", () => {
       { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext,
     );
 
-  it("is off by default, and so is the tool", async () => {
+  it("is on by default, and ATOMS=off turns it off, with the tool", async () => {
     await setup({});
+    expect((await post({ atoms: [{ claim: "A.", mode: "fact" }] })).status).toBe(201);
+    env = { ...env, ATOMS: "off" };
     expect((await post({ atoms: [{ claim: "A.", mode: "fact" }] })).status).toBe(404);
     expect((await rpc("tools/list", {}, {})).result.tools!.map((t) => t.name)).not.toContain("record");
     expect((await rpc("tools/list", {})).result.tools!.map((t) => t.name)).toContain("record");

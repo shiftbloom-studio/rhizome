@@ -18,7 +18,7 @@ describe("flag config", () => {
     expect(stemFlags({ ...ON, STEM_FLAGS: " On " })).toBe(ON.STEM);
   });
   it("uses stem's names and skips unknown flags and values that are not booleans", () => {
-    expect(FLAGS).toEqual({ LEDGER: "ledger", STANDING_ORDERS: "standing-orders", OPEN_LOOPS: "open-loops", DISPUTE_RESOLUTION: "dispute-resolution", DREAMING: "dreaming", RECORDS: "records" });
+    expect(FLAGS).toEqual({ LEDGER: "ledger", STANDING_ORDERS: "standing-orders", OPEN_LOOPS: "open-loops", DISPUTE_RESOLUTION: "dispute-resolution", DREAMING: "dreaming", RECORDS: "records", ATOMS: "atoms" });
     expect(parseFlags({ ledger: false, dreaming: true, "open-loops": "off", other: false })).toEqual({ LEDGER: false, DREAMING: true });
     expect(parseFlags(null)).toEqual({});
   });
@@ -29,8 +29,8 @@ describe("flag config", () => {
     expect(out).toMatchObject({ LEDGER: "off", STANDING_ORDERS: "on", OPEN_LOOPS: "off", DISPUTE_RESOLUTION: "on" });
     expect(env.STANDING_ORDERS).toBe("");
     // Without STEM_FLAGS every unset var is on, whatever values are passed.
-    expect(applyFlags({ LEDGER: undefined, OPEN_LOOPS: "off" }, { LEDGER: false })).toEqual({ LEDGER: "on", OPEN_LOOPS: "off", STANDING_ORDERS: "on", DISPUTE_RESOLUTION: "on", DREAMING: "on", RECORDS: "on" });
-    const all = { LEDGER: "off", STANDING_ORDERS: "off", OPEN_LOOPS: "off", DISPUTE_RESOLUTION: "off", DREAMING: "off", RECORDS: "off" };
+    expect(applyFlags({ LEDGER: undefined, OPEN_LOOPS: "off" }, { LEDGER: false })).toEqual({ LEDGER: "on", OPEN_LOOPS: "off", STANDING_ORDERS: "on", DISPUTE_RESOLUTION: "on", DREAMING: "on", RECORDS: "on", ATOMS: "on" });
+    const all = { LEDGER: "off", STANDING_ORDERS: "off", OPEN_LOOPS: "off", DISPUTE_RESOLUTION: "off", DREAMING: "off", RECORDS: "off", ATOMS: "off" };
     expect(applyFlags(all, null)).toBe(all);
   });
 });
