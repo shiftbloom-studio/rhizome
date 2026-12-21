@@ -5,6 +5,7 @@
 // The explorer acts as the owner and sees every scope, including agents' private ones.
 
 import { Hono } from "hono";
+import { mapTime } from "./as-of";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject } from "./memory-object";
@@ -97,7 +98,9 @@ explorer.get("/graph", async (c) => {
 explorer.get("/map", async (c) => {
   const client = c.get("client");
   const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
-  return c.json(await memory(c.env, client).map(client, scopes));
+  const at = mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+  if (typeof at === "string") return json(c, 400, at);
+  return c.json(await memory(c.env, client).map(client, scopes, at));
 });
 
 // Where the explorer drew the scopes, kept once per scope so the map looks the same on the next visit.
@@ -112,8 +115,10 @@ explorer.get("/map/notes", async (c) => {
   const client = c.get("client");
   const cell = c.req.query("cell") ?? "";
   if (!cell || cell.length > 400) return json(c, 400, "cell is required");
+  const at = mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+  if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 200);
-  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200);
+  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200, at);
   return page ? c.json(page) : json(c, 404, "no such topic or building");
 });
 
@@ -169,6 +174,17 @@ explorer.post("/items/:id/confirm", async (c) => {
   const client = c.get("client");
   const res = await memory(c.env, client).confirm(client, c.req.param("id"));
   return res ? c.json(res) : json(c, 404, "not found");
+});
+
+/** New words for a note: they take its place, and the old note stays in the history. */
+explorer.post("/items/:id/revise", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown };
+  const content = typeof b.content === "string" ? b.content.trim() : "";
+  if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
+  const res = await memory(c.env, client).revise(client, c.req.param("id"), content);
+  if (!res) return json(c, 404, "not found");
+  return res.revised ? c.json(res) : json(c, 409, res.why);
 });
 
 /** What a decision rests on: the whole list of note ids. */

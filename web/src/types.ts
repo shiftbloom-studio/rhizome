@@ -16,6 +16,8 @@ export interface GraphNode {
   t: string | null;
   /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
   dreamed_at?: string | null;
+  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. Absent on older servers. */
+  said_by?: "user" | "file" | "agent";
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
@@ -128,6 +130,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
+  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. */
+  saidBy?: "user" | "file" | "agent" | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;
@@ -165,8 +169,18 @@ export interface Delivery {
   correctedAt: string | null;
 }
 
+/** A note a decision rests on. */
+export interface Reason {
+  id: string;
+  content: string;
+  scope: string;
+  status: string;
+  /** An earlier version the decision was kept with; the current one is a reason too. */
+  earlier: boolean;
+}
+
 export type Detail =
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[] }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[] }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };

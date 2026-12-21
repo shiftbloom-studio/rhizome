@@ -124,6 +124,41 @@ describe("reasons of decisions", () => {
     expect(open()).toMatchObject([{ note: d, other: null }]);
   });
 
+  it("proposes the notes an agent was given, and takes the reasons in a second call", async () => {
+    const agent: Client = { ...me, id: "c1", agent: "claude", provider: "anthropic" };
+    const price = await add("The Hetzner host costs 20 euros a month.");
+    await add("Lunch is at noon.");
+    const track = { conversation: "s1" };
+    expect((await mo.addNote(agent, { scope: "project:shop", content: "Unrelated to anything given.", kind: "decision", track })).given).toBeUndefined();
+    await mo.recall(agent, { query: "Hetzner host costs, lunch noon", scopes: ["project:shop"], track });
+    const content = "We stay with the Hetzner host.";
+    const first = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track });
+    expect(first.given).toEqual([{ id: price, content: "The Hetzner host costs 20 euros a month." }]);
+    // Another conversation of the same connector was not given it.
+    const other = { conversation: "s2" };
+    expect((await mo.addNote(agent, { scope: "project:shop", content: "The Hetzner host is fine.", kind: "decision", track: other })).given).toBeUndefined();
+    const second = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track, reasons: [price] });
+    expect(second.id).toBe(first.id);
+    expect(links(first.id)).toEqual([price]);
+  });
+
+  it("revises a note by hand: the old one becomes history, its decisions are asked, a decision takes its reasons along", async () => {
+    const a = await add("The team is two people.");
+    const d = await add("We work without tickets.", [a]);
+    const made = await mo.revise(me, a, "The team is nine people.");
+    const b = (made as { note: string }).note;
+    expect(open()).toMatchObject([{ note: d, was: a, other: b }]);
+    const card = (await mo.detail(me, d)) as { reasons: unknown[]; questions: unknown[] };
+    expect(card.reasons).toMatchObject([{ id: a, status: "superseded", earlier: false }]);
+    expect(card.questions).toHaveLength(1);
+    const e = ((await mo.revise(me, d, "We use tickets.")) as { note: string }).note;
+    expect(open()).toEqual([]);
+    expect(links(e)).toEqual([b]);
+    expect(await mo.revise(me, d, "Too late.")).toMatchObject({ revised: false });
+    const reader: Client = { ...me, grants: { read: ["project:*"], write: [] } };
+    await expect(mo.revise(reader, e, "Not mine to change.")).rejects.toThrow();
+  });
+
   it("keeps reasons a client may not read to itself", async () => {
     const secret = await add("The salary budget is 1.", undefined, "agent:hr");
     const d = await add("We hire one person.", [secret]);

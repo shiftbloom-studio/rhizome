@@ -9,6 +9,7 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOf
 import { MIGRATIONS } from "./schema";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { cellNotes, districtRows, locate, mapCells, nodeRows, placeScopes, rebuildMap } from "./map";
+import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
@@ -269,6 +270,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
+  /** Notes only: whose hand it is in, see saidBy. */
+  saidBy: SaidBy | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;
@@ -307,6 +310,8 @@ export interface GraphNode {
   dreamed_at?: string | null;
   /** The topic it stands on (src/map.ts), in answers for one district or for named ids. */
   topic?: string;
+  /** Notes only: whose hand it is in, see saidBy. */
+  said_by?: SaidBy;
 }
 
 export interface GraphEdge {
@@ -488,6 +493,10 @@ interface ReasonEffects {
 
 /** Notes one decision can rest on. */
 export const MAX_REASONS = 20;
+/** Notes proposed as reasons to an agent that remembers a decision without any. */
+const PROPOSED_REASONS = 5;
+/** The newest touches looked through for the notes a conversation was given. */
+const PROPOSE_TOUCHES = 2000;
 
 /** The job that is running (dreamers, src/thoughts.ts). */
 interface Run {
@@ -982,7 +991,7 @@ export class MemoryObject extends DurableObject<Env> {
     return inside ? { id, chunks: parts.length, scope: inside, wanted } : { id, chunks: parts.length };
   }
 
-  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string }> {
+  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }> {
     this.userId(client);
     const content = input.content.trim();
     if (!content) throw new Error("note is empty");
@@ -994,6 +1003,24 @@ export class MemoryObject extends DurableObject<Env> {
     const target = input.scope;
     const inside = input.track ? this.writeInside(client, input.track, target, now) : null;
     if (inside) input = { ...input, scope: inside };
+    const where = inside ? { scope: inside, heldFor: target } : {};
+    // An agent names the reasons in a second call, with the same words: they go to the decision it already wrote.
+    const written = input.track && reasons.length
+      ? this.sql.exec("SELECT id FROM items WHERE kind = 'note' AND note_kind = 'decision' AND status IN ('active', 'disputed') AND client_id = ? AND scope = ? AND content = ? ORDER BY created_at DESC LIMIT 1", client.id, input.scope, content).toArray()[0]
+      : undefined;
+    if (written) {
+      const decision = String(written.id);
+      const had = new Set(this.reasonsOf(decision).map((r) => r.id));
+      const added = reasons.filter((r) => r !== decision && !had.has(r));
+      if (added.length && had.size + added.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
+      this.ctx.storage.transactionSync(() => {
+        for (const r of added) this.link(r, decision, "supports", 1, now);
+        this.askAboutReasons(decision, now);
+        this.audit(client, "reasons.add", { id: decision, reasons: added });
+      });
+      return { id: decision, ...where };
+    }
+    const given = input.track && input.kind === "decision" && !reasons.length ? this.givenNotes(client, input.track, input.scope, content, now) : [];
     this.ctx.storage.transactionSync(() => {
       this.insertNote(client, id, { ...input, content }, now);
       if (inside) this.hold(id, inside, target, "remember", now);
@@ -1002,7 +1029,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
     });
     await this.kick();
-    return inside ? { id, scope: inside, heldFor: target } : { id };
+    return { id, ...where, ...(given.length ? { given } : {}) };
   }
 
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
@@ -2208,7 +2235,7 @@ export class MemoryObject extends DurableObject<Env> {
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id FROM items
          WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
          ORDER BY importance DESC, t_event DESC LIMIT ?`,
         scopeJson,
@@ -2237,6 +2264,7 @@ export class MemoryObject extends DurableObject<Env> {
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
         dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
         ...(n.topic == null ? {} : { topic: String(n.topic) }),
+        said_by: saidBy(n),
       });
     }
     for (const e of episodes) {
@@ -2284,10 +2312,14 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** The map's cells of the given scopes with their counts (src/map.ts). Its size does not grow with the notes. */
-  map(client: Client, scopes: string[]) {
+  map(client: Client, scopes: string[], at: MapTime = {}) {
     this.userId(client);
-    const cells = mapCells(this.sql, scopes.filter((s) => can(client, "read", s)));
-    return { cells };
+    const readable = scopes.filter((s) => can(client, "read", s));
+    if (at.asOf) return { cells: mapCellsAsOf(this.sql, readable, at.asOf), asOf: iso(at.asOf.at), clock: at.asOf.clock, first: firstDay(this.sql, readable, at.asOf.clock) };
+    const cells = mapCells(this.sql, readable);
+    if (at.since === undefined) return { cells };
+    markChanged(this.sql, cells, readable, at.since);
+    return { cells, since: iso(at.since) };
   }
 
   /** Keeps where the explorer drew the scopes the first time (src/map.ts). */
@@ -2312,9 +2344,9 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** One page of the notes of a topic or building, newest first. */
-  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number) {
+  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number, at: MapTime = {}) {
     this.userId(client);
-    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit }) ?? null;
+    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit, ...at }) ?? null;
   }
 
   /** Where a note stands on the map: its cells from scope to building. */
@@ -2367,6 +2399,7 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: toItem(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
+        ...(item.kind === "note" ? this.decisionCard(client, id, item.note_kind === "decision") : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
@@ -6180,13 +6213,13 @@ export class MemoryObject extends DurableObject<Env> {
         const before = newId();
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at)
+                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic)
            SELECT ?, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ? FROM items WHERE id = ?`,
+                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ?, known_from, topic FROM items WHERE id = ?`,
           before, now, now, w.id,
         );
         this.link(w.id, before, "reworded_from", 1, now);
-        this.sql.exec("UPDATE items SET content = ?, updated_at = ? WHERE id = ?", w.content, now, w.id);
+        this.sql.exec("UPDATE items SET content = ?, updated_at = ?, known_from = ? WHERE id = ?", w.content, now, now, w.id);
         // New wording, new embedding: the outbox embeds it again and updates the index.
         this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", w.id);
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
@@ -6451,6 +6484,36 @@ export class MemoryObject extends DurableObject<Env> {
     return [...out];
   }
 
+  /**
+   * The notes this conversation was given lately that share most words with a decision, as
+   * proposals for its reasons. With a conversation handle only that conversation's reads count:
+   * others of the same connector stay out. Without one, what the connector was given within
+   * WINDOW_MS counts, and no note from behind another wall than the decision's. Read from the
+   * touch log, no model involved.
+   */
+  private givenNotes(client: Client, track: Tracked, scope: string, decision: string, now: number): { id: string; content: string }[] {
+    const terms = keywordTerms(decision);
+    const walls = this.walls();
+    const wall = wallOf(scope, walls);
+    const [session, since] = track.conversation ? [track.conversation, now - HANDLE_TTL_MS] : [null, now - WINDOW_MS];
+    return this.sql
+      .exec(
+        `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?1) t
+         JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
+         WHERE t.kind = 'read' AND t.client_id = ?2 AND t.at > ?3 AND (?4 IS NULL OR t.session = ?4)
+         GROUP BY i.id ORDER BY last DESC`,
+        PROPOSE_TOUCHES, client.id, since, session,
+      )
+      .toArray()
+      .filter((r) => can(client, "read", String(r.scope)) && [null, wall].includes(wallOf(String(r.scope), walls)))
+      .filter((r) => !sameText(r.content, decision))
+      .map((r) => ({ id: String(r.id), content: String(r.content), shared: keywordCoverage(terms, String(r.content)) }))
+      .filter((r) => r.shared > 0)
+      .sort((a, b) => b.shared - a.shared)
+      .slice(0, PROPOSED_REASONS)
+      .map(({ id, content }) => ({ id, content }));
+  }
+
   /** Sets what a decision rests on. Reasons the client cannot read stay as they are. Null when there is no such note. */
   setReasons(client: Client, id: string, reasons: string[]): { id: string; reasons: string[] } | null {
     this.userId(client);
@@ -6485,6 +6548,51 @@ export class MemoryObject extends DurableObject<Env> {
       .exec("SELECT l.src, i.status FROM links l JOIN items i ON i.id = l.src WHERE l.dst = ? AND l.kind = 'supports' ORDER BY l.created_at, l.rowid", decision)
       .toArray()
       .map((r) => ({ id: String(r.src), replaced: r.status === "superseded" }));
+  }
+
+  /** What the explorer shows on a decision: its reasons and the open questions about them. */
+  private decisionCard(client: Client, id: string, decision: boolean) {
+    const note = (other: string) => {
+      const r = this.sql.exec("SELECT content, scope, status FROM items WHERE id = ?", other).toArray()[0];
+      return r && can(client, "read", String(r.scope)) ? { id: other, content: String(r.content), scope: String(r.scope), status: String(r.status) } : null;
+    };
+    const present = <T>(v: T | null): v is T => v !== null;
+    const held = this.reasonsOf(id);
+    if (!decision && !held.length) return {};
+    const reasons = held
+      .map((r) => {
+        const n = note(r.id);
+        // `earlier`: a version of a reason the decision was kept with; its current version is listed too.
+        return n && { ...n, earlier: r.replaced && held.some((x) => x.id === this.latest(r.id)) };
+      })
+      .filter(present);
+    const questions = this.sql
+      .exec("SELECT * FROM dream_changes WHERE note = ? AND action = 'reason' AND state = 'asked' ORDER BY seq", id)
+      .toArray()
+      .filter((c) => this.reasonReadable(client, c))
+      .map((c) => this.journalRow(client, c));
+    return { reasons, questions };
+  }
+
+  /** The person rewrites a note: their words take its place, and the old note stays in the history. Decisions that rest on it are asked about. */
+  async revise(client: Client, id: string, content: string): Promise<{ revised: true; note: string } | { revised: false; why: string } | null> {
+    this.userId(client);
+    const row = this.sql.exec("SELECT scope, content, status FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
+    if (!row || !can(client, "read", String(row.scope))) return null;
+    if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
+    const words = content.trim();
+    if (!words) throw new Error("the note is empty");
+    if (row.status === "superseded") return { revised: false, why: "the note was replaced already" };
+    if (sameText(words, String(row.content))) return { revised: false, why: "the note reads the same" };
+    const now = Date.now();
+    const made = newId();
+    this.ctx.storage.transactionSync(() => {
+      this.replaceNote(client, id, made, words, now);
+      this.audit(client, "note.revise", { id, made });
+    });
+    this.queueRecords();
+    await this.kick();
+    return { revised: true, note: made };
   }
 
   /** The current version of a note, however often it was replaced. */
@@ -6723,45 +6831,48 @@ export class MemoryObject extends DurableObject<Env> {
   dreams(client: Client, limit = 50, before?: number) {
     this.userId(client);
     const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
-    const text = (id: unknown) => {
-      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
-      return r ? String(r.content) : null;
-    };
     return this.sql
       .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
       .slice(0, n)
-      .map((c) => {
-        const d = JSON.parse(String(c.detail)) as {
-          before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string;
-          import?: { name: string; files: number; added: number; skipped: number; kept?: number };
-        };
-        const question = c.state !== "done";
-        const rewrite = c.action === "rewrite" && !question;
-        const kind = c.action === "kind";
-        // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
-        const tookBack = rewrite && c.undone_at != null;
-        return {
-          seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
-          note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
-          reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
-          before: kind ? (d.before ?? null) : c.action === "rollup" ? null : c.action === "reason" ? text(d.was) : text(rewrite && !tookBack ? c.other : c.note),
-          after: kind ? (d.after ?? null) : tookBack ? (d.reworded ?? null) : question && c.action === "rewrite" ? (d.content ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
-          // done: a change that was made. asked: dreaming wants the person's yes or no (answerDream),
-          // and `blocked` says why it did not decide by itself. accepted, declined, expired: closed questions.
-          state: String(c.state) as "done" | "asked" | "accepted" | "declined" | "expired",
-          ...(d.blocked ? { blocked: d.blocked } : {}),
-          can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
-          // A changed reason: `note` is the decision, `was` the reason as the decision had it and `other`
-          // what replaced it. Both are missing when the reason was forgotten.
-          ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}) } : {}),
-          ...(d.members ? { members: d.members } : {}),
-          ...(d.import ? { import: d.import } : {}),
-          undone_at: c.undone_at == null ? null : iso(c.undone_at),
-          can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
-        };
-      });
+      .map((c) => this.journalRow(client, c));
+  }
+
+  /** One journal row as the explorer shows it, with the texts read from the notes. */
+  private journalRow(client: Client, c: Record<string, SqlStorageValue>) {
+    const text = (id: unknown) => {
+      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
+      return r ? String(r.content) : null;
+    };
+    const d = JSON.parse(String(c.detail)) as {
+      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string;
+      import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+    };
+    const question = c.state !== "done";
+    const rewrite = c.action === "rewrite" && !question;
+    const kind = c.action === "kind";
+    // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
+    const tookBack = rewrite && c.undone_at != null;
+    return {
+      seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
+      note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
+      reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
+      before: kind ? (d.before ?? null) : c.action === "rollup" ? null : c.action === "reason" ? text(d.was) : text(rewrite && !tookBack ? c.other : c.note),
+      after: kind ? (d.after ?? null) : tookBack ? (d.reworded ?? null) : question && c.action === "rewrite" ? (d.content ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
+      // done: a change that was made. asked: dreaming wants the person's yes or no (answerDream),
+      // and `blocked` says why it did not decide by itself. accepted, declined, expired: closed questions.
+      state: String(c.state) as "done" | "asked" | "accepted" | "declined" | "expired",
+      ...(d.blocked ? { blocked: d.blocked } : {}),
+      can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
+      // A changed reason: `note` is the decision, `was` the reason as the decision had it and `other`
+      // what replaced it. Both are missing when the reason was forgotten.
+      ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}) } : {}),
+      ...(d.members ? { members: d.members } : {}),
+      ...(d.import ? { import: d.import } : {}),
+      undone_at: c.undone_at == null ? null : iso(c.undone_at),
+      can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
+    };
   }
 
   /**
@@ -6814,7 +6925,7 @@ export class MemoryObject extends DurableObject<Env> {
         // the wording that was taken back, so the row still shows both; forget deletes it with the note.
         const reworded = String(this.sql.exec("SELECT content FROM items WHERE id = ?", note).toArray()[0]!.content);
         this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify({ ...d, reworded }), seq);
-        this.sql.exec("UPDATE items SET content = (SELECT content FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
+        this.sql.exec("UPDATE items SET (content, known_from) = (SELECT content, known_from FROM items WHERE id = ?), updated_at = ? WHERE id = ?", other, now, note);
         this.dropDerived(other);
         this.sql.exec("DELETE FROM items WHERE id = ?", other);
         this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", note);
@@ -7056,6 +7167,18 @@ function toLoop(r: Row) {
   };
 }
 
+/**
+ * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
+ * from a folder the person brought in there, `agent` reported it. Only the explorer's own sign-in
+ * counts for the person: what an agent files as said by them (trust user_explicit) is still the
+ * agent's report, and so is a note of a connector that calls itself "web".
+ */
+export type SaidBy = "user" | "file" | "agent";
+export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
+  if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
+  return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
+}
+
 function toItem(r: Row): MemoryItem {
   return {
     id: String(r.id),
@@ -7070,6 +7193,7 @@ function toItem(r: Row): MemoryItem {
     tEvent: iso(r.t_event),
     status: String(r.status ?? "active"),
     origin: String(r.origin ?? "agent"),
+    saidBy: r.kind === "note" ? saidBy(r) : null,
     importance: Number(r.importance ?? 0.5),
     confirmations: Number(r.confirmations ?? 1),
     supersededBy: (r.superseded_by as string | null) ?? null,
