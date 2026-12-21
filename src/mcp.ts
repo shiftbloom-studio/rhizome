@@ -8,7 +8,7 @@
 import type { DeletionNotice } from "./receipts";
 import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import type { MemoryItem, NoteKind, Trust } from "./memory-object";
-import { NOTE_KINDS } from "./memory-object";
+import { MAX_REASONS, NOTE_KINDS } from "./memory-object";
 import { agentScope, can, isValidSlug, recallScopes, type Client } from "./scopes";
 import { isValidDue, MAX_LOOP_CHARS, MAX_OUTCOME_CHARS } from "./loops";
 import type { McpStat } from "./analytics";
@@ -34,7 +34,7 @@ export interface MemoryApi {
     budgetTokens?: number,
     opts?: { track?: Tracked },
   ): Promise<{ text: string; notices?: string[]; conversation?: string; corrections?: string[] }> | { text: string; notices?: string[]; conversation?: string; corrections?: string[] };
-  addNote(client: Client, input: { scope: string; content: string; kind?: NoteKind; trust?: Trust; track?: Tracked }): Promise<{ id: string; scope?: string; heldFor?: string }>;
+  addNote(client: Client, input: { scope: string; content: string; kind?: NoteKind; trust?: Trust; track?: Tracked; reasons?: string[] }): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }>;
   addEpisode(
     client: Client,
     input: { scope: string; sessionId?: string; model?: string; messages?: { role: string; content: string }[]; text?: string; track?: Tracked },
@@ -174,6 +174,12 @@ export const TOOLS = [
         scope: scopeProp,
         project: projectProp,
         said_by_user: { type: "boolean", description: "true only when the person said this explicitly in their own words.", default: false },
+        reasons: {
+          type: "array",
+          items: { type: "string", maxLength: 64 },
+          maxItems: MAX_REASONS,
+          description: "For a decision: ids of the notes it rests on, as recall gave them. When one of them changes, the person is asked whether the decision still stands.",
+        },
         conversation: conversationProp,
       },
       required: ["content"],
@@ -502,15 +508,21 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
     case "remember": {
       const content = str(args.content, "content", 8000, true)!.trim();
       if (!content) throw new ToolError("content is empty");
-      const kind = args.kind === undefined ? "note" : args.kind;
+      const reasons = args.reasons === undefined ? [] : args.reasons;
+      if (!Array.isArray(reasons) || reasons.length > MAX_REASONS || !reasons.every((r) => typeof r === "string" && r.length > 0 && r.length <= 64)) {
+        throw new ToolError(`reasons must be a list of at most ${MAX_REASONS} note ids`);
+      }
+      const kind = args.kind === undefined ? (reasons.length ? "decision" : "note") : args.kind;
       if (!NOTE_KINDS.includes(kind as NoteKind)) throw new ToolError(`kind must be one of ${NOTE_KINDS.join(", ")}`);
       const scope = writeScope(client, args.scope, project(args.project));
       const trust: Trust = args.said_by_user === true ? "user_explicit" : "agent_inference";
-      const res = await memory.addNote(client, { scope, content, kind: kind as NoteKind, trust, track: track(args) });
+      const res = await memory.addNote(client, { scope, content, kind: kind as NoteKind, trust, track: track(args), ...(reasons.length ? { reasons: reasons as string[] } : {}) });
+      const more = res.given?.length ? { possible_reasons: res.given } : {};
+      const ask = res.given?.length ? `\n${reasonsAsk(res.given)}` : "";
       if (res.heldFor && res.scope) {
-        return text(`Kept in ${res.scope} (id ${res.id}): this conversation was given memory from behind a wall. It moves to ${res.heldFor} once the person releases it.`, { id: res.id, scope: res.scope, heldFor: res.heldFor });
+        return text(`Kept in ${res.scope} (id ${res.id}): this conversation was given memory from behind a wall. It moves to ${res.heldFor} once the person releases it.${ask}`, { id: res.id, scope: res.scope, heldFor: res.heldFor, ...more });
       }
-      return text(`Remembered in ${scope} (id ${res.id}).`, { id: res.id, scope });
+      return text(`Remembered in ${scope} (id ${res.id}).${ask}`, { id: res.id, scope, ...more });
     }
     case "save_conversation": {
       const proj = project(args.project);
@@ -694,6 +706,18 @@ async function loopTool(memory: MemoryApi, client: Client, name: "open_loop" | "
   const res = await memory.openLoop!(client, { scope, content, dueAt, track: track(args) });
   const when = res.dueAt ? `due ${res.dueAt.slice(0, 16).replace("T", " ")} UTC` : "due the next time get_context loads it";
   return text(`Opened ${res.id} in ${res.scope}, ${when}.`, { id: res.id, scope: res.scope, due: res.dueAt });
+}
+
+/** Asks an agent that remembered a decision without reasons whether notes it was given are among them. */
+function reasonsAsk(given: { id: string; content: string }[]): string {
+  const quote = (s: string) => {
+    const t = s.replace(/\s+/g, " ").trim();
+    return t.length > 160 ? `${t.slice(0, 159)}…` : t;
+  };
+  return [
+    "You were given these notes for this task. If the decision rests on any of them, call remember again with exactly the same content and their ids in `reasons`; otherwise leave it.",
+    ...given.map((g) => `- ${quote(g.content)} [${g.id}]`),
+  ].join("\n");
 }
 
 /** Marks a call as coming from an agent's conversation, with its handle when it passed one. */
