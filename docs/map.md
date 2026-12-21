@@ -27,12 +27,28 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 | `GET /ui/api/map/notes?cell=&cursor=&limit=` | one page (max 500) of a topic's or building's notes, newest first, and `next` |
 | `GET /ui/api/map/locate?id=` | the note's path of cells, scope first |
 
+## As of any day
+
+`/ui/api/map` and `/ui/api/map/notes` take a time (code: `src/as-of.ts`):
+
+- `asOf=2026-11-03` (end of that day, UTC) or `asOf=<ISO time>` shows the map as it stood then. `clock` says which question is asked:
+  - `clock=known` (default): what rhizome held then, in the wording it had then.
+  - `clock=true`: what held in the world then, by everything that is known now. A note learned in March about January shows in January.
+- `since=<ISO time>` leaves the map as it is today and adds `changed`: per cell the number of current notes that are new or reworded since then, per note `true` or `false`.
+
+The map answer also says `first`, the earliest day of that clock, where a dial can start.
+
+An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes. Some things are today's: the district a note stands in, its project, kind and trust. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
+
+`map_spans` (migration 22) counts notes per building, source and clock by the bucket (2^31 ms, 24.9 days) their time starts and ends in; triggers keep it. The notes that start or end inside the asked bucket are looked up by index, from the side of the day that holds fewer, so every day is exact and a big import on one day does not slow it down. `items.known_from` says since when a note has its present wording.
+
 ## Cost
 
 - A note write: 2 rows more (one counter row, one row in the `items_map` index). A change of
   state, kind, scope or topic: 2 to 3 counter rows. Deletes: 1 to 2.
 - Reflection: writes only notes whose topic changes, changed `map_topics` rows, and up to 200
   cells' top names (one row each).
+- As of any day: a note write adds 2 counter rows and one index row; a replacement, rewrite or move 2 to 4 counter rows.
 
 ## Measured (Node 26, node:sqlite, generated notes in 20 scopes)
 
@@ -44,6 +60,14 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 
 \* the 10k row was measured with the first version of the placement; 100k and 1M with the current one.
 The answer size follows the number of cells, not notes (uncompressed JSON; gzip makes it much smaller).
+
+As of a day (notes over three years, 40 % of them imported on one day, 4 to 8 % replaced; five days per clock, best of three runs):
+
+| notes | rows in `map_spans` | map as of a day | first page of the biggest district | migration 22 |
+| --- | --- | --- | --- | --- |
+| 1M | 254k | 53 to 212 ms | 3 to 217 ms (122k notes in it) | 7.9 s |
+
+The slow pages are the earliest days: a page skips the notes that came later. Many open contradictions cost extra: with 50,000 of them a day takes up to 0.7 s. For comparison, counting from the notes themselves takes 2.5 s.
 
 ## Next steps
 

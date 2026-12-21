@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The memory map can be asked for any day, on two clocks: what rhizome knew then, or what was true then. It can also count what is new or reworded since a time, per district. Forgotten notes are gone from past days too.
 - The export holds everything a person can take with them: besides notes, summaries, loops, walls, standing orders, raw conversations and the activity log, it now pages through the links between notes and conversations, the dream journal and the ledger of which connector was given which memory (`?section=links|dreams|ledger`). Every row follows the client's read grants; a link needs both ends.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 

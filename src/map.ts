@@ -12,6 +12,8 @@
 // both, also while it is empty. The hierarchy is a parent chain with a level, so deeper levels (floors,
 // sub-topics) can be added without changing the answer's shape.
 
+import { disputedAt, isLive, knownSince, type MapTime } from "./as-of";
+
 /** A thing becomes a topic of a scope from this many notes that mention it. */
 export const MIN_TOPIC = 4;
 /** At most this many topics per scope; the rest of its notes stand on "other". */
@@ -67,6 +69,8 @@ export interface MapCell {
   /** Earliest and latest event time, ISO. Kept on write; after a delete it is right to the month. */
   from: string;
   to: string;
+  /** Only when asked for changes since a time: current notes that are new or reworded since then. */
+  changed?: number;
   /** Up to three names the newest notes of the cell mention most, set by reflection. */
   top: string[];
 }
@@ -74,12 +78,8 @@ export interface MapCell {
 type Value = ArrayBuffer | string | number | null;
 type Row = Record<string, Value>;
 
-/**
- * The cells of the given scopes with their counts. The answer grows with the number of cells, not
- * with the number of notes. Empty cells are left out but keep their place for when they fill again.
- */
-export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): MapCell[] {
-  if (scopes.length === 0) return [];
+/** Every cell of the scopes with its place and names, and no notes counted yet. */
+export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCell> {
   const scopeJson = JSON.stringify(scopes);
   // Sites are stored the first time a cell is shown (the triggers that create cells cannot do trigonometry).
   for (const r of sql.exec("SELECT id, ord FROM map_cells WHERE site_x IS NULL AND scope IN (SELECT value FROM json_each(?))", scopeJson).toArray()) {
@@ -99,6 +99,17 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
       from: "", to: "", top: parseTop(r.top),
     });
   }
+  return cells;
+}
+
+/**
+ * The cells of the given scopes with their counts. The answer grows with the number of cells, not
+ * with the number of notes. Empty cells are left out but keep their place for when they fill again.
+ */
+export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): MapCell[] {
+  if (scopes.length === 0) return [];
+  const cells = readCells(sql, scopes);
+  const scopeJson = JSON.stringify(scopes);
   const thisMonth = monthOf(now);
   const t = new Map<string, [number, number]>();
   for (const r of sql
@@ -135,8 +146,12 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
     c.to = new Date(span[1]).toISOString();
     out.push(c);
   }
-  // Parents first, then siblings in their stable order.
-  return out.sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) || a.ord - b.ord || (a.id < b.id ? -1 : 1));
+  return inOrder(out);
+}
+
+/** Parents first, then siblings in their stable order. */
+export function inOrder(cells: MapCell[]): MapCell[] {
+  return cells.sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) || a.ord - b.ord || (a.id < b.id ? -1 : 1));
 }
 
 function parseTop(raw: unknown): string[] {
@@ -185,31 +200,36 @@ export interface MapNote {
   t: string;
   weight: number;
   dreamed_at: string | null;
+  /** Only when asked for changes since a time: the note is new or reworded since then. */
+  changed?: boolean;
 }
 
 /**
  * One page of the notes of a topic or building, newest first (event time), archived notes left out.
  * The order is the index order, so a page reads only the rows it returns, also in a cell of 100,000.
+ * As of a day it holds only the notes that stood on the map that day, and skips over the others.
  */
 export function cellNotes(
   sql: SqlStorage,
   cellId: string,
   scopes: string[],
-  opts: { cursor?: string; limit?: number } = {},
+  opts: { cursor?: string; limit?: number } & MapTime = {},
 ): { cell: string; notes: MapNote[]; next: string | null } | undefined {
   const cell = sql.exec("SELECT scope, topic, kind, level FROM map_cells WHERE id = ?", cellId).toArray()[0];
   if (!cell || Number(cell.level) < 1 || !scopes.includes(String(cell.scope))) return undefined;
   const limit = Math.min(Math.max(Math.floor(opts.limit ?? 200), 1), MAX_PAGE);
   const after = decodeCursor(opts.cursor);
   const byKind = cell.kind != null;
+  const { asOf, since } = opts;
   const rows = sql
     .exec(
-      `SELECT id, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+      `SELECT id, content, note_kind, trust, ${asOf ? `CASE WHEN ${disputedAt(asOf.clock, "items", "?7")} THEN 'disputed' ELSE 'active' END AS status` : "status"},
+              ${since === undefined ? "NULL" : knownSince("items", "?7")} AS changed, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
        WHERE kind = 'note' AND scope = ?1 AND topic = ?2 ${byKind ? "AND COALESCE(note_kind, 'note') = ?3" : ""}
-         AND status != 'archived'
+         AND ${asOf ? isLive(asOf.clock, "items", "?7") : "status != 'archived'"}
          AND (?4 IS NULL OR t_event < ?4 OR (t_event = ?4 AND id < ?5))
        ORDER BY t_event DESC, id DESC LIMIT ?6`,
-      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1,
+      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, ...(asOf ? [asOf.at] : since === undefined ? [] : [since]),
     )
     .toArray();
   const page = rows.slice(0, limit);
@@ -219,7 +239,8 @@ export function cellNotes(
     notes: page.map((n: Row) => ({
       id: String(n.id), label: String(n.content).slice(0, 220), kind: String(n.note_kind ?? "note"), trust: String(n.trust), status: String(n.status),
       importance: Number(n.importance), agent: String(n.agent), provider: String(n.provider), t: new Date(Number(n.t_event)).toISOString(),
-      weight: Number(n.confirmations), dreamed_at: n.dreamed_at == null ? null : new Date(Number(n.dreamed_at)).toISOString(),
+      weight: Number(n.confirmations), dreamed_at: n.dreamed_at == null || (asOf && Number(n.dreamed_at) > asOf.at) ? null : new Date(Number(n.dreamed_at)).toISOString(),
+      ...(since === undefined ? {} : { changed: Number(n.changed) === 1 }),
     })),
     next: rows.length > limit && last ? encodeCursor({ t: Number(last.t_event), id: String(last.id) }) : null,
   };
