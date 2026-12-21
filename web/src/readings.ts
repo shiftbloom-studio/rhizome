@@ -7,7 +7,7 @@
 
 import type { NodeInput } from "@shiftbloom-studio/webgl-voronoi3d";
 import { ENTITY_COLOR, EPISODE_COLOR, TRUST_COLOR } from "./colors";
-import type { Graph, GraphNode } from "./types";
+import type { Graph, GraphNode, MapCell } from "./types";
 
 export type ReadingId = "glance" | "source" | "said" | "author" | "kind" | "age" | "care" | "state" | "wall";
 
@@ -28,6 +28,8 @@ export interface Swatch {
   label: string;
   color: string;
   count: number;
+  /** Large memories only: the count is worked out from the marks, not counted note by note. */
+  about?: boolean;
   shape: "leaf" | "diamond" | "seed";
 }
 
@@ -39,7 +41,7 @@ export interface Reading {
   keyOf: Map<string, string>;
 }
 
-type Class = Omit<Swatch, "count">;
+type Class = Omit<Swatch, "count" | "about">;
 
 const OTHER = "#B9AEB2";
 const CONVERSATION: Class = { key: "conversation", label: "conversation", color: EPISODE_COLOR, shape: "diamond" };
@@ -96,6 +98,8 @@ const CARE: (Class & { within: number })[] = [
   { key: "care-older", label: "looked after longer ago", color: "#E3BFC8", shape: "leaf", within: Number.POSITIVE_INFINITY },
 ];
 const UNREAD: Class = { key: "care-never", label: "not read by dreaming yet", color: OTHER, shape: "leaf" };
+/** The overview of a large memory counts notes by source, kind, state and age; who wrote or typed them shows in an opened district. */
+const UNOPENED: Class = { key: "unopened", label: "open a district to see", color: "#E4DADD", shape: "leaf" };
 const UNDATED: Class = { key: "undated", label: "no date", color: OTHER, shape: "leaf" };
 
 /** Authors beyond these share one class: a legend of twenty near-alike colours answers nothing. */
@@ -110,7 +114,7 @@ export type WallList = readonly { name: string; scopes: readonly string[] }[];
 function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n: GraphNode) => Class {
   const pick = (list: Class[], key: string | null, rest: string): Class => list.find((c) => c.key === key) ?? { key: "other", label: rest, color: OTHER, shape: "leaf" };
   if (id === "source") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(SOURCE, n.trust, "another source"));
-  if (id === "said") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(SAID, n.said_by ? `said-${n.said_by}` : null, "not known"));
+  if (id === "said") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : n.stands ? UNOPENED : pick(SAID, n.said_by ? `said-${n.said_by}` : null, "not known"));
   if (id === "kind") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(KIND, n.kind, "another kind"));
   if (id === "state") return (n) => (n.type === "episode" ? CONVERSATION : n.type === "entity" ? ENTITY : pick(STATE, n.status, "another state"));
   if (id === "glance") {
@@ -145,6 +149,7 @@ function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n
     return (n) => {
       if (n.type === "episode") return CONVERSATION;
       if (n.type === "entity") return ENTITY;
+      if (n.stands) return UNOPENED;
       const t = n.dreamed_at ? Date.parse(n.dreamed_at) : Number.NaN;
       if (!Number.isFinite(t)) return UNREAD;
       return CARE.find((c) => now - t <= c.within)!;
@@ -157,6 +162,7 @@ function classify(graph: Graph, id: ReadingId, now: number, walls: WallList): (n
   const colorOf = new Map(ranked.slice(0, AUTHOR_COLORS.length).map((agent, i) => [agent, AUTHOR_COLORS[i]!]));
   return (n) => {
     if (n.type === "entity") return ENTITY;
+    if (n.stands) return UNOPENED;
     const color = n.agent ? colorOf.get(n.agent) : undefined;
     if (n.agent && color) return { key: `agent:${n.agent}`, label: n.agent, color, shape: "leaf" };
     return n.agent ? { key: "other", label: "other agents", color: OTHER, shape: "leaf" } : { key: "unknown", label: "unknown author", color: OTHER, shape: "leaf" };
@@ -172,7 +178,7 @@ function order(id: ReadingId): (a: Swatch, b: Swatch) => number {
     if (s.key === CONVERSATION.key) return 1001;
     if (s.key === ENTITY.key) return 1002;
     if (s.key === OPEN.key) return 1000.5;
-    return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key || s.key === UNREAD.key ? 1000 : 500;
+    return s.key === "other" || s.key === "unknown" || s.key === UNDATED.key || s.key === UNREAD.key || s.key === UNOPENED.key ? 1000 : 500;
   };
   // Walls keep the order of their names, so a wall has the same place in the legend as its colour says.
   return (a, b) => rank(a) - rank(b) || (id === "wall" ? 0 : b.count - a.count) || byCodeUnit(a.key, b.key);
@@ -188,10 +194,39 @@ export function readGraph(graph: Graph, id: ReadingId, now: number, walls: WallL
     const c = classOf(n);
     keyOf.set(n.id, c.key);
     const s = swatches.get(c.key);
-    if (s) s.count++;
-    else swatches.set(c.key, { ...c, count: 1 });
+    if (s) s.count += n.stands ?? 1;
+    else swatches.set(c.key, { ...c, count: n.stands ?? 1 });
   }
   return { id, swatches: [...swatches.values()].sort(order(id)), keyOf };
+}
+
+/**
+ * The reading of a large memory: the leaves of `drawn` get their classes, but the legend counts every note of
+ * the memory. `marks` is the overview without an opened district. Sources, kinds and states are counted on the
+ * server and exact; the rest follows from the marks and says so.
+ */
+export function readCity(drawn: Graph, marks: Graph, cells: readonly MapCell[], id: ReadingId, now: number, walls: WallList = []): Reading {
+  const here = readGraph(drawn, id, now, walls);
+  const all = readGraph(marks, id, now, walls);
+  const exact = new Map<string, number>();
+  for (const c of cells) {
+    if (c.level !== "scope") continue;
+    const counts = id === "source" ? c.sources : id === "kind" ? c.kinds : id === "state" ? c.states : id === "glance" ? { disputed: c.states.disputed ?? 0, superseded: c.states.superseded ?? 0 } : {};
+    for (const [key, n] of Object.entries(counts ?? {})) exact.set(key, (exact.get(key) ?? 0) + n);
+  }
+  const swatches = new Map(here.swatches.map((s) => [s.key, s]));
+  for (const s of all.swatches) swatches.set(s.key, { ...s, about: true });
+  for (const [key, count] of exact) {
+    const s = swatches.get(key);
+    if (s) swatches.set(key, { ...s, count, about: false });
+  }
+  return { id, swatches: [...swatches.values()].sort(order(id)), keyOf: here.keyOf };
+}
+
+/** Marks stand for many notes, so a legend pick cannot be counted leaf by leaf: what is not picked fades, and the legend has the numbers. */
+export function fade(nodes: NodeInput[], reading: Reading, only: ReadonlySet<string>): NodeInput[] {
+  if (only.size === 0) return nodes;
+  return nodes.map((n) => (only.has(reading.keyOf.get(n.id) ?? "") ? n : n.state === "fallen" ? { ...n, color: "#EFE9EA" } : { ...n, state: "muted" }));
 }
 
 /** The grove's nodes in the colours of a reading. Only the colour changes: every node keeps its place. */
