@@ -447,12 +447,13 @@ mem.post("/episodes", async (c) => {
 
 mem.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number }>(c);
+  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown }>(c);
   const scope = writableScope(client, b.scope);
   const content = str(b.content, "content", 8000)?.trim();
   if (!content) throw new HttpError(400, "content is required");
   if (b.kind && !NOTE_KINDS.includes(b.kind as NoteKind)) throw new HttpError(400, `kind must be one of ${NOTE_KINDS.join(", ")}`);
   if (b.trust && !TRUST_LEVELS.includes(b.trust as Trust)) throw new HttpError(400, `trust must be one of ${TRUST_LEVELS.join(", ")}`);
+  if (b.reasons !== undefined && !(Array.isArray(b.reasons) && b.reasons.every((r) => typeof r === "string"))) throw new HttpError(400, "reasons must be a list of note ids");
   const res = await memory(c).addNote(client, {
     scope,
     content,
@@ -460,6 +461,7 @@ mem.post("/notes", async (c) => {
     trust: b.trust as Trust | undefined,
     model: str(b.model, "model", 200),
     tEvent: parseTime(b.tEvent),
+    reasons: b.reasons as string[] | undefined,
   });
   return c.json(res, 201);
 });
