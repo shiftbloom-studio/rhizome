@@ -12,6 +12,7 @@ const RELATION: Record<string, { out: string; in: string }> = {
   contradicts: { out: "contradicts", in: "contradicted by" },
   similar: { out: "similar to", in: "similar to" },
   derived_from: { out: "learned from", in: "taught" },
+  supports: { out: "a reason for", in: "rests on" },
 };
 
 const TRUST_LABEL: Record<string, string> = {

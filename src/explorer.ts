@@ -7,7 +7,7 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
-import { EXPORT_SECTIONS, isExportSection, type MemoryObject } from "./memory-object";
+import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject } from "./memory-object";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
@@ -58,6 +58,8 @@ function memory(env: Env, client: Client): DurableObjectStub<MemoryObject> {
 async function allScopes(env: Env, client: Client): Promise<string[]> {
   return (await memory(env, client).scopes(client)).filter(isValidScope);
 }
+
+const isIdList = (v: unknown): v is string[] => Array.isArray(v) && v.length <= MAX_REASONS && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 64);
 
 function requested(raw: string | undefined, all: string[]): string[] {
   if (!raw) return all;
@@ -144,6 +146,15 @@ explorer.post("/items/:id/confirm", async (c) => {
   return res ? c.json(res) : json(c, 404, "not found");
 });
 
+/** What a decision rests on: the whole list of note ids. */
+explorer.put("/items/:id/reasons", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { reasons?: unknown };
+  if (!isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
+  const res = await memory(c.env, client).setReasons(client, c.req.param("id"), b.reasons);
+  return res ? c.json(res) : json(c, 404, "not found");
+});
+
 explorer.delete("/items/:id", async (c) => {
   const client = c.get("client");
   const res = await memory(c.env, client).forget(client, c.req.param("id"));
@@ -171,13 +182,14 @@ explorer.get("/items/:id/receipt.html", async (c) => {
 
 explorer.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown };
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown; reasons?: unknown };
   const content = typeof b.content === "string" ? b.content.trim() : "";
   if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
   const scope = typeof b.scope === "string" && isValidScope(b.scope) ? b.scope : "profile";
   const kinds = ["preference", "decision", "fact", "learning", "note"] as const;
   const kind = kinds.find((k) => k === b.kind) ?? "note";
-  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, trust: "user_explicit" }), 201);
+  if (b.reasons !== undefined && !isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
+  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, trust: "user_explicit", ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
 });
 
 explorer.get("/blocks", async (c) => {
@@ -303,12 +315,20 @@ explorer.post("/imports", async (c) => {
   return c.json({ scope: b.scope, ...res });
 });
 
-// The person's yes or no to a question of dreaming (a journal row in state "asked").
+// The person's answer to a question of the journal (a row in state "asked"): yes or no to dreaming,
+// Keep or Revise when a reason of a decision changed.
 explorer.post("/dreams/:seq/answer", async (c) => {
   const client = c.get("client");
   const seq = Number(c.req.param("seq"));
-  const b = (await c.req.json().catch(() => ({}))) as { apply?: unknown };
+  const b = (await c.req.json().catch(() => ({}))) as { apply?: unknown; answer?: unknown; content?: unknown };
   if (!Number.isInteger(seq)) return json(c, 404, "not found");
+  if (b.answer === "keep" || b.answer === "revise") {
+    const content = typeof b.content === "string" ? b.content.trim() : "";
+    if (b.answer === "revise" && (!content || content.length > 8000)) return json(c, 400, "content must be 1 to 8000 characters");
+    const res = await memory(c.env, client).answerReason(client, seq, b.answer === "keep" ? { answer: "keep" } : { answer: "revise", content });
+    if (!res) return json(c, 404, "not found");
+    return res.answered ? c.json(res) : json(c, 409, res.why);
+  }
   if (typeof b.apply !== "boolean") return json(c, 400, "apply must be true or false");
   const res = await memory(c.env, client).answerDream(client, seq, b.apply);
   if (!res) return json(c, 404, "not found");

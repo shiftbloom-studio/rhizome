@@ -704,4 +704,181 @@ export const MIGRATIONS: string[] = [
     INSERT INTO chain_pending (key) VALUES ('episode:' || old.id);
   END;
   `,
+  // 22: the atom store (src/atoms.ts, docs/atoms.md). Atoms are single claims with typed fields, in
+  // tables of their own beside notes. Core fields are columns; every other field of the registry is
+  // a row in atom_values, so a new field needs no migration. Deleting an atom takes its values, links,
+  // vectors and flips along. Nothing existing changes and nothing is copied.
+  `
+  -- Every registry an atom was written under.
+  CREATE TABLE atom_registry (
+    version    TEXT PRIMARY KEY,
+    json       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  -- Names once: entities, predicates, topics and enum values. A spelling that means the same
+  -- points at the one that is used.
+  CREATE TABLE vocab (
+    id         INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    key        TEXT NOT NULL,             -- comparison form of the name
+    text       TEXT NOT NULL,
+    canonical  INTEGER,                   -- NULL: this one is used itself
+    model      TEXT,
+    vec        BLOB,                      -- int8
+    created_at INTEGER NOT NULL,
+    UNIQUE (kind, key)
+  );
+  CREATE INDEX vocab_canonical ON vocab (canonical) WHERE canonical IS NOT NULL;
+
+  -- The context atoms were observed in, once per combination of the registry's context slots.
+  CREATE TABLE contexts (
+    id         INTEGER PRIMARY KEY,
+    slots      TEXT NOT NULL UNIQUE,      -- JSON, keys sorted
+    coarse     TEXT NOT NULL,             -- JSON of the coarse slots only
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX contexts_coarse ON contexts (coarse);
+
+  CREATE TABLE atoms (
+    seq           INTEGER PRIMARY KEY,
+    id            TEXT NOT NULL UNIQUE,   -- atom_...
+    scope         TEXT NOT NULL,
+    claim         TEXT NOT NULL,
+    claim_key     TEXT NOT NULL,          -- hash of the claim's comparison form, to find repeats
+    mode          TEXT NOT NULL,
+    holder        TEXT NOT NULL,          -- user, agent or a name
+    said_by       TEXT NOT NULL,
+    source_kind   TEXT NOT NULL,
+    trust         TEXT NOT NULL,
+    sensitivity   TEXT NOT NULL,
+    sphere        TEXT NOT NULL,
+    machine       TEXT,
+    occurred_at   INTEGER NOT NULL,
+    precision     TEXT NOT NULL,
+    valid_from    INTEGER,
+    valid_to      INTEGER,
+    recorded_at   INTEGER NOT NULL,
+    expired_at    INTEGER,                -- when memory stopped treating it as current
+    state         TEXT NOT NULL DEFAULT 'active', -- active | superseded | archived
+    superseded_by TEXT,
+    episode_id    TEXT,
+    session       TEXT,
+    client_id     TEXT NOT NULL,
+    agent         TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    producer      TEXT NOT NULL,          -- agent | extraction | backfill | dreaming
+    model         TEXT,
+    prompt        TEXT,                   -- version of the prompt that produced it
+    registry      TEXT NOT NULL,          -- atom_registry.version
+    context_id    INTEGER,
+    core_id       TEXT,
+    pole          TEXT,                   -- + | -, NULL: takes no side
+    embedded      INTEGER NOT NULL DEFAULT 0, -- 1: atom_vectors has its vectors of the current model
+    importance    REAL NOT NULL DEFAULT 0.5,
+    confirmations INTEGER NOT NULL DEFAULT 1,
+    access_count  INTEGER NOT NULL DEFAULT 0,
+    last_accessed INTEGER
+  );
+  CREATE INDEX atoms_scope ON atoms (scope, state, occurred_at DESC);
+  CREATE INDEX atoms_claim ON atoms (scope, claim_key);
+  CREATE INDEX atoms_mode ON atoms (mode, occurred_at);
+  CREATE INDEX atoms_core ON atoms (core_id, seq) WHERE core_id IS NOT NULL;
+  CREATE INDEX atoms_episode ON atoms (episode_id) WHERE episode_id IS NOT NULL;
+  CREATE INDEX atoms_unembedded ON atoms (seq) WHERE embedded = 0;
+  CREATE INDEX atoms_context ON atoms (context_id);
+  CREATE INDEX atoms_superseded ON atoms (superseded_by) WHERE superseded_by IS NOT NULL;
+
+  CREATE VIRTUAL TABLE atoms_fts USING fts5 (
+    claim,
+    content = 'atoms',
+    content_rowid = 'seq',
+    tokenize = 'unicode61 remove_diacritics 2'
+  );
+  CREATE TRIGGER atoms_ai AFTER INSERT ON atoms BEGIN
+    INSERT INTO atoms_fts (rowid, claim) VALUES (new.seq, new.claim);
+  END;
+  CREATE TRIGGER atoms_au AFTER UPDATE OF claim ON atoms BEGIN
+    INSERT INTO atoms_fts (atoms_fts, rowid, claim) VALUES ('delete', old.seq, old.claim);
+    INSERT INTO atoms_fts (rowid, claim) VALUES (new.seq, new.claim);
+  END;
+
+  -- Every field outside the core, and the core fields that are names (holder, machine, agent): a name (vocab), a number (times are ms) or a text. A reference
+  -- has its type in vocab_id and its id in text.
+  CREATE TABLE atom_values (
+    atom_id  TEXT NOT NULL,
+    field    TEXT NOT NULL,
+    pos      INTEGER NOT NULL,
+    vocab_id INTEGER,
+    num      REAL,
+    text     TEXT,
+    PRIMARY KEY (atom_id, field, pos)
+  ) WITHOUT ROWID;
+  CREATE INDEX atom_values_name ON atom_values (field, vocab_id, atom_id) WHERE vocab_id IS NOT NULL;
+  CREATE INDEX atom_values_vocab ON atom_values (vocab_id) WHERE vocab_id IS NOT NULL;
+  CREATE INDEX atom_values_num ON atom_values (field, num) WHERE num IS NOT NULL;
+
+  -- Relations. dst is an atom, a note or an episode.
+  CREATE TABLE atom_links (
+    src        TEXT NOT NULL,
+    dst        TEXT NOT NULL,
+    rel        TEXT NOT NULL,
+    weight     REAL NOT NULL DEFAULT 1,
+    set_by     TEXT NOT NULL,             -- agent | server | dreaming
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (src, dst, rel)
+  ) WITHOUT ROWID;
+  CREATE INDEX atom_links_dst ON atom_links (dst, rel);
+
+  CREATE TABLE atom_vectors (
+    atom_id TEXT PRIMARY KEY,
+    model   TEXT NOT NULL,
+    claim   BLOB NOT NULL,                -- int8
+    frame   BLOB                          -- int8, NULL: the atom has no frame
+  );
+
+  -- What claims are about: one row per holder, subject and predicate, with where it stands now.
+  -- It spans scopes, so nothing read from here may be shown without checking the atom's scope.
+  CREATE TABLE cores (
+    id         TEXT PRIMARY KEY,
+    holder     TEXT NOT NULL,
+    subject    INTEGER NOT NULL,          -- vocab.id
+    predicate  INTEGER NOT NULL,          -- vocab.id
+    kind       TEXT NOT NULL,             -- mode of the atom that stands
+    pole       TEXT,
+    object     INTEGER,                   -- vocab.id
+    since      INTEGER,
+    atom_id    TEXT,                      -- the atom that stands
+    flips      INTEGER NOT NULL DEFAULT 0,
+    state      TEXT,                      -- JSON of later folds
+    model      TEXT,                      -- version of the fold
+    created_at INTEGER NOT NULL,
+    UNIQUE (holder, subject, predicate)
+  );
+  CREATE INDEX cores_subject ON cores (subject);
+  CREATE TABLE core_flips (
+    seq         INTEGER PRIMARY KEY,
+    core_id     TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    from_pole   TEXT,
+    to_pole     TEXT,
+    from_object INTEGER,
+    to_object   INTEGER,
+    touch       INTEGER,                  -- touches.seq
+    cause       TEXT NOT NULL,            -- atom | person | dispute
+    atom_id     TEXT,
+    reversible  INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE INDEX core_flips_core ON core_flips (core_id, seq);
+  CREATE INDEX core_flips_atom ON core_flips (atom_id) WHERE atom_id IS NOT NULL;
+
+  CREATE TRIGGER atoms_ad AFTER DELETE ON atoms BEGIN
+    INSERT INTO atoms_fts (atoms_fts, rowid, claim) VALUES ('delete', old.seq, old.claim);
+    DELETE FROM atom_values WHERE atom_id = old.id;
+    DELETE FROM atom_links WHERE src = old.id;
+    DELETE FROM atom_links WHERE dst = old.id;
+    DELETE FROM atom_vectors WHERE atom_id = old.id;
+    DELETE FROM core_flips WHERE atom_id = old.id;
+  END;
+  `,
 ];
