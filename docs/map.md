@@ -62,7 +62,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 The answer size follows the number of cells, not notes (uncompressed JSON; gzip makes it much smaller).
 
 The table was measured with few months and sources per cell. With 1M notes spread evenly over 30 months and
-all sources (710 KB) the map answer takes 0.25 s over HTTP and an opened district about 0.6 s the first time.
+all sources (710 KB) the map answer takes 0.25 s over HTTP and an opened district 0.04 to 0.1 s and a single note 2 ms.
 
 ## Next steps
 

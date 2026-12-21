@@ -2262,10 +2262,11 @@ export class MemoryObject extends DurableObject<Env> {
       });
     }
     const all = JSON.stringify(nodes.map((n) => n.id));
+    // The `+` keeps SQLite on the first index: by the second, a thing that many notes mention is read in full.
     const edges: GraphEdge[] = this.sql
       .exec(
         `SELECT src, dst, kind, weight FROM links
-         WHERE src IN (SELECT value FROM json_each(?1)) AND dst IN (SELECT value FROM json_each(?1))`,
+         WHERE src IN (SELECT value FROM json_each(?1)) AND +dst IN (SELECT value FROM json_each(?1))`,
         all,
       )
       .toArray()
@@ -2273,7 +2274,7 @@ export class MemoryObject extends DurableObject<Env> {
     for (const m of this.sql
       .exec(
         `SELECT ref, entity_id FROM mentions
-         WHERE ref IN (SELECT value FROM json_each(?1)) AND entity_id IN (SELECT value FROM json_each(?1))`,
+         WHERE ref IN (SELECT value FROM json_each(?1)) AND +entity_id IN (SELECT value FROM json_each(?1))`,
         all,
       )
       .toArray()) {

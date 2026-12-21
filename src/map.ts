@@ -266,15 +266,18 @@ export function districtRows(sql: SqlStorage, scope: string, wanted = 1200): { n
   return { notes: [...notes.values()], episodes, truncated: total > notes.size };
 }
 
-/** Notes and conversations by id, those in the given scopes only. Archived notes are not on the map. */
+/**
+ * Notes and conversations by id, those in the given scopes only. Archived notes are not on the map.
+ * The `+` keeps SQLite on the id: by the index on kind or scope it would read every note of the memory.
+ */
 export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[]): { notes: Row[]; episodes: Row[] } {
   const wanted = JSON.stringify(ids.slice(0, MAX_NODES));
   const inside = JSON.stringify(scopes);
   return {
     notes: sql
-      .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE kind = 'note' AND status != 'archived' AND id IN (SELECT value FROM json_each(?)) AND scope IN (SELECT value FROM json_each(?))`, wanted, inside)
+      .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE +kind = 'note' AND status != 'archived' AND id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside)
       .toArray(),
-    episodes: sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND scope IN (SELECT value FROM json_each(?))`, wanted, inside).toArray(),
+    episodes: sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside).toArray(),
   };
 }
 
