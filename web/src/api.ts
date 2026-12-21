@@ -44,8 +44,21 @@ async function exportAll(): Promise<Record<string, unknown>> {
   return { format: "rhizome-export", version: 1, exportedAt: new Date().toISOString(), ...out };
 }
 
+/** Saves the receipt for a note, or for its deletion: one HTML file that prints and checks itself offline. */
+async function saveReceipt(id: string): Promise<void> {
+  const res = await fetch(`/ui/api/items/${encodeURIComponent(id)}/receipt.html`, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "rhizome-receipt.html";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
   exportAll,
+  saveReceipt,
   me: () => call<Me>("GET", "/me"),
   graph: (scopes: string[] | undefined, time: Asked) => call<Graph>("GET", graphPath(scopes, timeQuery(time))),
   map: (scopes: string[] | undefined, time: Asked) => call<MapAnswer>("GET", `/map?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...timeQuery(time) })}`),
@@ -60,7 +73,7 @@ export const api = {
   revise: (id: string, content: string) => call<{ note: string }>("POST", `/items/${encodeURIComponent(id)}/revise`, { content }),
   /** The whole list of notes a decision rests on. */
   setReasons: (id: string, reasons: string[]) => call<{ id: string; reasons: string[] }>("PUT", `/items/${encodeURIComponent(id)}/reasons`, { reasons }),
-  forget: (id: string) => call<{ deleted: number }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  forget: (id: string) => call<{ deleted: number; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
   previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
   moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind }),

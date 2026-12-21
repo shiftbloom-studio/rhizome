@@ -24,8 +24,8 @@ The work comes in waves. This page lists the state of each piece.
 
 ## Wave 2 and later
 
-- A hash chain over every write, with a seal for each day. This comes early, in PR #139. Receipts and an offline checker come after it.
-- The exact dial: the map as it stood on a chosen day, and what changed since the last visit. The server side is merged (#155); the explorer part is in review.
+- A hash chain over every write, with a seal for each day. Built, together with receipts for notes and deletions and a checker page that works offline. An outside timestamp over the seals comes after it.
+- The exact dial: the map as it stood on a chosen day, and what changed since the last visit. Built.
 - Cover grants: a holder opens one district to a named colleague, and access ends on its own date. It has to work on the Node build without stem.
 - Retention per district and legal hold. Both wait for the owner's approval before merge.
 - The handover walk with its three counts, the holder's checklist, and taking notes over into one's own memory.

@@ -62,7 +62,7 @@ export async function localAssets(dir: string) {
       const req = typeof input === "string" ? new Request(input) : input;
       if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
       const { pathname } = new URL(req.url);
-      const found = (await file(pathname)) ?? (await file("/index.html"));
+      const found = (await file(pathname)) ?? (await file(`${pathname}.html`)) ?? (await file("/index.html"));
       if (!found) return new Response("not found (run npm run build:web)", { status: 404 });
       const headers = new Headers({ "content-type": TYPES[extname(found)] ?? "application/octet-stream" });
       // Later rules win, like on Cloudflare (header values from several rules are merged there; overriding is close enough).
