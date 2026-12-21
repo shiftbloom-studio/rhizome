@@ -269,6 +269,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
+  /** Notes only: whose hand it is in, see saidBy. */
+  saidBy: SaidBy | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;
@@ -305,6 +307,8 @@ export interface GraphNode {
   weight: number;
   /** Notes only: when dreaming last read the note, or null when it never has. */
   dreamed_at?: string | null;
+  /** Notes only: whose hand it is in, see saidBy. */
+  said_by?: SaidBy;
 }
 
 export interface GraphEdge {
@@ -2228,7 +2232,7 @@ export class MemoryObject extends DurableObject<Env> {
     const noteLimit = Math.min(Math.max(limit, 50), 2000);
     const notes = this.sql
       .exec(
-        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+        `SELECT id, scope, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id FROM items
          WHERE kind = 'note' AND status != 'archived' AND scope IN (SELECT value FROM json_each(?))
          ORDER BY importance DESC, t_event DESC LIMIT ?`,
         scopeJson,
@@ -2251,6 +2255,7 @@ export class MemoryObject extends DurableObject<Env> {
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
         dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
+        said_by: saidBy(n),
       });
     }
     for (const e of episodes) {
@@ -7072,6 +7077,18 @@ function toLoop(r: Row) {
   };
 }
 
+/**
+ * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
+ * from a folder the person brought in there, `agent` reported it. Only the explorer's own sign-in
+ * counts for the person: what an agent files as said by them (trust user_explicit) is still the
+ * agent's report, and so is a note of a connector that calls itself "web".
+ */
+export type SaidBy = "user" | "file" | "agent";
+export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
+  if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
+  return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
+}
+
 function toItem(r: Row): MemoryItem {
   return {
     id: String(r.id),
@@ -7086,6 +7103,7 @@ function toItem(r: Row): MemoryItem {
     tEvent: iso(r.t_event),
     status: String(r.status ?? "active"),
     origin: String(r.origin ?? "agent"),
+    saidBy: r.kind === "note" ? saidBy(r) : null,
     importance: Number(r.importance ?? 0.5),
     confirmations: Number(r.confirmations ?? 1),
     supersededBy: (r.superseded_by as string | null) ?? null,
