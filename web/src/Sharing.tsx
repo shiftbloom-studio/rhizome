@@ -255,7 +255,7 @@ function Review({ person, preview, until, busy, onOpen, onBack, onNote, onError 
             <p>Right now there is no note in this project that {name} could read.</p>
           ) : (
             <>
-              <p>{preview.notes === 1 ? "This note" : `These ${preview.notes.toLocaleString("en")} notes`}, in full and with {preview.notes === 1 ? "its" : "their"} earlier versions. Something personal among them? Open it and revise or forget it first.</p>
+              <p>{preview.notes === 1 ? "This note" : `These ${preview.notes.toLocaleString("en")} notes`}, in full and with {preview.notes === 1 ? "its" : "their"} earlier versions. Something personal among them? Open it and move it to your profile or forget it first.</p>
               <ul className="preview-notes" tabIndex={0} aria-label={`Notes ${name} will read`}>
                 {notes.map((n) => (
                   <li key={n.id}>
