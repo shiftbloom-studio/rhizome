@@ -3,6 +3,57 @@
 // SQLite schema of one person's memory (inside their Durable Object).
 // Migrations run in order and are recorded in `meta.schema_version`.
 
+/**
+ * One clock of the map's spans (migration 23): where a note's time on that clock starts and ends, and
+ * whether it counts there at all. `r` is the row's prefix ("new.", "old." or ""). The same rules in
+ * src/as-of.ts pick the notes themselves.
+ */
+const CLOCKS = {
+  known: {
+    counts: (r: string) => `${r}status != 'archived' AND (${r}status != 'superseded' OR ${r}expired_at IS NOT NULL)`,
+    start: (r: string) => `COALESCE(${r}known_from, ${r}created_at)`,
+    seen: (r: string) => `COALESCE(${r}known_from, ${r}created_at)`,
+    end: (r: string) => `CASE WHEN ${r}status = 'superseded' THEN ${r}expired_at END`,
+    of: ["created_at", "known_from", "expired_at"],
+  },
+  true: {
+    counts: (r: string) => `${r}status != 'archived' AND (${r}status != 'superseded' OR ${r}valid_to IS NOT NULL)`,
+    // No start but an end ("until March") means the start is unknown: before every other time.
+    start: (r: string) => `COALESCE(${r}valid_from, CASE WHEN ${r}valid_to IS NULL THEN ${r}t_event ELSE -9000000000000000 END)`,
+    seen: (r: string) => `COALESCE(${r}valid_from, ${r}t_event)`,
+    end: (r: string) => `${r}valid_to`,
+    of: ["valid_from", "valid_to", "t_event"],
+  },
+};
+function spanTriggers(clock: keyof typeof CLOCKS): string {
+  const c = CLOCKS[clock];
+  // One bucket is 2^31 ms (24.9 days), so the bucket of a time is a shift; 1 << 30 stands for "no end".
+  const cols = (r: string) => `'${clock}', ${r}scope, ${r}topic, COALESCE(${r}note_kind, 'note'), ${r}trust, ${c.start(r)} >> 31, COALESCE(MAX(${c.start(r)}, ${c.end(r)}) >> 31, 1 << 30)`;
+  const add = `INSERT INTO map_spans (clock, scope, topic, kind, source, b_from, b_to, n, t_min, t_max)
+      SELECT ${cols("new.")}, 1, ${c.seen("new.")}, ${c.seen("new.")} WHERE ${c.counts("new.")}
+      ON CONFLICT DO UPDATE SET n = n + 1, t_min = MIN(t_min, excluded.t_min), t_max = MAX(t_max, excluded.t_max);`;
+  const key = `(clock, scope, topic, kind, source, b_from, b_to) = (${cols("old.")})`;
+  const drop = `UPDATE map_spans SET n = n - 1 WHERE ${key} AND ${c.counts("old.")};
+    DELETE FROM map_spans WHERE ${key} AND n <= 0;`;
+  const of = ["scope", "topic", "note_kind", "trust", "status", ...c.of];
+  return `
+  INSERT INTO map_spans (clock, scope, topic, kind, source, b_from, b_to, n, t_min, t_max)
+    SELECT ${cols("")}, COUNT(*), MIN(${c.seen("")}), MAX(${c.seen("")})
+    FROM items WHERE kind = 'note' AND ${c.counts("")} GROUP BY 1, 2, 3, 4, 5, 6, 7;
+  CREATE TRIGGER map_${clock}_ai AFTER INSERT ON items WHEN new.kind = 'note' BEGIN
+    ${add}
+  END;
+  CREATE TRIGGER map_${clock}_ad AFTER DELETE ON items WHEN old.kind = 'note' BEGIN
+    ${drop}
+  END;
+  CREATE TRIGGER map_${clock}_au AFTER UPDATE OF ${of.join(", ")} ON items
+  WHEN new.kind = 'note' AND (${of.slice(0, 4).map((k) => `old.${k} IS NOT new.${k}`).join(" OR ")}
+    OR (${c.counts("old.")}) IS NOT (${c.counts("new.")}) OR ${c.start("old.")} IS NOT ${c.start("new.")} OR ${c.end("old.")} IS NOT ${c.end("new.")}) BEGIN
+    ${drop}
+    ${add}
+  END;`;
+}
+
 export const MIGRATIONS: string[] = [
   // 1: episodes, searchable items, blocks, vector outbox, audit log
   `
@@ -881,7 +932,38 @@ export const MIGRATIONS: string[] = [
     DELETE FROM core_flips WHERE atom_id = old.id;
   END;
   `,
-  // 23: the author of a note, once a memory can hold notes somebody else wrote. NULL is the holder,
+  // 23: the map as of any day (src/as-of.ts). known_from says since when a note has its present
+  // wording: a rewrite keeps the earlier wording as a row of its own, and each row then covers its
+  // own time (NULL = since created_at). map_spans counts the notes of each building per clock by the
+  // bucket their time starts and ends in; triggers keep it on every write path, like map_counts.
+  `
+  ALTER TABLE items ADD COLUMN known_from INTEGER;
+  UPDATE items SET known_from = w.at FROM (
+      SELECT l.src AS id, MAX(b.expired_at) AS at FROM links l JOIN items b ON b.id = l.dst WHERE l.kind = 'reworded_from' GROUP BY l.src
+    ) AS w WHERE items.id = w.id;
+  UPDATE items SET known_from = w.at FROM (
+      SELECT l.dst AS id, MAX(b.expired_at) AS at FROM links l JOIN items i ON i.id = l.dst
+        JOIN links o ON o.src = l.src AND o.kind = 'reworded_from' JOIN items b ON b.id = o.dst AND b.expired_at < i.expired_at
+      WHERE l.kind = 'reworded_from' GROUP BY l.dst
+    ) AS w WHERE items.id = w.id;
+  CREATE INDEX items_known ON items (COALESCE(known_from, created_at)) WHERE kind = 'note';
+  CREATE INDEX items_valid_to ON items (valid_to) WHERE kind = 'note' AND valid_to IS NOT NULL;
+  CREATE INDEX links_contradicts ON links (src, dst, created_at) WHERE kind = 'contradicts';
+  CREATE TABLE map_spans (
+    clock  TEXT NOT NULL,                     -- known: when rhizome held the note; true: when the fact held
+    scope  TEXT NOT NULL,
+    topic  TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    source TEXT NOT NULL,
+    b_from INTEGER NOT NULL,                  -- bucket of the start: milliseconds >> 31
+    b_to   INTEGER NOT NULL,                  -- bucket of the end; 1 << 30 = no end
+    n      INTEGER NOT NULL,
+    t_min  INTEGER NOT NULL,                  -- earliest and latest start
+    t_max  INTEGER NOT NULL,
+    PRIMARY KEY (clock, scope, topic, kind, source, b_from, b_to)
+  ) WITHOUT ROWID;
+  ` + spanTriggers("known") + spanTriggers("true"),
+  // 24: the author of a note, once a memory can hold notes somebody else wrote. NULL is the holder,
   // so every existing row is right as it stands. Set on insert and never changed. `people` keeps the
   // names of foreign authors, so a name outlives the account; it goes with the author's last note.
   `

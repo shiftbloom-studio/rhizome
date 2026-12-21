@@ -364,6 +364,8 @@ describe("dreaming in the MemoryObject", () => {
     await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
     await settle();
     const id = (db.prepare("SELECT id FROM items WHERE content LIKE 'it cost 450%'").get() as { id: string }).id;
+    const learned = day("2023-06-04"); // the test's clock runs later than the reflection's
+    db.prepare("UPDATE items SET created_at = ? WHERE id = ?").run(learned, id);
     await mo.requestReflection(claude, day("2023-11-01"));
     await settle();
     // Same id, new wording.
@@ -374,6 +376,12 @@ describe("dreaming in the MemoryObject", () => {
     expect(before[0]!.expired_at).toBe(day("2023-11-01"));
     const log = JSON.parse((db.prepare("SELECT detail FROM audit WHERE action = 'dream.rewrite'").get() as { detail: string }).detail);
     expect(log).toEqual({ id, before: before[0]!.id, change: expect.any(Number) });
+    // The map of a past day shows the wording of that day.
+    const cost = (at: number) =>
+      mo.mapNotes(claude, ["profile"], "t/profile/~", undefined, 500, { asOf: { at, clock: "known" } })!.notes.map((n) => n.label).filter((l) => l.includes("450 dollars"));
+    expect([learned - 1, learned, day("2023-11-01") - 1, day("2023-11-01")].map(cost)).toEqual([
+      [], ["it cost 450 dollars, the wedding in the garden"], ["it cost 450 dollars, the wedding in the garden"], ["The garden wedding of Emily and Sarah cost 450 dollars."],
+    ]);
     // Recall returns the note in its new wording only, now and as of an earlier time.
     for (const asOf of [undefined, day("2023-07-01")]) {
       const found = (await mo.recall(claude, { query: "wedding garden cost 450 dollars", scopes: ["profile"], rerank: false, ...(asOf ? { asOf } : {}) })).items.map((i) => i.content);
@@ -425,7 +433,7 @@ describe("dreaming in the MemoryObject", () => {
   it("undoes a merge, a replacement, a rewrite and a rollup, and does not make them again", async () => {
     await add("it cost 450 dollars, the wedding in the garden", "2023-06-03", "agent_inference");
     await settle();
-    const before = db.prepare("SELECT id, content, status, trust, confirmations, note_kind, valid_to, expired_at, superseded_by FROM items WHERE kind = 'note' ORDER BY id").all();
+    const before = db.prepare("SELECT id, content, status, trust, confirmations, note_kind, valid_to, expired_at, known_from, superseded_by FROM items WHERE kind = 'note' ORDER BY id").all();
     await mo.requestReflection(claude, day("2023-11-01"));
     await settle();
     const changes = mo.dreams(claude);
@@ -442,7 +450,7 @@ describe("dreaming in the MemoryObject", () => {
       for (const c of next) expect(await mo.undoDream(claude, c.seq)).toEqual({ undone: true });
     }
     // Every note is as it was, and what dreaming added is gone.
-    expect(db.prepare("SELECT id, content, status, trust, confirmations, note_kind, valid_to, expired_at, superseded_by FROM items WHERE kind = 'note' ORDER BY id").all()).toEqual(before);
+    expect(db.prepare("SELECT id, content, status, trust, confirmations, note_kind, valid_to, expired_at, known_from, superseded_by FROM items WHERE kind = 'note' ORDER BY id").all()).toEqual(before);
     expect(db.prepare("SELECT COUNT(*) AS n FROM links WHERE kind IN ('merged_into', 'supersedes', 'reworded_from', 'rolls_up')").get()).toEqual({ n: 0 });
     expect(await mo.undoDream(claude, changes[0]!.seq)).toEqual({ undone: false, why: "already undone" });
     expect(mo.dreams(claude).every((c) => c.undone_at !== null && !c.can_undo)).toBe(true);
