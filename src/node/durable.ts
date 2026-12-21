@@ -233,7 +233,7 @@ export class LocalNamespace<E, T extends { alarm?: () => Promise<void> }> {
     const state = {
       storage,
       id: this.idFromName(name),
-      blockConcurrencyWhile: async <R>(fn: () => Promise<R> | R): Promise<R> => {
+      blockConcurrencyWhile: <R>(fn: () => Promise<R> | R): Promise<R> => {
         const p = Promise.resolve().then(fn);
         ready = p.then(() => undefined);
         // An object that does not start fails every call made to it, not the whole server.
