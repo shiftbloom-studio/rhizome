@@ -16,7 +16,9 @@ import { LEGAL_PATHS, legalPage } from "./legal";
 import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
-import { mcpResponse, rpcError } from "./mcp";
+import { atomErrorText, mcpResponse, rpcError } from "./mcp";
+import { loadRegistry } from "./atoms";
+import { atomsEnabled } from "./atom-store";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
 import { authMode } from "./identity";
 import { login } from "./login";
@@ -115,7 +117,7 @@ app.post("/mcp", async (c) => {
     return rpcError(null, -32700, "parse error");
   }
   const stub = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on" };
+  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
   if (!analyticsHost(c.env)) return mcpResponse(stub, client, raw, VERSION, undefined, opts);
   // Anonymous usage analytics (MCP_ANALYTICS=on): sent after the answer, never in its way.
   const stats: McpStat[] = [];
@@ -462,6 +464,45 @@ mem.post("/notes", async (c) => {
     tEvent: parseTime(b.tEvent),
   });
   return c.json(res, 201);
+});
+
+/** Atoms (docs/atoms.md), all of them or none. Takes the same atoms as the MCP tool record, for hooks and scripts. */
+mem.post("/atoms", async (c) => {
+  if (!atomsEnabled(c.env)) throw new HttpError(404, "atoms are off");
+  const client = c.get("client");
+  const b = await body<{
+    atoms?: unknown;
+    scope?: string;
+    project?: unknown;
+    context?: Record<string, unknown> | null;
+    session?: { id?: unknown; agent?: unknown; model?: unknown } | null;
+    transcript?: { messages?: unknown; text?: unknown } | null;
+  }>(c, 1024 * 1024);
+  if (!Array.isArray(b?.atoms)) throw new HttpError(400, "atoms must be a list");
+  for (const k of ["context", "session", "transcript"] as const) if (b[k] && (typeof b[k] !== "object" || Array.isArray(b[k]))) throw new HttpError(400, `${k} must be an object`);
+  const context = b.context ?? {};
+  const extra = Object.keys(context).find((k) => !["machine", "agent", "project", "repo"].includes(k));
+  if (extra !== undefined) throw new HttpError(400, `context takes machine, agent, project and repo, not ${extra}`);
+  const project = b.project ?? undefined;
+  if (project !== undefined && (typeof project !== "string" || !isValidSlug(project))) throw new HttpError(400, "invalid project");
+  const messages = b.transcript?.messages ?? undefined;
+  if (messages !== undefined && (!Array.isArray(messages) || messages.length > 500 || messages.some((m) => typeof m?.role !== "string" || typeof m?.content !== "string"))) {
+    throw new HttpError(400, "transcript.messages must be a list of at most 500 messages with role and content strings");
+  }
+  const sessionId = str(b.session?.id ?? undefined, "session.id", 200);
+  const res = await memory(c).recordAtoms(client, {
+    atoms: b.atoms,
+    scope: writableScope(client, b.scope ?? (project ? `project:${project}` : undefined)),
+    project,
+    context: { agent: b.session?.agent, ...context },
+    sessionId,
+    model: str(b.session?.model ?? undefined, "session.model", 200),
+    transcript: b.transcript ? { messages: (messages as { role: string; content: string }[] | undefined)?.map((m) => ({ role: m.role.slice(0, 32), content: m.content })), text: str(b.transcript.text ?? undefined, "transcript.text", 500_000) } : undefined,
+    // A hook speaks for an agent's session, which may have been given walled memory without naming itself.
+    track: { conversation: sessionId, window: true },
+  });
+  if (!res.ok) return c.json({ error: atomErrorText(res.errors), errors: res.errors }, 400);
+  return c.json({ atoms: res.atoms, episode: res.episode, walled: res.walled }, 201);
 });
 
 mem.post("/recall", async (c) => {

@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: MIT
+//
+// Writes and deletes atoms in a person's Durable Object (docs/atoms.md). Runs inside the
+// caller's transaction and calls no model.
+//
+// Settling is deliberately narrow, because no model is asked. In the same scope:
+// - the same claim again adds a confirmation instead of a second atom,
+// - a stance (fact, opinion, feeling, preference, rule) on the same frame with the opposite
+//   sign replaces the older one, unless the older one is more trusted: then both stay,
+//   linked as a contradiction,
+// - everything else is new. A frame whose object changed is not decided here ("likes tea"
+//   and "likes coffee" can both hold); the core only notes that it changed.
+
+import { createHash } from "node:crypto";
+import { fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
+import { newId } from "./ids";
+import { closeValidity, importance, TRUST_RANK } from "./intel";
+import type { Client } from "./scopes";
+
+/** Atom ids carry a prefix, so forget can tell them from notes, loops and episodes. */
+export const ATOM_PREFIX = "atom_";
+/** Atoms one call may write. */
+export const MAX_ATOMS = 50;
+
+export function atomsEnabled(env: { ATOMS?: string }): boolean {
+  return (env.ATOMS ?? "").trim().toLowerCase() === "on";
+}
+
+/** What this connection is called: the label of its key, or its own name. Names the machine when an agent does not. */
+export function connectionName(client: Client): string {
+  const name = (client.label ?? client.name).replace(/ \(via OAuth\)$/, "").replace(/\s+/g, " ").trim();
+  return name.slice(0, MAX_NAME_CHARS) || client.agent;
+}
+
+export function isAtomId(id: string): boolean {
+  return id.startsWith(ATOM_PREFIX);
+}
+
+export type AtomOutcome = "new" | "same" | "update" | "contradiction" | "past";
+
+export interface WrittenAtom {
+  ref?: string;
+  id: string;
+  scope: string;
+  outcome: AtomOutcome;
+  /** Atoms this one replaced (update), was replaced by (past) or disagrees with (contradiction). */
+  others?: string[];
+}
+
+export interface AtomBatch {
+  client: Client;
+  /** Each atom with the scope it goes to. */
+  atoms: { atom: NormalAtom; scope: string }[];
+  registry: LoadedRegistry;
+  producer: "agent";
+  machine: string;
+  session?: string;
+  model?: string;
+  episode?: string;
+  now: number;
+}
+
+type Row = Record<string, SqlStorageValue>;
+
+/** Modes that say how things stand, so a later one can replace an earlier one. The others happened, or are open. */
+const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
+const TRUST_OF: Record<string, string> = { user: "user_explicit", tool: "tool", agent: "agent_inference" };
+const DAY = 86_400_000;
+
+const claimForm = (claim: string) => {
+  const s = fold(claim);
+  let end = s.length;
+  while (end > 0 && ".!?".includes(s[end - 1]!)) end--;
+  return s.slice(0, end);
+};
+const claimKey = (claim: string) => createHash("sha256").update(claimForm(claim)).digest("hex").slice(0, 32);
+const num = (v: SqlStorageValue | undefined): number | null => (v === null || v === undefined ? null : Number(v));
+
+/** Unit-free int8 form of a vector. Cosine ignores length, so the scale is not kept. */
+export function encodeInt8(v: number[]): ArrayBuffer {
+  const max = v.reduce((m, x) => Math.max(m, Math.abs(x)), 0) || 1;
+  return Int8Array.from(v, (x) => Math.round((x / max) * 127)).buffer;
+}
+
+/** One observation of a core, as the fold reads it. */
+interface Stand {
+  id: string;
+  mode: string;
+  pole: string | null;
+  object: number | null;
+  at: number;
+  rank: number;
+}
+
+export class AtomStore {
+  constructor(private sql: SqlStorage) {}
+
+  private rows(query: string, ...args: SqlStorageValue[]): Row[] {
+    return this.sql.exec(query, ...args).toArray() as Row[];
+  }
+
+  // -------------------------------------------------------------- write
+
+  write(batch: AtomBatch, resolve: (to: string) => string | null): WrittenAtom[] {
+    const { registry, version } = batch.registry;
+    this.sql.exec("INSERT OR IGNORE INTO atom_registry (version, json, created_at) VALUES (?, ?, ?)", version, registryJson(registry), batch.now);
+    const ids = new Map<string, string>();
+    const out = batch.atoms.map(({ atom, scope }) => {
+      const written = this.writeOne(batch, atom, scope);
+      if (atom.ref !== undefined) ids.set(atom.ref, written.id);
+      return written;
+    });
+    batch.atoms.forEach(({ atom }, i) => {
+      for (const l of atom.links) {
+        const to = ids.get(l.to) ?? resolve(l.to);
+        if (to !== null && to !== out[i]!.id) this.link(out[i]!.id, to, l.rel, "agent", batch.now);
+      }
+    });
+    return out;
+  }
+
+  private writeOne(b: AtomBatch, a: NormalAtom, scope: string): WrittenAtom {
+    const { client, now } = b;
+    const c = a.core;
+    const holder = this.name("person", c.holder, now);
+    const machine = this.name("machine", c.machine ?? b.machine, now);
+    const agent = this.name("agent", c.agent ?? client.agent, now);
+    const trust = TRUST_OF[c.said_by] ?? "agent_inference";
+    const occurredAt = c.occurred_at ?? now;
+    const ref = a.ref !== undefined ? { ref: a.ref } : {};
+
+    const key = claimKey(c.claim);
+    const repeat = this.rows("SELECT id, claim, trust, session, client_id, occurred_at, confirmations, access_count FROM atoms WHERE scope = ? AND claim_key = ? AND mode = ? AND holder = ? AND state = 'active' ORDER BY seq", scope, key, c.mode, holder.text)
+      // What happened on another day is another event, however it is worded.
+      .find((r) => claimForm(String(r.claim)) === claimForm(c.claim) && (STANCES.has(c.mode) || Math.floor(Number(r.occurred_at) / DAY) === Math.floor(occurredAt / DAY)));
+    if (repeat) {
+      this.confirm(repeat, trust, b);
+      return { ...ref, id: String(repeat.id), scope, outcome: "same" };
+    }
+
+    const id = ATOM_PREFIX + newId();
+    const values: { field: string; pos: number; vocab: number | null; num: number | null; text: string | null }[] = [
+      { field: "holder", pos: 0, vocab: holder.id, num: null, text: null },
+      { field: "machine", pos: 0, vocab: machine.id, num: null, text: null },
+      { field: "agent", pos: 0, vocab: agent.id, num: null, text: null },
+    ];
+    const names: Record<string, string> = { machine: machine.text, agent: agent.text };
+    for (const v of a.values) {
+      const name = v.kind === "name" ? this.name(v.vocab, v.text, now) : v.kind === "text" && v.type !== undefined ? this.name(v.vocab!, v.type, now) : null;
+      if (v.kind === "name" && v.pos === 0) names[v.field] = name!.text;
+      values.push({ field: v.field, pos: v.pos, vocab: name?.id ?? null, num: v.kind === "number" ? v.num : null, text: v.kind === "text" ? v.text : null });
+    }
+    const vocabOf = (field: string) => values.find((v) => v.field === field)?.vocab ?? null;
+    const subject = vocabOf("subject");
+    const predicate = vocabOf("predicate");
+    const core = subject !== null && predicate !== null ? this.core(holder.text, subject, predicate, c.mode, now) : null;
+    const stand: Stand = { id, mode: c.mode, pole: poleOf(c.mode, a.values), object: vocabOf("object"), at: c.valid_from ?? occurredAt, rank: TRUST_RANK[trust]! };
+
+    const salience = a.values.find((v) => v.field === "salience");
+    const lift = salience?.kind === "name" ? ({ low: -0.1, high: 0.1 }[salience.text] ?? 0) : 0;
+    const weight = importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: occurredAt }, now) + lift;
+    this.sql.exec(
+      `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, machine, occurred_at, precision, valid_from, valid_to,
+                          recorded_at, episode_id, session, client_id, agent, provider, producer, model, registry, context_id, core_id, pole, importance)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, scope, c.claim, key, c.mode, holder.text, c.said_by, c.source_kind, trust, c.sensitivity, c.sphere, machine.text, occurredAt, c.precision ?? "minute", c.valid_from, c.valid_to,
+      now, b.episode ?? null, b.session ?? null, client.id, agent.text, client.provider, b.producer, b.model ?? null, b.registry.version,
+      this.context(b.registry.registry, { ...names, sphere: c.sphere, client: client.id, ...(b.model ? { model: b.model } : {}) }, now), core, stand.pole,
+      Math.round(Math.min(1, Math.max(0, weight)) * 1000) / 1000,
+    );
+    for (const v of values) {
+      this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, v.field, v.pos, v.vocab, v.num, v.text);
+    }
+    if (core === null) return { ...ref, id, scope, outcome: "new" };
+    const settled = this.settle(stand, core, scope, now);
+    this.foldCore(core, stand);
+    return { ...ref, id, scope, ...settled };
+  }
+
+  /** The same claim again. It only counts as confirmed when another conversation said it; a repeated call does not. */
+  private confirm(r: Row, trust: string, b: AtomBatch): void {
+    const again = b.session !== undefined ? r.session === b.session : r.client_id === b.client.id;
+    const confirmations = Number(r.confirmations) + (again ? 0 : 1);
+    const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
+    this.sql.exec(
+      "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
+      confirmations, best, importance({ trust: best, kind: "note", confirmations, accessCount: Number(r.access_count), lastTouched: b.now }, b.now), String(r.id),
+    );
+  }
+
+  /** Holds a stance against the ones with the opposite sign on the same frame, scope and mode. */
+  private settle(a: Stand, core: string, scope: string, now: number): { outcome: AtomOutcome; others?: string[] } {
+    if (!STANCES.has(a.mode) || a.pole === null) return { outcome: "new" };
+    const opposite = this.rows(
+      `SELECT a.id, a.trust, a.valid_from, a.valid_to, COALESCE(a.valid_from, a.occurred_at) AS at FROM atoms a
+       LEFT JOIN atom_values v ON v.atom_id = a.id AND v.field = 'object' AND v.pos = 0
+       WHERE a.core_id = ? AND a.scope = ? AND a.mode = ? AND a.state = 'active' AND a.pole IS NOT NULL AND a.pole != ? AND a.id != ? AND v.vocab_id IS ?
+       ORDER BY at, a.seq`,
+      core, scope, a.mode, a.pole, a.id, a.object,
+    );
+    const own = this.rows("SELECT valid_from, valid_to FROM atoms WHERE id = ?", a.id)[0]!;
+    const replaced: string[] = [];
+    const disputed: string[] = [];
+    for (const o of opposite) {
+      const at = Number(o.at);
+      const [first, last] = at <= a.at ? [o, own] : [own, o];
+      const lastAt = Math.max(at, a.at);
+      // The earlier one had ended by itself: both are true, one after the other.
+      if (first.valid_to !== null && Number(first.valid_to) <= lastAt) continue;
+      const rank = TRUST_RANK[String(o.trust)] ?? 0;
+      if (last === own ? a.rank >= rank : rank >= a.rank) {
+        const [oldId, newId_] = last === own ? [String(o.id), a.id] : [a.id, String(o.id)];
+        this.sql.exec(
+          "UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ?, valid_to = COALESCE(valid_to, ?) WHERE id = ?",
+          newId_, now, closeValidity(num(first.valid_from), lastAt, now), oldId,
+        );
+        if (last !== own) return { outcome: "past", others: [newId_] };
+        replaced.push(oldId);
+      } else {
+        this.link(a.id, String(o.id), "contradicts", "server", now);
+        disputed.push(String(o.id));
+      }
+    }
+    if (disputed.length) return { outcome: "contradiction", others: disputed };
+    return replaced.length ? { outcome: "update", others: replaced } : { outcome: "new" };
+  }
+
+  private link(src: string, dst: string, rel: Relation, by: "agent" | "server", now: number): void {
+    this.sql.exec("INSERT OR IGNORE INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, ?, ?)", src, dst, rel, by, now);
+  }
+
+  /** A name's entry in the vocabulary, or the entry it was folded into. */
+  private name(kind: string, text: string, now: number): { id: number; text: string } {
+    const found = this.rows("SELECT COALESCE(c.id, v.id) AS id, COALESCE(c.text, v.text) AS text FROM vocab v LEFT JOIN vocab c ON c.id = v.canonical WHERE v.kind = ? AND v.key = ?", kind, fold(text))[0];
+    const row = found ?? this.rows("INSERT INTO vocab (kind, key, text, created_at) VALUES (?, ?, ?, ?) RETURNING id, text", kind, fold(text), text, now)[0]!;
+    return { id: Number(row.id), text: String(row.text) };
+  }
+
+  /** The context tuple: the registry's slots plus the connection and the model that wrote. */
+  private context(registry: Registry, names: Record<string, string>, now: number): number {
+    const pick = (keys: string[]) => JSON.stringify(Object.fromEntries(keys.sort().filter((k) => names[k] !== undefined).map((k) => [k, names[k]])));
+    const slots = registry.fields.filter((f) => f.slot);
+    const all = pick([...slots.map((f) => f.key), "client", "model"]);
+    const found = this.rows("SELECT id FROM contexts WHERE slots = ?", all)[0];
+    const row = found ?? this.rows("INSERT INTO contexts (slots, coarse, created_at) VALUES (?, ?, ?) RETURNING id", all, pick(slots.filter((f) => f.slot === "coarse").map((f) => f.key)), now)[0]!;
+    return Number(row.id);
+  }
+
+  // -------------------------------------------------------------- cores
+
+  private core(holder: string, subject: number, predicate: number, mode: string, now: number): string {
+    const found = this.rows("SELECT id FROM cores WHERE holder = ? AND subject = ? AND predicate = ?", holder, subject, predicate)[0];
+    if (found) return String(found.id);
+    const id = `core_${newId()}`;
+    this.sql.exec("INSERT INTO cores (id, holder, subject, predicate, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, holder, subject, predicate, mode, now);
+    return id;
+  }
+
+  /** Where a core stands after one more observation. One that is older than the current one replays the core. */
+  private foldCore(core: string, a: Stand): void {
+    if (!STANCES.has(a.mode)) return;
+    const row = this.rows(
+      "SELECT c.pole, c.object, c.atom_id, COALESCE(a.valid_from, a.occurred_at) AS at, a.trust FROM cores c LEFT JOIN atoms a ON a.id = c.atom_id WHERE c.id = ?",
+      core,
+    )[0]!;
+    if (row.atom_id === null) {
+      this.sql.exec("UPDATE cores SET kind = ?, pole = ?, object = ?, since = ?, atom_id = ? WHERE id = ?", a.mode, a.pole, a.object, a.at, a.id, core);
+      return;
+    }
+    if (a.at < Number(row.at)) return this.replay(core);
+    // What an agent concluded does not move what the person said.
+    if (a.rank < (TRUST_RANK[String(row.trust)] ?? 0)) return;
+    const pole = row.pole === null ? null : String(row.pole);
+    const object = num(row.object);
+    const next = a.pole ?? (a.object === object ? pole : null);
+    if (next !== pole || a.object !== object) {
+      this.sql.exec(
+        "INSERT INTO core_flips (core_id, at, from_pole, to_pole, from_object, to_object, cause, atom_id) VALUES (?, ?, ?, ?, ?, ?, 'atom', ?)",
+        core, a.at, pole, next, object, a.object, a.id,
+      );
+      this.sql.exec("UPDATE cores SET pole = ?, object = ?, since = ?, flips = flips + 1 WHERE id = ?", next, a.object, a.at, core);
+    }
+    this.sql.exec("UPDATE cores SET kind = ?, atom_id = ? WHERE id = ?", a.mode, a.id, core);
+  }
+
+  /** Folds a core again from its atoms, in the order of what they say. */
+  private replay(core: string): void {
+    this.sql.exec("DELETE FROM core_flips WHERE core_id = ?", core);
+    this.sql.exec("UPDATE cores SET pole = NULL, object = NULL, since = NULL, atom_id = NULL, flips = 0 WHERE id = ?", core);
+    const atoms = this.rows(
+      `SELECT a.id, a.mode, a.pole, a.trust, COALESCE(a.valid_from, a.occurred_at) AS at, v.vocab_id AS object FROM atoms a
+       LEFT JOIN atom_values v ON v.atom_id = a.id AND v.field = 'object' AND v.pos = 0 WHERE a.core_id = ? ORDER BY at, a.seq`,
+      core,
+    );
+    for (const a of atoms) {
+      this.foldCore(core, { id: String(a.id), mode: String(a.mode), pole: a.pole === null ? null : String(a.pole), object: num(a.object), at: Number(a.at), rank: TRUST_RANK[String(a.trust)] ?? 0 });
+    }
+  }
+
+  // -------------------------------------------------------------- forget
+
+  scopeOf(id: string): string | null {
+    const row = this.rows("SELECT scope FROM atoms WHERE id = ?", id)[0];
+    return row ? String(row.scope) : null;
+  }
+
+  ofEpisode(episode: string): string[] {
+    return this.rows("SELECT id FROM atoms WHERE episode_id = ?", episode).map((r) => String(r.id));
+  }
+
+  /**
+   * Deletes atoms with everything that holds their words: values, vectors, links, and the names,
+   * contexts and cores nothing else uses. What an atom had replaced becomes current again, or
+   * moves on to the atom that replaced it. Returns how many atoms went.
+   */
+  forget(ids: string[]): number {
+    let deleted = 0;
+    const names = new Set<number>();
+    const cores = new Set<string>();
+    const contexts = new Set<number>();
+    for (const id of ids) {
+      const row = this.rows("SELECT core_id, context_id, superseded_by, COALESCE(valid_from, occurred_at) AS at FROM atoms WHERE id = ?", id)[0];
+      if (!row) continue;
+      for (const r of this.rows("SELECT DISTINCT vocab_id AS v FROM atom_values WHERE atom_id = ? AND vocab_id IS NOT NULL", id)) names.add(Number(r.v));
+      if (row.core_id !== null) cores.add(String(row.core_id));
+      if (row.context_id !== null) contexts.add(Number(row.context_id));
+      const next = row.superseded_by !== null && this.scopeOf(String(row.superseded_by)) !== null ? String(row.superseded_by) : null;
+      for (const p of this.rows("SELECT id, valid_from, valid_to, expired_at FROM atoms WHERE superseded_by = ?", id)) {
+        // An end the replacement gave it moves or is lifted; an end it had on its own stays.
+        const closed = closeValidity(num(p.valid_from), Number(row.at), Number(p.expired_at));
+        if (next !== null) {
+          const nextAt = Number(this.rows("SELECT COALESCE(valid_from, occurred_at) AS at FROM atoms WHERE id = ?", next)[0]!.at);
+          this.sql.exec("UPDATE atoms SET superseded_by = ?, valid_to = CASE WHEN valid_to = ? THEN ? ELSE valid_to END WHERE id = ?", next, closed, closeValidity(num(p.valid_from), nextAt, nextAt), String(p.id));
+          continue;
+        }
+        this.sql.exec("UPDATE atoms SET state = 'active', superseded_by = NULL, expired_at = NULL, valid_to = CASE WHEN valid_to = ? THEN NULL ELSE valid_to END WHERE id = ?", closed, String(p.id));
+      }
+      this.sql.exec("DELETE FROM atoms WHERE id = ?", id);
+      deleted++;
+    }
+    for (const core of cores) {
+      if (this.rows("SELECT 1 AS x FROM atoms WHERE core_id = ? LIMIT 1", core).length) {
+        this.replay(core);
+        continue;
+      }
+      this.sql.exec("DELETE FROM core_flips WHERE core_id = ?", core);
+      this.sql.exec("DELETE FROM cores WHERE id = ?", core);
+    }
+    for (const c of contexts) this.sql.exec("DELETE FROM contexts WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM atoms WHERE context_id = ?1)", c);
+    for (const n of names) {
+      const used = this.rows(
+        `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM atom_values WHERE vocab_id = ?1)
+           OR EXISTS (SELECT 1 FROM cores WHERE subject = ?1 OR predicate = ?1 OR object = ?1)
+           OR EXISTS (SELECT 1 FROM core_flips WHERE from_object = ?1 OR to_object = ?1)`,
+        n,
+      ).length;
+      if (!used) this.sql.exec("DELETE FROM vocab WHERE id = ?1 OR canonical = ?1", n);
+    }
+    return deleted;
+  }
+
+  // -------------------------------------------------------------- vectors
+
+  /** Atoms without vectors yet, with the two texts that get one. */
+  unembedded(limit: number): { id: string; claim: string; frame: string | null }[] {
+    return this.rows("SELECT id, claim FROM atoms WHERE embedded = 0 ORDER BY seq LIMIT ?", limit).map((a) => {
+      const parts = this.rows(
+        `SELECT v.text FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = ? AND x.field IN ('subject', 'predicate', 'object')
+         ORDER BY CASE x.field WHEN 'subject' THEN 0 WHEN 'predicate' THEN 1 ELSE 2 END`,
+        String(a.id),
+      );
+      return { id: String(a.id), claim: String(a.claim), frame: parts.length ? parts.map((p) => String(p.text)).join(" · ") : null };
+    });
+  }
+
+  /** Keeps an atom's vectors, unless it was forgotten meanwhile. */
+  saveVectors(id: string, model: string, claim: number[], frame: number[] | null): void {
+    if (this.scopeOf(id) === null) return;
+    this.sql.exec("INSERT OR REPLACE INTO atom_vectors (atom_id, model, claim, frame) VALUES (?, ?, ?, ?)", id, model, encodeInt8(claim), frame ? encodeInt8(frame) : null);
+    this.sql.exec("UPDATE atoms SET embedded = 1 WHERE id = ?", id);
+  }
+
+  /** For another embedding model: vectors of two models cannot be compared, so all are made again. */
+  dropVectors(): void {
+    this.sql.exec("UPDATE atoms SET embedded = 0 WHERE embedded = 1");
+    this.sql.exec("DELETE FROM atom_vectors");
+  }
+}
+
+/** The side a claim takes: its valence, or for something that happened how it turned out. */
+function poleOf(mode: string, values: AtomValue[]): string | null {
+  const valence = values.find((v) => v.field === "valence");
+  if (valence?.kind === "number" && valence.num !== 0) return valence.num > 0 ? "+" : "-";
+  const outcome = values.find((v) => v.field === "outcome");
+  if (!STANCES.has(mode) && outcome?.kind === "name") return outcome.text === "success" ? "+" : outcome.text === "failure" ? "-" : null;
+  return null;
+}

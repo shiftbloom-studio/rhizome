@@ -224,7 +224,7 @@ export type Relation = (typeof RELATIONS)[number];
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const TYPES: readonly FieldType[] = ["text", "enum", "scale", "entity", "number", "date", "ref"];
 /** Keys of the wire format that are no fields. */
-const RESERVED = new Set<string>([...GROUPS, "v", "ref", "links", "constructor", "prototype"]);
+const RESERVED = new Set<string>([...GROUPS, "v", "ref", "scope", "links", "constructor", "prototype"]);
 const MAX_FIELDS = 150;
 const MAX_VALUES = 200;
 const MAX_MANY = 20;
@@ -574,6 +574,7 @@ const SAID_BY_SOURCE: Record<string, string> = { user: "told", tool: "read", age
  * Checks one atom as an agent sent it against the registry. Answers the normalised atom:
  * aliases resolved, times in ms, defaults filled in, fields outside the core as value rows.
  * Otherwise every problem found, each with the field it belongs to. null counts as left out.
+ * `scope` is where an atom goes, not a field of it: the caller reads that.
  */
 export function validateAtom(raw: unknown, registry: Registry, by: FilledBy = "agent"): AtomCheck {
   if (!isObject(raw)) return { ok: false, errors: [{ field: "", message: "must be an object" }] };
@@ -593,7 +594,7 @@ export function validateAtom(raw: unknown, registry: Registry, by: FilledBy = "a
     given.set(f, value);
   };
   for (const [name, value] of Object.entries(raw)) {
-    if (name === "v" || name === "ref" || name === "links") continue;
+    if (name === "v" || name === "ref" || name === "scope" || name === "links") continue;
     const group = GROUPS.find((g) => g === name);
     if (!group) take(name, value);
     else if (isObject(value)) for (const [k, v] of Object.entries(value)) take(k, v, group);

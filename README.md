@@ -171,6 +171,8 @@ With `OPEN_LOOPS=on` it also lists `open_loop` (something to come back to, with 
 
 With `RECORDS=on` (the default) it also lists `query_records`: every note filed under a kind of thing, with date, amount and source episodes. Give a `category` or a `query` (the categories it asks for are picked), an optional `type` and `from`/`to`, and `op` `list`, `count`, `sum` (per unit, saying how many rows have no amount) or `latest`. The rows always come along, so an agent can check what a total is made of.
 
+With `ATOMS=on` (off by default) it also lists `record`: single claims with typed fields, such as who said it, what it is about and how it turned out, linked to their causes. Recall does not read them yet ([docs/atoms.md](docs/atoms.md)).
+
 With `STANDING_ORDERS=on` there are three more: `standing_orders` lists the active orders, `check_tool_call` checks a call an agent is about to make, and `add_standing_order` stores a rule the person gave ([docs/standing-orders.md](docs/standing-orders.md)).
 
 **Usage analytics** (`MCP_ANALYTICS=on`, off by default) sends one anonymous event per tool call and per `initialize` to a PostHog project, in the shape of PostHog's MCP analytics, so its MCP dashboards show call volume, error rates and latency per tool. An event holds the tool name, whether it failed (`validation` or `internal`), the time it took, the size of the answer and the client software's name and version. While it is on, every tool also offers an optional `intent` argument with a fixed list of reasons (`task_start`, `answer_question`, `save_decision` and so on, see `INTENTS` in `src/mcp.ts`); the chosen value is sent as `$mcp_intent`, free text never is. When a call passes `conversation`, a SHA-256 hash of the connector id, the UTC day and that handle is sent as `$mcp_conversation_id`, so PostHog can group the calls of one conversation; the handle itself is not sent. It never holds memory content, queries, tool arguments or results, project or scope names, user or client ids, emails or keys. Calls are counted per connector under a pseudonym that changes every UTC day, no person profiles are created and GeoIP is off. Set `POSTHOG_HOST` (for example `https://eu.i.posthog.com`) as a build variable and the project API key as the secret `POSTHOG_KEY`. Events are sent after the answer, so a slow or unreachable PostHog never delays a memory call. When it is on, the privacy page names PostHog.
@@ -194,6 +196,7 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | --- | --- | --- |
 | `POST` | `/v1/memory/episodes` | Store a conversation turn or any text (`messages` or `text`, optional `scope`, `sessionId`, `model`, `tEvent`) |
 | `POST` | `/v1/memory/notes` | Store a note (`content`, `kind`: preference, decision, fact, learning, note; `trust`) |
+| `POST` | `/v1/memory/atoms` | Store atoms, claims with typed fields (`atoms`, optional `scope`, `project`, `context`, `session`, `transcript`). Needs `ATOMS=on`, see [docs/atoms.md](docs/atoms.md) |
 | `POST` | `/v1/memory/recall` | Hybrid search (`query`, optional `scopes`, `project`, `limit`, `budgetTokens`, `queries`, `from`, `to`, `asOf`, `features`) |
 | `GET` | `/v1/memory/context` | Cache-friendly core for a system prompt: blocks plus the most trusted notes. Supports `ETag` |
 | `GET` | `/v1/memory/blocks` | List working-memory blocks |

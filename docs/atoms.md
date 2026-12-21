@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: the field registry and the empty store. Nothing writes or reads atoms yet, and notes, recall and dreaming work as before.
+State: agents can write atoms once `ATOMS=on` is set. It is off by default because recall, `get_context`, the ledger, dreaming and the export do not read atoms yet. Notes work as before either way.
 
 ## Fields
 
@@ -58,6 +58,45 @@ Set `ATOM_FIELDS` to a JSON object that is laid over the shipped default:
 
 A row `atom_fields` in the control database's `settings` table wins over the variable; the two are not combined. An override with a mistake in it is skipped as a whole and the reason is logged. Changes take effect within a minute. No migration is needed.
 
+## Write atoms
+
+With `ATOMS=on`, the MCP tool `record` and `POST /v1/memory/atoms` take up to 50 atoms per call. The tool's schema is built from the fields in use, so an agent sees this instance's own values. Beside the fields, an atom can have:
+
+- `ref`: a label for this call, so its atoms can link to each other.
+- `links`: `{ "to": …, "rel": … }`, to a `ref` or to the id of an atom, note or conversation the connection may read.
+- `scope`: `profile`, `project` or `private` (the agent's own notes). Left out, it is the project of the call, else `profile`.
+
+A call is stored as a whole or not at all: if one atom is wrong, the answer lists every problem and nothing is written.
+
+```sh
+curl -X POST https://memory.example.com/v1/memory/atoms \
+  -H "Authorization: Bearer $RHIZOME_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "project": "website",
+    "session": { "id": "s1", "agent": "claude-code", "model": "some-model" },
+    "context": { "machine": "laptop", "repo": "example/website" },
+    "transcript": { "text": "user: why did the deploy fail? …" },
+    "atoms": [
+      { "ref": "a1", "claim": "The login on the laptop had expired.", "mode": "fact" },
+      { "claim": "The deploy failed.", "mode": "event", "outcome": "failure", "links": [{ "to": "a1", "rel": "because" }] }
+    ]
+  }'
+```
+
+`context` (`machine`, `agent`, `project`, `repo`) holds for every atom that does not say otherwise. A `transcript` (`messages` or `text`) is kept as a conversation, and the atoms name it as their source. Without a `machine`, atoms get the label of the API key or the name of the connection; `get_context` tells the agent that name. Walls hold: what a conversation inside a wall or a walled project shows stays in it, and the answer says so in `walled`.
+
+The answer has one entry per atom with its `id`, `scope` and `outcome`. No model is asked for it, so the rules are narrow, and they only look within one scope:
+
+| Outcome | When |
+| --- | --- |
+| `same` | The claim is there already. It counts as confirmed if another conversation said it |
+| `update` | A fact, opinion, feeling, preference or rule has the same frame as an older one and the opposite `valence`: the older one is replaced |
+| `contradiction` | The same, but the older one is more trusted (the person said it, and this comes from an agent): both stay, linked |
+| `past` | A later one with the opposite `valence` is there already |
+| `new` | Everything else, also a frame with another `object` |
+
+`DELETE /v1/memory/items/:id` and the MCP tool `forget` take atom ids. What a forgotten atom had replaced becomes current again. Vectors are made in the background; with `MODELS=off` there are none, and everything else works.
+
 ## Store
 
 - `atoms`: one row per atom, core fields as columns. `state` says whether it is current; `status` is a field of its own.
@@ -69,4 +108,4 @@ A row `atom_fields` in the control database's `settings` table wins over the var
 - `contexts`: each combination of context slots once.
 - `cores`, `core_flips`: what claims are about (holder, subject, predicate), where that stands now, and when it changed. Cores span scopes, so nothing from them may be shown without checking the scope of the atom behind it.
 
-Deleting an atom deletes its values, links, vectors and flips. Its names stay in `vocab`, `contexts` and `cores`, which atoms share: whatever deletes atoms also has to remove the rows there that no atom uses any more. Deleting a note or a conversation does not delete atoms yet; that has to come with the first code that writes them.
+Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it. Forgetting a conversation forgets the atoms recorded with it; forgetting a note removes the links to it.

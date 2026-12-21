@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: MIT
+// Writing atoms: all or nothing, settling without a model, walls, grants and forgetting, through
+// the MCP tool record and POST /v1/memory/atoms.
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createClient } from "../src/auth";
+import worker from "../src/index";
+import { mcpResponse, type McpOptions, type MemoryApi } from "../src/mcp";
+import { DEFAULT_REGISTRY } from "../src/atoms";
+import { MemoryObject } from "../src/memory-object";
+import { DEFAULT_GRANTS, type Client } from "../src/scopes";
+import { fakeD1 } from "./support/fake-d1";
+import { fakeEnv, fakeState } from "./support/fake-do";
+
+let now = Date.UTC(2026, 11, 20, 9);
+vi.spyOn(Date, "now").mockImplementation(() => now);
+afterAll(() => vi.restoreAllMocks());
+
+const client: Client = { id: "c1", userId: "u1", name: "Claude Code (via OAuth)", agent: "claude-code", provider: "anthropic", grants: DEFAULT_GRANTS };
+const on: McpOptions = { atoms: DEFAULT_REGISTRY };
+
+type Structured = { atoms: { ref?: string; id: string; scope: string; outcome: string; others?: string[] }[]; walled?: string[] };
+let db: ReturnType<typeof fakeState>["db"];
+let mo: MemoryObject;
+let env: Record<string, unknown>;
+let control: ReturnType<typeof fakeD1>;
+
+function memory(extra: Record<string, unknown> = { ATOMS: "on" }) {
+  const s = fakeState();
+  const fake = fakeEnv(() => JSON.stringify({ facts: [], entities: [] }));
+  db = s.db;
+  control = fakeD1();
+  env = { ...fake.env, CONTROL_DB: control.binding, EXTRACTION: "off", DREAMING: "off", ...extra };
+  mo = new MemoryObject(s.state as never, env as never);
+  return fake;
+}
+async function rpc(method: string, params: Record<string, unknown>, opts = on, as = client) {
+  const res = await mcpResponse(mo as unknown as MemoryApi, as, { jsonrpc: "2.0", id: 1, method, params }, "test", undefined, opts);
+  return (await res.json()) as { result: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean; structuredContent?: Structured } };
+}
+async function record(args: Record<string, unknown>, as = client) {
+  const { result } = await rpc("tools/call", { name: "record", arguments: args }, on, as);
+  return { text: result.content![0]!.text, error: result.isError === true, atoms: result.structuredContent?.atoms ?? [], walled: result.structuredContent?.walled };
+}
+const all = (sql: string, ...args: never[]) => db.prepare(sql).all(...args) as Record<string, unknown>[];
+const count = (table: string) => Number(all(`SELECT COUNT(*) AS n FROM ${table}`)[0]!.n);
+const likes = (valence: number, extra: Record<string, unknown> = {}) => ({
+  claim: valence > 0 ? "The user likes tabs." : "The user no longer likes tabs.",
+  mode: "preference",
+  said_by: "user",
+  frame: { subject: "user", predicate: "likes", object: "tabs" },
+  valence,
+  ...extra,
+});
+
+describe("record", () => {
+  beforeEach(() => {
+    now = Date.UTC(2026, 11, 20, 9);
+    memory();
+  });
+
+  it("stores a linked set in the project, under the connection's name", async () => {
+    const r = await record({
+      project: "site",
+      model: "some-model",
+      atoms: [
+        { ref: "a1", claim: "The login had expired.", mode: "fact" },
+        { ref: "a2", claim: "The deploy failed.", mode: "event", outcome: "failure", links: [{ to: "a1", rel: "because" }] },
+        { claim: "The user prefers short replies.", mode: "preference", said_by: "user", scope: "profile" },
+      ],
+    });
+    expect(r.error).toBe(false);
+    expect(r.atoms.map((a) => [a.ref, a.scope, a.outcome])).toEqual([["a1", "project:site", "new"], ["a2", "project:site", "new"], [undefined, "profile", "new"]]);
+    expect(all("SELECT src, dst, rel FROM atom_links").map((l) => ({ ...l }))).toEqual([{ src: r.atoms[1]!.id, dst: r.atoms[0]!.id, rel: "because" }]);
+    expect(all("SELECT DISTINCT machine, agent, model, sphere FROM atoms WHERE scope = 'project:site'").map((l) => ({ ...l }))).toEqual([{ machine: "Claude Code", agent: "claude-code", model: "some-model", sphere: "work" }]);
+  });
+
+  it("stores nothing when one atom is wrong, and names every problem", async () => {
+    const r = await record({
+      atoms: [
+        { claim: "Fine.", mode: "fact" },
+        { ref: "b", claim: "Not fine.", mode: "guess" },
+        { claim: "Nowhere to go.", mode: "fact", scope: "project" },
+      ],
+    });
+    expect(r.error).toBe(true);
+    expect(r.text).toMatch(/atom 2 \(b\), mode:/);
+    expect(r.text).toMatch(/atom 3, scope:/);
+    const dangling = await record({ atoms: [{ claim: "Fine.", mode: "fact", links: [{ to: "atom_none", rel: "source" }] }] });
+    expect(dangling.error).toBe(true);
+    expect(count("atoms") + count("vocab") + count("contexts")).toBe(0);
+  });
+
+  it("confirms a repeat, replaces a stance that turned and keeps what the person said against an agent", async () => {
+    const [first] = (await record({ atoms: [likes(1)], conversation: "s1" })).atoms;
+    expect((await record({ atoms: [likes(1)], conversation: "s1" })).atoms[0]).toMatchObject({ id: first!.id, outcome: "same" });
+    expect(all("SELECT confirmations FROM atoms")[0]!.confirmations).toBe(1);
+    await record({ atoms: [likes(1)], conversation: "s2" });
+    expect(all("SELECT confirmations FROM atoms")[0]!.confirmations).toBe(2);
+
+    now += 86_400_000;
+    const guess = (await record({ atoms: [likes(-1, { said_by: "agent", holder: "user", claim: "The user seems to dislike tabs." })] })).atoms[0]!;
+    expect(guess).toMatchObject({ outcome: "contradiction", others: [first!.id] });
+    now += 86_400_000;
+    const turned = (await record({ atoms: [likes(-1)] })).atoms[0]!;
+    expect(turned).toMatchObject({ outcome: "update", others: [first!.id] });
+    expect({ ...all(`SELECT state, superseded_by FROM atoms WHERE id = '${first!.id}'`)[0] }).toEqual({ state: "superseded", superseded_by: turned.id });
+    expect(all("SELECT pole, flips FROM cores").map((c) => ({ ...c }))).toEqual([{ pole: "-", flips: 1 }]);
+  });
+
+  it("writes only where the connection may, and links only to what it may read", async () => {
+    const other: Client = { ...client, id: "c2", agent: "other", name: "Other", grants: { read: ["profile"], write: ["profile"] } };
+    const [hidden] = (await record({ project: "site", atoms: [{ claim: "Internal.", mode: "fact" }] })).atoms;
+    expect((await record({ project: "site", atoms: [{ claim: "Mine.", mode: "fact" }] }, other)).text).toMatch(/may not write to project:site/);
+    expect((await record({ atoms: [{ claim: "Mine.", mode: "fact", links: [{ to: hidden!.id, rel: "source" }] }] }, other)).text).toMatch(/nothing found under/);
+    await expect(mo.forget(other, hidden!.id)).rejects.toThrow();
+    expect(count("atoms")).toBe(1);
+  });
+
+  it("keeps what work in a walled project shows inside the wall", async () => {
+    mo.setWall(client, "acme", ["project:acme"]);
+    const r = await record({ project: "acme", atoms: [{ claim: "The budget is 60,000 euros.", mode: "fact", scope: "profile" }] });
+    expect(r.atoms[0]!.scope).toBe("project:acme");
+    expect(r.walled).toEqual(["profile"]);
+  });
+
+  it("forgets an atom with its names, core, links and vectors, and brings back what it replaced", async () => {
+    const [old] = (await record({ atoms: [likes(1)] })).atoms;
+    now += 86_400_000;
+    const [next] = (await record({ atoms: [likes(-1, { context: { place: "Lisbon" }, links: [{ to: old!.id, rel: "refines" }] })] })).atoms;
+    for (let i = 0; i < 3; i++) {
+      now += 5_000;
+      await mo.alarm();
+    }
+    expect(count("atom_vectors")).toBe(2);
+    expect(await mo.forget(client, next!.id)).toEqual({ deleted: 1 });
+    expect({ ...all("SELECT id, state, superseded_by, valid_to FROM atoms")[0] }).toEqual({ id: old!.id, state: "active", superseded_by: null, valid_to: null });
+    expect(all("SELECT pole, flips FROM cores").map((c) => ({ ...c }))).toEqual([{ pole: "+", flips: 0 }]);
+    expect(all("SELECT text FROM vocab WHERE text = 'Lisbon'")).toEqual([]);
+    await mo.forget(client, old!.id);
+    for (const t of ["atoms", "atom_values", "atom_links", "atom_vectors", "cores", "core_flips", "vocab", "contexts"]) expect([t, count(t)]).toEqual([t, 0]);
+  });
+});
+
+describe("POST /v1/memory/atoms", () => {
+  let key: string;
+  async function setup(extra?: Record<string, unknown>) {
+    const fake = memory(extra);
+    control.db.exec("INSERT INTO users (id, name, created_at) VALUES ('u1', 'Person', 0)");
+    env = { ...env, MEMORY: { idFromName: (n: string) => n, get: () => mo } };
+    key = (await createClient(env as never, { userId: "u1", name: "Claude Code", agent: "claude-code", provider: "anthropic" })).apiKey;
+    return fake;
+  }
+  const post = (body: unknown) =>
+    worker.fetch(
+      new Request("https://memory.example.com/v1/memory/atoms", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${key}`, "content-type": "application/json" } }),
+      env as never,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext,
+    );
+
+  it("is off by default, and so is the tool", async () => {
+    await setup({});
+    expect((await post({ atoms: [{ claim: "A.", mode: "fact" }] })).status).toBe(404);
+    expect((await rpc("tools/list", {}, {})).result.tools!.map((t) => t.name)).not.toContain("record");
+    expect((await rpc("tools/list", {})).result.tools!.map((t) => t.name)).toContain("record");
+  });
+
+  it("keeps the conversation as the source, and forgetting it takes the atoms along, with no model", async () => {
+    const fake = await setup({ ATOMS: "on", MODELS: "off" });
+    const res = await post({
+      project: "site",
+      session: { id: "s1", agent: "claude-code", model: "some-model" },
+      context: { machine: "laptop", repo: "example/site" },
+      transcript: { messages: [{ role: "user", content: "Use tabs please." }, { role: "assistant", content: "Done." }] },
+      atoms: [likes(1)],
+    });
+    expect(res.status).toBe(201);
+    const { episode, atoms } = (await res.json()) as { episode: string; atoms: { id: string }[] };
+    expect({ ...all("SELECT id, episode_id, machine, session FROM atoms")[0] }).toEqual({ id: atoms[0]!.id, episode_id: episode, machine: "laptop", session: "s1" });
+    await mo.alarm();
+    await mo.forget(client, episode);
+    expect(count("atoms") + count("vocab")).toBe(0);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("answers 400 with every problem", async () => {
+    await setup();
+    const res = await post({ atoms: [{ claim: "", mode: "fact" }, { claim: "B.", mode: "nope" }] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { errors: { atom: number }[] }).errors.map((e) => e.atom)).toEqual([0, 1]);
+    expect((await post({ atoms: "x" })).status).toBe(400);
+    expect((await post({ atoms: [{ claim: "B.", mode: "fact" }], context: { branch: "x" } })).status).toBe(400);
+  });
+});
