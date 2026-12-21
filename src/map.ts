@@ -405,9 +405,17 @@ export function rebuildMap(sql: SqlStorage, now = Date.now()): number {
   // A renamed thing renames its topic.
   sql.exec("UPDATE map_cells SET label = e.name FROM entities e WHERE map_cells.level = 1 AND map_cells.topic = e.id AND map_cells.label != e.name");
   // Names on topics and buildings: what their newest notes mention most, a bounded number of cells per run.
-  for (const c of sql
-    .exec("SELECT id, scope, topic, kind, top FROM map_cells WHERE level >= 1 ORDER BY COALESCE(top_at, 0), id LIMIT ?", TOP_PER_RUN)
-    .toArray()) {
+  nameCells(sql, sql.exec("SELECT id, scope, topic, kind, top FROM map_cells WHERE level >= 1 ORDER BY COALESCE(top_at, 0), id LIMIT ?", TOP_PER_RUN).toArray(), now);
+  return moved;
+}
+
+/** Names the cells of these topics again from the notes that stand on them now. */
+export function renameTopics(sql: SqlStorage, scope: string, topics: string[], now: number): void {
+  nameCells(sql, sql.exec("SELECT id, scope, topic, kind, top FROM map_cells WHERE level >= 1 AND scope = ? AND topic IN (SELECT value FROM json_each(?))", scope, JSON.stringify(topics)).toArray(), now);
+}
+
+function nameCells(sql: SqlStorage, cells: Row[], now: number): void {
+  for (const c of cells) {
     const names = sql
       .exec(
         `SELECT e.name, COUNT(*) AS n FROM (
@@ -424,5 +432,4 @@ export function rebuildMap(sql: SqlStorage, now = Date.now()): number {
     if (top !== c.top) sql.exec("UPDATE map_cells SET top = ?, top_at = ? WHERE id = ?", top, now, c.id);
     else sql.exec("UPDATE map_cells SET top_at = ? WHERE id = ?", now, c.id);
   }
-  return moved;
 }
