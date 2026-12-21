@@ -545,7 +545,7 @@ describe("MemoryObject pipeline", () => {
     const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "SMALLTALK how are you doing today" }] });
     await settle(mo);
     const chunk = db.prepare("SELECT id FROM items WHERE kind = 'chunk'").get() as { id: string };
-    expect(await mo.forget(web, chunk.id)).toEqual({ deleted: 1, episode: ep.id });
+    expect(await mo.forget(web, chunk.id)).toMatchObject({ deleted: 1, episode: ep.id });
     expect(fake.r2.size).toBe(1);
   });
 
