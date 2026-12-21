@@ -60,6 +60,9 @@ export const api = {
     call<{ scope: string; change: number | null; added: number; skipped: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }>("POST", "/imports", body),
   undoDream: (seq: number) => call<{ undone: boolean }>("POST", `/dreams/${seq}/undo`),
   answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
+  /** A reason of a decision changed: keep the decision, or replace it with new words. */
+  answerReason: (seq: number, content?: string) =>
+    call<{ answered: boolean; note: string }>("POST", `/dreams/${seq}/answer`, content === undefined ? { answer: "keep" } : { answer: "revise", content }),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),

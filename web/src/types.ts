@@ -63,6 +63,8 @@ export interface Stats {
     unserved: { class: string; open: number; why: string; needs_context?: number; largest_context?: number }[];
     dreamers: { name: string; model: string | null; version: string | null; last_seen: string; exam: string; thoughts_done: number; holding: number; holding_since: string | null; timed_out: number }[];
   };
+  /** Questions in the journal that wait for the person, from dreaming or about a changed reason. */
+  questions?: number;
   /** Only with dreaming on: today's work and cost, and whether it holds back. */
   dreaming?: {
     today: { groups: number; changes: number; rejected: number; tokens_in: number; tokens_out: number };
@@ -207,7 +209,8 @@ export interface DreamChange {
   at: string;
   run: number | null;
   /** "import" is no dreaming: a folder the person brought in, listed so it can be taken back. */
-  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import";
+  /** "reason" is a question about a decision: one of its reasons was replaced or forgotten. */
+  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason";
   /** The note that changed: the dropped, replaced, reworded or re-filed note, or the new summary. */
   note: string;
   /** The note that was kept or took its place, or the earlier wording. */
@@ -227,6 +230,9 @@ export interface DreamChange {
   state?: "done" | "asked" | "accepted" | "declined" | "expired";
   /** Questions only: why dreaming did not decide this by itself. */
   blocked?: string;
+  /** Changed reasons only: the text of the decision (`note`), and the id of the reason as it was (its text is `before`). Without `was` the reason was forgotten. */
+  decision?: string | null;
+  was?: string;
   /** A question the person can still answer here. */
   can_answer?: boolean;
 }

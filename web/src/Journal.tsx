@@ -2,8 +2,10 @@
 //
 // The dream journal: what dreaming changed, in its own words why, with the text before and after.
 // While it is open the grove lights the notes it touched. A change can be taken back from here.
-// What dreaming would not decide alone (it would overrule the person) stands on top as a question.
+// What dreaming would not decide alone (it would overrule the person) stands on top as a question, and
+// so does a decision whose reason was replaced or forgotten.
 
+import { useState } from "react";
 import type { DreamChange, Stats } from "./types";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -77,12 +79,15 @@ interface Props {
   onUndo: (seq: number) => void;
   /** The person's yes (apply) or no to a question. */
   onAnswer: (seq: number, apply: boolean) => void;
+  /** A changed reason: keep the decision (no text), or put these words in its place. */
+  onAnswerReason: (seq: number, content?: string) => void;
   onClose: () => void;
 }
 
-export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswer, onClose }: Props) {
+export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswer, onAnswerReason, onClose }: Props) {
   const changes = made(rows);
-  const questions = asked(rows);
+  const questions = asked(rows).filter((c) => c.action !== "reason");
+  const reasons = asked(rows).filter((c) => c.action === "reason");
   let last = "";
   return (
     <section className="results journal" aria-label="Dream journal">
@@ -91,6 +96,14 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
         <button className="close" onClick={onClose} aria-label="Close journal">×</button>
       </header>
       <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced and rewords unclear notes. Every change is listed here with its reason, and lit on the map. Folders you bring in are listed too, so you can take them back.</p>
+      {reasons.length > 0 && (
+        <div className="asks">
+          <h4 className="label">{reasons.length === 1 ? "a decision asks you" : `decisions ask you · ${reasons.length}`}</h4>
+          <ol>
+            {reasons.map((c) => <li key={c.seq}><ReasonQuestion change={c} onSelect={onSelect} onAnswer={onAnswerReason} /></li>)}
+          </ol>
+        </div>
+      )}
       {questions.length > 0 && (
         <div className="asks">
           <h4 className="label">{questions.length === 1 ? "dreaming asks you" : `dreaming asks you · ${questions.length}`}</h4>
@@ -175,5 +188,57 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onAnswe
       </ol>
       {more && <button className="btn ghost" onClick={onMore}>Earlier changes</button>}
     </section>
+  );
+}
+
+/** A decision whose reason was replaced or forgotten: does it still stand? */
+function ReasonQuestion({ change: c, onSelect, onAnswer }: { change: DreamChange; onSelect: (id: string) => void; onAnswer: Props["onAnswerReason"] }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft?.trim() ?? "";
+  return (
+    <article>
+      <p className="did">
+        <span className="label">{day(c.at)} · {c.scope}</span>
+        {c.other ? "A reason for this decision was replaced. Does it still stand?" : "A reason for this decision was forgotten. Does it still stand?"}
+      </p>
+      <button onClick={() => onSelect(c.note)}>
+        <span className="label">the decision</span>
+        <span className="text">{c.decision}</span>
+      </button>
+      {c.was && c.before && (
+        <button onClick={() => onSelect(c.was!)}>
+          <span className="label">the reason was</span>
+          <span className="text before">{c.before}</span>
+        </button>
+      )}
+      {c.other && c.after && (
+        <button onClick={() => onSelect(c.other!)}>
+          <span className="label">and is now</span>
+          <span className="text">{c.after}</span>
+        </button>
+      )}
+      {!c.can_answer ? (
+        <p className="muted">This part of the memory is not yours to change.</p>
+      ) : draft === null ? (
+        <p className="foot-line answer">
+          <button className="btn" onClick={() => onAnswer(c.seq)}>Keep</button>
+          <button className="btn ghost" onClick={() => setDraft(c.decision ?? "")}>Revise</button>
+        </p>
+      ) : (
+        <form
+          className="revise"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text) onAnswer(c.seq, text);
+          }}
+        >
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} maxLength={8000} aria-label="The decision as it reads now" autoFocus />
+          <p className="foot-line answer">
+            <button className="btn" type="submit" disabled={!text || text === c.decision?.trim()}>Save the new decision</button>
+            <button className="btn ghost" type="button" onClick={() => setDraft(null)}>Cancel</button>
+          </p>
+        </form>
+      )}
+    </article>
   );
 }
