@@ -46,7 +46,7 @@ label { display: block; margin-bottom: 6px; }
 </head>
 <body>
 <main id="main"><p>This page needs JavaScript to check a receipt. It sends nothing anywhere.</p></main>
-<input type="file" id="file" accept=".html,.json,text/html,application/json" hidden>
+<input type="file" id="file" accept=".html,.json,text/html,application/json" aria-label="Receipt file" hidden>
 <!-- The receipt, as JSON. Empty in the checker on its own: it then asks for a receipt file. -->
 <script type="application/json" id="rhizome-data"></script>
 <script>
@@ -94,9 +94,9 @@ const rhizomeCheck = (() => {
       }
       let [a, b, c, d, e, f, g, k] = h;
       for (let i = 0; i < 64; i++) {
-        const t1 = (k + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) | 0;
-        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
-        k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+        const t1 = (k + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0;
+        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        k = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
       }
       h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
     }
