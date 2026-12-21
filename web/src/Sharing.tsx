@@ -199,7 +199,7 @@ export function Sharing({ scopes, onOpenNote }: { scopes: string[]; onOpenNote: 
               ))}
             </fieldset>
             <div className="share-actions">
-              <button className="btn" disabled={busy}>{busy ? "Looking" : "See what they will read"}</button>
+              <button type="submit" className="btn" disabled={busy}>{busy ? "Looking" : "See what they will read"}</button>
               <button type="button" className="btn ghost" onClick={() => go("list")}>Cancel</button>
             </div>
             <p className="muted">Nothing is shared yet. You see every note first.</p>
@@ -356,7 +356,7 @@ function Share({ g, busy, onEnd, onChanged, onError }: { g: Given; busy: boolean
       {moving !== null && (
         <form className="share-move" onSubmit={(e) => void move(e)}>
           <DayField label="New last day" value={moving} onChange={setMoving} />
-          <button className="btn">Save the date</button>
+          <button type="submit" className="btn">Save the date</button>
         </form>
       )}
       {reads && <Reads list={reads} />}

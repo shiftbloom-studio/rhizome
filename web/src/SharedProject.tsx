@@ -89,7 +89,7 @@ export function SharedProject({ id }: { id: string }) {
 
   useEffect(() => {
     let live = true;
-    (async () => {
+    void (async () => {
       try {
         const p = await sharing.overview(id);
         if (!live) return;
@@ -254,7 +254,7 @@ export function SharedProject({ id }: { id: string }) {
       <section className="shared-list" aria-label={`Notes of ${name}`}>
         <form onSubmit={(e) => void search(e)} role="search">
           <input type="search" value={query} onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setFound(null); }} aria-label={`Search in ${name}`} placeholder={`Search in ${name}`} />
-          <button className="btn ghost">Search</button>
+          <button type="submit" className="btn ghost">Search</button>
         </form>
         {problem && <p className="bad" role="alert">{problem}</p>}
         {!found && project.summary && <><h2>In short</h2><p className="quote">{project.summary.text}</p></>}
