@@ -145,7 +145,7 @@ describe("atom store migration", () => {
 
     const mo = new MemoryObject(state as never, fakeEnv(() => "").env as never);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
-    expect(db.prepare("SELECT * FROM items").all()).toEqual(before);
+    expect(db.prepare("SELECT * FROM items").all()).toEqual(before.map((row) => ({ ...row, author: null })));
     await mo.addNote(client, { scope: "profile", content: "Likes coffee." });
 
     db.exec(`INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, occurred_at, precision, recorded_at, client_id, agent, provider, producer, registry)
