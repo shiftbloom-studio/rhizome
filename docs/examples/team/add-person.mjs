@@ -14,5 +14,6 @@ async function admin(method, path, body) {
 }
 if (!name || !email) throw new Error("usage: add-person.mjs <name> <email>");
 const { id } = await admin("POST", "", { name });
-await admin("PATCH", `/${encodeURIComponent(id)}`, { email });
+if (!/^[0-9a-z]+$/.test(id)) throw new Error("unexpected id");
+await admin("PATCH", `/${id}`, { email });
 console.log(`${name} can sign in as ${email}`);
