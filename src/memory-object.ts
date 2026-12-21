@@ -387,6 +387,11 @@ function recallCondition(t: string, window?: { from: number; to: number }, asOf?
   }
   return { sql: parts.join(" AND "), args };
 }
+/**
+ * How far a stored importance may lag behind the decayed one before reflection writes it. Decay moves
+ * most memories by a thousandth or two a night; writing each step would rewrite the whole memory nightly.
+ */
+const IMPORTANCE_LAG = 0.01;
 const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
@@ -5026,7 +5031,7 @@ export class MemoryObject extends DurableObject<Env> {
     let restored = 0;
     if (!("archived" in report)) this.ctx.storage.transactionSync(() => {
       for (const r of this.sql
-        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, created_at, updated_at, last_accessed, status FROM items WHERE status != 'superseded'")
+        .exec("SELECT id, kind, trust, confirmations, access_count, t_event, created_at, updated_at, last_accessed, status, importance FROM items WHERE status != 'superseded'")
         .toArray()) {
         const input = {
           trust: String(r.trust), kind: r.kind as "chunk" | "note", confirmations: Number(r.confirmations), accessCount: Number(r.access_count),
@@ -5042,8 +5047,10 @@ export class MemoryObject extends DurableObject<Env> {
             // The index may have dropped the vector while the chunk was archived: write it again.
             this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", r.id, Date.now());
           }
+          this.sql.exec("UPDATE items SET importance = ?, status = ? WHERE id = ?", value, status, r.id);
+        } else if (Math.abs(value - Number(r.importance)) >= IMPORTANCE_LAG) {
+          this.sql.exec("UPDATE items SET importance = ? WHERE id = ?", value, r.id);
         }
-        this.sql.exec("UPDATE items SET importance = ?, status = ? WHERE id = ?", value, status, r.id);
       }
     });
     report.archived ??= archived;
