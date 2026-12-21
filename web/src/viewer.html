@@ -177,7 +177,7 @@ pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--paper
     const n = items.get(id);
     if (!n) return [h("p", { class: "muted" }, "This note is not in the export. It may have been forgotten, or it sits in a scope this export could not read.")];
     const status = n.status === "active" ? null : h("span", { class: "chip warn" }, n.status);
-    const meta = h("div", { class: "meta" }, h("span", { class: "chip" }, n.scope), h("span", {}, n.noteKind || n.kind), status, h("span", {}, `by ${n.agent} (${n.provider})`), h("span", {}, `trust ${n.trust}`), h("span", {}, when(n.tEvent)),
+    const meta = h("div", { class: "meta" }, h("span", { class: "chip" }, n.scope), h("span", {}, n.noteKind || n.kind), status, h("span", {}, `by ${n.agent} (${n.provider})`), n.saidBy ? h("span", {}, n.saidBy === "user" ? "typed by the person" : n.saidBy === "file" ? "from a folder the person brought in" : "reported by an agent") : null, h("span", {}, `trust ${n.trust}`), h("span", {}, when(n.tEvent)),
       n.validFrom || n.validTo ? h("span", {}, `true ${n.validFrom ? "from " + when(n.validFrom) : ""} ${n.validTo ? "until " + when(n.validTo) : ""}`) : null);
     const hist = history(id);
     const links = [...(out.get(id) || []).map((l) => [l, l.dst, l.kind]), ...(inn.get(id) || []).map((l) => [l, l.src, l.kind + " (from)"])].filter(([l]) => !HISTORY.has(l.kind));

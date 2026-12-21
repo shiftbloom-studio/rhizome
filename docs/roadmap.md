@@ -20,7 +20,7 @@ The work comes in waves. This page lists the state of each piece.
 | The whole memory as one HTML file that opens offline | PR #138 (open) |
 | Map at a million notes: cells with stable ids and stored sites, an overview that is not sent note by note, leaves that load when a district opens | server side merged (#141, `src/map.ts`); the explorer still draws from the graph endpoint |
 | Decisions keep their reasons: a link kind, one question when a reason changes, links in the export | not started. Agree the link kind and the field names with the structured-notes design first |
-| Typed or reported: every note says whether the person typed it or an agent reported it | not started, same naming question |
+| Typed or reported: every note says whether the person typed it or an agent reported it | in review: `saidBy` on every note, in the export and as a reading of the map. The map cells (`src/map.ts`) do not count it yet |
 
 ## Wave 2 and later
 
