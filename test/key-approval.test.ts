@@ -87,6 +87,10 @@ describe("with COMPANY", () => {
     const seen = await keys();
     expect(seen.keys.filter((k) => k.waiting)).toHaveLength(3);
 
+    // A key that only calls itself "oauth" stays in the list after the person approved it.
+    expect((await call(`/ui/api/keys/${before.client.id}/rz_direct0/approve`, { method: "POST", as: "ana@example.com" })).status).toBe(200);
+    expect((await keys()).keys.map((k) => k.prefix)).toContain("rz_direct0");
+
     const path = `/ui/api/keys/${made.client.id}/${made.apiKey.slice(0, 10)}`;
     expect((await call(`${path}/approve`, { method: "POST", as: "ben@example.com" })).status).toBe(404);
     expect((await call(path, { method: "DELETE", as: "ben@example.com" })).status).toBe(404);
@@ -101,8 +105,9 @@ describe("with COMPANY", () => {
 
   it("changing someone's address takes two named admins and a day, and the person can stop it", async () => {
     env.COMPANY = "Example Ltd";
-    const admin = async (name: string) => (await read<{ token: string }>(call("/v1/admin/admins", { ...post({ name }), admin: "root" }))).token;
+    const admin = async (name: string, by = "root") => (await read<{ token: string }>(call("/v1/admin/admins", { ...post({ name }), admin: by }))).token;
     const [dana, eli] = [await admin("Dana"), await admin("Eli")];
+    const fay = await admin("Fay", await admin("Dana again", dana)); // two steps away, still Dana's
     const ask = (token: string) => call("/v1/admin/users/ana", { method: "PATCH", body: JSON.stringify({ email: "dana@example.com" }), admin: token });
     const approve = async (id: string, token: string) => (await call(`/v1/admin/changes/${id}/approve`, { method: "POST", admin: token })).status;
     const address = async () => (await control.prepare("SELECT email FROM users WHERE id = 'ana'").first<{ email: string }>())?.email;
@@ -126,6 +131,7 @@ describe("with COMPANY", () => {
     const again = await read<{ change: { id: string } }>(ask(dana));
     await control.prepare("UPDATE link_changes SET requested_at = ? WHERE id = ?").bind(Date.now() - 1.5 * DAY, again.change.id).run();
     expect(await approve(again.change.id, "root")).toBe(403);
+    expect(await approve(again.change.id, fay)).toBe(403);
     expect(await approve(again.change.id, eli)).toBe(200);
     expect(await address()).toBe("dana@example.com");
 
