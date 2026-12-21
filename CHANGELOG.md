@@ -5,7 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
-- The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. Saving a session no longer waits for the network, and more kinds of credentials are masked.
+- The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
 - Receipts for notes: one HTML file with the note, its entry in the write chain and the seal of that day. It prints, and it checks itself offline. `/check.html` checks any receipt without a network, and `GET /v1/memory/items/:id/receipt` returns one as JSON.
 - Deletion receipts: forgetting names the day recovery copies of the database end, and the receipt lists what was deleted without any text, salt or hash of it. `RECOVERY_DAYS` states how long your own backups are kept.
 - A note can name its author when that is not the person whose memory it is in. The export and the note's details carry it, and the write chain covers it. Nothing writes such notes yet; it is the base for sharing.

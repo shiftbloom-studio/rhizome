@@ -27,7 +27,7 @@ Leave out: progress reports, what was read or listed, routine edits and test run
 Rules:
 - One claim per atom, one English sentence that names its subject and is clear without the record: no "it", "this change", "the user asked".
 - Claim only what the record shows. If Claude only suggested or guessed something, say so or leave it out. A step that was announced has not happened.
-- said_by_user only for what the person wrote themselves. Then copy their words into user_quote exactly, in their language. A reason or detail that came from Claude goes into an atom of its own, also when the person agreed.
+- said_by_user only for what the person wrote themselves. Then copy their words into user_quote exactly, in their language. The claim may say no more than the quote: no reason, cause, scope or consequence that is not in it. What Claude added goes into an atom of its own without said_by_user, also when the person agreed. "Yes" or "do that" only shows an agreement: "The user agreed to X, which Claude proposed."
 - Fill a field only when the record shows its value. frame is short: subject and object are names, predicate is a verb.
 - Never write credentials, and nothing marked [redacted]. No private details about other people.`;
 
@@ -41,7 +41,7 @@ export function answerSchema(recordTool) {
   return { type: "object", properties: { atoms: { type: "array", maxItems: MAX_ATOMS, items: atom } }, required: ["atoms"], additionalProperties: false };
 }
 
-const line = (t) => (t.role ? `${t.role === "user" ? "person" : "claude"}: ${t.content}` : `tool: ${t.tool}${t.ok === null ? "" : t.ok ? " (ok)" : " (failed)"}`);
+const line = (t) => (t.role ? `${t.foreign ? "other" : t.role === "user" ? "person" : "claude"}: ${t.content}` : `tool: ${t.tool}${t.ok === null ? "" : t.ok ? " (ok)" : " (failed)"}`);
 
 /** Asks Claude Code for the atoms of these turns. Throws when there is no usable answer. */
 export function askClaude(turns, schema, { claude, model, about }) {
@@ -70,18 +70,21 @@ export function askClaude(turns, schema, { claude, model, about }) {
         reject(new Error(`claude exited with ${code}: ${String(e.message).slice(0, 200)}`));
       }
     });
-    child.stdin.end(`${about}\n\n<record>\n${turns.map(line).join("\n\n")}\n</record>\n\nWrite the atoms of this record.`);
+    child.stdin.end(`${about}\n\n<record>\n${turns.map(line).join("\n\n").replace(/<(?=\/?record\b)/gi, "< ")}\n</record>\n\nWrite the atoms of this record.`);
   });
 }
 
 const flat = (s) => s.normalize("NFKC").replace(/\s+/g, " ").toLowerCase().trim();
+
+/** What the person typed themselves, without what they pasted. */
+const typed = (s) => s.replace(/<pasted_content id="(\w+)"[^>]*>[\s\S]*?(?:<\/pasted_content id="\1">|$)/g, "\n").replace(/<pasted_content(?! id=)[^>]*>[\s\S]*?(?:<\/pasted_content>|$)/g, "\n");
 
 /**
  * What of the answer may be sent. Drops atoms that hold a credential, atoms said to be the
  * person's words whose quote the person did not write, and links that lead nowhere.
  */
 export function checkAtoms(atoms, turns, { redact, profile, at }) {
-  const said = turns.filter((t) => t.role === "user").map((t) => flat(t.content));
+  const said = turns.filter((t) => t.role === "user" && !t.foreign).map((t) => flat(typed(t.content)));
   const notes = [];
   const kept = [];
   for (const raw of atoms) {

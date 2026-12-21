@@ -9,7 +9,8 @@ import { join } from "node:path";
 const MASK = "[redacted]";
 
 // The parts around a name are counted, so that a long run of them cannot keep the search busy.
-const SECRET_NAME = String.raw`(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|token|passwd|password|passphrase|pwd|credentials?|auth)(?:[_.-][A-Za-z0-9]+){0,10}`;
+// Most count inside a longer name too, as in clientSecret or PGPASSWORD.
+const SECRET_NAME = String.raw`(?:(?:api|access|private|account)[_-]?key|secret|token|passwd|password|passphrase|pwd|credentials?|(?<=[_-])pass|(?<![A-Za-z0-9])auth)(?:[_.-][A-Za-z0-9]+){0,10}`;
 
 const RULES = [
   // Whole blocks, also when the end is cut off.
@@ -18,7 +19,7 @@ const RULES = [
   [/\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/@:]{0,200}:[^\s/@]{1,500}@/gi, `$1${MASK}@`],
   // Tokens that carry their maker's prefix.
   [
-    /\b(?:sk-[\w-]{16,}|[srp]k_(?:live|test)_\w{10,}|whsec_[\w+/=]{16,}|rz[a-z]?_\w{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|xapp-[\w-]{10,}|npm_\w{20,}|pypi-[\w-]{20,}|hf_\w{20,}|ph[xs]_\w{20,}|dop_v1_\w{20,}|SG\.[\w-]{10,}\.[\w-]{10,}|A(?:KIA|SIA)[A-Z0-9]{16}|AIza[\w-]{30,}|ya29\.[\w-]{20,}|AGE-SECRET-KEY-1\w{20,})/g,
+    /\b(?:sk-[\w-]{16,}|[srp]k_(?:live|test)_\w{10,}|whsec_[\w+/=]{16,}|rz[a-z]?_\w{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|xapp-[\w-]{10,}|npm_\w{20,}|pypi-[\w-]{20,}|hf_\w{20,}|ph[xs]_\w{20,}|hvs\.[\w-]{16,}|dop_v1_\w{20,}|SG\.[\w-]{10,}\.[\w-]{10,}|A(?:KIA|SIA)[A-Z0-9]{16}|AIza[\w-]{30,}|ya29\.[\w-]{20,}|AGE-SECRET-KEY-1\w{20,})/g,
     MASK,
   ],
   [/\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g, MASK],
@@ -26,8 +27,12 @@ const RULES = [
   [/\b((?:Bearer|Basic|Token)\s+)[\w.~+/=-]{12,}/gi, `$1${MASK}`],
   [/\b((?:Cookie|Set-Cookie|Authorization|X-[\w-]*(?:Key|Token|Secret))["']?\s*:\s*["']?)[^\r\n"']+/gi, `$1${MASK}`],
   // NAME=value, "name": "value", --name value.
-  [new RegExp(String.raw`((?<![A-Za-z0-9])${SECRET_NAME}["']?\s{0,3}(?:=|:|=>|:=)\s{0,3})(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|[^\s"',;)}\]]{6,})`, "gi"), `$1${MASK}`],
-  [new RegExp(String.raw`(--?(?:[A-Za-z0-9]+[_.-]){0,10}${SECRET_NAME}\s+)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'-][^\s"']{3,})`, "gi"), `$1${MASK}`],
+  [new RegExp(String.raw`(${SECRET_NAME}["']?\s{0,3}(?:=|:|=>|:=)\s{0,3})(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|[^\s"',;)}\]]{6,})`, "gi"), `$1${MASK}`],
+  [new RegExp(String.raw`(--?[\w.-]{0,40}?${SECRET_NAME}\s+)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'-][^\s"']{3,})`, "gi"), `$1${MASK}`],
+  // curl -u name:password, mysql -ppassword, sshpass -p password, signed URLs.
+  [/(\s(?:-u|--user)[\s=]["']?[^\s:"']{1,100}:)[^\s"']{5,}/g, `$1${MASK}`],
+  [/(\b(?:mysql|mariadb)\w*\s(?:[^\r\n|;]{0,200}?\s)?-p|\bsshpass\s+-p\s*)[^\s"']{4,}/g, `$1${MASK}`],
+  [/([?&](?:X-(?:Amz|Goog)-Signature|signature|sig)=)[^\s&"'<>]+/gi, `$1${MASK}`],
   // "the password is hunter2", "with password hunter2", in English and German.
   [/\b((?:password|passphrase|passwort|kennwort)\s{1,3}(?:(?:is|was|ist|war|lautet)\s{0,3}:?\s{0,3})?["'`]?)(?=\S*[\d!@#$%^&*])[^\s"'`]{4,}/gi, `$1${MASK}`],
   [/\b((?:pin|api key|key|token|secret)\s{1,3}(?:is|was|ist|war|lautet)\s{0,3}:?\s{0,3}["'`]?)(?=\S*[\d!@#$%^&*])[^\s"'`]{4,}/gi, `$1${MASK}`],
@@ -48,7 +53,7 @@ export function redact(text, known = []) {
   return out.replace(/[A-Za-z0-9_+=-]{24,}/g, (s) => (looksGenerated(s) ? MASK : s));
 }
 
-const NAME = new RegExp(`(?:^|[_.-])${SECRET_NAME}$`, "i");
+const NAME = new RegExp(`${SECRET_NAME}$`, "i");
 
 /**
  * Values this machine keeps under a secret's name, in the environment and in the working folder's

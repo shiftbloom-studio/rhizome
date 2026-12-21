@@ -6,12 +6,12 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
 const MAX_MESSAGE_CHARS = 40_000;
-const MAX_COMMAND_CHARS = 200;
+const MAX_COMMAND_CHARS = 4000; // shortened once it is masked, so no cut leaves half a key
 
 // Removes harness noise that is not part of what the person or Claude said.
 function clean(text) {
   return text
-    .replace(/<(system-reminder|local-command-stdout|local-command-stderr|command-message|task-notification)>[\s\S]*?<\/\1>/g, "")
+    .replace(/<(system-reminder|local-command-stdout|local-command-stderr|command-message|task-notification|bash-stdout|bash-stderr)>[\s\S]*?<\/\1>/g, "")
     .trim();
 }
 
@@ -74,11 +74,13 @@ export function readTranscript(path, state = {}) {
     if (entry.type === "assistant" && msg.model && msg.model !== "<synthetic>") model = msg.model;
     let text = clean(textOf(msg.content));
     if (text) {
-      if (text.length > MAX_MESSAGE_CHARS) text = text.slice(0, MAX_MESSAGE_CHARS) + "\n[truncated]";
+      if (text.length > MAX_MESSAGE_CHARS) text = text.slice(0, MAX_MESSAGE_CHARS).replace(/\S{1,500}$/, "") + "\n[truncated]";
       const last = turns.at(-1);
       // Assistant replies arrive in several entries; merge consecutive ones.
-      if (last?.role === entry.type) Object.assign(last, { content: `${last.content}\n\n${text}`, end });
-      else turns.push({ role: entry.type, content: text, at: entry.timestamp, end });
+      // Messages of other agents, channels and hooks stand in the session as the user's.
+      const typed = entry.type === "assistant" || (entry.origin?.kind ?? "human") === "human";
+      if (last?.role === entry.type && typed === !last.foreign) Object.assign(last, { content: `${last.content}\n\n${text}`, end });
+      else turns.push({ role: entry.type, content: text, at: entry.timestamp, end, ...(typed ? {} : { foreign: true }) });
     }
     for (const b of Array.isArray(msg.content) ? msg.content : []) {
       if (b?.type === "tool_use") {

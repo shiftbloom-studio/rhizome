@@ -35,7 +35,7 @@
     "atoms": {
       "type": "boolean",
       "title": "Record atoms",
-      "description": "When your rhizome takes atoms, have Claude write them in the background. Uses your own Claude plan or API key.",
+      "description": "When your rhizome takes atoms, have Claude write them in the background. Most saves then cost a model call on your own Claude plan or API key. Off: sessions are saved without atoms.",
       "default": true
     },
     "atoms_model": {

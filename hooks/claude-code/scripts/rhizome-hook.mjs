@@ -21,6 +21,7 @@ const MAX_MESSAGES = 400; // API limit is 500
 const MAX_CHARS = 150_000; // one request, and one reading for the model
 const MAX_MODEL_CALLS = 4; // per run; the rest of a very long stretch is saved without atoms
 const TOOL_CALLS = 20; // work since the last save after which Stop records atoms
+const TOOL_CHARS = 210; // of a command or path, shown to the model
 const SHORT_CHARS = 600; // below this and without a tool call, a stretch is not worth a model call
 const MAX_CLAIMS = 40; // of a session, shown to the model again
 const TIMEOUT_MS = 15_000;
@@ -224,7 +225,8 @@ async function run(job, cfg) {
   // Stop waits for enough work, also after a try that failed.
   if (job.event === "Stop" && !job.save && toolCalls - (state.tried ?? 0) < TOOL_CALLS) return;
 
-  const schema = cfg.atoms ? await atomSchema(cfg) : null;
+  // A server that cannot say still gets the conversation.
+  const schema = cfg.atoms ? await atomSchema(cfg).catch((e) => log(`no atoms: ${e.message}`)) : null;
   if (!schema && !job.save) return;
   const me = await api(cfg, "GET", "/v1/memory/me");
   const own = `agent:${me.agent}`;
@@ -237,7 +239,7 @@ async function run(job, cfg) {
   const repo = takesAtoms ? repoOf(job.cwd) : undefined;
   const known = knownSecrets(job.cwd, { ...env, RHIZOME_KEY: cfg.key });
   const mask = (text) => redact(text, known);
-  const masked = turns.map((t) => (t.role ? { ...t, content: mask(t.content) } : { ...t, tool: mask(t.tool.replaceAll(job.cwd + sep, "")) }));
+  const masked = turns.map((t) => (t.role ? { ...t, content: mask(t.content) } : { ...t, tool: mask(t.tool.replaceAll(job.cwd + sep, "")).slice(0, TOOL_CHARS) }));
   const session = { id: `claude-code:${job.session}`, model };
   const context = { project: folder, ...(repo ? { repo } : {}), ...(cfg.machine ? { machine: cfg.machine } : {}) };
 
