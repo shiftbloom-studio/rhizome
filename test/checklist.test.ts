@@ -103,6 +103,14 @@ describe("the holder's checklist", () => {
     expect(mo.checklist(me, "profile")).toBeNull();
     expect(await mo.settleFinding(me, "profile", "why", "x", { do: "hand" })).toBeNull();
   });
+
+  it("a name whose last notes move to the profile leaves nothing on the project's checklist", async () => {
+    const notes: string[] = [];
+    for (let i = 0; i < 5; i++) notes.push(await add(`Order ${i} went through the ZKB export.`));
+    await mo.settleFinding(me, shop, "name", "zkb", { do: "dismiss", why: "Everyone knows" });
+    for (const id of notes) expect(await mo.moveToProfile(me, id)).toBeTruthy();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM dream_changes WHERE action = 'missing'").get()).toEqual({ n: 0 });
+  });
 });
 
 describe("names", () => {

@@ -301,10 +301,10 @@ export function App() {
     }
   };
   const undoDream = async (seq: number) => {
-    const isImport = journal?.changes.find((c) => c.seq === seq)?.action === "import";
+    const action = journal?.changes.find((c) => c.seq === seq)?.action;
     try {
       await api.undoDream(seq);
-      setNotice(isImport ? "Taken back. The notes of this import are deleted; the folder can be brought in again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
+      setNotice(action === "import" ? "Taken back. The notes of this import are deleted; the folder can be brought in again." : action === "move" ? "Taken back. The note is in its project again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
       await Promise.all([openJournal(), load()]);
     } catch (err) {
       // The notes have moved on since: the server says what stands in the way, in a few words.
