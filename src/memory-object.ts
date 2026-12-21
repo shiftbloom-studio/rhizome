@@ -62,6 +62,7 @@ import {
   type WireThought,
   type WorkClass,
 } from "./thoughts";
+import { CHECKLIST, checklist, findingText, FINDINGS, type FindingKind, isNamed, MAX_FINDINGS, nameKey, settledKey } from "./checklist";
 import { DUE_SHOWN, dueSection, isLoopId, isValidDue, LOOP_PREFIX, loopsEnabled, MAX_OPEN_LOOPS, type DueLoop } from "./loops";
 import {
   assignFactKeys,
@@ -520,7 +521,11 @@ interface Pin {
 /** "import" is no dreaming: a folder a person brought in, listed in the journal so it can be taken back. */
 /** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
 /** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
+/** "missing" is what the person set aside on their checklist (src/checklist.ts). The journal does not list it. */
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing";
+
+/** What the person does with a finding of their checklist; `reopen` takes "handed" and "dismissed" back. */
+export type Settle = { do: "answer"; text: string } | { do: "hand" } | { do: "dismiss"; why: string } | { do: "reopen" };
 
 /** The person's answer when a reason of a decision changed: it stands as it is, or it reads differently now. */
 export type ReasonAnswer = { answer: "keep" } | { answer: "revise"; content: string };
@@ -2596,6 +2601,8 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         dreams: rows
           .filter((r) => can(client, "read", String(r.scope)) && this.reasonReadable(client, r))
+          // What the person set aside on their checklist is for them alone, not for their agents.
+          .filter((r) => r.action !== CHECKLIST || client.id.startsWith("web:"))
           .map((r) => ({
             seq: Number(r.seq), at: iso(r.at), run: r.run == null ? null : Number(r.run), action: String(r.action) as DreamAction,
             state: String(r.state), note: String(r.note), other: r.other == null ? null : String(r.other), scope: String(r.scope),
@@ -3229,8 +3236,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
-        // Questions about the decision's reasons are read and answered where the decision is.
-        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action = 'reason'", scope, itemId);
+        // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
+        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", itemId, now);
       }
@@ -3492,6 +3499,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM loops WHERE id = ?", id);
+      this.dropJournalOf(id);
       this.audit(client, "forget.loop", { id });
     });
     return { deleted: 1 };
@@ -5320,6 +5328,10 @@ export class MemoryObject extends DurableObject<Env> {
   /** Forgotten memories take the names only they mentioned with them. */
   private dropOrphanEntities(): void {
     this.sql.exec("DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM mentions)");
+    // A name on the checklist goes once nothing in its project uses it any more.
+    for (const c of this.sql.exec("SELECT seq, scope, note FROM dream_changes WHERE action = ? AND json_extract(detail, '$.kind') = 'name'", CHECKLIST).toArray()) {
+      if (!isNamed(this.sql, String(c.scope), String(c.note))) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
+    }
   }
 
   /** Removes derived rows of an item or episode before it is deleted. */
@@ -7084,6 +7096,89 @@ export class MemoryObject extends DurableObject<Env> {
     return { reasons, questions };
   }
 
+  /**
+   * The person's own checklist for one project (src/checklist.ts): what somebody else would find
+   * there, and what they would miss. Without a scope, the project with the newest note.
+   */
+  checklist(client: Client, scope?: string, limit = FINDINGS) {
+    this.userId(client);
+    const newest = (s: string) => Number(this.sql.exec("SELECT MAX(t_event) AS t FROM items WHERE scope = ?", s).toArray()[0]?.t ?? 0);
+    const projects = this.scopes(client).filter((s) => s.startsWith("project:"));
+    const chosen = scope ?? projects.map((s) => ({ s, t: newest(s) })).sort((a, b) => b.t - a.t)[0]?.s;
+    if (chosen === undefined) return { projects, project: null };
+    if (!projects.includes(chosen)) return null;
+    const asked = this.sql
+      .exec("SELECT * FROM dream_changes WHERE action = 'reason' AND state = 'asked' AND scope = ? ORDER BY seq", chosen)
+      .toArray()
+      .filter((c) => this.reasonReadable(client, c) && this.reasonOpen(c))
+      .map((c) => String(c.note));
+    const size = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : FINDINGS, 1), MAX_FINDINGS);
+    return { projects, project: checklist(this.sql, chosen, { limit: size, loops: loopsEnabled(this.flagEnv()), asked: [...new Set(asked)], now: Date.now() }) };
+  }
+
+  /**
+   * The person settles one finding. An answer becomes a note typed by them, in the same project; an
+   * answer to an open loop closes it, and one to a decision without a reason becomes its reason.
+   */
+  async settleFinding(client: Client, scope: string, kind: FindingKind, given: string, input: Settle): Promise<{ settled: true; note?: string } | { settled: false; why: string } | null> {
+    this.userId(client);
+    if (!scope.startsWith("project:") || !can(client, "read", scope)) return null;
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    const ref = kind === "name" ? nameKey(given) : given;
+    const now = Date.now();
+    const clear = () => {
+      for (const c of this.sql.exec("SELECT seq, detail FROM dream_changes WHERE action = ? AND scope = ? AND note = ?", CHECKLIST, scope, ref).toArray()) {
+        const was = (JSON.parse(String(c.detail)) as { kind: FindingKind }).kind;
+        if (settledKey(was, ref) === settledKey(kind, ref)) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
+      }
+    };
+    if (input.do === "reopen") {
+      // Setting a finding aside or taking that back changes no memory and is for the person alone, so the activity log says nothing of it.
+      this.ctx.storage.transactionSync(clear);
+      return { settled: true };
+    }
+    const about = findingText(this.sql, scope, kind, ref);
+    if (about === null) return { settled: false, why: "this is no longer open" };
+    const keep = (state: "answered" | "handed" | "dismissed", why: string | null, refs: string[]) => {
+      clear();
+      this.sql.exec(
+        "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, NULL, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)",
+        now, CHECKLIST, ref, scope, why, JSON.stringify({ kind }), JSON.stringify(refs), state,
+      );
+    };
+    const self = kind === "name" ? [] : [ref];
+    if (input.do !== "answer") {
+      this.ctx.storage.transactionSync(() => keep(input.do === "hand" ? "handed" : "dismissed", input.do === "dismiss" ? input.why : null, self));
+      return { settled: true };
+    }
+    // The other kinds are answered on the note itself: Confirm, or Keep and Revise.
+    if (kind !== "name" && kind !== "why" && kind !== "loop" && kind !== "quiet") return { settled: false, why: "this one is answered on the note itself" };
+    const words = input.text.trim();
+    if (!words) throw new Error("the answer is empty");
+    const made = newId();
+    const content =
+      kind === "name" && !nameKey(words).includes(ref) ? `${given.trim()}: ${words}`
+      // A loop's text is gone from the open list once it is closed, so its answer carries the question.
+      : kind === "loop" ? `${about}\n\n${words}`
+      : words;
+    this.ctx.storage.transactionSync(() => {
+      this.insertNote(client, made, { scope, content, kind: "note", trust: "user_explicit" }, now);
+      if (kind === "why") {
+        this.link(made, ref, "supports", 1, now);
+        this.askAboutReasons(ref, now);
+      }
+      if (kind === "loop") this.sql.exec("UPDATE loops SET closed_at = ?, closed_by = ?, outcome = ? WHERE id = ?", now, client.id, words, ref);
+      // A closed loop and a project with a new note are settled by that. The others are remembered, as long as the answer exists.
+      if (kind === "name" || kind === "why") keep("answered", null, [...self, made]);
+      else clear();
+      // Logged like any other note and closed loop, not as an answer to a finding.
+      this.audit(client, "note.add", { id: made, scope });
+      if (kind === "loop") this.audit(client, "loop.close", { id: ref });
+    });
+    await this.kick();
+    return { settled: true, note: made };
+  }
+
   /** The person rewrites a note: their words take its place, and the old note stays in the history. Decisions that rest on it are asked about. */
   async revise(client: Client, id: string, content: string): Promise<{ revised: true; note: string } | { revised: false; why: string } | null> {
     this.userId(client);
@@ -7347,7 +7442,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
     return this.sql
-      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
+      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) AND action != ?2 ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null, CHECKLIST)
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
       .slice(0, n)

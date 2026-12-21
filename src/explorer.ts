@@ -8,8 +8,9 @@ import { Hono, type Context } from "hono";
 import { mapTime } from "./as-of";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
-import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject } from "./memory-object";
+import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
 import { MAX_NODES } from "./map";
+import { FINDINGS, isFindingKind } from "./checklist";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
@@ -395,6 +396,35 @@ explorer.post("/dreams/:seq/answer", async (c) => {
   const res = await memory(c.env, client).answerDream(client, seq, b.apply);
   if (!res) return json(c, 404, "not found");
   return res.answered ? c.json(res) : json(c, 409, res.why);
+});
+
+// The person's own checklist before they hand a project over (src/checklist.ts). Only here: no agent
+// and no API key reads it.
+explorer.get("/checklist", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).checklist(client, c.req.query("scope") || undefined, Number(c.req.query("limit") ?? FINDINGS));
+  return res ? c.json(res) : json(c, 404, "no such project");
+});
+
+explorer.post("/checklist", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; kind?: unknown; ref?: unknown; do?: unknown; text?: unknown };
+  const text = typeof b.text === "string" ? b.text.trim() : "";
+  if (typeof b.scope !== "string" || !isValidScope(b.scope) || !b.scope.startsWith("project:")) return json(c, 400, "scope must be project:<slug>");
+  if (!isFindingKind(b.kind)) return json(c, 400, "kind must be a kind of finding");
+  if (typeof b.ref !== "string" || !b.ref.trim() || b.ref.length > 100) return json(c, 400, "ref is required");
+  let settle: Settle;
+  if (b.do === "answer") {
+    if (!text || text.length > 7000) return json(c, 400, "text must be 1 to 7000 characters");
+    settle = { do: "answer", text };
+  } else if (b.do === "dismiss") {
+    if (!text || text.length > 300) return json(c, 400, "say why in 1 to 300 characters");
+    settle = { do: "dismiss", why: text };
+  } else if (b.do === "hand" || b.do === "reopen") settle = { do: b.do };
+  else return json(c, 400, "do must be answer, hand, dismiss or reopen");
+  const res = await memory(c.env, client).settleFinding(client, b.scope, b.kind, b.ref, settle);
+  if (!res) return json(c, 404, "no such project");
+  return res.settled ? c.json(res) : json(c, 409, res.why);
 });
 
 explorer.get("/walls", async (c) => {
