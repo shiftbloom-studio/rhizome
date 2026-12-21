@@ -59,7 +59,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 
 The map answer also says `first: { known, true }`, the earliest day of each clock, where a dial can start.
 
-An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes. Some things are today's: the district a note stands in, its project, kind and trust. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
+An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes. Some things are today's: the district a note stands in, its project, kind and trust. So a note that was moved to the profile is in the profile on every past day, and no past day of the project shows or counts it. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
 
 Answers with links (`/map/district`, `/map/nodes`, `/graph`) also leave out what came later: conversations, things that only later notes mention, and on the clock of what was known the links found after that day. A thing weighs as much as the notes of that day mention it. An earlier wording stands with the things its note mentions today.
 

@@ -28,18 +28,22 @@ interface Props {
 export function Dial({ first, moment, onMoment, waiting, since, changed, marking, onMarking }: Props) {
   const [clock, setClock] = useState<Clock>(moment?.clock ?? "known");
   const today = dayOf(Date.now());
-  /** The day under the hand, ahead of the map while the dial turns. */
-  const [day, setDay] = useState(moment?.day ?? today);
+  /** The day under the hand, ahead of the map while the dial turns. Null follows today, also past midnight. */
+  const [set, setSet] = useState(moment?.day ?? null);
+  const day = set ?? today;
+  const setDay = (d: string) => setSet(d >= today ? null : d);
+  /** What is in the date field while someone types: a half-written year is no day yet. */
+  const [typed, setTyped] = useState<string | null>(null);
   useEffect(() => {
-    if (day === (moment?.day ?? today) && (day === today || clock === moment?.clock)) return;
-    const t = setTimeout(() => onMoment(day === today ? null : { day, clock }), REST_MS);
+    if (set === (moment?.day ?? null) && (set === null || clock === moment?.clock)) return;
+    const t = setTimeout(() => onMoment(set === null ? null : { day: set, clock }), REST_MS);
     return () => clearTimeout(t);
-  }, [day, clock, moment, today, onMoment]);
+  }, [set, clock, moment, onMoment]);
 
   const start = first[clock] ? dayOf(Date.parse(first[clock])) : null;
   // A day before the first one stays where it is when the clock or the scopes change: the map says that nothing was there.
   const from = start && start < day ? start : day;
-  const past = day !== today;
+  const past = set !== null;
   return (
     <div className="dial">
       {(past || (start && start < today)) && (
@@ -49,7 +53,10 @@ export function Dial({ first, moment, onMoment, waiting, since, changed, marking
             <input type="range" min={0} max={daysBetween(from, today)} step={1} value={daysBetween(from, day)} onChange={(e) => setDay(addDays(from, Number(e.target.value)))} aria-label="Day to see the memory as of" aria-valuetext={past ? sayDay(day) : "today"} />
           </label>
           <div className="dial-row">
-            <input type="date" value={day} max={today} onChange={(e) => isDay(e.target.value) && setDay(e.target.value > today ? today : e.target.value)} aria-label="Pick a day" />
+            <input type="date" value={typed ?? day} max={today} onBlur={() => setTyped(null)} onChange={(e) => {
+              setTyped(e.target.value);
+              if (isDay(e.target.value) && e.target.value >= "1000") setDay(e.target.value);
+            }} aria-label="Pick a day" />
             {past && <button type="button" className="link" onClick={() => setDay(today)}>Back to today</button>}
           </div>
           {past && (

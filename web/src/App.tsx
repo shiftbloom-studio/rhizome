@@ -76,6 +76,8 @@ export function App() {
   const [version, setVersion] = useState(0);
   /** The past day the reader set, or null for today. The map follows when that day has arrived (`shown.past`). */
   const [moment, setMoment] = useState<Moment | null>(opened.past && opened.past.day < dayOf(Date.now()) ? opened.past : null);
+  /** Counts up when the day is left from outside the dial, which then starts anew. */
+  const [dialReset, setDialReset] = useState(0);
   const [visit, setVisit] = useState(lastVisit);
   const [marking, setMarking] = useState(savedMarking);
   /**
@@ -401,10 +403,10 @@ export function App() {
     }
   };
   const undoDream = async (seq: number) => {
-    const isImport = journal?.changes.find((c) => c.seq === seq)?.action === "import";
+    const action = journal?.changes.find((c) => c.seq === seq)?.action;
     try {
       await api.undoDream(seq);
-      setNotice(isImport ? "Taken back. The notes of this import are deleted; the folder can be brought in again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
+      setNotice(action === "import" ? "Taken back. The notes of this import are deleted; the folder can be brought in again." : action === "move" ? "Taken back. The note is in its project again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
       await Promise.all([openJournal(), load()]);
     } catch (err) {
       // The notes have moved on since: the server says what stands in the way, in a few words.
@@ -649,7 +651,7 @@ export function App() {
             </div>
           )}
           {shown && (
-            <Dial first={shown.first} moment={moment} onMoment={setMoment} waiting={waiting} since={visit} changed={shown.since ? inScopes((c) => c.changed ?? 0) : null} marking={marking} onMarking={chooseMarking} />
+            <Dial key={dialReset} first={shown.first} moment={moment} onMoment={setMoment} waiting={waiting} since={visit} changed={shown.since ? inScopes((c) => c.changed ?? 0) : null} marking={marking} onMarking={chooseMarking} />
           )}
         </section>
         <section>
@@ -662,7 +664,7 @@ export function App() {
             ))}
           </div>
         </section>
-        {disputed > 0 && (
+        {(disputed > 0 || reviewOnly) && (
           <section>
             <button className={`review${reviewOnly ? " on" : ""}`} onClick={() => setReviewOnly(!reviewOnly)}>
               <span className="seed" /> {disputed.toLocaleString()} {past ? (disputed === 1 ? "memory contradicted" : "memories contradicted") : disputed === 1 ? "memory contradicts" : "memories contradict"} another one
@@ -809,6 +811,13 @@ export function App() {
       {cells && city && view === "grove" && !district && <p className="truncated label">{notesIn(cells).toLocaleString()} notes{past ? ` ${clockSays} on ${sayDay(past.day)}` : ""}{unitOf(notesIn(cells)) > 1 ? ` · one leaf stands for about ${unitOf(notesIn(cells)).toLocaleString()} · open a district to see its own` : ""}</p>}
       {past && !city && cells && !empty && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
       {(!city || view === "graph") && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
+      {past && (
+        // A small screen has no side panel, so no dial: a link to a past day still needs a way out of it.
+        <p className="past-day label">
+          as of {sayDay(past.day)}{" "}
+          <button type="button" className="link" onClick={() => { setMoment(null); setDialReset((n) => n + 1); }}>Back to today</button>
+        </p>
+      )}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
   );
