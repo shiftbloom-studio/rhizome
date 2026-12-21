@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, DREAMS_PAGE } from "./api";
+import { regionId } from "./canopyData";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
 import { dreamingLine, Journal, touched } from "./Journal";
+import { cityGraph, isCity, notesIn, spanOf, unitOf } from "./cityData";
 import { forceGraphSlice } from "./forceGraphSlice";
-import { READINGS, type ReadingId, readGraph } from "./readings";
+import { GRAPH_LIMIT } from "./graphPath";
+import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
-import type { DreamChange, Graph, Me, SearchResult, Wall } from "./types";
+import type { DreamChange, Graph, GraphNode, MapCell, Me, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
@@ -30,6 +33,8 @@ const savedView = (): View => {
     return "grove";
   }
 };
+/** How long the lens takes to close. */
+const LENS_MS = reducedMotion ? 0 : 650;
 /** Steps of the time slider; the last step shows everything. */
 const TIME_STEPS = 1000;
 /** The view a link asked for (viewLink.ts). Read once: afterwards the address follows the view, not the other way. */
@@ -39,7 +44,19 @@ const openedReading = READINGS.find((r) => r.id === opened.reading)?.id;
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The notes with their links, up to GRAPH_LIMIT: the whole of a small memory, a part of a large one (only the graph view draws that). */
   const [graph, setGraph] = useState<Graph | null>(null);
+  /** Every scope, topic and building with its counts. A large memory's map is drawn from them (cityData.ts). */
+  const [cells, setCells] = useState<MapCell[] | null>(null);
+  /**
+   * The region someone opened, the region the lens is on, and on a large memory the scope whose own notes are on
+   * the map. The lens waits for those notes, so a district opens once, in the shape it keeps.
+   */
+  const [wanted, setWanted] = useState<string | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [district, setDistrict] = useState<{ scope: string; graph: Graph } | null>(null);
+  /** Notes someone asked for by name (search hits, the open note, the journal's changes), with their place. */
+  const [asked, setAsked] = useState<ReadonlyMap<string, GraphNode>>(new Map());
   /** The person's walls: the map names them on the projects they hold. Empty while walls are off. */
   const [walls, setWalls] = useState<Wall[]>([]);
   const [scopes, setScopes] = useState<string[] | null>(opened.scopes ?? null);
@@ -83,8 +100,12 @@ export function App() {
       setMe(m);
       if (m.linked) {
         // Walls are an extra on the map: without them (off, or an older server) it shows as before.
-        const [g, w] = await Promise.all([api.graph(scopes ?? undefined), api.walls().catch(() => ({ walls: [] as Wall[] }))]);
-        setGraph(g);
+        const whole = (m.stats?.notes ?? 0) <= GRAPH_LIMIT;
+        const [map, w, g] = await Promise.all([api.map(scopes ?? undefined), api.walls().catch(() => ({ walls: [] as Wall[] })), whole ? api.graph(scopes ?? undefined) : null]);
+        // A large memory's part that fits is drawn note by note, like a small memory.
+        setGraph(g ?? (isCity(map.cells) ? null : await api.graph(scopes ?? undefined)));
+        setCells(map.cells);
+        setAsked(new Map());
         setWalls(w.walls ?? []);
       }
     } catch (e) {
@@ -95,6 +116,39 @@ export function App() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const city = cells !== null && isCity(cells);
+  // The graph view of a large memory draws its most important part, loaded when someone looks at it.
+  useEffect(() => {
+    if (!city || view !== "graph" || graph) return;
+    api.graph(scopes ?? undefined).then(setGraph, (e) => setNotice(String((e as Error).message)));
+  }, [city, view, graph, scopes]);
+
+  useEffect(() => {
+    const scope = city ? cells.find((c) => c.level === "scope" && regionId(c.scope) === wanted)?.scope : undefined;
+    let live = true;
+    if (scope !== undefined) {
+      api.district(scope).then(
+        (graph) => {
+          if (!live) return;
+          setDistrict({ scope, graph });
+          setFocus(wanted);
+        },
+        (e) => {
+          if (!live) return;
+          setNotice(String((e as Error).message));
+          setWanted(null);
+        },
+      );
+      return () => {
+        live = false;
+      };
+    }
+    setFocus(wanted);
+    // Closed: the marks come back once the lens stands still.
+    const t = setTimeout(() => setDistrict(null), LENS_MS);
+    return () => clearTimeout(t);
+  }, [city, cells, wanted]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -136,8 +190,37 @@ export function App() {
     }
   };
 
+  // The ids a search, the journal or a link names. On a large memory the map asks where they stand.
+  const named = useMemo(() => {
+    if (!city) return [];
+    const hit = (result?.items ?? []).map((i) => (i.kind === "note" ? i.id : i.episodeId));
+    return [...new Set([selected, ...hit, ...(journal ? touched(journal.changes) : [])].filter((id): id is string => Boolean(id)))].slice(0, 100);
+  }, [city, selected, result, journal]);
+  useEffect(() => {
+    const unknown = named.filter((id) => !asked.has(id));
+    if (unknown.length === 0) return;
+    let live = true;
+    // What is not on the map (an entity, a note that is gone) is simply not marked on it.
+    api.nodes(unknown).then((g) => {
+      const placed = g.nodes.filter((n) => n.type !== "entity");
+      if (live && placed.length) setAsked((before) => new Map([...before, ...placed.map((n) => [n.id, n] as const)]));
+    }, () => {});
+    return () => {
+      live = false;
+    };
+  }, [named, asked]);
+
+  const [now] = useState(() => Date.now());
+  const marks = useMemo(() => (city ? cityGraph(cells, null, [], now) : null), [city, cells, now]);
+  /** What the current view draws from: the notes, or on a large memory's map its marks and what is opened or asked for. */
+  const base = useMemo(
+    () => (city && view === "grove" ? cityGraph(cells, district, named.flatMap((id) => asked.get(id) ?? []), now) : graph),
+    [city, view, cells, district, named, asked, graph, now],
+  );
+
   const visible = useMemo(() => {
-    if (!graph || !reviewOnly) return graph;
+    if (!base || !reviewOnly) return base;
+    const graph = base;
     const keep = new Set(graph.nodes.filter((n) => n.status === "disputed").map((n) => n.id));
     for (const e of graph.edges) {
       if (e.kind !== "contradicts") continue;
@@ -145,31 +228,35 @@ export function App() {
       if (keep.has(e.target)) keep.add(e.source);
     }
     return { ...graph, nodes: graph.nodes.filter((n) => keep.has(n.id)), edges: graph.edges.filter((e) => keep.has(e.source) && keep.has(e.target)) };
-  }, [graph, reviewOnly]);
+  }, [base, reviewOnly]);
   // The force graph settles with synchronous ticks; it draws the most important part, the grove all of it.
   const forceGraph = useMemo(() => (visible ? forceGraphSlice(visible) : visible), [visible]);
-  const drawn = view === "graph" ? forceGraph : graph;
+  const drawn = view === "graph" ? forceGraph : base;
 
   // Search hits with their best score: the grove grows the scopes with hits, the graph only lights them.
   const hits = useMemo(() => {
-    if (!result || !graph) return null;
-    const ids = new Set(graph.nodes.map((n) => n.id));
+    if (!result || !base) return null;
+    const ids = new Set(base.nodes.map((n) => n.id));
     const out = new Map<string, number>();
     for (const i of result.items) {
       const id = ids.has(i.id) ? i.id : i.episodeId && ids.has(i.episodeId) ? i.episodeId : null;
       if (id) out.set(id, Math.max(out.get(id) ?? 0, Math.max(0.05, i.score ?? 0)));
     }
     return out;
-  }, [result, graph]);
+  }, [result, base]);
   const highlight = useMemo(() => (hits ? new Set(hits.keys()) : null), [hits]);
 
   const timeRange = useMemo(() => {
+    if (city && view === "grove") return spanOf(cells);
     const ts = (visible?.nodes ?? []).map((n) => (n.t ? Date.parse(n.t) : Number.NaN)).filter(Number.isFinite);
     return ts.length ? ([Math.min(...ts), Math.max(...ts)] as const) : null;
-  }, [visible]);
+  }, [visible, city, view, cells]);
   const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
 
-  const reading = useMemo(() => (visible ? readGraph(visible, readingId, Date.now(), walls) : null), [visible, readingId, walls]);
+  const reading = useMemo(
+    () => (!visible ? null : marks && cells && view === "grove" ? readCity(visible, marks, cells, readingId, Date.now(), walls) : readGraph(visible, readingId, Date.now(), walls)),
+    [visible, marks, cells, view, readingId, walls],
+  );
   // A picked class whose last node left the map (another scope, the review filter) no longer dims anything.
   const only = useMemo<ReadonlySet<string>>(() => new Set(reading ? reading.swatches.filter((s) => picked.has(s.key)).map((s) => s.key) : []), [reading, picked]);
   const chooseReading = (id: ReadingId) => {
@@ -258,10 +345,10 @@ export function App() {
   };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
-    if (!journal || !graph) return null;
-    const ids = new Set(graph.nodes.map((n) => n.id));
+    if (!journal || !base) return null;
+    const ids = new Set(base.nodes.map((n) => n.id));
     return new Set([...touched(journal.changes)].filter((id) => ids.has(id)));
-  }, [journal, graph]);
+  }, [journal, base]);
 
   // A link asked for the journal or a search: open them once the memory is there. A note it names is already open.
   const linked = me?.linked === true;
@@ -333,7 +420,7 @@ export function App() {
   }
 
   const stats = me.stats;
-  const empty = graph && graph.nodes.length === 0;
+  const empty = base && base.nodes.length === 0;
 
   return (
     <div
@@ -354,9 +441,16 @@ export function App() {
         </div>
       )}
       <div className="stage">
-        {visible && reading && visible.nodes.length > 0 && view === "grove" && (
+        {cells && visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
             graph={visible}
+            cells={cells}
+            city={city}
+            review={reviewOnly}
+            opened={district?.scope ?? null}
+            wanted={wanted}
+            focus={focus}
+            onFocus={setWanted}
             highlight={hits}
             changed={dreamt}
             walls={walls}
@@ -489,7 +583,7 @@ export function App() {
             <h2 className="label">read as</h2>
             <div className="chips" role="group" aria-label="What the colours show">
               {/* "care" only where dreaming has read a note, "walls" only where a wall stands: otherwise each would show one grey class. */}
-              {READINGS.filter((r) => r.id === readingId || (r.id !== "care" || graph?.nodes.some((n) => n.dreamed_at)) && (r.id !== "wall" || walls.length > 0)).map((r) => (
+              {READINGS.filter((r) => r.id === readingId || (r.id !== "care" || base?.nodes.some((n) => n.dreamed_at)) && (r.id !== "wall" || walls.length > 0)).map((r) => (
                 <button key={r.id} className={`chip${readingId === r.id ? " on" : ""}`} aria-pressed={readingId === r.id} onClick={() => chooseReading(r.id)}>{r.name}</button>
               ))}
             </div>
@@ -500,7 +594,7 @@ export function App() {
                   <button className={only.size > 0 && !only.has(s.key) ? "off" : ""} aria-pressed={only.has(s.key)} onClick={() => toggleOnly(s.key)}>
                     <i className={s.shape === "diamond" ? "diamond" : ""} style={{ background: s.color }} />
                     <span>{s.label}</span>
-                    <span className="label">{s.count}</span>
+                    <span className="label">{s.about ? "≈ " : ""}{s.count.toLocaleString()}</span>
                   </button>
                 </li>
               ))}
@@ -589,7 +683,8 @@ export function App() {
         />
       )}
 
-      {drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
+      {city && view === "grove" && !district && <p className="truncated label">{notesIn(cells).toLocaleString()} notes · one leaf stands for about {unitOf(notesIn(cells)).toLocaleString()} · open a district to see its own</p>}
+      {(!city || view === "graph") && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
   );

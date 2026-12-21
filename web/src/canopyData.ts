@@ -21,8 +21,11 @@ export interface Building {
   conversations: number;
 }
 
+/** A region with the place the server keeps for it. A package version that does not know `site` lays it out by size. */
+export type SitedRegion = RegionInput & { site?: [number, number] };
+
 export interface CanopyData {
-  regions: RegionInput[];
+  regions: SitedRegion[];
   nodes: NodeInput[];
   hubs: HubInput[];
   links: LinkInput[];
@@ -71,7 +74,7 @@ function time(n: GraphNode): number | undefined {
 
 const otherEnd = (e: GraphEdge, id: string) => (e.source === id ? e.target : e.source);
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /** Conversations of one agent that make a busy thread: they meet in a hall. */
 const BUSY_THREAD = 8;
@@ -201,7 +204,25 @@ function cityOf(members: GraphNode[], adj: Map<string, GraphEdge[]>, byId: Map<s
   return kinds.length === 1 && kinds[0]!.members.length === members.length ? [] : kinds;
 }
 
-export function toCanopy(graph: Graph): CanopyData {
+/** A note, conversation or entity as a leaf of the region it stands in. */
+export function leafOf(n: GraphNode, region: string): NodeInput {
+  if (n.type === "episode") return { id: n.id, region, label: n.label, shape: "diamond", color: EPISODE_COLOR, rank: 0.1, t: time(n) };
+  const rank = Math.min(1, Math.max(0, n.importance));
+  if (n.type === "entity") return { id: n.id, region, label: n.label, shape: "seed", color: ENTITY_COLOR, rank, t: time(n) };
+  return {
+    id: n.id,
+    region,
+    label: n.label,
+    shape: "leaf",
+    color: TRUST_COLOR[n.trust ?? ""] ?? TRUST_COLOR.agent_inference,
+    rank,
+    t: time(n),
+    state: n.status === "superseded" ? "fallen" : "normal",
+  };
+}
+
+/** `sites`: the place the server keeps for each scope (src/map.ts), so a scope stays where it was when notes arrive. */
+export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, number]>): CanopyData {
   const notes = graph.nodes.filter((n) => n.type !== "entity");
   const entities = graph.nodes.filter((n) => n.type === "entity");
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -219,7 +240,7 @@ export function toCanopy(graph: Graph): CanopyData {
 
   const byScope = groupBy(notes, scopeOf);
   const scopes = [...byScope.keys()].sort(byCodeUnit);
-  const regions: RegionInput[] = [];
+  const regions: SitedRegion[] = [];
   const buildings = new Map<string, Building>();
   /** scope -> territory id -> child region id */
   const topicOf = new Map<string, Map<number, string>>();
@@ -231,7 +252,7 @@ export function toCanopy(graph: Graph): CanopyData {
     const mine = byScope.get(scope)!;
     const count = mine.filter((n) => n.type === "note").length;
     const label = scopeLabel(scope);
-    regions.push({ id: regionId(scope), parent: null, label, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: scope === "profile" });
+    regions.push({ id: regionId(scope), parent: null, label, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: scope === "profile", ...(sites?.has(scope) ? { site: sites.get(scope)! } : {}) });
     const sizes = new Map<number, number>();
     for (const n of mine) {
       const t = territoryOf.get(n.id);
@@ -296,20 +317,7 @@ export function toCanopy(graph: Graph): CanopyData {
     return first && first[1] !== second?.[1] ? first[0] : topic;
   };
 
-  const nodes: NodeInput[] = notes.map((n) => {
-    const region = place(scopeOf(n), n.id);
-    if (n.type === "episode") return { id: n.id, region, label: n.label, shape: "diamond", color: EPISODE_COLOR, rank: 0.1, t: time(n) };
-    return {
-      id: n.id,
-      region,
-      label: n.label,
-      shape: "leaf",
-      color: TRUST_COLOR[n.trust ?? ""] ?? TRUST_COLOR.agent_inference,
-      rank: Math.min(1, Math.max(0, n.importance)),
-      t: time(n),
-      state: n.status === "superseded" ? "fallen" : "normal",
-    };
-  });
+  const nodes: NodeInput[] = notes.map((n) => leafOf(n, place(scopeOf(n), n.id)));
 
   // Entities: shared by several scopes, a hub below ground; mentioned in one, a seed in its tuft.
   const mentions = new Map<string, Map<string, number>>();
@@ -331,7 +339,7 @@ export function toCanopy(graph: Graph): CanopyData {
     if (!m?.size) continue;
     const inScopes = [...m.keys()].sort(byCodeUnit);
     if (inScopes.length >= 2) hubs.push({ id: n.id, label: n.label, weight: Math.max(1, n.weight), regions: inScopes.map(regionId) });
-    else nodes.push({ id: n.id, region: placeSeed(inScopes[0]!, n.id), label: n.label, shape: "seed", color: ENTITY_COLOR, rank: Math.min(1, Math.max(0, n.importance)), t: time(n) });
+    else nodes.push(leafOf(n, placeSeed(inScopes[0]!, n.id)));
   }
 
   const known = new Set([...nodes.map((n) => n.id), ...hubs.map((h) => h.id)]);

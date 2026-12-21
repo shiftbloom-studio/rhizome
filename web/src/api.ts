@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MapCell, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -47,6 +47,11 @@ export const api = {
   exportAll,
   me: () => call<Me>("GET", "/me"),
   graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
+  map: (scopes?: string[]) => call<{ cells: MapCell[] }>("GET", `/map${scopes?.length ? `?${new URLSearchParams({ scopes: scopes.join(",") })}` : ""}`),
+  /** The notes, conversations and links to draw for one opened scope of a large memory. */
+  district: (scope: string) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope })}`),
+  /** Named notes and conversations with their place on the map. */
+  nodes: (ids: string[]) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(",") })}`),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),

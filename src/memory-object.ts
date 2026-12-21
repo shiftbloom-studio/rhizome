@@ -7,9 +7,11 @@ import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
+import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
+import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
-import { cellNotes, locate, mapCells, rebuildMap, renameTopics } from "./map";
+import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap, renameTopics } from "./map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
@@ -184,6 +186,28 @@ export interface NoteInput {
   reasons?: string[];
 }
 
+export interface RecordAtomsInput {
+  /** Raw atoms as sent. Each may say where it goes: scope "profile", "project" or "private". */
+  atoms: unknown[];
+  /** Where atoms without a scope of their own go. */
+  scope: string;
+  /** The project the work was in. */
+  project?: string;
+  /** What holds for every atom that does not say otherwise. */
+  context?: { machine?: unknown; agent?: unknown; project?: unknown; repo?: unknown };
+  sessionId?: string;
+  model?: string;
+  /** Kept as a conversation, which the atoms then name as their source. */
+  transcript?: { messages?: { role: string; content: string }[]; text?: string };
+  track?: Tracked;
+}
+
+/** A problem with one atom: its place in the list, and the field. */
+export type AtomError = FieldError & { atom: number; ref?: string };
+export type RecordAtomsResult =
+  | { ok: true; atoms: WrittenAtom[]; episode?: string; /** Scopes atoms were meant for but kept out of by a wall. */ walled?: string[] }
+  | { ok: false; errors: AtomError[] };
+
 export interface RecallInput {
   query: string;
   scopes: string[];
@@ -309,6 +333,8 @@ export interface GraphNode {
   weight: number;
   /** Notes only: when dreaming last read the note, or null when it never has. */
   dreamed_at?: string | null;
+  /** The topic it stands on (src/map.ts), in answers for one district or for named ids. */
+  topic?: string;
   /** Notes only: whose hand it is in, see saidBy. */
   said_by?: SaidBy;
 }
@@ -573,6 +599,10 @@ export const isExportSection = (s: string | undefined): s is ExportSection => (E
 /** Characters of raw conversation per export page (see exportSection). */
 export const EXPORT_PAGE_CHARS = 4_000_000;
 
+/** Atoms per embedding round (each has up to two texts), and rounds per run. */
+const ATOM_EMBED_BATCH = 25;
+const ATOM_EMBED_BATCHES = 20;
+
 /** Keys per R2 delete and ids per Vectorize delete while a memory is deleted (R2 takes up to 1000). */
 export const WIPE_BATCH = 500;
 /** How long one alarm of a deletion works before the next alarm takes over. */
@@ -583,12 +613,14 @@ type WipePhase = (typeof WIPE_PHASES)[number];
 
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
+  private atoms: AtomStore;
 
   private flags = new FlagCache();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.atoms = new AtomStore(this.sql);
     ctx.blockConcurrencyWhile(async () => {
       const from = this.migrate();
       await this.flags.ready(env);
@@ -884,7 +916,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "purge", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
+  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
     const now = Date.now();
     this.sql.exec("INSERT INTO jobs (kind, ref, not_before, created_at, memo) VALUES (?, ?, ?, ?, ?)", kind, ref, now + delayMs, now, memo ? JSON.stringify(memo) : null);
   }
@@ -1045,6 +1077,130 @@ export class MemoryObject extends DurableObject<Env> {
       now,
     );
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
+  }
+
+  /**
+   * Writes atoms (docs/atoms.md): checks every one against the field registry, then stores them
+   * all in one transaction, or none and answers what is wrong. Vectors follow in the background.
+   */
+  async recordAtoms(client: Client, input: RecordAtomsInput): Promise<RecordAtomsResult> {
+    this.userId(client);
+    if (!atomsEnabled(this.env)) throw new Error("atoms are off");
+    const registry = await loadRegistry(this.env);
+    const now = Date.now();
+    const walls = this.walls();
+    const projectScope = input.project ? `project:${input.project}` : null;
+    const walled = new Set<string>();
+    // Walls rule 3: what a conversation inside a wall, or work in a walled project, says stays there.
+    // An atom can name its project itself, as a name rather than a slug.
+    const keepInside = (target: string, named?: string): string => {
+      const own = named === undefined ? [] : [named.toLowerCase(), fold(named).replaceAll(" ", "-")].map((n) => `project:${n}`);
+      const inside =
+        (input.track ? this.writeInside(client, input.track, target, now) : null) ??
+        [projectScope, ...own].find((p) => p !== null && heldTarget(p, target, walls) !== null) ?? null;
+      if (inside === null) return target;
+      walled.add(target);
+      return inside;
+    };
+
+    const errors: AtomError[] = [];
+    const atoms: { atom: NormalAtom; scope: string }[] = [];
+    const refs = new Set<string>();
+    if (!input.atoms.length || input.atoms.length > MAX_ATOMS) return { ok: false, errors: [{ atom: -1, field: "atoms", message: `must be a list of 1 to ${MAX_ATOMS}` }] };
+    const inUse = new Set(activeFields(registry.registry).map((f) => f.key));
+    const shared = Object.fromEntries(Object.entries({ project: input.project, ...input.context }).filter(([k, v]) => v !== undefined && v !== null && inUse.has(k)));
+    const choices: Record<string, string | null> = { profile: "profile", private: agentScope(client.agent), project: projectScope };
+    input.atoms.forEach((raw, i) => {
+      const own = raw as { context?: unknown; scope?: unknown; ref?: unknown } | null;
+      const context = own?.context ?? {};
+      const plain = typeof context === "object" && !Array.isArray(context);
+      const said = plain ? Object.fromEntries(Object.entries(context as object).filter(([, v]) => v !== null && v !== undefined)) : {};
+      const check = validateAtom(own && typeof own === "object" && !Array.isArray(own) && plain ? { ...own, context: { ...shared, ...said } } : raw, registry.registry);
+      const at = { atom: i, ...(typeof own?.ref === "string" ? { ref: own.ref.slice(0, 40) } : {}) };
+      const fail = (field: string, message: string) => void errors.push({ ...at, field, message });
+      let scope = input.scope;
+      if (own?.scope !== undefined && own.scope !== null) {
+        const choice = typeof own.scope === "string" && Object.hasOwn(choices, own.scope) ? choices[own.scope]! : undefined;
+        if (choice === undefined) fail("scope", "must be profile, project or private");
+        else if (choice === null) fail("scope", "project needs the project the call is about");
+        else scope = choice;
+      }
+      if (!can(client, "write", scope)) fail("scope", `this connection may not write to ${scope}`);
+      if (!check.ok) return void check.errors.forEach((e) => fail(e.field, e.message));
+      if (check.atom.ref !== undefined && refs.has(check.atom.ref)) fail("ref", "is used twice");
+      if (check.atom.ref !== undefined) refs.add(check.atom.ref);
+      atoms.push({ atom: check.atom, scope });
+    });
+    for (const { atom } of errors.length ? [] : atoms) {
+      const missing = atom.links.find((l) => !refs.has(l.to) && this.linkTarget(client, l.to) === null);
+      if (missing) errors.push({ atom: atoms.findIndex((a) => a.atom === atom), ...(atom.ref !== undefined ? { ref: atom.ref } : {}), field: "links", message: `nothing found under ${missing.to}` });
+    }
+    if (errors.length) return { ok: false, errors: errors.slice(0, MAX_ATOMS) };
+    for (const a of atoms) {
+      const project = a.atom.values.find((v) => v.field === "project");
+      a.scope = keepInside(a.scope, project?.kind === "name" ? project.text : undefined);
+    }
+    const blocked = atoms.findIndex((a) => !can(client, "write", a.scope));
+    if (blocked >= 0) return { ok: false, errors: [{ atom: blocked, field: "scope", message: `it has to stay behind a wall, and this connection may not write to ${atoms[blocked]!.scope}` }] };
+
+    let episode: string | undefined;
+    if (input.transcript?.messages?.length || input.transcript?.text?.trim()) {
+      const scope = keepInside(projectScope ?? agentScope(client.agent));
+      if (!can(client, "write", scope)) return { ok: false, errors: [{ atom: -1, field: "transcript", message: `this connection may not write to ${scope}` }] };
+      episode = (await this.addEpisode(client, { scope, sessionId: input.sessionId, model: input.model, ...input.transcript })).id;
+    }
+    const written = this.ctx.storage.transactionSync(() => {
+      const out = this.atoms.write(
+        { client, atoms, registry, producer: "agent", machine: connectionName(client), session: input.sessionId, model: input.model, episode, now },
+        (to) => this.linkTarget(client, to),
+      );
+      const count = (o: string) => out.filter((w) => w.outcome === o).length;
+      this.audit(client, "atoms.add", { ids: out.filter((w) => w.outcome !== "same").map((w) => w.id), same: count("same"), replaced: count("update"), disputed: count("contradiction") });
+      this.queueAtomVectors();
+      return out;
+    });
+    await this.kick();
+    for (const w of written) if (w.others && !can(client, "read", w.scope)) delete w.others;
+    return { ok: true, atoms: written, ...(episode ? { episode } : {}), ...(walled.size ? { walled: [...walled] } : {}) };
+  }
+
+  /** The atom, note or conversation a link names, if this client may read it. */
+  private linkTarget(client: Client, id: string): string | null {
+    const scope = isAtomId(id)
+      ? this.atoms.scopeOf(id)
+      : (this.scopeOf(id) ?? (this.sql.exec("SELECT scope FROM episodes WHERE id = ?", id).toArray()[0]?.scope as string | undefined) ?? null);
+    return scope !== null && can(client, "read", scope) ? id : null;
+  }
+
+  /** Makes the vectors of new atoms, once: a pending job covers every atom that has none. */
+  private queueAtomVectors(delayMs = 1_000): void {
+    if (this.modelsOff) return;
+    const pending = this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'embed' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
+    if (!pending) this.enqueue("embed", "atoms", delayMs);
+  }
+
+  /** One claim vector and one frame vector per atom. A failed call is repeated by its job. */
+  private async embedAtoms(): Promise<void> {
+    if (this.modelsOff) return;
+    const model = this.embeddingModel;
+    if (this.meta("atom_vector_model") !== model) {
+      this.ctx.storage.transactionSync(() => {
+        this.atoms.dropVectors();
+        this.setMeta("atom_vector_model", model);
+      });
+    }
+    for (let batch = 0; batch < ATOM_EMBED_BATCHES; batch++) {
+      const todo = this.atoms.unembedded(ATOM_EMBED_BATCH);
+      if (!todo.length) return;
+      const texts = todo.flatMap((a) => (a.frame === null ? [a.claim] : [a.claim, a.frame]));
+      const vectors = await this.embed(texts);
+      let n = 0;
+      this.ctx.storage.transactionSync(() => {
+        for (const a of todo) this.atoms.saveVectors(a.id, model, vectors[n++]!, a.frame === null ? null : vectors[n++]!);
+      });
+    }
+    // More than one run's worth: this job is deleted when it returns, so another one goes on.
+    if (this.atoms.unembedded(1).length) this.enqueue("embed", "atoms", 1_000);
   }
 
   /**
@@ -2042,6 +2198,7 @@ export class MemoryObject extends DurableObject<Env> {
   async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
+    if (isAtomId(id)) return this.forgetAtom(client, id);
     const episode = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
     const now = Date.now();
     if (episode) {
@@ -2050,7 +2207,9 @@ export class MemoryObject extends DurableObject<Env> {
       const chunks = this.sql.exec("SELECT id FROM items WHERE episode_id = ?", id).toArray().map((r) => String(r.id));
       const notes = this.notesOnlyFrom(id).filter((n) => can(client, "write", n.scope));
       const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
+      let atoms = 0;
       this.ctx.storage.transactionSync(() => {
+        atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
         for (const n of notes) this.dropNote(n.id, now, dropped);
         for (const c of chunks) this.dropDerived(c);
         this.dropDerived(id);
@@ -2059,14 +2218,14 @@ export class MemoryObject extends DurableObject<Env> {
         for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
         // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
         this.enqueue("purge", r2Key);
-        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted });
+        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted, ...(atoms ? { atoms } : {}) });
         this.dropOrphanEntities();
         this.dropThoughts();
       });
       this.afterDrop(dropped, id);
       await this.purge(r2Key);
       await this.kick();
-      return { deleted: chunks.length + 1 + dropped.deleted };
+      return { deleted: chunks.length + 1 + dropped.deleted + atoms };
     }
     const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
     if (!item) return { deleted: 0 };
@@ -2087,6 +2246,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
+      dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
       this.dropNote(target, now, dropped);
       this.audit(client, "forget.item", { id });
       this.dropOrphanEntities();
@@ -2095,6 +2255,22 @@ export class MemoryObject extends DurableObject<Env> {
     this.afterDrop(dropped);
     await this.kick();
     return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id) } : { deleted: dropped.deleted };
+  }
+
+  /** Forgets the atoms that were taken from these conversations and notes and from nothing else. */
+  private dropAtomsFrom(client: Client, sources: string[]): number {
+    return this.atoms.forget(this.atoms.takeFrom(sources).filter((a) => can(client, "write", this.atoms.scopeOf(a)!)));
+  }
+
+  private async forgetAtom(client: Client, id: string): Promise<{ deleted: number }> {
+    const scope = this.atoms.scopeOf(id);
+    if (scope === null) return { deleted: 0 };
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    return this.ctx.storage.transactionSync(() => {
+      const deleted = this.atoms.forget([id]);
+      this.audit(client, "forget.item", { id });
+      return { deleted };
+    });
   }
 
   /** Extracted notes whose only source is this episode and that no note a person or agent wrote was merged into. */
@@ -2404,13 +2580,19 @@ export class MemoryObject extends DurableObject<Env> {
         Math.round(noteLimit / 3),
       )
       .toArray();
+    return this.graphOf(notes.slice(0, noteLimit), episodes, truncated);
+  }
+
+  /** The graph of these notes and conversations: them, the things they mention, and the links between all of it. */
+  private graphOf(notes: Record<string, SqlStorageValue>[], episodes: Record<string, SqlStorageValue>[], truncated: boolean): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
     const nodes: GraphNode[] = [];
-    for (const n of notes.slice(0, noteLimit)) {
+    for (const n of notes) {
       nodes.push({
         id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
         trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
         provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
         dreamed_at: n.dreamed_at == null ? null : iso(n.dreamed_at),
+        ...(n.topic == null ? {} : { topic: String(n.topic) }),
         said_by: saidBy(n),
       });
     }
@@ -2418,7 +2600,7 @@ export class MemoryObject extends DurableObject<Env> {
       nodes.push({
         id: String(e.id), type: "episode", label: String(e.preview).slice(0, 220), scope: String(e.scope), kind: "episode",
         trust: null, status: null, importance: 0.3, agent: String(e.agent), provider: String(e.provider), t: iso(e.t_event),
-        weight: Number(e.chars),
+        weight: Number(e.chars), ...(e.topic == null ? {} : { topic: String(e.topic) }),
       });
     }
     const ids = JSON.stringify(nodes.map((n) => n.id));
@@ -2437,10 +2619,11 @@ export class MemoryObject extends DurableObject<Env> {
       });
     }
     const all = JSON.stringify(nodes.map((n) => n.id));
+    // The `+` keeps SQLite on the first index: by the second, a thing that many notes mention is read in full.
     const edges: GraphEdge[] = this.sql
       .exec(
         `SELECT src, dst, kind, weight FROM links
-         WHERE src IN (SELECT value FROM json_each(?1)) AND dst IN (SELECT value FROM json_each(?1))`,
+         WHERE src IN (SELECT value FROM json_each(?1)) AND +dst IN (SELECT value FROM json_each(?1))`,
         all,
       )
       .toArray()
@@ -2448,7 +2631,7 @@ export class MemoryObject extends DurableObject<Env> {
     for (const m of this.sql
       .exec(
         `SELECT ref, entity_id FROM mentions
-         WHERE ref IN (SELECT value FROM json_each(?1)) AND entity_id IN (SELECT value FROM json_each(?1))`,
+         WHERE ref IN (SELECT value FROM json_each(?1)) AND +entity_id IN (SELECT value FROM json_each(?1))`,
         all,
       )
       .toArray()) {
@@ -2466,6 +2649,21 @@ export class MemoryObject extends DurableObject<Env> {
     if (at.since === undefined) return { cells };
     markChanged(this.sql, cells, readable, at.since);
     return { cells, since: iso(at.since) };
+  }
+
+  /** What the map draws of one opened scope: a share of every topic's notes, with their links (src/map.ts). */
+  mapDistrict(client: Client, scope: string, limit?: number) {
+    this.userId(client);
+    if (!can(client, "read", scope)) return null;
+    const { notes, episodes, truncated } = districtRows(this.sql, scope, limit);
+    return this.graphOf(notes, episodes, truncated);
+  }
+
+  /** Notes and conversations by id, each with the topic it stands on: search hits and links that point at the map. */
+  mapNodes(client: Client, scopes: string[], ids: string[]) {
+    this.userId(client);
+    const { notes, episodes } = nodeRows(this.sql, scopes.filter((s) => can(client, "read", s)), ids);
+    return this.graphOf(notes, episodes, false);
   }
 
   /** One page of the notes of a topic or building, newest first. */
@@ -3000,7 +3198,13 @@ export class MemoryObject extends DurableObject<Env> {
   scopes(client: Client): string[] {
     this.userId(client);
     return this.sql
-      .exec("SELECT scope FROM items UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope")
+      // From one scope to the next along the index: every request asks for this, and a large memory has a million items.
+      .exec(
+        `WITH RECURSIVE s(scope) AS (
+           SELECT MIN(scope) FROM items
+           UNION ALL SELECT (SELECT MIN(scope) FROM items WHERE scope > s.scope) FROM s WHERE s.scope IS NOT NULL)
+         SELECT scope FROM s WHERE scope IS NOT NULL UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope`,
+      )
       .toArray()
       .map((r) => String(r.scope))
       .filter((s) => can(client, "read", s));
@@ -3167,7 +3371,7 @@ export class MemoryObject extends DurableObject<Env> {
     for (const job of due) await this.runJob(job, { own: Number(job.waiting) === 1 });
 
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
-    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge")) this.queueRecords();
+    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge" && j.kind !== "embed")) this.queueRecords();
 
     const outboxPending = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE attempts < ? AND ${this.outboxDoable}`, OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
@@ -3611,6 +3815,7 @@ export class MemoryObject extends DurableObject<Env> {
       else if (kind === "reflect") await this.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
       else if (kind === "dream") await this.dream(ref);
       else if (kind === "type") await this.fileRecords();
+      else if (kind === "embed") await this.embedAtoms();
       else if (kind === "purge") await this.env.EPISODES.delete(ref);
       this.sql.exec("DELETE FROM jobs WHERE seq = ?", job.seq);
       if (this.dreamers !== "off") this.sql.exec("DELETE FROM thoughts WHERE job_seq = ?", seq);
@@ -3895,7 +4100,7 @@ export class MemoryObject extends DurableObject<Env> {
     return Number(
       this.sql
         .exec(
-          "SELECT COUNT(*) AS n FROM jobs WHERE attempts < ? AND (waiting = 1 OR (? AND kind != 'purge' AND NOT (kind = 'reflect' AND ref = 'tidy')))",
+          "SELECT COUNT(*) AS n FROM jobs WHERE attempts < ? AND (waiting = 1 OR (? AND kind NOT IN ('purge', 'embed') AND NOT (kind = 'reflect' AND ref = 'tidy')))",
           MAX_JOB_ATTEMPTS, this.dreamers === "only" ? 1 : 0,
         )
         .toArray()[0]?.n ?? 0,
@@ -4071,7 +4276,7 @@ export class MemoryObject extends DurableObject<Env> {
     const mine =
       Number(this.sql.exec("SELECT COUNT(*) AS n FROM thoughts WHERE state = 'leased' AND dreamer = ?", me.id).toArray()[0]?.n ?? 0) + this.leasable(me, exam, 1).length;
     const soon = this.sql
-      .exec("SELECT 1 FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before <= ? AND kind != 'purge' LIMIT 1", MAX_JOB_ATTEMPTS, Date.now() + 60_000)
+      .exec("SELECT 1 FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before <= ? AND kind NOT IN ('purge', 'embed') LIMIT 1", MAX_JOB_ATTEMPTS, Date.now() + 60_000)
       .toArray().length;
     // A conversation this dreamer could be handed next (the visit ran out of time before it was reached).
     const more = exam.state !== "pending" && !req.leaving && this.dueJob(null, exam, new Set(), me) !== undefined;
@@ -4950,6 +5155,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", id);
     this.sql.exec("DELETE FROM links WHERE src = ? OR dst = ?", id, id);
     this.sql.exec("DELETE FROM mentions WHERE ref = ?", id);
+    this.sql.exec("DELETE FROM atom_links WHERE dst = ?", id);
     this.sql.exec("DELETE FROM jobs WHERE ref = ?", id);
     this.sql.exec("DELETE FROM meta WHERE key = ?", `extraction:${id}`);
   }
