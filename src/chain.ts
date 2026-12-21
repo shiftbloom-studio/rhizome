@@ -63,7 +63,7 @@ export function newSalt(): string {
 }
 
 /** Fields as they go into a leaf: numbers stay numbers, NULL stays null, everything else is text. */
-function canonical(value: unknown): string | number | null {
+export function canonical(value: unknown): string | number | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" || typeof value === "bigint") return Number(value);
   return String(value);

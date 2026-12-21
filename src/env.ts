@@ -19,6 +19,11 @@ export interface Env {
    * Notes written meanwhile get their vectors once models are on again. Default: models on.
    */
   MODELS?: string;
+  /**
+   * Days your backups of the database reach back, for deletion receipts (src/receipts.ts). On
+   * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
+   */
+  RECOVERY_DAYS?: string;
   /** Optional per-key rate limiter. */
   RATE_LIMITER?: RateLimit;
 

@@ -37,7 +37,7 @@ type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; audi
 const app = new Hono<App>();
 
 class HttpError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 413 | 429, message: string) {
+  constructor(public status: 400 | 401 | 403 | 404 | 409 | 413 | 429, message: string) {
     super(message);
   }
 }
@@ -592,6 +592,16 @@ mem.delete("/items/:id", async (c) => {
   return c.json(res);
 });
 
+// The receipt of a note, an excerpt or a conversation's record (src/receipts.ts): what the write chain
+// holds about it, or about its deletion. It names other ids of that day, like the chain itself.
+mem.get("/items/:id/receipt", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "a receipt needs read access to every scope (profile, project:*, agent:*)");
+  const res = await memory(c).receipt(client, c.req.param("id"));
+  if ("error" in res) throw new HttpError(res.status, res.error);
+  return c.json(res.receipt);
+});
+
 mem.get("/export", async (c) => {
   const client = c.get("client");
   if (!client.grants.read.includes("project:*") || !can(client, "read", "profile")) {
@@ -702,21 +712,31 @@ mem.post("/orders/check", async (c) => {
 app.route("/v1/memory", mem);
 app.route("/v1/compute", compute);
 
+const CHECKER_PATHS = ["/check", "/check.html"];
+
 /** The explorer's policy (also in web/public/_headers, which covers everything but the page itself). */
 const EXPLORER_CSP =
   "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * The receipt checker (web/public/check.html) is one file with its script inside, so that it also
+ * works saved to disk. Its policy allows no request at all, and the sandbox gives it an origin of
+ * its own: nothing in a receipt someone opens there can reach the explorer's session.
+ */
+const CHECKER_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-modals allow-downloads";
 
 /**
  * Gives the explorer page a fresh script nonce. Cloudflare's bot detection injects an
  * inline script into HTML and adds the nonce it finds in this header to it, so the
  * policy can stay strict without 'unsafe-inline'. The page's own scripts are files.
  */
-export function withScriptNonce(res: Response): Response {
+export function withScriptNonce(res: Response, path = "/"): Response {
   if (!(res.headers.get("content-type") ?? "").startsWith("text/html")) return res;
   const bytes = crypto.getRandomValues(new Uint8Array(18));
   const nonce = btoa(String.fromCharCode(...bytes));
   const out = new Response(res.body, res);
-  out.headers.set("content-security-policy", EXPLORER_CSP.replace("{nonce}", nonce));
+  out.headers.set("content-security-policy", CHECKER_PATHS.includes(path) ? CHECKER_CSP : EXPLORER_CSP.replace("{nonce}", nonce));
   out.headers.set("cache-control", "no-store");
   return out;
 }
@@ -725,7 +745,7 @@ app.notFound(async (c) => {
   // Everything else is the explorer's single-page app.
   const api = ["/v1/", "/ui/api/", "/oauth/", "/.well-known/", "/auth/"].some((p) => c.req.path.startsWith(p));
   if (c.env.ASSETS && (c.req.method === "GET" || c.req.method === "HEAD") && !api) {
-    return withScriptNonce(await c.env.ASSETS.fetch(c.req.raw));
+    return withScriptNonce(await c.env.ASSETS.fetch(c.req.raw), c.req.path);
   }
   return c.json({ error: "not found" }, 404);
 });

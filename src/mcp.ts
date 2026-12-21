@@ -5,6 +5,7 @@
 // Authentication happens before this module: the caller passes the client that
 // the bearer token (API key or OAuth access token) belongs to.
 
+import type { DeletionNotice } from "./receipts";
 import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import type { MemoryItem, NoteKind, Trust } from "./memory-object";
 import { NOTE_KINDS } from "./memory-object";
@@ -42,7 +43,7 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
   ): Promise<{ added: number; skipped: number; scope?: string; heldFor?: string }>;
-  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }>;
+  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }>;
   scopes(client: Client): Promise<string[]> | string[];
   /** Open loops (OPEN_LOOPS=on). */
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
@@ -572,7 +573,8 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (res.episode) {
         return text(`Removed the excerpt ${id} from search. The conversation ${res.episode} still holds its text: forget that id to delete it for good.`, { episode: res.episode });
       }
-      return text(`Forgot ${id}.`);
+      const ends = res.receipt?.recoveryEnds;
+      return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}`);
     }
     default:
       throw new RpcError(-32602, `unknown tool: ${name}`);

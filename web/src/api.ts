@@ -43,14 +43,27 @@ async function exportAll(): Promise<Record<string, unknown>> {
   return { format: "rhizome-export", version: 1, exportedAt: new Date().toISOString(), ...out };
 }
 
+/** Saves the receipt for a note, or for its deletion: one HTML file that prints and checks itself offline. */
+async function saveReceipt(id: string): Promise<void> {
+  const res = await fetch(`/ui/api/items/${encodeURIComponent(id)}/receipt.html`, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "rhizome-receipt.html";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
   exportAll,
+  saveReceipt,
   me: () => call<Me>("GET", "/me"),
   graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),
-  forget: (id: string) => call<{ deleted: number }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  forget: (id: string) => call<{ deleted: number; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
   remember: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind }),
   blocks: () => call<{ blocks: Block[] }>("GET", "/blocks"),
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),

@@ -202,12 +202,13 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/blocks/:label/versions` | The last 20 earlier values of a block, newest first |
 | `GET` | `/v1/memory/episodes` | List episodes, newest first |
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
-| `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere |
+| `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere. `receipt` in the answer names the day recovery copies of the database end |
 | `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown; optional `scope`, `kind`, `trust`, `fileName`) |
 | `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log and `?section=chain` through the write chain, its first page with the day seals (both only for a client that reads every scope: `profile`, `project:*`, `agent:*`), `?section=links` through the typed links between notes and conversations (only where the client may read both ends), `?section=dreams` through the dream journal and `?section=ledger` through which connector was given which memory; a conversations page ends early once it holds about four million characters; follow `next` with `after`. The explorer's "Export my memory" saves every section as one HTML file that opens offline in any browser and shows the notes with their history, links, sources, the dream journal and who was given what; nothing in it loads from the network. "or as JSON" saves the same export as plain JSON, and the HTML file without data inside opens such a JSON file too |
 | `GET` | `/v1/memory/stats` | Counts and database size |
 | `GET` | `/v1/memory/chain` | Where the write chain stands: entries, tip, writes not chained yet, the last 30 day seals (needs read access to every scope) |
 | `GET` | `/v1/memory/chain/verify` | Checks the whole write chain and every row against it; answers `ok`, counts and problems by ref, never memory text (needs read access to every scope) |
+| `GET` | `/v1/memory/items/:id/receipt` | The receipt of a note, an excerpt or a conversation's record, or of its deletion (see [Receipts](#receipts); needs read access to every scope) |
 | `GET` | `/v1/memory/me` | The calling client and its grants |
 
 Recall leaves out superseded and archived notes, and returns disputed ones with a lower score. Every result carries a `confidence` between 0 and 1. A `from`/`to` range (ISO dates; a date as `to` includes that day) limits recall to memories from that time and scores their stored embeddings exactly.
@@ -247,6 +248,16 @@ The chain holds no memory text. A row's entry carries SHA-256 over a random salt
 A memory that existed before the chain gets a start entry when it is upgraded and one `present` entry per row it holds, dated that day: nothing earlier is rewritten or back-dated. Writes are chained right after the call that made them, as a rule in its transaction; writes from the background work (extraction, dreaming, reflection) at the end of each background run. The hash formats, limits and next steps are in [docs/write-chain.md](docs/write-chain.md).
 
 Cost: about 0.15 ms of CPU and half a kilobyte of storage per chained write, and a few more rows written (measured on the Node build).
+
+### Receipts
+
+"Receipt" in the detail panel saves a note as one HTML file that prints on paper and checks itself offline. It holds the note's text and details, its salt, and the chain entries from the note's latest write to the seal of that day. If the text, a detail or the date was changed after the day was sealed, the check fails. A receipt saved on the day of the write has no seal yet; save it again after midnight UTC.
+
+`/check.html` on your rhizome is the same page without a receipt: save it once, and it checks any receipt without a network. Whoever sends you a receipt could also have built a whole chain to go with it, so compare its seal with one you got another way: an earlier receipt from that day or later, or `GET /v1/memory/chain`. As with the chain itself, no outside service confirms the dates yet.
+
+A receipt names the ids and times of the other writes of that day, never their text. Give it only to people who may read the note.
+
+After a forget, the same button saves a deletion receipt. It lists the ids of everything that was deleted with it and the time, and it holds no text, no salt and no hash of what was deleted. It also names the day recovery copies end: Cloudflare can restore a Durable Object's database to any moment of the past 30 days, so until then whoever runs the server could bring the note and its salt back. On your own server rhizome keeps no such copies; if you make backups, set `RECOVERY_DAYS` to the number of days you keep them, and receipts will count with it. On Cloudflare it can only raise the 30 days.
 
 Admin endpoints take `Authorization: Bearer <token>`, where the token is a named admin's own (`rza_…`) or the shared `ADMIN_TOKEN` secret. Create a named admin per person with the shared token, then keep that one for emergencies: it stays valid as long as the secret is set, and without it only named admins get in. `/v1/admin/clients` creates agent clients for a person. With stem, people normally come from stem, and a person created by hand with `/v1/admin/users` is for agents only, since nobody can sign in as them. Without stem, a person created there signs in with the email address you set on them. For stem:
 

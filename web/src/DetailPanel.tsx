@@ -27,12 +27,14 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmForget, setConfirmForget] = useState(false);
+  const [gone, setGone] = useState<{ recoveryEnds: string | null } | null>(null);
 
   useEffect(() => {
     let live = true;
     setDetail(null);
     setError(null);
     setConfirmForget(false);
+    setGone(null);
     api.detail(id).then((d) => live && setDetail(d)).catch((e) => live && setError(String(e.message)));
     return () => {
       live = false;
@@ -40,10 +42,14 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
   }, [id]);
 
   const forget = async () => {
-    await api.forget(id);
+    const { receipt } = await api.forget(id);
     onChanged("Forgotten everywhere, including its vectors and the raw conversation.");
-    onClose();
+    // Without an entry in the write chain there is nothing to give a receipt for.
+    if (!receipt) return onClose();
+    setDetail(null);
+    setGone(receipt);
   };
+  const saveReceipt = () => api.saveReceipt(id).catch((e) => onChanged(`No receipt: ${String((e as Error).message)}`));
   const confirm = async () => {
     await api.confirm(id);
     onChanged("Confirmed. Agents now treat this as something you said.");
@@ -54,7 +60,13 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
     <aside className="detail" aria-label="Details">
       <button className="close" onClick={onClose} aria-label="Close details">×</button>
       {error && <p className="muted">{error}</p>}
-      {!detail && !error && <p className="label">loading</p>}
+      {!detail && !error && !gone && <p className="label">loading</p>}
+      {gone && (
+        <>
+          <p>Forgotten.{gone.recoveryEnds ? ` Recovery copies of the database end on ${gone.recoveryEnds}.` : ""}</p>
+          <div className="actions"><button className="btn ghost" onClick={saveReceipt}>Save receipt</button></div>
+        </>
+      )}
       {detail && (detail.type === "note" || detail.type === "chunk") && (
         <>
           <p className="label">{detail.type === "note" ? `${detail.item.noteKind} · ${detail.item.scope}` : `conversation excerpt · ${detail.item.scope}`}</p>
@@ -82,6 +94,7 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
             {detail.type === "note" && (detail.item.trust !== "user_explicit" || detail.item.status === "disputed") && (
               <button className="btn" onClick={confirm}>Confirm</button>
             )}
+            <button className="btn ghost" onClick={saveReceipt} title="Save a file that shows this text was not changed since it was recorded, and checks itself offline">Receipt</button>
             <ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} />
           </div>
         </>
@@ -97,7 +110,7 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
           </div>
           <Entities list={detail.entities} onSelect={onSelect} />
           <Neighbours list={detail.neighbours} onSelect={onSelect} />
-          <div className="actions"><ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} /></div>
+          <div className="actions"><button className="btn ghost" onClick={saveReceipt} title="Save a file with this conversation's record in the write chain">Receipt</button><ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} /></div>
         </>
       )}
       {detail && detail.type === "entity" && (
