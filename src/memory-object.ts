@@ -2369,6 +2369,7 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: toItem(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
+        ...(item.kind === "note" ? this.decisionCard(client, id, item.note_kind === "decision") : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
@@ -6513,6 +6514,51 @@ export class MemoryObject extends DurableObject<Env> {
       .map((r) => ({ id: String(r.src), replaced: r.status === "superseded" }));
   }
 
+  /** What the explorer shows on a decision: its reasons and the open questions about them. */
+  private decisionCard(client: Client, id: string, decision: boolean) {
+    const note = (other: string) => {
+      const r = this.sql.exec("SELECT content, scope, status FROM items WHERE id = ?", other).toArray()[0];
+      return r && can(client, "read", String(r.scope)) ? { id: other, content: String(r.content), scope: String(r.scope), status: String(r.status) } : null;
+    };
+    const present = <T>(v: T | null): v is T => v !== null;
+    const held = this.reasonsOf(id);
+    if (!decision && !held.length) return {};
+    const reasons = held
+      .map((r) => {
+        const n = note(r.id);
+        // `earlier`: a version of a reason the decision was kept with; its current version is listed too.
+        return n && { ...n, earlier: r.replaced && held.some((x) => x.id === this.latest(r.id)) };
+      })
+      .filter(present);
+    const questions = this.sql
+      .exec("SELECT * FROM dream_changes WHERE note = ? AND action = 'reason' AND state = 'asked' ORDER BY seq", id)
+      .toArray()
+      .filter((c) => this.reasonReadable(client, c))
+      .map((c) => this.journalRow(client, c));
+    return { reasons, questions };
+  }
+
+  /** The person rewrites a note: their words take its place, and the old note stays in the history. Decisions that rest on it are asked about. */
+  async revise(client: Client, id: string, content: string): Promise<{ revised: true; note: string } | { revised: false; why: string } | null> {
+    this.userId(client);
+    const row = this.sql.exec("SELECT scope, content, status FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
+    if (!row || !can(client, "read", String(row.scope))) return null;
+    if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
+    const words = content.trim();
+    if (!words) throw new Error("the note is empty");
+    if (row.status === "superseded") return { revised: false, why: "the note was replaced already" };
+    if (sameText(words, String(row.content))) return { revised: false, why: "the note reads the same" };
+    const now = Date.now();
+    const made = newId();
+    this.ctx.storage.transactionSync(() => {
+      this.replaceNote(client, id, made, words, now);
+      this.audit(client, "note.revise", { id, made });
+    });
+    this.queueRecords();
+    await this.kick();
+    return { revised: true, note: made };
+  }
+
   /** The current version of a note, however often it was replaced. */
   private latest(id: string): string {
     for (const seen = new Set([id]); ; seen.add(id)) {
@@ -6749,45 +6795,48 @@ export class MemoryObject extends DurableObject<Env> {
   dreams(client: Client, limit = 50, before?: number) {
     this.userId(client);
     const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
-    const text = (id: unknown) => {
-      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
-      return r ? String(r.content) : null;
-    };
     return this.sql
       .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
       .slice(0, n)
-      .map((c) => {
-        const d = JSON.parse(String(c.detail)) as {
-          before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string;
-          import?: { name: string; files: number; added: number; skipped: number; kept?: number };
-        };
-        const question = c.state !== "done";
-        const rewrite = c.action === "rewrite" && !question;
-        const kind = c.action === "kind";
-        // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
-        const tookBack = rewrite && c.undone_at != null;
-        return {
-          seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
-          note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
-          reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
-          before: kind ? (d.before ?? null) : c.action === "rollup" ? null : c.action === "reason" ? text(d.was) : text(rewrite && !tookBack ? c.other : c.note),
-          after: kind ? (d.after ?? null) : tookBack ? (d.reworded ?? null) : question && c.action === "rewrite" ? (d.content ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
-          // done: a change that was made. asked: dreaming wants the person's yes or no (answerDream),
-          // and `blocked` says why it did not decide by itself. accepted, declined, expired: closed questions.
-          state: String(c.state) as "done" | "asked" | "accepted" | "declined" | "expired",
-          ...(d.blocked ? { blocked: d.blocked } : {}),
-          can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
-          // A changed reason: `note` is the decision, `was` the reason as the decision had it and `other`
-          // what replaced it. Both are missing when the reason was forgotten.
-          ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}) } : {}),
-          ...(d.members ? { members: d.members } : {}),
-          ...(d.import ? { import: d.import } : {}),
-          undone_at: c.undone_at == null ? null : iso(c.undone_at),
-          can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
-        };
-      });
+      .map((c) => this.journalRow(client, c));
+  }
+
+  /** One journal row as the explorer shows it, with the texts read from the notes. */
+  private journalRow(client: Client, c: Record<string, SqlStorageValue>) {
+    const text = (id: unknown) => {
+      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
+      return r ? String(r.content) : null;
+    };
+    const d = JSON.parse(String(c.detail)) as {
+      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string;
+      import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+    };
+    const question = c.state !== "done";
+    const rewrite = c.action === "rewrite" && !question;
+    const kind = c.action === "kind";
+    // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
+    const tookBack = rewrite && c.undone_at != null;
+    return {
+      seq: Number(c.seq), at: iso(c.at), run: c.run == null ? null : Number(c.run), action: String(c.action) as DreamAction,
+      note: String(c.note), other: c.other == null ? null : String(c.other), scope: String(c.scope),
+      reason: c.reason == null ? null : String(c.reason), model: c.model == null ? null : String(c.model),
+      before: kind ? (d.before ?? null) : c.action === "rollup" ? null : c.action === "reason" ? text(d.was) : text(rewrite && !tookBack ? c.other : c.note),
+      after: kind ? (d.after ?? null) : tookBack ? (d.reworded ?? null) : question && c.action === "rewrite" ? (d.content ?? null) : text(rewrite || c.action === "rollup" ? c.note : c.other),
+      // done: a change that was made. asked: dreaming wants the person's yes or no (answerDream),
+      // and `blocked` says why it did not decide by itself. accepted, declined, expired: closed questions.
+      state: String(c.state) as "done" | "asked" | "accepted" | "declined" | "expired",
+      ...(d.blocked ? { blocked: d.blocked } : {}),
+      can_answer: c.state === "asked" && this.askBlocked(c) === null && can(client, "write", String(c.scope)),
+      // A changed reason: `note` is the decision, `was` the reason as the decision had it and `other`
+      // what replaced it. Both are missing when the reason was forgotten.
+      ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}) } : {}),
+      ...(d.members ? { members: d.members } : {}),
+      ...(d.import ? { import: d.import } : {}),
+      undone_at: c.undone_at == null ? null : iso(c.undone_at),
+      can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
+    };
   }
 
   /**

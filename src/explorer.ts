@@ -150,6 +150,17 @@ explorer.post("/items/:id/confirm", async (c) => {
   return res ? c.json(res) : json(c, 404, "not found");
 });
 
+/** New words for a note: they take its place, and the old note stays in the history. */
+explorer.post("/items/:id/revise", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown };
+  const content = typeof b.content === "string" ? b.content.trim() : "";
+  if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
+  const res = await memory(c.env, client).revise(client, c.req.param("id"), content);
+  if (!res) return json(c, 404, "not found");
+  return res.revised ? c.json(res) : json(c, 409, res.why);
+});
+
 /** What a decision rests on: the whole list of note ids. */
 explorer.put("/items/:id/reasons", async (c) => {
   const client = c.get("client");
