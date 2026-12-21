@@ -10,13 +10,15 @@ import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
-import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
-import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap } from "./map";
+import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
+import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
+import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap, renameTopics } from "./map";
+import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
-import { agentScope, can, type Client } from "./scopes";
+import { agentScope, can, type Client, readsEverything } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { parseFolderFile } from "./importers";
@@ -385,6 +387,8 @@ const OUTBOX_BATCH = 50;
 const CHAIN_FLUSH_BATCH = 500;
 /** Chain entries one alarm writes before it hands over to the next. */
 const CHAIN_ALARM_BUDGET = 20_000;
+/** Chain entries a forget writes itself, so its receipt is whole when it answers. */
+const CHAIN_FORGET_BUDGET = 5_000;
 /** Entries per page when the chain is checked or exported. */
 const CHAIN_PAGE = 5_000;
 /** Failed tries after which a row is set aside until the next requeue. No row is ever given up. */
@@ -516,8 +520,9 @@ interface Pin {
 
 /** What dreaming can do to a note, as the dream journal names it. */
 /** "import" is no dreaming: a folder a person brought in, listed in the journal so it can be taken back. */
+/** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
 /** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason";
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
 
 /** The person's answer when a reason of a decision changed: it stands as it is, or it reads differently now. */
 export type ReasonAnswer = { answer: "keep" } | { answer: "revise"; content: string };
@@ -850,6 +855,126 @@ export class MemoryObject extends DurableObject<Env> {
       .toArray()
       .map((r) => ({ day: String(r.day), first: Number(r.first_seq), last: Number(r.last_seq), head: String(r.head), seal: String(r.seal) }))
       .reverse();
+  }
+
+  /** Chains what is pending, up to `budget` rows, inside the caller's transaction. True when nothing is left. */
+  private chainCatchUp(budget: number): boolean {
+    const left = () => this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length > 0;
+    for (let done = 0; done < budget && left(); ) {
+      const n = this.chainFlush(CHAIN_FLUSH_BATCH);
+      if (!n) break;
+      done += n;
+    }
+    return !left();
+  }
+
+  /**
+   * Runs a forget inside the caller's transaction and answers which chain entries it wrote, first
+   * and last. Null when other writes were still waiting to be chained (right after an upgrade) or
+   * the forget is too large to chain at once: its entries cannot be told apart then, and the
+   * receipt covers the row it was asked for alone.
+   */
+  private chainedForget(act: () => void): [number, number] | null {
+    const clean = this.chainCatchUp(CHAIN_FORGET_BUDGET);
+    const before = this.chainTip()?.seq ?? 0;
+    act();
+    const whole = this.chainCatchUp(CHAIN_FORGET_BUDGET);
+    const after = this.chainTip()?.seq ?? 0;
+    return clean && whole && after > before ? [before + 1, after] : null;
+  }
+
+  private recoveryDays(): number {
+    return recoveryDays(this.env.RECOVERY_DAYS, typeof this.ctx.storage.getCurrentBookmark === "function");
+  }
+
+  /** The `delete` entries of the forget that `last` belongs to; `last` alone when the activity log does not name them. */
+  private chainDeletions(last: ChainEntry): ChainEntry[] {
+    const around = 600_000;
+    const act = this.sql
+      .exec("SELECT detail FROM audit WHERE at BETWEEN ? AND ? AND action IN ('forget.item', 'forget.episode')", last.at - around, last.at + around)
+      .toArray()
+      .map((r) => (JSON.parse(String(r.detail ?? "{}")) as { chain?: [number, number] | null }).chain)
+      .find((c) => c && c[0] <= last.seq && last.seq <= c[1]);
+    if (!act) return [last];
+    return this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? AND op = 'delete' ORDER BY seq", act[0], act[1]).toArray().map(chainEntry);
+  }
+
+  private chainLast(id: string): ChainEntry | null {
+    const r = this.sql
+      .exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE ref IN (?, ?) ORDER BY seq DESC LIMIT 1", `item:${id}`, `episode:${id}`)
+      .toArray()[0];
+    return r ? chainEntry(r) : null;
+  }
+
+  /** What a forget of `id` answers about its receipt; null when the row was never chained. */
+  private deletionNotice(id: string): DeletionNotice | null {
+    const last = this.chainLast(id);
+    if (last?.op !== "delete") return null;
+    const gone = this.chainDeletions(last);
+    const deletedAt = gone[gone.length - 1]!.at;
+    const days = this.recoveryDays();
+    return { ref: last.ref, rows: gone.length, deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days) };
+  }
+
+  /** The chain from entry `from` to the end of its day, with that day's seal and all later ones. Null when it is too long. */
+  private receiptWalk(from: number): ReceiptWalk | null {
+    const seals = this.chainSeals().filter((s) => s.last >= from);
+    const to = seals[0]?.last ?? this.chainTip()!.seq;
+    if (to - from >= RECEIPT_MAX_ENTRIES) return null;
+    const prev = this.sql.exec("SELECT hash FROM chain WHERE seq = ?", from - 1).toArray()[0];
+    const prevSeal = this.sql.exec("SELECT seal FROM chain_seals WHERE last_seq < ? ORDER BY last_seq DESC LIMIT 1", from).toArray()[0];
+    const entries = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? ORDER BY seq", from, to).toArray();
+    return {
+      prev: prev ? String(prev.hash) : ZERO_HASH,
+      entries: entries.map((r) => walkEntry(chainEntry(r))),
+      prevSeal: prevSeal ? String(prevSeal.seal) : ZERO_HASH,
+      seals,
+    };
+  }
+
+  /**
+   * The receipt for a note, an excerpt or a conversation's record, by its id: a record receipt
+   * while it exists, a deletion receipt once it is forgotten (src/receipts.ts). It names ids and
+   * times of other writes of that day, so callers need read access to every scope.
+   */
+  async receipt(client: Client, id: string): Promise<{ receipt: Receipt } | { status: 404 | 409; error: string }> {
+    this.userId(client);
+    this.chainFlush(CHAIN_FLUSH_BATCH);
+    const last = this.chainLast(id);
+    if (!last) return { status: 404, error: "the write chain has no entry for this id" };
+    const tooLong = { status: 409 as const, error: `more than ${RECEIPT_MAX_ENTRIES} writes followed on the same day, too many for one receipt` };
+    const base = { format: RECEIPT_FORMAT, issuedAt: Date.now(), ref: last.ref } as const;
+    if (last.op === "delete") {
+      const gone = this.chainDeletions(last);
+      const walk = this.receiptWalk(gone[0]!.seq);
+      if (!walk) return tooLong;
+      const deletedAt = gone[gone.length - 1]!.at;
+      const days = this.recoveryDays();
+      this.audit(client, "receipt", { id });
+      return { receipt: { ...base, type: "deletion", refs: gone.map((g) => g.ref), deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days), walk } };
+    }
+    const { kind, row } = this.chainRow(last.ref);
+    const head = this.sql.exec("SELECT salt FROM chain_heads WHERE key = ?", last.ref).toArray()[0];
+    if (!row || !head || leafHash(String(head.salt), kind, row) !== last.leaf) {
+      const waiting = this.sql.exec("SELECT 1 FROM chain_pending WHERE key = ? LIMIT 1", last.ref).toArray().length > 0;
+      return { status: 409, error: waiting ? "the latest change is not in the write chain yet, try again in a minute" : "this does not match its latest chain entry, so there is no receipt for it" };
+    }
+    const walk = this.receiptWalk(last.seq);
+    if (!walk) return tooLong;
+    const first = this.sql.exec("SELECT op, at FROM chain WHERE ref = ? ORDER BY seq LIMIT 1", last.ref).toArray()[0]!;
+    const count = this.sql.exec("SELECT COUNT(*) AS n FROM chain WHERE ref = ?", last.ref).toArray()[0]!;
+    const receipt: Receipt = {
+      ...base,
+      type: "record",
+      kind,
+      salt: String(head.salt),
+      // The author only where the leaf covers one (rhizome.leaf.v2, src/chain.ts).
+      fields: Object.fromEntries([...CHAIN_FIELDS[kind], ...(kind === "item" && row.author != null ? ["author"] : [])].map((f) => [f, canonical(row[f])])),
+      history: { op: String(first.op) as ChainOp, at: Number(first.at), entries: Number(count.n) },
+      walk,
+    };
+    this.audit(client, "receipt", { id });
+    return { receipt };
   }
 
   /** Where the chain stands: its length and tip, writes not chained yet, and the latest seals. */
@@ -1517,13 +1642,19 @@ export class MemoryObject extends DurableObject<Env> {
       const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
       candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
     }
-    const notes: MemoryItem[] = [];
-    for (const n of candidates) {
-      const cost = estimateTokens(n.content) + 6;
-      if (used + cost > budgetTokens) continue;
-      used += cost;
-      notes.push(n);
+    // Atoms get at most half of the room at first, so many of them do not push the notes out; what is left goes to the best of the rest.
+    const picked = new Set<MemoryItem>();
+    let forAtoms = Math.floor((budgetTokens - used) / 2);
+    for (const spare of [false, true]) {
+      for (const n of candidates) {
+        const cost = estimateTokens(n.content) + 6;
+        if (picked.has(n) || used + cost > budgetTokens || (!spare && n.kind === "atom" && cost > forAtoms)) continue;
+        used += cost;
+        if (n.kind === "atom") forAtoms -= cost;
+        picked.add(n);
+      }
     }
+    const notes = candidates.filter((n) => picked.has(n));
     const lines: string[] = [];
     if (dueText) lines.push(dueText);
     for (const b of blocks) lines.push(`## ${b.label} (${b.scope})\n${b.value}`);
@@ -2097,7 +2228,162 @@ export class MemoryObject extends DurableObject<Env> {
     const row = this.sql.exec("SELECT r2_key, scope FROM episodes WHERE id = ?", id).toArray()[0];
     if (!row || !can(client, "read", String(row.scope))) return null;
     const obj = await this.env.EPISODES.get(String(row.r2_key));
-    return obj ? await obj.json() : null;
+    // The raw copy keeps the scope it was saved in; a conversation can leave its project (moveToProfile).
+    return obj ? { ...((await obj.json()) as Record<string, unknown>), scope: String(row.scope) } : null;
+  }
+
+  // ---------------------------------------------------------------- move
+
+  /** What moving a note to the profile would do: how much goes, what is deleted, and what stays that says the same. */
+  previewMove(client: Client, id: string) {
+    this.userId(client);
+    const from = this.movable(client, id);
+    if (typeof from !== "string") return from;
+    const plan = planMove(this.sql, id, from, agentScope(client.agent));
+    const leaving = plan.conversations.filter((c) => this.episodeScope(c.id) === from).map((c) => c.id);
+    const others = Number(
+      this.sql
+        .exec(
+          `SELECT COUNT(DISTINCT i.id) AS n FROM links l JOIN items i ON i.id = l.src
+           WHERE l.kind = 'derived_from' AND l.dst IN (SELECT value FROM json_each(?1)) AND i.scope = ?2 AND i.status != 'superseded' AND i.id NOT IN (SELECT value FROM json_each(?3))`,
+          JSON.stringify(leaving), from, JSON.stringify([...plan.notes, ...plan.rollups]),
+        )
+        .toArray()[0]?.n ?? 0,
+    );
+    const alike: Alike[] = alikeIn(this.sql, plan, from, DUPLICATE_SIMILARITY);
+    return { from, notes: plan.notes.length, conversations: leaving.length, others, summaries: plan.rollups.length, alike };
+  }
+
+  /**
+   * Moves a note from its project to the profile with everything that quotes it (src/move.ts), so
+   * that whoever may read only the project finds nothing of it. Listed in the journal, where the
+   * person can take it back.
+   */
+  async moveToProfile(client: Client, id: string) {
+    this.userId(client);
+    const from = this.movable(client, id);
+    if (typeof from !== "string") return from;
+    const shelf = agentScope(client.agent);
+    if (!can(client, "write", shelf)) throw new ForbiddenError(shelf);
+    const now = Date.now();
+    const plan = planMove(this.sql, id, from, shelf);
+    const change = this.ctx.storage.transactionSync(() => {
+      this.relocate(plan.notes, plan.rollups, from, "profile", now);
+      for (const c of plan.conversations) this.placeEpisode(c.id, shelf, now);
+      this.sql.exec("UPDATE atoms SET scope = 'profile' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
+      this.sql.exec("UPDATE deliveries SET scope = 'profile' WHERE item_id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
+      // The person decided where a held note or atom goes, so nothing is left to ask.
+      const held = this.sql
+        .exec(
+          `UPDATE promotions SET state = CASE WHEN to_scope = 'profile' THEN 'released' ELSE 'dismissed' END, decided_at = ?
+           WHERE state = 'held' AND item_id IN (SELECT value FROM json_each(?)) RETURNING seq`,
+          now, JSON.stringify([...plan.notes, ...plan.atoms]),
+        )
+        .toArray()
+        .map((r) => Number(r.seq));
+      const move: MoveDetail = { from, conversations: plan.conversations, atoms: plan.atoms, held };
+      const seq = Number(
+        this.sql
+          .exec(
+            "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, NULL, 'move', ?, NULL, 'profile', NULL, NULL, ?, ?) RETURNING seq",
+            now, id, JSON.stringify({ move }), JSON.stringify(plan.notes),
+          )
+          .toArray()[0]!.seq,
+      );
+      this.audit(client, "note.move", {
+        id, from, to: "profile", notes: plan.notes.length, conversations: plan.conversations.length, atoms: plan.atoms.length, summaries: plan.rollups.length, change: seq,
+      });
+      this.dropOrphanEntities();
+      this.dropThoughts();
+      return seq;
+    });
+    await this.kick();
+    return { id, from, to: "profile", notes: plan.notes.length, conversations: plan.conversations.length, change };
+  }
+
+  /** The project a note can be moved out of; null when there is no such note, `why` when it is in no project. */
+  private movable(client: Client, id: string): string | { why: string } | null {
+    const row = this.sql.exec("SELECT scope FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
+    if (!row || !can(client, "read", String(row.scope))) return null;
+    const scope = String(row.scope);
+    if (!scope.startsWith("project:")) return { why: "only a note of a project can be moved to the profile" };
+    for (const s of [scope, "profile"]) if (!can(client, "write", s)) throw new ForbiddenError(s);
+    return scope;
+  }
+
+  private episodeScope(id: string): string | null {
+    const row = this.sql.exec("SELECT scope FROM episodes WHERE id = ?", id).toArray()[0];
+    return row ? String(row.scope) : null;
+  }
+
+  /** Puts a conversation and its excerpts in another scope, in the caller's transaction. */
+  private placeEpisode(id: string, scope: string, now: number): void {
+    if (this.episodeScope(id) === scope) return;
+    this.sql.exec("UPDATE episodes SET scope = ? WHERE id = ?", scope, id);
+    this.sql.exec("UPDATE items SET scope = ? WHERE episode_id = ?", scope, id);
+    this.sql.exec("UPDATE deliveries SET scope = ? WHERE item_id IN (SELECT id FROM items WHERE episode_id = ?)", scope, id);
+    this.sql.exec("INSERT INTO outbox (op, item_id, created_at) SELECT 'upsert', id, ? FROM items WHERE episode_id = ? AND status != 'archived'", now, id);
+  }
+
+  /**
+   * Puts all versions of a note in another scope and takes out of the old one what quotes them, in
+   * the caller's transaction: summaries, the digest and journal rows that also name notes that stay.
+   * Links to notes that stay hold ids only and are shown to nobody who cannot read both ends;
+   * "similar" links are drawn again among the notes of the new scope.
+   */
+  private relocate(notes: string[], rollups: string[], from: string, to: string, now: number): void {
+    const list = JSON.stringify(notes);
+    const reasons: ReasonEffects = { lost: new Map(), changed: new Set() };
+    for (const r of rollups) {
+      this.dropRollup(r, now, reasons);
+      this.dropJournalOf(r);
+    }
+    this.dropDigestsIn([from]);
+    const touching = "EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value IN (SELECT value FROM json_each(?1)))";
+    const staying = "EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value NOT IN (SELECT value FROM json_each(?1)))";
+    // A question about a reason holds ids only and reads the texts from the notes (reasonReadable): it stays with its decision.
+    this.sql.exec(`DELETE FROM dream_changes WHERE action NOT IN ('move', 'import', 'reason') AND ${touching} AND ${staying}`, list);
+    this.sql.exec(`UPDATE dream_changes SET scope = ?2 WHERE action NOT IN ('move', 'import', 'reason') AND ${touching}`, list, to);
+    this.sql.exec("UPDATE dream_changes SET scope = ?2 WHERE action = 'reason' AND note IN (SELECT value FROM json_each(?1))", list, to);
+    this.sql.exec("DELETE FROM links WHERE kind = 'similar' AND src IN (SELECT value FROM json_each(?1)) AND dst NOT IN (SELECT value FROM json_each(?1))", list);
+    this.sql.exec("DELETE FROM links WHERE kind = 'similar' AND dst IN (SELECT value FROM json_each(?1)) AND src NOT IN (SELECT value FROM json_each(?1))", list);
+    const topics = this.sql.exec("SELECT DISTINCT topic FROM items WHERE id IN (SELECT value FROM json_each(?))", list).toArray().map((r) => String(r.topic));
+    this.sql.exec(
+      `UPDATE items SET scope = ?2, updated_at = CASE WHEN status = 'superseded' THEN updated_at ELSE ?3 END,
+         topic = COALESCE((SELECT k.topic FROM mentions m JOIN map_topics k ON k.scope = ?2 AND k.topic = m.entity_id WHERE m.ref = items.id ORDER BY k.n DESC, k.topic LIMIT 1), '~')
+       WHERE id IN (SELECT value FROM json_each(?1))`,
+      list, to, now,
+    );
+    // The names on the old scope's cells came from these notes too.
+    renameTopics(this.sql, from, topics, now);
+    this.sql.exec("UPDATE deliveries SET scope = ?2 WHERE item_id IN (SELECT value FROM json_each(?1))", list, to);
+    for (const id of notes) {
+      // The vector index filters by scope: write the new scope there too.
+      this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
+      if (this.isActive(id)) this.linkSimilar(id, now);
+    }
+    this.settleReasons(reasons, now);
+  }
+
+  /** Puts a moved note back in its project, with its conversations unless another moved note still needs them out of it. */
+  private async takeBackMove(client: Client, seq: number, move: MoveDetail, notes: string[]): Promise<{ undone: true }> {
+    if (!can(client, "write", move.from)) throw new ForbiddenError(move.from);
+    const now = Date.now();
+    const shelf = agentScope(client.agent);
+    this.ctx.storage.transactionSync(() => {
+      const kept = new Set(liveMoves(this.sql, seq).flatMap((m) => m.conversations.map((c) => c.id)));
+      this.relocate(notes, rollupsOf(this.sql, notes, "profile"), "profile", move.from, now);
+      for (const c of move.conversations) if (!kept.has(c.id) && this.episodeScope(c.id) === shelf) this.placeEpisode(c.id, c.home, now);
+      this.sql.exec("UPDATE atoms SET scope = ? WHERE scope = 'profile' AND id IN (SELECT value FROM json_each(?))", move.from, JSON.stringify(move.atoms));
+      this.sql.exec("UPDATE deliveries SET scope = ? WHERE scope = 'profile' AND item_id IN (SELECT value FROM json_each(?))", move.from, JSON.stringify(move.atoms));
+      this.sql.exec("UPDATE promotions SET state = 'held', decided_at = NULL WHERE seq IN (SELECT value FROM json_each(?))", JSON.stringify(move.held));
+      this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
+      this.audit(client, "dream.undo", { change: seq, action: "move", note: notes[0], to: move.from });
+      this.dropOrphanEntities();
+      this.dropThoughts();
+    });
+    await this.kick();
+    return { undone: true };
   }
 
   // ---------------------------------------------------------------- forget
@@ -2106,8 +2392,9 @@ export class MemoryObject extends DurableObject<Env> {
    * Hard delete of one item, or of an episode with its chunks, its raw copy and the
    * notes that were taken from it alone. An excerpt id removes only that excerpt from
    * search: the conversation it came from still holds the text, so its id is returned.
+   * `receipt` names the day recovery copies end; the full receipt comes from `receipt()`.
    */
-  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string }> {
+  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
     if (isAtomId(id)) return this.forgetAtom(client, id);
@@ -2122,22 +2409,24 @@ export class MemoryObject extends DurableObject<Env> {
       let atoms = 0;
       this.ctx.storage.transactionSync(() => {
         atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
-        for (const n of notes) this.dropNote(n.id, now, dropped);
-        for (const c of chunks) this.dropDerived(c);
-        this.dropDerived(id);
-        this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
-        this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
-        for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
-        // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
-        this.enqueue("purge", r2Key);
-        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted, ...(atoms ? { atoms } : {}) });
+        const chain = this.chainedForget(() => {
+          for (const n of notes) this.dropNote(n.id, now, dropped);
+          for (const c of chunks) this.dropDerived(c);
+          this.dropDerived(id);
+          this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
+          this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
+          for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
+          // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
+          this.enqueue("purge", r2Key);
+        });
+        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted, chain, ...(atoms ? { atoms } : {}) });
         this.dropOrphanEntities();
         this.dropThoughts();
       });
       this.afterDrop(dropped, id);
       await this.purge(r2Key);
       await this.kick();
-      return { deleted: chunks.length + 1 + dropped.deleted + atoms };
+      return { deleted: chunks.length + 1 + dropped.deleted + atoms, receipt: this.deletionNotice(id) };
     }
     const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
     if (!item) return { deleted: 0 };
@@ -2159,14 +2448,15 @@ export class MemoryObject extends DurableObject<Env> {
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
       dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
-      this.dropNote(target, now, dropped);
-      this.audit(client, "forget.item", { id });
+      const chain = this.chainedForget(() => this.dropNote(target, now, dropped));
+      this.audit(client, "forget.item", { id, chain });
       this.dropOrphanEntities();
       this.dropThoughts();
     });
     this.afterDrop(dropped);
     await this.kick();
-    return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id) } : { deleted: dropped.deleted };
+    const receipt = this.deletionNotice(id);
+    return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id), receipt } : { deleted: dropped.deleted, receipt };
   }
 
   /** Forgets the atoms that were taken from these conversations and notes and from nothing else. */
@@ -2663,6 +2953,11 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const entity = this.sql.exec("SELECT * FROM entities WHERE id = ?", id).toArray()[0];
     if (entity) {
+      // A name alone can give something away: it is there only for who may read something that mentions it.
+      const scopes = this.sql
+        .exec("SELECT DISTINCT COALESCE(i.scope, e.scope) AS scope FROM mentions m LEFT JOIN items i ON i.id = m.ref LEFT JOIN episodes e ON e.id = m.ref WHERE m.entity_id = ?", id)
+        .toArray();
+      if (!readsEverything(client) && !scopes.some((r) => r.scope !== null && can(client, "read", String(r.scope)))) return null;
       const refs = this.sql
         .exec(
           `SELECT m.ref AS id, COALESCE(i.content, e.preview) AS label, COALESCE(i.scope, e.scope) AS scope,
@@ -4714,8 +5009,11 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM meta WHERE key = ?", keptKey);
       // Forgotten while the model was working: nothing taken from it may be written.
-      forgotten = this.sql.exec("SELECT 1 FROM episodes WHERE id = ?", episodeId).toArray().length === 0;
+      const at = this.sql.exec("SELECT scope FROM episodes WHERE id = ?", episodeId).toArray()[0];
+      forgotten = at === undefined;
       if (forgotten) return;
+      // Moved out of its project meanwhile: the job runs again and files the facts where the conversation is now.
+      if (at!.scope !== ep.scope) throw new Error("the conversation moved to another scope while it was read");
       const entityIds = this.upsertEntities(extraction.entities, tEvent);
       for (const id of entityIds.values()) this.mention(episodeId, id);
       // Other requests run during the model calls. A note that was replaced, reworded or forgotten
@@ -5513,7 +5811,7 @@ export class MemoryObject extends DurableObject<Env> {
       const name = `digest:${scope}`;
       let held = this.pinned(name);
       const active = (ids: string[]) =>
-        Number(this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)).toArray()[0]?.n ?? 0) === ids.length;
+        Number(this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND scope = ? AND id IN (SELECT value FROM json_each(?))", scope, JSON.stringify(ids)).toArray()[0]?.n ?? 0) === ids.length;
       if (held && (!active(held.refs.map(([id]) => id)) || this.unmoved(held.refs).size !== held.refs.length)) {
         this.unpin(name);
         held = null;
@@ -5550,8 +5848,8 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (!text) return false;
       if (text.length > charLimit) text = text.slice(0, text.lastIndexOf("\n", charLimit) > 0 ? text.lastIndexOf("\n", charLimit) : charLimit);
-      // Other requests run during the model call. A note forgotten meanwhile must not end up
-      // in the digest, so the text is dropped unless every note it was written from is still active.
+      // Other requests run during the model call. A note forgotten or moved away meanwhile must not
+      // end up in the digest, so the text is dropped unless every note it was written from is still active here.
       if (!active(ids)) return false;
       // A person or an agent may have written the label meanwhile: only a block reflection
       // wrote is replaced, and a new one is only inserted when there is still none.
@@ -6259,6 +6557,8 @@ export class MemoryObject extends DurableObject<Env> {
       if (flight) cover(group, false);
       if (state.retry?.id === seedId) delete state.retry;
       this.dropUndone(plan, group.map((n) => n.id));
+      // A question quotes the notes too: none is asked when one of them left the scope meanwhile (applyDream checks the changes).
+      if (this.countIn(scope, group.map((n) => n.id)) < group.length) plan.ask = [];
       report.asked = (report.asked ?? 0) + this.askPerson(plan.ask, scope, this.author(model), now);
       this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id IN (SELECT value FROM json_each(?))", Date.now(), JSON.stringify(group.filter((n) => !n.rollupOf).map((n) => n.id)));
       report.groups++;
@@ -6377,6 +6677,10 @@ export class MemoryObject extends DurableObject<Env> {
       .map((r) => ({ id: String(r.id), vec: decodeVector(r.vec as ArrayBuffer) }));
   }
 
+  private countIn(scope: string, ids: string[]): number {
+    return Number(this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE scope = ? AND id IN (SELECT value FROM json_each(?))", scope, JSON.stringify(ids)).toArray()[0]?.n ?? 0);
+  }
+
   private isActive(id: string): boolean {
     return this.sql.exec("SELECT status FROM items WHERE id = ?", id).toArray()[0]?.status === "active";
   }
@@ -6420,11 +6724,9 @@ export class MemoryObject extends DurableObject<Env> {
           .toArray()[0]!.seq,
       );
     this.ctx.storage.transactionSync(() => {
-      // A note forgotten while the model was thinking: its text may be in the proposals, so none of them apply.
+      // A note forgotten or moved to another scope while the model was thinking: its text may be in the proposals, so none of them apply.
       const ids = new Set([...group, ...plan.rollups.flatMap((u) => [...u.members, ...u.replaces])]);
-      const present = Number(
-        this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify([...ids])).toArray()[0]?.n ?? 0,
-      );
+      const present = this.countIn(scope, [...ids]);
       if (present < ids.size) {
         log("dream.discarded", { missing: ids.size - present });
         return;
@@ -7072,6 +7374,11 @@ export class MemoryObject extends DurableObject<Env> {
     const item = (id: unknown) => this.sql.exec("SELECT status, superseded_by, note_kind FROM items WHERE id = ?", String(id)).toArray()[0];
     const note = item(c.note);
     if (!note) return "the note is gone";
+    if (c.action === "move") {
+      const moved = JSON.parse(String(c.refs)) as string[];
+      if (this.countIn("profile", moved) < moved.length) return "the note has changed since";
+      return versionsOf(this.sql, String(c.note), "profile").every((id) => moved.includes(id)) ? null : "the note has a newer version or was merged with another since";
+    }
     if (c.action === "merge" || c.action === "supersede") {
       if (note.status !== "superseded" || note.superseded_by !== c.other) return "the note has changed since";
       if (item(c.other)?.status !== "active") return c.action === "merge" ? "the note it was merged into has changed since" : "the note that replaced it has changed since";
@@ -7111,7 +7418,7 @@ export class MemoryObject extends DurableObject<Env> {
     };
     const d = JSON.parse(String(c.detail)) as {
       before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string;
-      import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+      import?: { name: string; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
     };
     const question = c.state !== "done";
     const rewrite = c.action === "rewrite" && !question;
@@ -7134,6 +7441,7 @@ export class MemoryObject extends DurableObject<Env> {
       ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}) } : {}),
       ...(d.members ? { members: d.members } : {}),
       ...(d.import ? { import: d.import } : {}),
+      ...(d.move ? { move: { from: d.move.from, conversations: d.move.conversations.length } } : {}),
       undone_at: c.undone_at == null ? null : iso(c.undone_at),
       can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
     };
@@ -7151,7 +7459,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", String(c.scope))) throw new ForbiddenError(String(c.scope));
     const why = this.undoBlocked(c);
     if (why) return { undone: false, why };
-    if (c.action === "import") return this.takeBackImport(client, seq);
+    if (c.action === "import") return this.takeBackImport(client, seq, String(c.scope));
+    if (c.action === "move") return this.takeBackMove(client, seq, (JSON.parse(String(c.detail)) as { move: MoveDetail }).move, JSON.parse(String(c.refs)) as string[]);
     const now = Date.now();
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
@@ -7215,9 +7524,10 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Takes a folder import back: its notes are deleted like forget deletes them, and its files are
    * forgotten, so the folder can be brought in again. A note that a note of the person or of an
-   * agent was merged into stays (deleting it would take theirs too), and the journal row counts it.
+   * agent was merged into stays (deleting it would take theirs too), and so does one the person moved
+   * out of the scope since. The journal row counts them.
    */
-  private async takeBackImport(client: Client, seq: number): Promise<{ undone: true }> {
+  private async takeBackImport(client: Client, seq: number, scope: string): Promise<{ undone: true }> {
     const now = Date.now();
     const ids = [
       ...new Set(
@@ -7236,7 +7546,7 @@ export class MemoryObject extends DurableObject<Env> {
         const theirs = this.sql
           .exec("SELECT 1 FROM items WHERE superseded_by = ? AND status = 'superseded' AND origin != 'import' LIMIT 1", id)
           .toArray().length;
-        if (theirs || !can(client, "write", String(n.scope))) {
+        if (theirs || n.scope !== scope || !can(client, "write", String(n.scope))) {
           kept++;
           continue;
         }

@@ -46,7 +46,7 @@ describe("recall helpers", () => {
     expect(parseFeatures("all").size).toBe(8);
     // Unset means every step; "none" or an empty list turns them all off.
     expect(parseFeatures(undefined).size).toBe(8);
-    expect(parseFeatures(null).size).toBe(7);
+    expect(parseFeatures(null).size).toBe(8);
     expect(parseFeatures("none").size).toBe(0);
     expect(parseFeatures("").size).toBe(0);
     expect(parseFeatures([]).size).toBe(0);
