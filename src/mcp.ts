@@ -706,7 +706,6 @@ async function loopTool(memory: MemoryApi, client: Client, name: "open_loop" | "
   return text(`Opened ${res.id} in ${res.scope}, ${when}.`, { id: res.id, scope: res.scope, due: res.dueAt });
 }
 
-/** Marks a call as coming from an agent's conversation, with its handle when it passed one. */
 /** Asks an agent that remembered a decision without reasons whether notes it was given are among them. */
 function reasonsAsk(given: { id: string; content: string }[]): string {
   const quote = (s: string) => {
@@ -719,6 +718,7 @@ function reasonsAsk(given: { id: string; content: string }[]): string {
   ].join("\n");
 }
 
+/** Marks a call as coming from an agent's conversation, with its handle when it passed one. */
 function track(args: Record<string, unknown>): Tracked {
   const conversation = str(args.conversation, "conversation", 200)?.trim();
   return conversation ? { conversation } : {};
