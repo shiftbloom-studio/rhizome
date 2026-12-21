@@ -248,6 +248,15 @@ export function App() {
     }
     await Promise.all([openJournal(), load()]);
   };
+  const answerReason = async (seq: number, content?: string) => {
+    try {
+      await api.answerReason(seq, content);
+      setNotice(content === undefined ? "Kept. The decision stands." : "Revised. The new decision took the place of the old one, which stays in its history.");
+    } catch (err) {
+      setNotice(`The decision was not changed: ${(err as Error).message}.`);
+    }
+    await Promise.all([openJournal(), load()]);
+  };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
     if (!journal || !graph) return null;
@@ -390,7 +399,7 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.dreaming?.questions ? ` · ${stats.dreaming.questions} ${stats.dreaming.questions === 1 ? "question" : "questions"}` : ""}</button>
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
             ref={folderInput}
@@ -568,7 +577,7 @@ export function App() {
         />
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onAnswerReason={answerReason} onClose={() => setJournal(null)} />}
 
       {selected && (
         <DetailPanel
