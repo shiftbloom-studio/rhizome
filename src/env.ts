@@ -99,6 +99,11 @@ export interface Env {
    * An override in the control database's settings wins. Default: the shipped fields.
    */
   ATOM_FIELDS?: string;
+  /**
+   * "on": agents can write atoms (src/atoms.ts), with the MCP tool `record` and POST /v1/memory/atoms.
+   * Default: off, because recall does not read atoms yet.
+   */
+  ATOMS?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
   RECORDS_MODEL?: string;
   /**

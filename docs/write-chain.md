@@ -26,6 +26,7 @@ Code: `src/receipts.ts` (format), `MemoryObject.receipt`, `web/public/check.html
 
 - One receipt carries at most 100,000 entries. A row whose latest write was followed by more than that on the same day gets none. This matters for memories with more than 100,000 rows on the day they were upgraded: their `present` entries all fall on that day. A row gets a receipt again after its next change.
 - Summary blocks have no receipts, only notes, excerpts and conversations' records.
+- Atoms are not chained. They have no receipts, and a deletion receipt does not list the atoms that went with a note or a conversation.
 - Until an outside timestamp covers the seals, the chain shows that the record was not changed afterwards. It does not show that the dates are true. Say "check", not "prove".
 - The raw conversation copy in object storage is not hashed. The episode's metadata and its excerpts are.
 - Earlier block values (`block_versions`) are not chained. Every change to a block is.

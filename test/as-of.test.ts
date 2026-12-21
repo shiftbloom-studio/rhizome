@@ -82,7 +82,7 @@ describe("map as of a day", () => {
         for (const c of cells) {
           const here = want.filter((r) => r.scope === c.scope && (!c.kind || r.kind === c.kind));
           expect(c.notes).toBe(here.length);
-          expect(c.ages.month + c.ages.year + c.ages.older).toBe(here.length);
+          expect(c.ages.month + c.ages.half + c.ages.year + c.ages.older).toBe(here.length);
           expect(c.sources.user_explicit ?? 0).toBe(here.filter((r) => r.trust === "user_explicit").length);
           if (!links.some((l) => l.src === l.dst)) expect(c.states.disputed ?? 0).toBe(here.filter((r) => disputed.has(r.id)).length);
           expect(Date.parse(c.to)).toBeLessThanOrEqual(at);

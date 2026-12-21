@@ -35,4 +35,4 @@ Current work and what comes next: [docs/roadmap.md](docs/roadmap.md). Other docs
 
 ## State and next steps
 
-- The server side of the map is in `src/map.ts`: cells with counts, stable ids and sites, at `/ui/api/map`, `/map/notes` and `/map/locate`. The explorer still draws from `/ui/api/graph`, which caps at 2,000 notes. The next step is to move the explorer to cells; see `docs/map.md`.
+- The server side of the map is in `src/map.ts`: cells with counts, stable ids and sites, at `/ui/api/map`, `/map/notes` and `/map/locate`. Above 2,000 notes the explorer draws the map from cells (`web/src/cityData.ts`) and loads notes only for the opened district; up to 2,000 it draws every note from `/ui/api/graph` (`web/src/canopyData.ts`). See `docs/map.md`.
