@@ -85,6 +85,17 @@ describe("receipts", () => {
     for (const junk of [null, 1, {}, { ...r, walk: null }, { ...r, walk: { ...r.walk, entries: [[1]] } }]) expect(check(junk).problems).not.toEqual([]);
   });
 
+  it("covers the author of a note somebody else wrote", async () => {
+    const { mo } = setup();
+    const { id } = await mo.addNote(web, { scope: "profile", content: "From a colleague.", kind: "fact", author: { id: "u2", name: "Ada" } });
+    now += DAY;
+    const r = await receipt<RecordReceipt>(mo, id);
+    expect(r.fields.author).toBe("u2");
+    expect(check(r).problems).toEqual([]);
+    const { author: _, ...without } = r.fields;
+    for (const fields of [without, { ...without, author: "u3" }, { ...without, author: null }]) expect(check({ ...r, fields }).problems).not.toEqual([]);
+  });
+
   it("gives no receipt for a row changed outside the chain or an unknown id", async () => {
     const { db, mo } = setup();
     const { id } = await mo.addNote(web, { scope: "profile", content: "Original.", kind: "fact" });

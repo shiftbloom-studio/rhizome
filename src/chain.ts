@@ -69,9 +69,13 @@ export function canonical(value: unknown): string | number | null {
   return String(value);
 }
 
-/** leaf = SHA-256("rhizome.leaf.v1\n" + salt + "\n" + JSON([kind, ...fields])) */
+/**
+ * leaf = SHA-256("rhizome.leaf.v1\n" + salt + "\n" + JSON([kind, ...fields]))
+ * A note somebody else than the holder wrote: SHA-256("rhizome.leaf.v2\n" + salt + "\n" + JSON([kind, ...fields, author])).
+ */
 export function leafHash(salt: string, kind: ChainKind, row: Record<string, unknown>): string {
   const fields = CHAIN_FIELDS[kind].map((f) => canonical(row[f]));
+  if (kind === "item" && row.author != null) return sha256(`rhizome.leaf.v2\n${salt}\n${JSON.stringify([kind, ...fields, String(row.author)])}`);
   return sha256(`rhizome.leaf.v1\n${salt}\n${JSON.stringify([kind, ...fields])}`);
 }
 
