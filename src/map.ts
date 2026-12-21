@@ -64,6 +64,8 @@ export interface MapCell {
   sources: Record<string, number>;
   /** Only on scopes and topics: a building holds one kind. */
   kinds?: Record<string, number>;
+  /** Notes by whose hand they are in (saidBy in memory-object.ts). Absent as of a past day and in a guest's view. */
+  said?: { user: number; file: number; agent: number };
   /**
    * Notes by age: this month, up to half a year, up to a year, and before. Counted by
    * calendar month, so a note may stand on the other side of an edge by up to a month.
@@ -154,6 +156,7 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hi
       t.set(id, span ? [Math.min(span[0], lo), Math.max(span[1], hi)] : [lo, hi]);
     }
   }
+  if (!hidden) countSaid(sql, cells, scopeJson);
   const out: MapCell[] = [];
   for (const c of cells.values()) {
     const span = t.get(c.id);
@@ -163,6 +166,27 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hi
     out.push(c);
   }
   return inOrder(out);
+}
+
+/** Only the person's own notes are read, from an index that holds nothing else (migration 25); the rest are the agents'. */
+function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: string) {
+  for (const c of cells.values()) c.said = { user: 0, file: 0, agent: c.notes };
+  for (const r of sql
+    .exec(
+      `SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, origin, COUNT(*) AS n FROM items INDEXED BY items_said
+       WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*'
+         AND scope IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3, 4`,
+      scopeJson,
+    )
+    .toArray()) {
+    const scope = String(r.scope), topic = String(r.topic);
+    for (const id of [scopeCell(scope), topicCell(scope, topic), buildingCell(scope, topic, String(r.kind))]) {
+      const said = cells.get(id)?.said;
+      if (!said) continue;
+      said[r.origin === "user" ? "user" : "file"] += Number(r.n);
+      said.agent -= Number(r.n);
+    }
+  }
 }
 
 /** Parents first, then siblings in their stable order. */

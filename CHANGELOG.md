@@ -15,6 +15,7 @@ All notable changes to this project are listed here.
 
 ### Changed
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
+- The reading "typed or reported" counts every note of a large memory, not only those of the opened district.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ## 2.0.0 - 2026-12-17

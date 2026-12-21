@@ -977,7 +977,12 @@ export const MIGRATIONS: string[] = [
     DELETE FROM people WHERE id = old.author AND NOT EXISTS (SELECT 1 FROM items WHERE author = old.author);
   END;
   `,
-  // 25: the guest list of a memory (src/guest.ts, docs/sharing.md): who may read which project until
+  // 25: the notes in the person's own hand (saidBy: typed in the explorer, or from a folder they brought
+  // in), so the map counts them per building without reading the agents' notes.
+  `
+  CREATE INDEX items_said ON items (scope, topic, note_kind, origin)
+    WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*';
+  // 26: the guest list of a memory (src/guest.ts, docs/sharing.md): who may read which project until
   // when. The control database holds the same share; a read needs both. `wanted` is the scope a loop
   // was meant for when a wall kept it in its project: such a loop is personal. For loops from before,
   // the walls of today are the only sign, so an open one in a walled project counts as personal.
