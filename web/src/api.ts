@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MapCell, StandingOrder, Strike, Wall } from "./types";
+import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MapCell, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -73,6 +73,8 @@ export const api = {
   /** The whole list of notes a decision rests on. */
   setReasons: (id: string, reasons: string[]) => call<{ id: string; reasons: string[] }>("PUT", `/items/${encodeURIComponent(id)}/reasons`, { reasons }),
   forget: (id: string) => call<{ deleted: number; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
+  moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind }),
   blocks: () => call<{ blocks: Block[] }>("GET", "/blocks"),
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),
