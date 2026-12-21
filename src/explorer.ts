@@ -89,18 +89,23 @@ explorer.use("*", async (c, next) => {
   await next();
 });
 
+/** The time a question about the map names (src/as-of.ts), or the complaint about it. */
+const timeOf = (c: { req: { query(name: string): string | undefined } }) => mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+
 explorer.get("/graph", async (c) => {
   const client = c.get("client");
   const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 900);
-  return c.json(await memory(c.env, client).graph(client, scopes, Number.isFinite(limit) ? limit : 900));
+  return c.json(await memory(c.env, client).graph(client, scopes, Number.isFinite(limit) ? limit : 900, at));
 });
 
 // The map at any size: cells with counts, the notes of one cell page by page, and where a note stands.
 explorer.get("/map", async (c) => {
   const client = c.get("client");
   const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
-  const at = mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+  const at = timeOf(c);
   if (typeof at === "string") return json(c, 400, at);
   return c.json(await memory(c.env, client).map(client, scopes, at));
 });
@@ -109,7 +114,7 @@ explorer.get("/map/notes", async (c) => {
   const client = c.get("client");
   const cell = c.req.query("cell") ?? "";
   if (!cell || cell.length > 400) return json(c, 400, "cell is required");
-  const at = mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+  const at = timeOf(c);
   if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 200);
   const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200, at);
@@ -121,8 +126,10 @@ explorer.get("/map/district", async (c) => {
   const client = c.get("client");
   const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
   if (!scope) return json(c, 404, "no such scope");
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 1200);
-  return c.json(await memory(c.env, client).mapDistrict(client, scope, Number.isFinite(limit) ? limit : 1200));
+  return c.json(await memory(c.env, client).mapDistrict(client, scope, Number.isFinite(limit) ? limit : 1200, at));
 });
 
 // Named notes and conversations with their place on the map: search hits, and the note a link opens.
@@ -130,7 +137,9 @@ explorer.get("/map/nodes", async (c) => {
   const client = c.get("client");
   const ids = (c.req.query("ids") ?? "").split(",").filter((id) => id && id.length <= 100).slice(0, MAX_NODES);
   if (ids.length === 0) return json(c, 400, "ids is required");
-  return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids));
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
+  return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids, at));
 });
 
 explorer.get("/map/locate", async (c) => {

@@ -21,6 +21,8 @@ export interface GraphNode {
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
+  /** Notes only, when the map is compared with an earlier time: new or reworded since then. */
+  changed?: boolean;
   /** Only on marks of a large memory's overview: how many notes this leaf stands for. */
   stands?: number;
 }
@@ -40,10 +42,20 @@ export interface MapCell {
   states: Record<string, number>;
   sources: Record<string, number>;
   kinds?: Record<string, number>;
+  /** Notes by whose hand they are in. Absent as of a past day and on older servers. */
+  said?: Record<NonNullable<GraphNode["said_by"]>, number>;
   ages: { month: number; half: number; year: number; older: number };
   from: string;
   to: string;
   top: string[];
+  /** When the map is compared with an earlier time: how many of its notes are new or reworded since then. */
+  changed?: number;
+}
+
+export interface MapAnswer {
+  cells: MapCell[];
+  /** The first moment anything stood on the map, on each clock. */
+  first: { known: string | null; true: string | null };
 }
 
 export interface GraphEdge {
