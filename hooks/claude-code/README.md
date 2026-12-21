@@ -1,0 +1,77 @@
+# rhizome for Claude Code
+
+A Claude Code plugin that saves your sessions to rhizome. When your rhizome takes [atoms](../../docs/atoms.md) (`ATOMS=on`), it also has Claude write down the claims worth keeping: what was decided and why, what you asked for, what failed and what was learned.
+
+It never holds Claude Code up. The hook starts a copy of itself in the background and returns; on our machine that took about 40 ms. Network, model and errors stay in the background, and what happened is in `~/.claude/rhizome-hook.log`.
+
+## What runs when
+
+| Hook | Without atoms | With atoms |
+| --- | --- | --- |
+| `SessionEnd` | saves the conversation | saves the conversation with its atoms |
+| `PreCompact` | nothing | the same, for what is new since the last save |
+| `Stop` | nothing, unless "Save after every turn" is on | the same, once 20 tool calls have come together, or after every turn with that option |
+
+Each run takes up where the last one ended, so nothing is sent twice. If rhizome cannot be reached, nothing is marked as saved and the next event of that session tries again. If the model gives no usable answer, the conversation is saved without atoms when the session ends.
+
+Whether the server takes atoms is asked before any model runs. A server that does not is asked again after an hour.
+
+## How atoms are written
+
+The background copy starts `claude -p` with your own sign-in, without tools, hooks, MCP servers or project settings, in the temp folder. It gets your messages, Claude's replies, and one line per command or edit with "ok" or "failed". It answers in the schema of your instance's own fields. This counts towards your Claude plan or API bill, one call per save; the log names Claude Code's estimate of the cost. Stretches without a tool call and under 600 characters are saved without a model call.
+
+Before anything is sent:
+
+- An atom that holds something like a credential is dropped.
+- An atom that claims to be your words must quote them, and the quote has to be in a message of yours. Otherwise it is dropped. This proves that you wrote the quote, not that the claim says the same.
+- If the server finds fault with single atoms, those are left out and the rest is sent.
+
+A model writes these claims, so some will be trivial, half right or soon out of date. They are filed as reported by an agent, never as typed by you.
+
+## What leaves the machine
+
+To rhizome: the text of your messages and Claude's replies, the atoms, the folder's name, `owner/name` of the git remote (never its URL), the session id and the model's name. Commands and file paths go to the model only, though an atom can mention them. Tool output, file contents, thinking and sub-agents are never read into either.
+
+Credentials are masked first, for rhizome and for the model: known token formats, private keys, logins in URLs, authorization headers and cookies, values given to names like `API_KEY`, `password` or `--token`, "the password is …" when it has a digit or a special character, long random strings, and every value that the environment or the folder's `.env` and `.dev.vars` files keep under such a name.
+
+**It cannot catch** a password made of plain words that stands somewhere without a name ("log in with bluebird"), short codes and PINs, secrets split over several messages, keys in lowercase hex (they look like commit hashes), and anything that is confidential without being a credential: customers, people, prices, plans. If a session must not leave the machine, switch the plugin off for it.
+
+## Set up
+
+Needs Node 20 or newer (26 recommended) and an API key of your Claude Code connector.
+
+As a plugin, for one session: `claude --plugin-dir /path/to/rhizome/hooks/claude-code`. To keep it, add it to a plugin marketplace of your own and set the options under `/plugin`.
+
+By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.json` and the hooks into `~/.claude/settings.json`. Set up like this, a `Stop` hook saves after every turn, so leave it out unless you want that.
+
+```json
+{ "url": "https://memory.example.com", "key": "rz_…" }
+```
+
+```json
+{
+  "hooks": {
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "node /path/to/rhizome/hooks/claude-code/scripts/rhizome-hook.mjs", "timeout": 10 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node /path/to/rhizome/hooks/claude-code/scripts/rhizome-hook.mjs", "timeout": 10 }] }]
+  }
+}
+```
+
+| Plugin option | Environment | Key in the file | Default |
+| --- | --- | --- | --- |
+| rhizome URL | `RHIZOME_URL` | `url` | |
+| API key | `RHIZOME_KEY` | `key` | |
+| Project slug | `RHIZOME_PROJECT` | `project` | the agent's own scope |
+| Save after every turn | `RHIZOME_SAVE_EVERY_TURN` | `saveEveryTurn` | off |
+| Record atoms | `RHIZOME_ATOMS` | `atoms` | on; off as soon as one of the three says so |
+| Model for atoms | `RHIZOME_ATOMS_MODEL` | `atomsModel` | `sonnet` |
+| | `RHIZOME_SCOPE` | `scope` | overrides the project. Atoms need a project or the agent's own scope |
+| | `RHIZOME_MACHINE` | `machine` | the name of the API key |
+| | `RHIZOME_MIN_MESSAGES` | `minMessages` | 2 |
+| | `RHIZOME_CLAUDE` | `claude` | the `claude` that runs the session |
+
+`RHIZOME_HOOK_DEBUG=1` prints what would be sent instead of sending it. It still asks the server and the model.
+
+## From 0.2
+
+Your key, options and state are used as they are, and a rhizome without atoms gets the same requests as before, with more credentials masked. Two things changed: there is no default URL any more, so set it if you relied on that, and a session's end no longer waits for the network, which used to cut some saves short. 0.2 itself keeps working.
