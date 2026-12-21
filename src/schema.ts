@@ -982,6 +982,7 @@ export const MIGRATIONS: string[] = [
   `
   CREATE INDEX items_said ON items (scope, topic, note_kind, origin)
     WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*';
+  `,
   // 26: the guest list of a memory (src/guest.ts, docs/sharing.md): who may read which project until
   // when. The control database holds the same share; a read needs both. `wanted` is the scope a loop
   // was meant for when a wall kept it in its project: such a loop is personal. For loops from before,
