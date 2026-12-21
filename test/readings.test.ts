@@ -20,6 +20,12 @@ describe("readings of the grove", () => {
     }
   });
 
+  it("tells what the person typed from what an agent reported", () => {
+    const notes = [node("typed", { said_by: "user" }), node("reported", { said_by: "agent", trust: "user_explicit" })];
+    const r = readGraph({ ...graph, nodes: notes }, "said", now);
+    expect(r.swatches.map((s) => s.label)).toEqual(["you typed it", "an agent reported it"]);
+  });
+
   it("shows what needs a look at a glance: disputed first, conversations and entities left out", () => {
     const r = readGraph(graph, "glance", now);
     expect(r.swatches[0]).toMatchObject({ key: "disputed", count: 1 });
