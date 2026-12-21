@@ -236,6 +236,9 @@ export class LocalNamespace<E, T extends { alarm?: () => Promise<void> }> {
       blockConcurrencyWhile: async <R>(fn: () => Promise<R> | R): Promise<R> => {
         const p = Promise.resolve().then(fn);
         ready = p.then(() => undefined);
+        // An object that does not start fails every call made to it, not the whole server.
+        ready.catch(() => {});
+        p.catch(() => {});
         return p;
       },
       waitUntil: (p: Promise<unknown>) => void p.catch((e) => console.error(e)),
@@ -252,6 +255,7 @@ export class LocalNamespace<E, T extends { alarm?: () => Promise<void> }> {
       },
     });
     const entry = { instance, storage, ready: Promise.resolve().then(() => ready), stub };
+    entry.ready.catch(() => {});
     this.live.set(name, entry);
     if (fresh) console.log(`created memory store ${name}`);
     return entry;
