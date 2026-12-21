@@ -85,8 +85,9 @@
   // Optional var RECORDS ("off"): every note filed as a typed row for the recall step "records" and query_records. On by default. RECORDS_MODEL picks the model.
   // Optional vars DREAMING ("off"), DREAM_MODEL, DREAM_DAILY_LIMIT, DREAM_REVIEW_DAYS: the care pass over all notes (see README). On by default.
   // Optional var DREAMER_PATIENCE_HOURS: with DREAMERS=on, how long a thought waits for a dreamer before the instance's own model answers it (docs/dreamers.md). Default 24.
+  // Optional var SHARING ("off"): a person can open one project to one colleague until a date, see docs/sharing.md. On by default.
   // Optional var ATOMS ("on"): agents can write atoms, claims with typed fields (docs/atoms.md). Recall and get_context then read them beside the notes. Off by default.
   // Optional var ATOM_FIELDS: JSON laid over the default fields of atoms (docs/atoms.md).
-  // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING and RECORDS, when unset, follow stem's flags with STEM_FLAGS=on (src/flags.ts).
+  // LEDGER, OPEN_LOOPS, STANDING_ORDERS, DISPUTE_RESOLUTION, DREAMING, RECORDS and SHARING, when unset, follow stem's flags with STEM_FLAGS=on (src/flags.ts).
   // Placeholders ending in "?" are optional and become empty strings when unset.
 }

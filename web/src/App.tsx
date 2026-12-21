@@ -6,15 +6,18 @@ import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
 import { dreamingLine, Journal, touched } from "./Journal";
-import { cityGraph, isCity, notesIn, spanOf, unitOf } from "./cityData";
+import { cityGraph, isCity, notesIn, unitOf } from "./cityData";
+import { Dial } from "./Dial";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { GRAPH_LIMIT } from "./graphPath";
+import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere } from "./moment";
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
-import type { DreamChange, Graph, GraphNode, MapCell, Me, SearchResult, Wall } from "./types";
+import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import viewerHtml from "./viewer.html?raw";
@@ -35,8 +38,33 @@ const savedView = (): View => {
 };
 /** How long the lens takes to close. */
 const LENS_MS = reducedMotion ? 0 : 650;
-/** Steps of the time slider; the last step shows everything. */
-const TIME_STEPS = 1000;
+/** Whether the changes since the last visit are marked: yes, until someone hides them. */
+const MARKING_KEY = "rhizome:marking";
+const savedMarking = (): boolean => {
+  try {
+    return localStorage.getItem(MARKING_KEY) !== "off";
+  } catch {
+    return true;
+  }
+};
+
+/** What is on screen, all of one time: a day's counts never stand next to another day's notes. */
+interface Shown extends Asked {
+  /** Every scope, topic and building with its counts. A large memory's map is drawn from them (cityData.ts). */
+  cells: MapCell[];
+  /** The notes with their links, up to GRAPH_LIMIT: the whole of a small memory, a part of a large one (only the graph view draws that). */
+  graph: Graph | null;
+  /** Too many notes today to draw one by one. A past day is drawn the same way, so the map keeps its shape while the dial turns. */
+  city: boolean;
+  first: MapAnswer["first"];
+}
+/** An opened district's own notes, and the picture they belong to. */
+interface District {
+  scope: string;
+  graph: Graph;
+  of: readonly MapCell[];
+}
+
 /** The view a link asked for (viewLink.ts). Read once: afterwards the address follows the view, not the other way. */
 const opened = decodeView(openedHash());
 const openedReading = READINGS.find((r) => r.id === opened.reading)?.id;
@@ -44,17 +72,22 @@ const openedReading = READINGS.find((r) => r.id === opened.reading)?.id;
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** The notes with their links, up to GRAPH_LIMIT: the whole of a small memory, a part of a large one (only the graph view draws that). */
-  const [graph, setGraph] = useState<Graph | null>(null);
-  /** Every scope, topic and building with its counts. A large memory's map is drawn from them (cityData.ts). */
-  const [cells, setCells] = useState<MapCell[] | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
+  /** Counts up when the memory changed: the picture is asked for again. */
+  const [version, setVersion] = useState(0);
+  /** The past day the reader set, or null for today. The map follows when that day has arrived (`shown.past`). */
+  const [moment, setMoment] = useState<Moment | null>(opened.past && opened.past.day < dayOf(Date.now()) ? opened.past : null);
+  /** Counts up when the day is left from outside the dial, which then starts anew. */
+  const [dialReset, setDialReset] = useState(0);
+  const [visit, setVisit] = useState(lastVisit);
+  const [marking, setMarking] = useState(savedMarking);
   /**
    * The region someone opened, the region the lens is on, and on a large memory the scope whose own notes are on
    * the map. The lens waits for those notes, so a district opens once, in the shape it keeps.
    */
   const [wanted, setWanted] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
-  const [district, setDistrict] = useState<{ scope: string; graph: Graph } | null>(null);
+  const [district, setDistrict] = useState<District | null>(null);
   /** Notes someone asked for by name (search hits, the open note, the journal's changes), with their place. */
   const [asked, setAsked] = useState<ReadonlyMap<string, GraphNode>>(new Map());
   /** The person's walls: the map names them on the projects they hold. Empty while walls are off. */
@@ -79,9 +112,10 @@ export function App() {
   });
   const [view, setView] = useState<View>(opened.view ?? savedView);
   const [depth, setDepth] = useState(opened.depth ?? 0);
-  const [timeStep, setTimeStep] = useState(Math.min(opened.time ?? TIME_STEPS, TIME_STEPS));
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
+  const [checking, setChecking] = useState<{ scope: string | null } | null>(null);
   const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
@@ -96,42 +130,107 @@ export function App() {
 
   const load = useCallback(async () => {
     try {
+      // Walls are an extra on the map: without them (off, or an older server) it shows as before.
       const m = await api.me();
       setMe(m);
-      if (m.linked) {
-        // Walls are an extra on the map: without them (off, or an older server) it shows as before.
-        const whole = (m.stats?.notes ?? 0) <= GRAPH_LIMIT;
-        const [map, w, g] = await Promise.all([api.map(scopes ?? undefined), api.walls().catch(() => ({ walls: [] as Wall[] })), whole ? api.graph(scopes ?? undefined) : null]);
-        // A large memory's part that fits is drawn note by note, like a small memory.
-        setGraph(g ?? (isCity(map.cells) ? null : await api.graph(scopes ?? undefined)));
-        setCells(map.cells);
-        setAsked(new Map());
-        setWalls(w.walls ?? []);
-      }
+      if (!m.linked) return;
+      setWalls((await api.walls().catch(() => ({ walls: [] as Wall[] }))).walls ?? []);
+      setVersion((v) => v + 1);
     } catch (e) {
       setError(String((e as Error).message));
     }
-  }, [scopes]);
+  }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const city = cells !== null && isCity(cells);
+  // The visit lasts while the page is looked at. Someone who comes back to a tab left open starts a new one.
+  useEffect(() => {
+    const beat = () => {
+      if (document.visibilityState === "visible") stillHere();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const last = lastVisit();
+      if (last === visit) return;
+      setVisit(last);
+      void load();
+    };
+    const t = setInterval(beat, 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [visit, load]);
+
+  const cells = shown?.cells ?? null;
+  const graph = shown?.graph ?? null;
+  const city = shown?.city ?? false;
+  const past = shown?.past ?? null;
+  const since = marking && !moment ? visit : null;
+  const whole = (me?.stats?.notes ?? 0) <= GRAPH_LIMIT;
+
+  /** Today's map, kept while the dial turns: it says how a past day is drawn. */
+  const today = useRef<{ version: number; scopes: string[] | null; map: MapAnswer } | null>(null);
+  const loaded = useRef<{ district: District | null; shown: Shown | null }>({ district: null, shown: null });
+  loaded.current = { district, shown };
+  useEffect(() => {
+    if (version === 0) return;
+    let live = true;
+    const asked: Asked = { past: moment, since };
+    const picture = async () => {
+      const kept = moment && today.current?.version === version && today.current.scopes === scopes ? today.current.map : null;
+      const [now, then, notes] = await Promise.all([
+        kept ?? api.map(scopes ?? undefined, { past: null, since }),
+        moment ? api.map(scopes ?? undefined, asked) : null,
+        whole ? api.graph(scopes ?? undefined, asked) : null,
+      ]);
+      const city = !whole && isCity(now.cells);
+      const { cells, first } = then ?? now;
+      const open = city ? loaded.current.district?.scope : undefined;
+      // A large memory's part that fits is drawn note by note, like a small memory. An opened district changes with the map.
+      const [graph, own] = await Promise.all([
+        notes ?? (city ? null : api.graph(scopes ?? undefined, asked)),
+        open !== undefined && cells.some((c) => c.scope === open) ? api.district(open, asked) : null,
+      ]);
+      if (!live) return;
+      today.current = { version, scopes, map: now };
+      setShown({ ...asked, cells, graph, city, first });
+      setDistrict(own && { scope: open!, graph: own, of: cells });
+      setAsked(new Map());
+    };
+    picture().catch((e) => {
+      if (!live) return;
+      const message = String((e as Error).message);
+      if (loaded.current.shown) setNotice(message);
+      else setError(message);
+    });
+    return () => {
+      live = false;
+    };
+  }, [version, scopes, moment, since, whole]);
+
   // The graph view of a large memory draws its most important part, loaded when someone looks at it.
   useEffect(() => {
-    if (!city || view !== "graph" || graph) return;
-    api.graph(scopes ?? undefined).then(setGraph, (e) => setNotice(String((e as Error).message)));
-  }, [city, view, graph, scopes]);
+    if (!shown?.city || view !== "graph" || shown.graph) return;
+    api.graph(scopes ?? undefined, shown).then((graph) => setShown((s) => (s === shown ? { ...s, graph } : s)), (e) => setNotice(String((e as Error).message)));
+  }, [shown, view, scopes]);
 
   useEffect(() => {
-    const scope = city ? cells.find((c) => c.level === "scope" && regionId(c.scope) === wanted)?.scope : undefined;
+    const scope = shown?.city ? shown.cells.find((c) => c.level === "scope" && regionId(c.scope) === wanted)?.scope : undefined;
     let live = true;
-    if (scope !== undefined) {
-      api.district(scope).then(
+    if (shown && scope !== undefined) {
+      const own = loaded.current.district;
+      if (own?.scope === scope && own.of === shown.cells) {
+        setFocus(wanted);
+        return;
+      }
+      api.district(scope, shown).then(
         (graph) => {
           if (!live) return;
-          setDistrict({ scope, graph });
+          setDistrict({ scope, graph, of: shown.cells });
           setFocus(wanted);
         },
         (e) => {
@@ -148,7 +247,8 @@ export function App() {
     // Closed: the marks come back once the lens stands still.
     const t = setTimeout(() => setDistrict(null), LENS_MS);
     return () => clearTimeout(t);
-  }, [city, cells, wanted]);
+    // The cells stand for the picture: the graph view adding its notes to it opens nothing.
+  }, [shown?.cells, wanted]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -197,24 +297,40 @@ export function App() {
     return [...new Set([selected, ...hit, ...(journal ? touched(journal.changes) : [])].filter((id): id is string => Boolean(id)))].slice(0, 100);
   }, [city, selected, result, journal]);
   useEffect(() => {
+    if (!shown) return;
     const unknown = named.filter((id) => !asked.has(id));
     if (unknown.length === 0) return;
     let live = true;
     // What is not on the map (an entity, a note that is gone) is simply not marked on it.
-    api.nodes(unknown).then((g) => {
+    api.nodes(unknown, shown).then((g) => {
       const placed = g.nodes.filter((n) => n.type !== "entity");
       if (live && placed.length) setAsked((before) => new Map([...before, ...placed.map((n) => [n.id, n] as const)]));
     }, () => {});
     return () => {
       live = false;
     };
-  }, [named, asked]);
+  }, [named, asked, shown?.cells]);
 
-  const [now] = useState(() => Date.now());
-  const marks = useMemo(() => (city ? cityGraph(cells, null, [], now) : null), [city, cells, now]);
+  // Search reads today's memory. On a past day the list says which results the map does not know yet, or no longer.
+  const [then, setThen] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    setThen(null);
+    const ids = [...new Set((result?.items ?? []).map((i) => (i.kind === "note" ? i.id : (i.episodeId ?? i.id))))].slice(0, 100);
+    if (!shown?.past || ids.length === 0) return;
+    let live = true;
+    api.nodes(ids, shown).then((g) => live && setThen(new Set(g.nodes.map((n) => n.id))), () => {});
+    return () => {
+      live = false;
+    };
+  }, [result, shown?.cells]);
+
+  const [arrived] = useState(() => Date.now());
+  /** The moment the map stands at: ages count back from it. */
+  const now = past ? endOfDay(past.day) : arrived;
+  const marks = useMemo(() => (cells && city ? cityGraph(cells, null, [], now) : null), [city, cells, now]);
   /** What the current view draws from: the notes, or on a large memory's map its marks and what is opened or asked for. */
   const base = useMemo(
-    () => (city && view === "grove" ? cityGraph(cells, district, named.flatMap((id) => asked.get(id) ?? []), now) : graph),
+    () => (cells && city && view === "grove" ? cityGraph(cells, district, named.flatMap((id) => asked.get(id) ?? []), now) : graph),
     [city, view, cells, district, named, asked, graph, now],
   );
 
@@ -246,16 +362,9 @@ export function App() {
   }, [result, base]);
   const highlight = useMemo(() => (hits ? new Set(hits.keys()) : null), [hits]);
 
-  const timeRange = useMemo(() => {
-    if (city && view === "grove") return spanOf(cells);
-    const ts = (visible?.nodes ?? []).map((n) => (n.t ? Date.parse(n.t) : Number.NaN)).filter(Number.isFinite);
-    return ts.length ? ([Math.min(...ts), Math.max(...ts)] as const) : null;
-  }, [visible, city, view, cells]);
-  const time = timeRange && timeStep < TIME_STEPS ? timeRange[0] + ((timeRange[1] - timeRange[0]) * timeStep) / TIME_STEPS : null;
-
   const reading = useMemo(
-    () => (!visible ? null : marks && cells && view === "grove" ? readCity(visible, marks, cells, readingId, Date.now(), walls) : readGraph(visible, readingId, Date.now(), walls)),
-    [visible, marks, cells, view, readingId, walls],
+    () => (!visible ? null : marks && cells && view === "grove" ? readCity(visible, marks, cells, readingId, now, walls) : readGraph(visible, readingId, now, walls)),
+    [visible, marks, cells, view, readingId, walls, now],
   );
   // A picked class whose last node left the map (another scope, the review filter) no longer dims anything.
   const only = useMemo<ReadonlySet<string>>(() => new Set(reading ? reading.swatches.filter((s) => picked.has(s.key)).map((s) => s.key) : []), [reading, picked]);
@@ -280,6 +389,7 @@ export function App() {
     try {
       const { changes } = await api.dreams();
       setJournal({ changes, more: changes.length === DREAMS_PAGE });
+      setChecking(null);
       setSelected(null);
       setResult(null);
     } catch (err) {
@@ -307,8 +417,17 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const toggleChecklist = () => {
+    const projects = scopes?.filter((s) => s.startsWith("project:"));
+    setChecking(checking ? null : { scope: projects?.length === 1 ? projects[0]! : null });
+    setJournal(null);
+    setImporting(null);
+    setSelected(null);
+    setResult(null);
+  };
   const openFolder = (picked: { name: string; files: Picked[] }) => {
     setImporting(picked);
+    setChecking(null);
     setJournal(null);
     setSelected(null);
     setResult(null);
@@ -367,7 +486,7 @@ export function App() {
     only: [...only],
     scopes,
     depth,
-    time: timeStep < TIME_STEPS ? timeStep : null,
+    past: moment,
     review: reviewOnly,
     note: selected,
     journal: Boolean(journal),
@@ -420,6 +539,18 @@ export function App() {
   }
 
   const stats = me.stats;
+  const inScopes = (count: (c: MapCell) => number) => (cells ?? []).reduce((n, c) => n + (c.level === "scope" ? count(c) : 0), 0);
+  const disputed = past ? inScopes((c) => c.states.disputed ?? 0) : (stats?.disputed ?? 0);
+  const waiting = Boolean(shown) && (moment?.day !== past?.day || moment?.clock !== past?.clock);
+  const clockSays = past?.clock === "true" ? "true" : "known";
+  const chooseMarking = (on: boolean) => {
+    setMarking(on);
+    try {
+      localStorage.setItem(MARKING_KEY, on ? "on" : "off");
+    } catch {
+      // Private mode: the choice lasts for this visit.
+    }
+  };
   const empty = base && base.nodes.length === 0;
 
   return (
@@ -457,10 +588,11 @@ export function App() {
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result || journal)}
+            rightPanel={Boolean(selected || result || journal || checking)}
             depth={depth}
             onDepthChange={setDepth}
-            time={time}
+            marking={Boolean(shown?.since)}
+            past={past !== null}
             reading={reading}
             only={only}
           />
@@ -470,7 +602,13 @@ export function App() {
             <MemoryGraph graph={forceGraph} highlight={highlight} selected={selected} onSelect={setSelected} reducedMotion={reducedMotion} rightPanel={Boolean(selected || result)} />
           </Suspense>
         )}
-        {empty && (
+        {empty && past && (
+          <div className="empty">
+            <p className="label">{sayDay(past.day)}</p>
+            <p>{past.clock === "true" ? "Nothing in this memory was true yet on this day." : "This memory held nothing yet on this day."} Turn the dial to a later one.</p>
+          </div>
+        )}
+        {empty && !past && (
           <div className="empty">
             <p className="label">nothing remembered yet</p>
             <p>Give an agent an API key and let it write its first episode, or note something about yourself on the left.</p>
@@ -493,6 +631,7 @@ export function App() {
         </form>
         <div className="who">
           <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
+          {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
             ref={folderInput}
@@ -523,13 +662,10 @@ export function App() {
                 <span className="label">canopy · below ground</span>
                 <input type="range" min={0} max={1} step={0.01} value={depth} onChange={(e) => setDepth(Number(e.target.value))} aria-label="Depth: canopy to below ground" />
               </label>
-              {timeRange && (
-                <label>
-                  <span className="label">{time === null ? "all time" : `until ${new Date(time).toLocaleDateString()}`}</span>
-                  <input type="range" min={0} max={TIME_STEPS} step={1} value={timeStep} onChange={(e) => setTimeStep(Number(e.target.value))} aria-label="Time: show memory as it was" />
-                </label>
-              )}
             </div>
+          )}
+          {shown && (
+            <Dial key={dialReset} first={shown.first} moment={moment} onMoment={setMoment} waiting={waiting} since={visit} changed={shown.since ? inScopes((c) => c.changed ?? 0) : null} marking={marking} onMarking={chooseMarking} />
           )}
         </section>
         <section>
@@ -542,10 +678,10 @@ export function App() {
             ))}
           </div>
         </section>
-        {stats && stats.disputed > 0 && (
+        {(disputed > 0 || reviewOnly) && (
           <section>
             <button className={`review${reviewOnly ? " on" : ""}`} onClick={() => setReviewOnly(!reviewOnly)}>
-              <span className="seed" /> {stats.disputed} {stats.disputed === 1 ? "memory contradicts" : "memories contradict"} another one
+              <span className="seed" /> {disputed.toLocaleString()} {past ? (disputed === 1 ? "memory contradicted" : "memories contradicted") : disputed === 1 ? "memory contradicts" : "memories contradict"} another one
               <span className="muted">{reviewOnly ? "Show everything" : "Review"}</span>
             </button>
           </section>
@@ -598,6 +734,7 @@ export function App() {
                   </button>
                 </li>
               ))}
+              {shown?.since && <li className="static"><i className="rim" />new or reworded since your last visit</li>}
               <li className="static"><i className="ring" />shared by several scopes, below ground</li>
             </ul>
             {only.size > 0 && <button className="link" onClick={() => setOnly(new Set())}>Show everything</button>}
@@ -617,7 +754,7 @@ export function App() {
         )}
         {stats && (
           <section>
-            <h2 className="label">memory</h2>
+            <h2 className="label">{past ? "memory today" : "memory"}</h2>
             <dl className="stats">
               <dt>notes</dt><dd>{stats.notes}</dd>
               <dt>conversations</dt><dd>{stats.episodes}</dd>
@@ -626,6 +763,19 @@ export function App() {
               <dt>replaced</dt><dd>{stats.superseded}</dd>
               <dt>last reflection</dt><dd>{stats.lastReflection ? new Date(Number(stats.lastReflection)).toLocaleDateString() : "never"}</dd>
             </dl>
+          </section>
+        )}
+        {(me.scopes ?? []).some((s) => s.startsWith("project:")) && (
+          <section>
+            <h2 className="label">before you hand over</h2>
+            <p className="muted small">See what somebody else would find in one of your projects, and what is still only in your head.</p>
+            <button
+              className="btn ghost"
+              aria-pressed={checking !== null}
+              onClick={toggleChecklist}
+            >
+              {checking ? "Close the checklist" : "Look through a project"}
+            </button>
           </section>
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
@@ -642,13 +792,14 @@ export function App() {
             </span>
             <button className="close" onClick={() => setResult(null)} aria-label="Close results">×</button>
           </header>
+          {past && <p className="muted small">Search reads today's memory. The map shows {sayDay(past.day)}.</p>}
           {result.items.length === 0 && <p className="muted">Nothing matches. Try other words, or include more scopes.</p>}
           <ol>
             {result.items.map((i) => (
               <li key={i.id}>
                 <button onClick={() => setSelected(i.kind === "atom" || highlight?.has(i.id) ? i.id : (i.episodeId ?? i.id))}>
                   <span className="score" style={{ width: `${Math.round((i.score ?? 0) * 100)}%` }} />
-                  <span className="meta label">{i.kind === "chunk" ? "conversation" : i.noteKind} · {i.scope} · {(i.score ?? 0).toFixed(2)}</span>
+                  <span className="meta label">{i.kind === "chunk" ? "conversation" : i.noteKind} · {i.scope} · {(i.score ?? 0).toFixed(2)}{then && i.kind !== "atom" && !then.has(i.kind === "note" ? i.id : (i.episodeId ?? i.id)) ? ` · not ${clockSays} that day` : ""}</span>
                   <span className="text">{i.content}</span>
                 </button>
               </li>
@@ -671,9 +822,24 @@ export function App() {
 
       {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onAnswerReason={answerReason} onClose={() => setJournal(null)} />}
 
+      {checking && !selected && !result && !journal && (
+        <Checklist
+          scope={checking.scope}
+          onScope={(scope) => setChecking({ scope })}
+          onSelect={setSelected}
+          onChanged={(msg) => {
+            setNotice(msg);
+            void load();
+          }}
+          onError={setNotice}
+          onClose={() => setChecking(null)}
+        />
+      )}
+
       {selected && (
         <DetailPanel
           id={selected}
+          past={past}
           onClose={() => setSelected(null)}
           onSelect={setSelected}
           onChanged={(msg) => {
@@ -683,8 +849,16 @@ export function App() {
         />
       )}
 
-      {city && view === "grove" && !district && <p className="truncated label">{notesIn(cells).toLocaleString()} notes · one leaf stands for about {unitOf(notesIn(cells)).toLocaleString()} · open a district to see its own</p>}
+      {cells && city && view === "grove" && !district && <p className="truncated label">{notesIn(cells).toLocaleString()} notes{past ? ` ${clockSays} on ${sayDay(past.day)}` : ""}{unitOf(notesIn(cells)) > 1 ? ` · one leaf stands for about ${unitOf(notesIn(cells)).toLocaleString()} · open a district to see its own` : ""}</p>}
+      {past && !city && cells && !empty && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
       {(!city || view === "graph") && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
+      {past && (
+        // A small screen has no side panel, so no dial: a link to a past day still needs a way out of it.
+        <p className="past-day label">
+          as of {sayDay(past.day)}{" "}
+          <button type="button" className="link" onClick={() => { setMoment(null); setDialReset((n) => n + 1); }}>Back to today</button>
+        </p>
+      )}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
   );
