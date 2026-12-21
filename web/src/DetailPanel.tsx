@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { TRUST_COLOR } from "./colors";
+import { DecisionCard } from "./Decision";
+import { ReviseForm } from "./Journal";
 import { STORY_KINDS, type Step, storyOf } from "./story";
 import type { Detail, Neighbour } from "./types";
 
@@ -28,12 +30,14 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmForget, setConfirmForget] = useState(false);
+  const [revising, setRevising] = useState(false);
 
   useEffect(() => {
     let live = true;
     setDetail(null);
     setError(null);
     setConfirmForget(false);
+    setRevising(false);
     api.detail(id).then((d) => live && setDetail(d)).catch((e) => live && setError(String(e.message)));
     return () => {
       live = false;
@@ -51,6 +55,30 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
     setDetail(await api.detail(id));
   };
 
+  const reload = () => void api.detail(id).then(setDetail).catch((e) => setError(String(e.message)));
+  const failed = (e: unknown) => onChanged(`Not changed: ${(e as Error).message}.`);
+  const revise = async (content: string) => {
+    try {
+      const { note } = await api.revise(id, content);
+      onChanged("Saved. Your words took the place of the old note, which stays in its history.");
+      onSelect(note);
+    } catch (e) {
+      failed(e);
+    }
+  };
+  const answer = async (seq: number, content?: string) => {
+    try {
+      const { note } = await api.answerReason(seq, content);
+      onChanged(content === undefined ? "Kept. The decision stands." : "Revised. The new decision took the place of the old one, which stays in its history.");
+      if (note === id) reload();
+      else onSelect(note);
+    } catch (e) {
+      failed(e);
+      reload();
+    }
+  };
+  const isDecision = detail?.type === "note" && (detail.item.noteKind === "decision" || Boolean(detail.reasons?.length));
+
   return (
     <aside className="detail" aria-label="Details">
       <button className="close" onClick={onClose} aria-label="Close details">×</button>
@@ -59,7 +87,7 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
       {detail && (detail.type === "note" || detail.type === "chunk") && (
         <>
           <p className="label">{detail.type === "note" ? `${detail.item.noteKind} · ${detail.item.scope}` : `conversation excerpt · ${detail.item.scope}`}</p>
-          <p className="content">{detail.item.content}</p>
+          {revising ? <ReviseForm was={detail.item.content} save={isDecision ? "Save the new decision" : "Save the new note"} label="The note as it reads now" onSave={(t) => void revise(t)} onCancel={() => setRevising(false)} /> : <p className="content">{detail.item.content}</p>}
           {detail.item.status !== "active" && (
             <p className={`status ${detail.item.status}`}>
               {detail.item.status === "disputed" && "This contradicts another memory. Confirm the one that is right."}
@@ -67,6 +95,7 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
               {detail.item.status === "archived" && "Archived after a year without use. Still stored, no longer recalled."}
             </p>
           )}
+          {isDecision && <DecisionCard detail={detail} onSelect={onSelect} onReload={reload} onAnswer={(seq, content) => void answer(seq, content)} onError={(m) => failed(new Error(m))} />}
           <dl className="facts">
             <dt>source</dt>
             <dd><i className="dot" style={{ background: TRUST_COLOR[detail.item.trust] }} />{TRUST_LABEL[detail.item.trust] ?? detail.item.trust}</dd>
@@ -78,10 +107,13 @@ export function DetailPanel({ id, onClose, onSelect, onChanged }: { id: string; 
           </dl>
           <Entities list={detail.entities} onSelect={onSelect} />
           {detail.type === "note" && <Story steps={storyOf(detail)} onSelect={onSelect} />}
-          <Neighbours list={detail.type === "note" ? detail.neighbours.filter((n) => !STORY_KINDS.has(n.kind)) : detail.neighbours} onSelect={onSelect} />
+          <Neighbours list={detail.type === "note" ? detail.neighbours.filter((n) => !STORY_KINDS.has(n.kind) && !(isDecision && n.kind === "supports" && n.direction === "in")) : detail.neighbours} onSelect={onSelect} />
           <div className="actions">
             {detail.type === "note" && (detail.item.trust !== "user_explicit" || detail.item.status === "disputed") && (
               <button className="btn" onClick={confirm}>Confirm</button>
+            )}
+            {detail.type === "note" && detail.item.status !== "superseded" && !revising && (
+              <button className="btn ghost" onClick={() => setRevising(true)}>Revise</button>
             )}
             <ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} />
           </div>

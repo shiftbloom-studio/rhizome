@@ -19,7 +19,7 @@ The work comes in waves. This page lists the state of each piece.
 | Export sections: links, the dream journal, the ledger | merged (#134) |
 | The whole memory as one HTML file that opens offline | PR #138 (open) |
 | Map at a million notes: cells with stable ids and stored sites, an overview that is not sent note by note, leaves that load when a district opens | server side merged (#141, `src/map.ts`); the explorer still draws from the graph endpoint |
-| Decisions keep their reasons: a link kind (`supports`), one question when a reason changes, links in the export | in review. Next: reasons through MCP, a decision card in the explorer |
+| Decisions keep their reasons: a link kind (`supports`), one question when a reason changes, links in the export | in review, with the decision card in the explorer. Next: reasons through MCP |
 | Typed or reported: every note says whether the person typed it or an agent reported it | not started, same naming question |
 
 ## Wave 2 and later

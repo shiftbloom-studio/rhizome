@@ -124,6 +124,23 @@ describe("reasons of decisions", () => {
     expect(open()).toMatchObject([{ note: d, other: null }]);
   });
 
+  it("revises a note by hand: the old one becomes history, its decisions are asked, a decision takes its reasons along", async () => {
+    const a = await add("The team is two people.");
+    const d = await add("We work without tickets.", [a]);
+    const made = await mo.revise(me, a, "The team is nine people.");
+    const b = (made as { note: string }).note;
+    expect(open()).toMatchObject([{ note: d, was: a, other: b }]);
+    const card = (await mo.detail(me, d)) as { reasons: unknown[]; questions: unknown[] };
+    expect(card.reasons).toMatchObject([{ id: a, status: "superseded", earlier: false }]);
+    expect(card.questions).toHaveLength(1);
+    const e = ((await mo.revise(me, d, "We use tickets.")) as { note: string }).note;
+    expect(open()).toEqual([]);
+    expect(links(e)).toEqual([b]);
+    expect(await mo.revise(me, d, "Too late.")).toMatchObject({ revised: false });
+    const reader: Client = { ...me, grants: { read: ["project:*"], write: [] } };
+    await expect(mo.revise(reader, e, "Not mine to change.")).rejects.toThrow();
+  });
+
   it("keeps reasons a client may not read to itself", async () => {
     const secret = await add("The salary budget is 1.", undefined, "agent:hr");
     const d = await add("We hire one person.", [secret]);
