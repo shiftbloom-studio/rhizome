@@ -30,7 +30,7 @@ Someone goes on leave, and a colleague needs what they know about one project. I
 
 * The profile (`user`), the private notes of agents (`agent:<name>`), topics and every other project
 * Raw conversations and excerpts. A note only says that it came from a conversation.
-* Notes a [wall](../README.md) holds back from the project, and every wording that quotes one: earlier and later versions, and roundups
+* Notes a [wall](../README.md) holds back from the project, and every wording that quotes one: earlier and later versions, and roundups. They stay out when the held note is forgotten or a merge with it is undone, too.
 * The rest of the memory's working data: dream journal, ledger, standing orders, activity log
 
 Before opening a project, look through it. Whatever an agent filed there is part of it, also a personal remark in a project note. Dreaming can reword a note with the help of related notes, and the result stays in its project. A colleague can copy what they have read, and ending a share does not undo that.

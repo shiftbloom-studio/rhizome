@@ -101,6 +101,7 @@ beforeEach(async () => {
   d.prepare("INSERT INTO blocks (scope, label, value, char_limit, updated_at, updated_by) VALUES ('project:billing', 'summary', 'SECRET-summary: Ana has a doctor.', 1500, 5, 'system:reflection'), ('project:billing', 'scratch', 'SECRET-scratch', 1500, ?, 'c1')").run(Date.now() + DAY);
   d.prepare("INSERT INTO entities (id, name, key, type, mentions, first_seen, last_seen) VALUES ('e1', 'SECRET-doctor', 'x', 'person', 4, 1, 1)").run();
   d.prepare("UPDATE items SET topic = 'e1' WHERE id IN (?, ?)").run(ids.held!, ids.invoice!);
+  d.prepare("INSERT INTO mentions (ref, entity_id) VALUES (?, 'e1')").run(ids.invoice!);
   d.prepare("UPDATE map_cells SET top = '[\"SECRET-top\"]', top_at = 5 WHERE scope = 'project:billing'").run();
   await mo().openLoop(web, { scope: "project:billing", content: "Ask the bank about SEPA." });
   await mo().openLoop(web, { scope: "profile", content: "SECRET-loop: call the doctor." });
@@ -203,6 +204,31 @@ describe("what a colleague can read", () => {
     const later = Date.now() + 1000;
     d.prepare("INSERT INTO blocks (scope, label, value, char_limit, updated_at, updated_by) VALUES ('project:billing', 'summary', 'Invoices, then dunning.', 1500, ?, 'system:reflection') ON CONFLICT DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(later);
     expect(await json(as("ben", `/shared/${id}`))).toMatchObject({ summary: { text: "Invoices, then dunning." } });
+  });
+
+  it("keeps closed what was tied to a held note after the tie is gone", async () => {
+    const id = await share();
+    const d = db();
+    const held = d.prepare("SELECT seq FROM promotions WHERE state = 'held'").get() as { seq: number };
+    const earlier = (await mo().addNote(web, { scope: "project:billing", content: "SECRET-earlier: Ana sees the doctor on Tuesday, invoices later." })).id;
+    d.prepare("UPDATE items SET status = 'superseded', superseded_by = ? WHERE id = ?").run(ids.held!, earlier);
+    d.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES (?, ?, 'supersedes', 1, 1)").run(ids.held!, earlier);
+    d.prepare("INSERT INTO dream_changes (at, scope, action, note, other, detail, state) VALUES (1, 'project:billing', 'merge', ?, ?, '{}', 'done')").run(ids.double!, ids.held!);
+    const { seq } = d.prepare("SELECT MAX(seq) AS seq FROM dream_changes").get() as { seq: number };
+    const check = async (step: string, ...closed: string[]) => {
+      const seen = [await json(as("ben", `/shared/${id}`)), await json(as("ben", `/shared/${id}/search`, "POST", { query: "doctor invoices SECRET", limit: 50 }))];
+      expect(JSON.stringify(seen), step).not.toContain("SECRET");
+      for (const x of closed) {
+        expect(d.prepare("SELECT status FROM items WHERE id = ?").get(x), step).toEqual({ status: "active" });
+        expect((await as("ben", `/shared/${id}/note?id=${x}`)).status, step).toBe(404);
+      }
+    };
+    expect(await mo().undoDream(web, seq)).toEqual({ undone: true });
+    await check("the merge is undone", ids.double!);
+    await mo().decideHeld(web, held.seq, "release");
+    await mo().forget(web, ids.held!);
+    // Forgetting the note in the profile makes the version it had replaced current again.
+    await check("the note is forgotten", ids.double!, earlier);
   });
 
   it("leaves one audit row per read and changes nothing else in the holder's memory", async () => {

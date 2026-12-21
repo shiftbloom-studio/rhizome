@@ -2068,7 +2068,7 @@ export class MemoryObject extends DurableObject<Env> {
       let atoms = 0;
       this.ctx.storage.transactionSync(() => {
         atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
-        for (const n of notes) this.dropNote(n.id, now, dropped);
+        this.keepWithheld(() => notes.forEach((n) => this.dropNote(n.id, now, dropped)));
         for (const c of chunks) this.dropDerived(c);
         this.dropDerived(id);
         this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
@@ -2105,7 +2105,7 @@ export class MemoryObject extends DurableObject<Env> {
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
       dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
-      this.dropNote(target, now, dropped);
+      this.keepWithheld(() => this.dropNote(target, now, dropped));
       this.audit(client, "forget.item", { id });
       this.dropOrphanEntities();
       this.dropThoughts();
@@ -5011,6 +5011,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Removes derived rows of an item or episode before it is deleted. */
   private dropDerived(id: string): void {
+    this.sql.exec("DELETE FROM withheld WHERE item_id = ?", id);
     this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", id);
     this.sql.exec("DELETE FROM links WHERE src = ? OR dst = ?", id, id);
     this.sql.exec("DELETE FROM mentions WHERE ref = ?", id);
@@ -7085,7 +7086,7 @@ export class MemoryObject extends DurableObject<Env> {
     const other = c.other == null ? "" : String(c.other);
     const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string };
     const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
-    this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
         // The duplicate is a note of its own again, with what the merge moved to the kept note.
         const dup = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
@@ -7134,7 +7135,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
       // Ids only, like the rest of the log.
       this.audit(client, "dream.undo", { change: seq, action: c.action, note, ...(other ? { other } : {}) });
-    });
+    }));
     this.queueRecords();
     await this.kick();
     return { undone: true };
@@ -7157,7 +7158,7 @@ export class MemoryObject extends DurableObject<Env> {
     ];
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     let kept = 0;
-    this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       for (const id of ids) {
         const n = this.sql.exec("SELECT scope FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
         if (!n) continue;
@@ -7180,7 +7181,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
       this.dropOrphanEntities();
       this.dropThoughts();
-    });
+    }));
     this.afterDrop(dropped);
     this.queueRecords();
     await this.kick();
@@ -7315,6 +7316,23 @@ export class MemoryObject extends DurableObject<Env> {
   private requirePerson(client: Client): void {
     this.userId(client);
     if (client.id !== `web:${client.userId}`) throw new Error("only the person can share a project, in the explorer");
+  }
+
+  /**
+   * Runs a write that can cut a note loose from a held one: forgetting the held note, or undoing a merge or
+   * a replacement. What was closed to guests because of that tie stays closed. Inside the caller's transaction.
+   */
+  private keepWithheld(write: () => void): void {
+    const hidden = () =>
+      this.sql
+        .exec("SELECT DISTINCT from_scope AS scope FROM promotions WHERE state IN ('held', 'released') UNION SELECT DISTINCT i.scope FROM withheld w JOIN items i ON i.id = w.item_id")
+        .toArray()
+        .flatMap((r) => guestView(this.sql, String(r.scope)).hidden);
+    const before = hidden();
+    write();
+    if (!before.length) return;
+    const after = new Set(hidden());
+    for (const id of before) if (!after.has(id)) this.sql.exec("INSERT OR IGNORE INTO withheld (item_id) SELECT id FROM items WHERE id = ?", id);
   }
 
   private guestEntry(share: string): GuestEntry | null {

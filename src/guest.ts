@@ -11,7 +11,7 @@
 // Nothing here writes: reading as a guest must not change the holder's memory. The one audit row per read
 // is written by MemoryObject.guestRead.
 
-import { cellNotes, decodeCursor, encodeCursor, mapCells, scopeCell, topicCell, type MapCell } from "./map";
+import { buildingCell, cellNotes, decodeCursor, encodeCursor, mapCells, scopeCell, topicCell, type MapCell } from "./map";
 import { ftsQuery } from "./text";
 
 export type GuestRequest =
@@ -63,14 +63,13 @@ export interface View {
   names: boolean;
   /** Texts made from the project's notes (summary, names on a cell) may be shown when written after this time; null: not at all. */
   summaryAfter: number | null;
-  /** When a note last left the project for the person's profile; 0: never. */
-  decidedAt: number;
 }
 
 /** Works out what of a project a guest may see. */
 export function guestView(sql: SqlStorage, scope: string): View {
   const seeds = sql.exec("SELECT item_id, state, decided_at FROM promotions WHERE from_scope = ? AND state IN ('held', 'released')", scope).toArray();
-  const hidden = new Set(seeds.map((r) => String(r.item_id)));
+  const kept = sql.exec("SELECT w.item_id FROM withheld w JOIN items i ON i.id = w.item_id WHERE i.scope = ?", scope).toArray();
+  const hidden = new Set([...seeds, ...kept].map((r) => String(r.item_id)));
   // Rollups quote their members; one that quotes a note that is gone from the project is not shown either.
   const rollups = sql
     .exec(
@@ -113,7 +112,7 @@ export function guestView(sql: SqlStorage, scope: string): View {
   // The summary is written from current notes. After a decision it has to be written anew to be shown.
   const quoted = inScope.some((r) => undecided.has(String(r.id)) || r.status === "active" || r.status === "disputed");
   const decided = Math.max(0, ...seeds.map((r) => Number(r.decided_at ?? 0)));
-  return { scope, hidden: inScope.map((r) => String(r.id)), names: inScope.length === 0, summaryAfter: quoted ? null : decided, decidedAt: decided };
+  return { scope, hidden: inScope.map((r) => String(r.id)), names: inScope.length === 0, summaryAfter: quoted ? null : decided };
 }
 
 /** One note of the project, or undefined when it is not there for a guest. */
@@ -122,21 +121,50 @@ function visible(sql: SqlStorage, view: View, id: string): Row | undefined {
   return sql.exec("SELECT * FROM items WHERE id = ? AND kind = 'note' AND scope = ? AND status != 'archived'", id, view.scope).toArray()[0];
 }
 
-function cell(c: MapCell, names: boolean, top: boolean) {
+function cell(c: MapCell, names: boolean, top: string[]) {
   const { archived: _archived, ...states } = c.states;
   return {
     id: c.id, parent: c.parent, level: c.level,
     ...(c.kind === undefined ? {} : { kind: c.kind }),
     // Kinds and "other" are rhizome's own words; a topic is named after something the notes mention.
     label: names || c.level === "building" || c.id === scopeCell(c.scope) || c.id === topicCell(c.scope, "~") ? c.label : null,
-    top: top ? c.top : [],
+    top,
     ord: c.ord, site: c.site, notes: c.notes, states, sources: c.sources, ...(c.kinds ? { kinds: c.kinds } : {}), ages: c.ages, from: c.from, to: c.to,
   };
 }
 
+/**
+ * The names a guest may read on the map, taken from the notes as they are now. The names kept on the cells are
+ * a night old: they can still name what only a forgotten note mentioned.
+ */
+function guestNames(sql: SqlStorage, view: View): { tops: Map<string, string[]>; topics: Set<string> } {
+  const topics = new Set<string>();
+  const counts = new Map<string, Map<string, number>>();
+  for (const r of sql
+    .exec(
+      `SELECT i.topic, COALESCE(i.note_kind, 'note') AS kind, e.id, e.name, COUNT(*) AS n FROM items i
+       JOIN mentions m ON m.ref = i.id JOIN entities e ON e.id = m.entity_id
+       WHERE i.kind = 'note' AND i.scope = ? AND i.status != 'archived' AND i.id NOT IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3`,
+      view.scope, JSON.stringify(view.hidden),
+    )
+    .toArray()) {
+    const topic = String(r.topic), name = String(r.name);
+    if (r.id === r.topic) {
+      topics.add(topic);
+      continue;
+    }
+    for (const id of [topicCell(view.scope, topic), buildingCell(view.scope, topic, String(r.kind))]) {
+      const names = counts.get(id) ?? new Map<string, number>();
+      counts.set(id, names.set(name, (names.get(name) ?? 0) + Number(r.n)));
+    }
+  }
+  const tops = new Map([...counts].map(([id, names]) => [id, [...names].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([name]) => name)] as const));
+  return { tops, topics };
+}
+
 export function guestOverview(sql: SqlStorage, view: View, opts: { loops: boolean; summaryBy: string }) {
-  const fresh = new Set(sql.exec("SELECT id FROM map_cells WHERE scope = ? AND top_at > ?", view.scope, view.decidedAt).toArray().map((r) => String(r.id)));
-  const cells = mapCells(sql, [view.scope], Date.now(), view.hidden).map((c) => cell(c, view.names, view.names && fresh.has(c.id)));
+  const { tops, topics } = view.names ? guestNames(sql, view) : { tops: new Map<string, string[]>(), topics: new Set<string>() };
+  const cells = mapCells(sql, [view.scope], Date.now(), view.hidden).map((c) => cell(c, c.topic !== undefined && topics.has(c.topic), tops.get(c.id) ?? []));
   const summary = view.summaryAfter === null
     ? undefined
     : sql.exec("SELECT value, updated_at FROM blocks WHERE scope = ? AND label = 'summary' AND updated_by = ? AND updated_at > ?", view.scope, opts.summaryBy, view.summaryAfter).toArray()[0];
