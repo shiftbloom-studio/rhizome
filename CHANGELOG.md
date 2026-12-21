@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The explorer shows atoms in search, opens them with their fields and links, and can forget them.
 - `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.
 - Receipts for notes: one HTML file with the note, its entry in the write chain and the seal of that day. It prints, and it checks itself offline. `/check.html` checks any receipt without a network, and `GET /v1/memory/items/:id/receipt` returns one as JSON.
