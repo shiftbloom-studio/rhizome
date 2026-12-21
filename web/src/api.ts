@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MapCell, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import { type Asked, timeQuery } from "./moment";
+import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 /** One request to the explorer's API. An error carries the HTTP status. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -60,12 +61,12 @@ export const api = {
   exportAll,
   saveReceipt,
   me: () => call<Me>("GET", "/me"),
-  graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
-  map: (scopes?: string[]) => call<{ cells: MapCell[] }>("GET", `/map${scopes?.length ? `?${new URLSearchParams({ scopes: scopes.join(",") })}` : ""}`),
+  graph: (scopes: string[] | undefined, time: Asked) => call<Graph>("GET", graphPath(scopes, timeQuery(time))),
+  map: (scopes: string[] | undefined, time: Asked) => call<MapAnswer>("GET", `/map?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...timeQuery(time) })}`),
   /** The notes, conversations and links to draw for one opened scope of a large memory. */
-  district: (scope: string) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope })}`),
-  /** Named notes and conversations with their place on the map. */
-  nodes: (ids: string[]) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(",") })}`),
+  district: (scope: string, time: Asked) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope, ...timeQuery(time) })}`),
+  /** Named notes and conversations with their place on the map; on a past day only those that stood on it. */
+  nodes: (ids: string[], time: Asked) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(","), ...timeQuery(time) })}`),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),

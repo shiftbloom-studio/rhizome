@@ -296,7 +296,8 @@ export function SharedProject({ id }: { id: string }) {
             rightPanel={false}
             depth={depth}
             onDepthChange={setDepth}
-            time={null}
+            marking={false}
+            past={false}
             reading={map.reading}
             only={NONE}
             walls={[]}
