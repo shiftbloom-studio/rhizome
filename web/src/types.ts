@@ -250,7 +250,7 @@ export interface MovePreview {
   /** Summaries of dreaming that quote it: deleted. */
   summaries: number;
   /** What stays in the project and says the same. */
-  alike: { id: string; type: "note" | "block" | "loop" | "order"; label: string }[];
+  alike: { id: string; type: "note" | "block" | "loop" | "order" | "atom"; label: string }[];
 }
 
 export interface DreamChange {

@@ -177,7 +177,7 @@ function MoveButton({ id, onSelect, onMoved }: { id: string; onSelect: (id: stri
   return (
     <div className="move">
       <p className="sub">
-        Nobody who reads only {plan.from} will find this note any more. Every agent that reads your profile will.
+        Nobody who reads only {plan.from} will find this note any more. Every agent that reads your profile will. Past days of the map show it in your profile too, and no longer in the project.
         {plan.notes > 1 ? ` Its ${n(plan.notes - 1, "other version goes", "other versions go")} along.` : ""}
         {plan.conversations ? ` ${n(plan.conversations, "conversation that holds it leaves", "conversations that hold it leave")} the project too and can then be read only here.` : ""}
         {plan.others ? ` ${n(plan.others, "other note", "other notes")} taken from there ${plan.others === 1 ? "stays" : "stay"}.` : ""}

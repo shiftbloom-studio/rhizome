@@ -38,7 +38,14 @@ async function seen(): Promise<string> {
   const out: unknown[] = [mo.dreams(colleague), mo.map(colleague, [SHOP]), mo.graph(colleague, [SHOP]), mo.listBlocks(colleague, [SHOP]), mo.listEpisodes(colleague, [SHOP]), mo.context(colleague, [SHOP] as never)];
   for (const q of [SECRET, "Zanzibar", "leaving spring"]) out.push(await mo.recall(colleague, { query: q, scopes: [SHOP], limit: 20 }));
   for (const id of ids) out.push(await mo.detail(colleague, id), await mo.getEpisode(colleague, id));
-  for (const section of ["conversations", "links", "dreams"] as const) out.push(await mo.exportSection(colleague, section));
+  // The map from cells, today and on a past day, with every note an opened topic or building lists.
+  out.push(mo.mapDistrict(colleague, SHOP), mo.mapNodes(colleague, [SHOP], ids));
+  for (const at of [{}, ...(["known", "true"] as const).map((clock) => ({ asOf: { at: Date.now() + 1, clock } }))]) {
+    const map = mo.map(colleague, [SHOP], at);
+    out.push(map);
+    for (const c of map.cells) out.push(mo.mapNotes(colleague, [SHOP], c.id, undefined, 100, at));
+  }
+  for (const section of ["conversations", "links", "dreams", "ledger"] as const) out.push(await mo.exportSection(colleague, section));
   // And what is stored under the project, for readers that come later.
   for (const t of ["items", "episodes", "blocks", "block_versions", "dream_changes", "atoms", "loops"]) out.push(db.prepare(`SELECT * FROM ${t} WHERE scope = ?`).all(SHOP));
   return JSON.stringify(out);
@@ -87,6 +94,9 @@ describe("moving a note to the profile", () => {
     expect(res).toMatchObject({ from: SHOP, to: "profile", notes: 3, conversations: 1 });
     expect(await leaks()).toEqual([]);
 
+    // A past day counts it in the profile and no longer in the project.
+    const on = (scope: string) => mo.map(me, [scope], { asOf: { at: Date.now() + 1, clock: "known" } }).cells.find((c) => c.level === "scope")?.notes;
+    expect([on(SHOP), on("profile")]).toEqual([3, 1]);
     for (const id of [p.note, p.old, p.twin]) expect(row(id)?.scope).toBe("profile");
     for (const id of [p.till, p.hours, p.decision]) expect(row(id)).toEqual({ scope: SHOP, status: "active" });
     // The conversation is the person's alone: not in the project, and not in the profile every agent reads.

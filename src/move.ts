@@ -10,7 +10,7 @@
 //                    than the note.
 //   derived texts    summaries of dreaming, the project digest and journal rows that name the note next
 //                    to notes that stay: deleted, because they quote it
-//   what is alike    other notes, blocks, loops and orders of the project that say the same: they were
+//   what is alike    other notes, atoms, blocks, loops and orders of the project that say the same: they were
 //                    written on their own, so they stay and are listed for the person to decide
 
 /** Fewer words than this are no quote: they turn up everywhere. */
@@ -32,7 +32,7 @@ export interface MovePlan {
 
 export interface Alike {
   id: string;
-  type: "note" | "block" | "loop" | "order";
+  type: "note" | "block" | "loop" | "order" | "atom";
   label: string;
 }
 
@@ -182,6 +182,17 @@ export function alikeIn(sql: SqlStorage, plan: MovePlan, scope: string, similari
           `SELECT i.id, i.content AS label FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
            WHERE items_fts MATCH ?1 AND i.kind = 'note' AND i.scope = ?2 AND i.id NOT IN (SELECT value FROM json_each(?3)) LIMIT ?4`,
           words, scope, list, MAX_ALIKE,
+        )
+        .toArray(),
+    );
+    // Atoms that say more than the note were made on their own; those that say just this went along.
+    add(
+      "atom",
+      sql
+        .exec(
+          `SELECT a.id, a.claim AS label FROM atoms_fts JOIN atoms a ON a.seq = atoms_fts.rowid
+           WHERE atoms_fts MATCH ?1 AND a.scope = ?2 AND a.id NOT IN (SELECT value FROM json_each(?3)) LIMIT ?4`,
+          words, scope, JSON.stringify(plan.atoms), MAX_ALIKE,
         )
         .toArray(),
     );
