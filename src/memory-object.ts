@@ -623,6 +623,12 @@ export class MemoryObject extends DurableObject<Env> {
     return 19;
   }
 
+  /** For the health check (src/health.ts): an answer means this memory started. Gives nothing away. */
+  ping(): true {
+    this.sql.exec("SELECT 1 FROM items LIMIT 1").toArray();
+    return true;
+  }
+
   private userId(client: Client): string {
     if (this.wiping) throw new Error("this memory is being deleted");
     const row = this.sql.exec("SELECT value FROM meta WHERE key = 'user_id'").toArray()[0];

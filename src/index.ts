@@ -28,6 +28,7 @@ import { callFromHook, cwdFromHook, HOOK_FORMATS, hookOutput, ordersEnabled, pro
 import { FlagCache } from "./flags";
 import { compute } from "./compute";
 import { oneLine } from "./logline";
+import { memoryOpens } from "./health";
 
 export { MemoryObject } from "./memory-object";
 
@@ -66,7 +67,9 @@ app.use("*", async (c, next) => {
   await next();
 });
 
-app.get("/v1/health", (c) => c.json({ ok: true, version: VERSION }));
+// 503 when memories do not open (src/health.ts), so uptime checks see an outage that MCP answers with a 200.
+app.get("/v1/health", async (c) =>
+  (await memoryOpens(c.env)) ? c.json({ ok: true, version: VERSION }) : c.json({ ok: false, version: VERSION, error: "the memory does not open" }, 503));
 
 // Public pages: imprint, privacy policy, fonts and icon.
 for (const [path, kind] of Object.entries(LEGAL_PATHS)) app.get(path, (c) => legalPage(kind, c.env));
