@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
+import type { AccessKey, AccessKeys, Block, Detail, DreamChange, Graph, Me, SearchResult, Held, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -65,6 +65,10 @@ export const api = {
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
   held: () => call<{ held: Held[] }>("GET", "/held"),
   decideHeld: (id: number, decision: "release" | "dismiss") => call<{ id: number; scope: string }>("POST", `/held/${id}/${decision}`),
+  keys: () => call<AccessKeys>("GET", "/keys"),
+  approveKey: (k: AccessKey) => call<unknown>("POST", `/keys/${encodeURIComponent(k.client)}/${encodeURIComponent(k.prefix)}/approve`),
+  endKey: (k: AccessKey) => call<unknown>("DELETE", `/keys/${encodeURIComponent(k.client)}/${encodeURIComponent(k.prefix)}`),
+  stopChange: (id: string) => call<unknown>("POST", `/changes/${encodeURIComponent(id)}/stop`),
   orders: () => call<{ orders: StandingOrder[]; strikes: Strike[] }>("GET", "/orders"),
   setOrderState: (id: string, state: "active" | "disabled") => call<StandingOrder>("POST", `/orders/${encodeURIComponent(id)}/${state}`),
   deleteOrder: (id: string) => call<{ deleted: number }>("DELETE", `/orders/${encodeURIComponent(id)}`),

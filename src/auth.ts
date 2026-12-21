@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import type { Env } from "./env";
+import { companyName, type Env } from "./env";
 import { newId, newSecret, sha256Hex } from "./ids";
 import { DEFAULT_GRANTS, isValidScope, isValidSlug, type Client, type Grants } from "./scopes";
 
@@ -8,25 +8,34 @@ export const KEY_PREFIX = "rz_";
 /** The person behind a key or token lost access in stem (src/people.ts). Answered with 403. */
 export const SUSPENDED_MESSAGE = "access to this memory was removed in stem; nothing is deleted, and keys work again once access is back";
 export class SuspendedError extends Error {
-  constructor() {
-    super(SUSPENDED_MESSAGE);
+  constructor(message = SUSPENDED_MESSAGE) {
+    super(message);
   }
 }
 
-/** Resolves a bearer key to its client, or null. Throws SuspendedError for a suspended person. Updates last_used_at at most once a minute. */
+/** With COMPANY set: the person has not approved this key yet (src/approvals.ts). Answered like a suspension, 403. */
+export class UnapprovedKeyError extends SuspendedError {
+  constructor() {
+    super("this key waits for approval: the person whose memory it opens approves it in the memory explorer, under \"keys\"");
+  }
+}
+
+/** Resolves a bearer key to its client, or null. Throws SuspendedError for a suspended person or a key that waits for approval. Updates last_used_at at most once a minute. */
 export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Client | null> {
   if (!key.startsWith(KEY_PREFIX)) return null;
   const hash = await sha256Hex(key);
+  const company = companyName(env) !== null;
   const row = await env.CONTROL_DB.prepare(
-    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, u.suspended_at
+    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, u.suspended_at${company ? ", k.approved_at" : ""}
        FROM api_keys k JOIN clients c ON c.id = k.client_id JOIN users u ON u.id = c.user_id
       WHERE k.hash = ? AND k.revoked_at IS NULL AND c.revoked_at IS NULL
         AND (k.expires_at IS NULL OR k.expires_at > ?)`,
   )
     .bind(hash, Date.now())
-    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; suspended_at: number | null }>();
+    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; suspended_at: number | null; approved_at?: number | null }>();
   if (!row) return null;
   if (row.suspended_at) throw new SuspendedError();
+  if (company && !row.approved_at) throw new UnapprovedKeyError();
   const now = Date.now();
   if (!row.last_used_at || now - row.last_used_at > 60_000) {
     const touch = env.CONTROL_DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE hash = ?").bind(now, hash).run();
@@ -66,10 +75,11 @@ export async function createUser(env: Env, name: string) {
   return { id, name };
 }
 
-/** Optional label and expiry (epoch ms) for a new key. */
+/** Optional label and expiry (epoch ms) for a new key, and the name of the admin who issues it. */
 export interface KeyOptions {
   label?: string | null;
   expiresAt?: number | null;
+  issuedBy?: string | null;
 }
 
 /** Accepts epoch ms or an ISO date. Must lie in the future. */
@@ -81,28 +91,47 @@ export function parseExpiresAt(v: unknown, now = Date.now()): number | null {
   return Math.floor(ms);
 }
 
-function keyRow(env: Env, key: string, hash: string, clientId: string, now: number, opts: KeyOptions = {}) {
+/**
+ * Runs a write or read of api_keys with the columns of migration 0011, and once more without them when the
+ * database does not have them yet: a deploy that comes before its migration must not stop keys and
+ * connectors. With COMPANY set there is no second try, because the approval could not be kept.
+ */
+export async function withApprovalColumns<T>(env: Env, run: (columns: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(true);
+  } catch (e) {
+    if (companyName(env) || !/no such column|has no column named/.test(e instanceof Error ? e.message : String(e))) throw e;
+    return run(false);
+  }
+}
+
+function keyRow(env: Env, key: string, hash: string, clientId: string, now: number, opts: KeyOptions, columns: boolean) {
+  const row = [hash, key.slice(0, 10), clientId, now, opts.label ?? null, opts.expiresAt ?? null];
+  if (!columns) return env.CONTROL_DB.prepare("INSERT INTO api_keys (hash, prefix, client_id, created_at, label, expires_at) VALUES (?, ?, ?, ?, ?, ?)").bind(...row);
   return env.CONTROL_DB.prepare(
-    "INSERT INTO api_keys (hash, prefix, client_id, created_at, label, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).bind(hash, key.slice(0, 10), clientId, now, opts.label ?? null, opts.expiresAt ?? null);
+    "INSERT INTO api_keys (hash, prefix, client_id, created_at, label, expires_at, issued_by, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(...row, opts.issuedBy ?? null, companyName(env) ? null : now);
 }
 
 /** Issues an additional key for an existing client. The plain key is returned once. */
 export async function createKey(env: Env, clientId: string, opts: KeyOptions = {}) {
-  const client = await env.CONTROL_DB.prepare("SELECT id FROM clients WHERE id = ? AND revoked_at IS NULL").bind(clientId).first();
+  const client = await env.CONTROL_DB.prepare("SELECT id, user_id FROM clients WHERE id = ? AND revoked_at IS NULL").bind(clientId).first<{ user_id: string }>();
   if (!client) throw new Error("unknown client");
   const key = newSecret(KEY_PREFIX);
   const now = Date.now();
-  await keyRow(env, key, await sha256Hex(key), clientId, now, opts).run();
-  return { apiKey: key, prefix: key.slice(0, 10), label: opts.label ?? null, expiresAt: opts.expiresAt ?? null };
+  const hash = await sha256Hex(key);
+  await withApprovalColumns(env, (columns) => keyRow(env, key, hash, clientId, now, opts, columns).run());
+  return { userId: client.user_id, apiKey: key, prefix: key.slice(0, 10), label: opts.label ?? null, expiresAt: opts.expiresAt ?? null };
 }
 
 export async function listKeys(env: Env, clientId: string) {
-  const { results } = await env.CONTROL_DB.prepare(
-    "SELECT prefix, label, created_at, expires_at, last_used_at, revoked_at FROM api_keys WHERE client_id = ? ORDER BY created_at",
-  )
-    .bind(clientId)
-    .all();
+  const { results } = await withApprovalColumns(env, (columns) =>
+    env.CONTROL_DB.prepare(
+      `SELECT prefix, label, created_at, expires_at, last_used_at, revoked_at${columns ? ", approved_at, issued_by" : ""} FROM api_keys WHERE client_id = ? ORDER BY created_at`,
+    )
+      .bind(clientId)
+      .all(),
+  );
   return results;
 }
 
@@ -127,12 +156,13 @@ export async function createClient(
   const id = newId();
   const key = newSecret(KEY_PREFIX);
   const now = Date.now();
-  await env.CONTROL_DB.batch([
+  const hash = await sha256Hex(key);
+  await withApprovalColumns(env, (columns) => env.CONTROL_DB.batch([
     env.CONTROL_DB.prepare(
       "INSERT INTO clients (id, user_id, name, agent, provider, grants, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     ).bind(id, input.userId, input.name, input.agent, input.provider, JSON.stringify(grants), now),
-    keyRow(env, key, await sha256Hex(key), id, now, input),
-  ]);
+    keyRow(env, key, hash, id, now, input, columns),
+  ]));
   return { client: { id, userId: input.userId, name: input.name, agent: input.agent, provider: input.provider, grants }, apiKey: key };
 }
 

@@ -5,6 +5,8 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The explorer lists every key that opens your memory, who issued it and what it may read, and you can end it there. Keys an admin issues and changes of your address or stem account also appear in your audit trail.
+- `COMPANY=<name>`: keys an admin issues wait for the approval of the person whose memory they open, and changing someone's address or stem account takes two named admins, with a day for the person to stop it. Without it admin keys work at once, as before. Apply control-database migration 0011 before you deploy this version.
 - The export holds everything a person can take with them: besides notes, summaries, loops, walls, standing orders, raw conversations and the activity log, it now pages through the links between notes and conversations, the dream journal and the ledger of which connector was given which memory (`?section=links|dreams|ledger`). Every row follows the client's read grants; a link needs both ends.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 

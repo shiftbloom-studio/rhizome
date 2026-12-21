@@ -178,6 +178,30 @@ export interface Held {
   at: string;
 }
 
+/** A key that opens this memory. Times are epoch ms. */
+export interface AccessKey {
+  client: string;
+  /** First 10 characters of the key. */
+  prefix: string;
+  name: string;
+  label: string | null;
+  grants: { read: string[]; write: string[]; compute?: boolean };
+  createdAt: number;
+  expiresAt: number | null;
+  lastUsedAt: number | null;
+  /** Name of the admin who issued it, when that is known. */
+  issuedBy: string | null;
+  waiting: boolean;
+}
+
+export interface AccessKeys {
+  /** The server's COMPANY setting, or null. */
+  company: string | null;
+  keys: AccessKey[];
+  /** Changes of this person's address or stem account that admins asked for. `value` is null when the address is removed or the account goes to another memory. */
+  changes: { id: string; kind: "email" | "stem"; value: string | null; requestedAt: number; requestedBy: string; lapsesAt: number }[];
+}
+
 export interface StandingOrder {
   id: string;
   scope: string;

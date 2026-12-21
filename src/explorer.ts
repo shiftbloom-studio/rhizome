@@ -5,7 +5,8 @@
 // The explorer acts as the owner and sees every scope, including agents' private ones.
 
 import { Hono } from "hono";
-import type { Env } from "./env";
+import { approveKey, endKey, keysOf, openLinkChanges, stopLinkChange } from "./approvals";
+import { companyName, type Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, type MemoryObject } from "./memory-object";
 import { isValidScope, type Client } from "./scopes";
@@ -168,6 +169,29 @@ explorer.get("/blocks", async (c) => {
 explorer.get("/activity", async (c) => {
   const client = c.get("client");
   return c.json({ activity: await memory(c.env, client).activity(client, Number(c.req.query("limit") ?? 50)) });
+});
+
+// Who can reach this memory: its keys, and changes of the person's sign-in that admins have asked for (src/approvals.ts).
+explorer.get("/keys", async (c) => {
+  const { userId } = c.get("client");
+  const company = companyName(c.env);
+  const [keys, changes] = await Promise.all([keysOf(c.env, userId, company !== null), openLinkChanges(c.env, userId)]);
+  return c.json({ company, keys, changes: changes.map(({ id, kind, value, userId: to, requestedAt, requestedBy, lapsesAt }) => ({ id, kind, value: to === userId ? value : null, requestedAt, requestedBy, lapsesAt })) });
+});
+
+explorer.post("/keys/:client/:prefix/approve", async (c) => {
+  const done = await approveKey(c.env, c.get("client").userId, c.req.param("client"), c.req.param("prefix"));
+  return done ? c.json({ approved: true }) : json(c, 404, "no key with this prefix waits for you");
+});
+
+explorer.delete("/keys/:client/:prefix", async (c) => {
+  const done = await endKey(c.env, c.get("client").userId, c.req.param("client"), c.req.param("prefix"));
+  return done ? c.json({ ended: true }) : json(c, 404, "no active key with this prefix");
+});
+
+explorer.post("/changes/:id/stop", async (c) => {
+  const done = await stopLinkChange(c.env, c.req.param("id"), { userId: c.get("client").userId });
+  return done ? c.json({ stopped: true }) : json(c, 404, "this change is not open any more");
 });
 
 /** One page of the person's own export (README, "Export"). The explorer pages through all three sections and saves one file. */

@@ -11,7 +11,7 @@
 // one provider) and issues short-lived API keys as access tokens.
 
 import { Hono } from "hono";
-import { KEY_PREFIX, SUSPENDED_MESSAGE, parseGrants } from "./auth";
+import { KEY_PREFIX, SUSPENDED_MESSAGE, parseGrants, withApprovalColumns } from "./auth";
 import { COMPUTE_SCOPE } from "./compute";
 import { dreamersMode } from "./thoughts";
 import type { Env } from "./env";
@@ -389,14 +389,16 @@ async function issueTokens(env: Env, grantId: string, clientId: string): Promise
   const db = env.CONTROL_DB;
   const granted = await db.prepare("SELECT grants FROM clients WHERE id = ?").bind(clientId).first<{ grants: string }>();
   const scope = parseGrants(granted?.grants ?? "").compute ? COMPUTE_SCOPE : SCOPE;
-  await db.batch([
+  const [accessHash, refreshHash] = [await sha256Hex(access), await sha256Hex(refresh)];
+  // Approved already: the person said yes on the consent page.
+  await withApprovalColumns(env, (columns) => db.batch([
     db
-      .prepare("INSERT INTO api_keys (hash, prefix, client_id, created_at, label, expires_at) VALUES (?, ?, ?, ?, 'oauth', ?)")
-      .bind(await sha256Hex(access), access.slice(0, 10), clientId, now, now + ACCESS_TOKEN_TTL),
-    db.prepare("UPDATE oauth_grants SET refresh_hash = ?, refresh_expires_at = ? WHERE id = ?").bind(await sha256Hex(refresh), now + REFRESH_TOKEN_TTL, grantId),
+      .prepare(`INSERT INTO api_keys (hash, prefix, client_id, created_at, label, expires_at${columns ? ", approved_at" : ""}) VALUES (?, ?, ?, ?, 'oauth', ?${columns ? ", ?" : ""})`)
+      .bind(accessHash, access.slice(0, 10), clientId, now, now + ACCESS_TOKEN_TTL, ...(columns ? [now] : [])),
+    db.prepare("UPDATE oauth_grants SET refresh_hash = ?, refresh_expires_at = ? WHERE id = ?").bind(refreshHash, now + REFRESH_TOKEN_TTL, grantId),
     // Expired OAuth access tokens are useless; keep the key list short.
     db.prepare("DELETE FROM api_keys WHERE client_id = ? AND label = 'oauth' AND expires_at < ?").bind(clientId, now),
-  ]);
+  ]));
   return Response.json(
     { access_token: access, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL / 1000, refresh_token: refresh, scope },
     { headers: { ...noStore, ...cors } },
