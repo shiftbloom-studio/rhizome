@@ -110,4 +110,4 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 - `contexts`: each combination of context slots once.
 - `cores`, `core_flips`: what claims are about (holder, subject, predicate), where that stands now, and when it changed. Cores span scopes, so nothing from them may be shown without checking the scope of the atom behind it.
 
-Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it. Forgetting a conversation forgets the atoms recorded with it; forgetting a note removes the links to it.
+Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes.

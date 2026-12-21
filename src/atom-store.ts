@@ -185,6 +185,8 @@ export class AtomStore {
       "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
       confirmations, best, importance({ trust: best, kind: "note", confirmations, accessCount: Number(r.access_count), lastTouched: b.now }, b.now), String(r.id),
     );
+    // Another source: forgetting the first conversation alone does not take the atom away.
+    if (b.episode !== undefined) this.link(String(r.id), b.episode, "source", "server", b.now);
   }
 
   /** Holds a stance against the ones with the opposite sign on the same frame, scope and mode. */
@@ -303,8 +305,27 @@ export class AtomStore {
     return row ? String(row.scope) : null;
   }
 
-  ofEpisode(episode: string): string[] {
-    return this.rows("SELECT id FROM atoms WHERE episode_id = ?", episode).map((r) => String(r.id));
+  /**
+   * Takes these conversations and notes away as sources, before they are deleted. Returns the atoms
+   * that have no other source left, which have to go too. A `source` link to an atom is no source here.
+   */
+  takeFrom(sources: string[]): string[] {
+    const gone = JSON.stringify(sources);
+    const ids = this.rows(
+      `SELECT id FROM atoms WHERE episode_id IN (SELECT value FROM json_each(?1))
+       UNION SELECT src FROM atom_links WHERE dst IN (SELECT value FROM json_each(?1)) AND rel = 'source'`,
+      gone,
+    ).map((r) => String(r.id));
+    this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND dst IN (SELECT value FROM json_each(?))", gone);
+    this.sql.exec("UPDATE atoms SET episode_id = NULL WHERE episode_id IN (SELECT value FROM json_each(?))", gone);
+    return ids.filter(
+      (id) =>
+        !this.rows(
+          `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND (a.episode_id IS NOT NULL
+             OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = ?1 AND l.rel = 'source' AND substr(l.dst, 1, ?2) != ?3))`,
+          id, ATOM_PREFIX.length, ATOM_PREFIX,
+        ).length,
+    );
   }
 
   /**
