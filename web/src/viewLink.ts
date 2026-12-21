@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //
-// A view as a link: what the map shows (view, reading, picked classes, scopes, depth, time, the open note,
+// A view as a link: what the map shows (view, reading, picked classes, scopes, depth, the day, the open note,
 // the journal, a search) travels in the fragment of the address. The fragment never reaches the server, so
 // scope names, note ids and search words stay out of request logs. The link holds no memory content and
 // grants nothing: whoever opens it signs in and sees what they may see.
+
+import { isDay, type Moment } from "./moment";
 
 export interface ViewState {
   view: "grove" | "graph";
@@ -13,8 +15,8 @@ export interface ViewState {
   /** Null shows every scope. */
   scopes: string[] | null;
   depth: number;
-  /** Step of the time slider, or null for all time. */
-  time: number | null;
+  /** The past day the map is read as of, and the clock; null for today. */
+  past: Moment | null;
   review: boolean;
   /** The open note, conversation or entity. */
   note: string | null;
@@ -43,7 +45,8 @@ export function encodeView(s: Partial<ViewState>): string {
   if (s.only?.length) p.set("only", join(s.only));
   if (s.scopes) p.set("scopes", join(s.scopes));
   if (s.depth) p.set("depth", String(Math.round(s.depth * 100) / 100));
-  if (s.time != null) p.set("time", String(Math.round(s.time)));
+  if (s.past) p.set("day", s.past.day);
+  if (s.past?.clock === "true") p.set("clock", "true");
   if (s.review) p.set("review", "1");
   if (s.note) p.set("note", s.note);
   if (s.journal) p.set("journal", "1");
@@ -63,8 +66,8 @@ export function decodeView(hash: string): Partial<ViewState> {
   if (p.has("scopes")) out.scopes = list(p.get("scopes"));
   const depth = Number(p.get("depth"));
   if (p.has("depth") && Number.isFinite(depth) && depth >= 0 && depth <= 1) out.depth = depth;
-  const time = Number(p.get("time"));
-  if (p.has("time") && Number.isInteger(time) && time >= 0) out.time = time;
+  const day = p.get("day") ?? "";
+  if (isDay(day)) out.past = { day, clock: p.get("clock") === "true" ? "true" : "known" };
   if (p.get("review") === "1") out.review = true;
   const note = p.get("note");
   if (note && NAME.test(note)) out.note = note;

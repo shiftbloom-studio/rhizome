@@ -173,9 +173,13 @@ export class AtomStore {
     return { ...ref, id, scope, ...settled };
   }
 
-  /** The same claim again. It only counts as confirmed when another conversation said it; a repeated call does not. */
+  /**
+   * The same claim again. It only counts as confirmed when another conversation said it, and once per
+   * conversation: a hook sends one at compaction and again at its end. The atom keeps its first session;
+   * later ones are known by the transcripts it names as sources.
+   */
   private confirm(r: Row, trust: string, b: AtomBatch): void {
-    const again = b.session !== undefined ? r.session === b.session : r.client_id === b.client.id;
+    const again = b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session) : r.client_id === b.client.id;
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
     const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
     this.sql.exec(
@@ -184,6 +188,11 @@ export class AtomStore {
     );
     // Another source: forgetting the first conversation alone does not take the atom away.
     if (b.episode !== undefined) this.link(String(r.id), b.episode, "source", "server", b.now);
+  }
+
+  /** Whether a transcript of this session is already a source of the atom. */
+  private sourceSession(id: string, session: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ? AND l.rel = 'source' AND e.session_id = ? LIMIT 1", id, session).length > 0;
   }
 
   /** Holds a stance against the ones with the opposite sign on the same frame, scope and mode. */
