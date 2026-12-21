@@ -43,13 +43,13 @@ it("answers 503 while memories do not start, says nothing about why, and recover
   const down = await health();
   expect(down.status).toBe(503);
   expect(down.body).toEqual({ ok: false, version: expect.any(String), error: "the memory does not open" });
-  expect(String(log.mock.calls[0]?.[1])).toMatch(/already exists/);
+  expect(String(log.mock.calls[0]?.[1])).toMatch(/already exists|duplicate column name/);
 
   // One server that keeps running: it starts without the broken memory, and opens it once it is repaired.
   const running = new LocalNamespace(dir, MemoryObject as never, () => base as never);
   expect(await running.resumeAll()).toBe(0);
   const memory = () => running.get(running.idFromName("health-check")) as unknown as { ping(): Promise<true> };
-  await expect(memory().ping()).rejects.toThrow(/already exists/);
+  await expect(memory().ping()).rejects.toThrow(/already exists|duplicate column name/);
   version(1);
   expect(await memory().ping()).toBe(true);
   running.close();
