@@ -72,10 +72,15 @@ export function SharedProject({ id }: { id: string }) {
     try {
       const { given, received } = await sharing.list();
       const mine = given.find((g) => g.id === id && g.state !== "ended");
-      if (!mine && !received.some((r) => r.id === id)) finish();
+      const share = mine ?? received.find((r) => r.id === id);
+      if (!share) finish();
+      // The holder can move the date while the page is open.
+      else setProject((p) => (p && p.until !== share.until ? { ...p, until: share.until } : p));
       return mine;
-    } catch {
-      // Offline or signed out: the page keeps what it has, and the next answer decides.
+    } catch (e) {
+      // Sharing was switched off, or the reader's own access was taken away.
+      if (isGone(e) || (e as { status?: number }).status === 403) finish();
+      // Offline or signed out: the page keeps what it has, and the next answer or the end date decides.
       return undefined;
     }
   }, [id, finish]);

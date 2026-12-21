@@ -55,7 +55,8 @@ interface Contents {
   loops: { id: string; content: string; dueAt: string | null; openedAt: string }[];
 }
 export interface Preview extends Contents {
-  list: SharedNote[];
+  /** With the full text, so nothing is opened unseen. */
+  list: (SharedNote & { content: string })[];
   next: string | null;
   kept: { profile: number; agents: number; projects: { scope: string; notes: number }[]; conversations: number; held: number; archived: number };
 }

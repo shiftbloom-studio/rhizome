@@ -266,16 +266,19 @@ describe("what a colleague can read", () => {
 
 describe("what the holder sees", () => {
   it("before sharing: the same notes a colleague will get, and what stays closed as counts", async () => {
+    const LONG = `${"Dunning goes on. ".repeat(20)}The end counts too.`;
+    const long = (await mo().addNote(web, { scope: "project:billing", content: LONG })).id;
     const r = await as("ana", "/shares/preview?scope=project:billing");
     const text = await r.text();
-    const p = JSON.parse(text) as { notes: number; list: { id: string }[]; loops: { content: string }[]; summary: null; kept: unknown };
-    expect(p.list.map((n) => n.id).sort()).toEqual([ids.invoice, ids.dunning].sort());
+    const p = JSON.parse(text) as { notes: number; list: { id: string; content: string }[]; loops: { content: string }[]; summary: null; kept: unknown };
+    expect(p.list.map((n) => n.id).sort()).toEqual([ids.invoice, ids.dunning, long].sort());
     expect(p.kept).toEqual({ profile: 1, agents: 1, projects: [{ scope: "project:hiring", notes: 1 }], conversations: 1, held: 4, archived: 1 });
     expect(text).not.toContain("SECRET");
     const id = await share();
     const seen = await json<{ notes: number; loops: unknown; summary: unknown }>(as("ben", `/shared/${id}`));
     expect({ notes: p.notes, loops: p.loops, summary: p.summary }).toEqual({ notes: seen.notes, loops: seen.loops, summary: seen.summary });
-    expect((await json<{ notes: unknown }>(as("ben", `/shared/${id}/notes?cell=s/project:billing`))).notes).toEqual(p.list);
+    expect((await json<{ notes: unknown }>(as("ben", `/shared/${id}/notes?cell=s/project:billing`))).notes).toEqual(p.list.map(({ content: _, ...n }) => n));
+    expect(p.list.find((n) => n.id === long)!.content).toBe(LONG);
     for (const scope of ["profile", "agent:claude", "project:nowhere", ""]) expect((await as("ana", `/shares/preview?scope=${scope}`)).status, scope).toBe(404);
     // Somebody else's project is not theirs to preview, shared with them or not.
     expect((await as("ben", "/shares/preview?scope=project:billing")).status).toBe(404);

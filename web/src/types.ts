@@ -40,6 +40,8 @@ export interface MapCell {
   states: Record<string, number>;
   sources: Record<string, number>;
   kinds?: Record<string, number>;
+  /** Notes by whose hand they are in. Absent as of a past day and on older servers. */
+  said?: Record<NonNullable<GraphNode["said_by"]>, number>;
   ages: { month: number; half: number; year: number; older: number };
   from: string;
   to: string;

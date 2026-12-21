@@ -260,7 +260,7 @@ function Review({ person, preview, until, busy, onOpen, onBack, onNote, onError 
                 {notes.map((n) => (
                   <li key={n.id}>
                     <button onClick={() => onNote(n.id)}>
-                      {n.label}
+                      <span className="text">{n.content}</span>
                       <span className="muted">{writtenBy(n, "you")}{n.t ? `, ${shortDay(n.t)}` : ""}</span>
                     </button>
                   </li>

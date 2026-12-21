@@ -5,6 +5,8 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- Receipts for notes: one HTML file with the note, its entry in the write chain and the seal of that day. It prints, and it checks itself offline. `/check.html` checks any receipt without a network, and `GET /v1/memory/items/:id/receipt` returns one as JSON.
+- Deletion receipts: forgetting names the day recovery copies of the database end, and the receipt lists what was deleted without any text, salt or hash of it. `RECOVERY_DAYS` states how long your own backups are kept.
 - A note can name its author when that is not the person whose memory it is in. The export and the note's details carry it, and the write chain covers it. Nothing writes such notes yet; it is the base for sharing.
 - Sharing: a person can open one project of their memory to one named colleague until a date, read-only (`/ui/api/shares`, `/ui/api/shared`). The profile, private agent notes, other projects and raw conversations stay out, every read is in the holder's activity log, and admins can list and end shares but not open them. On by default, `SHARING=off` turns it off. Needs D1 migration `0012_shares.sql`. See docs/sharing.md.
 - Sharing in the explorer: the holder sees every note a colleague will read and what stays private before anything opens, then who has access and what was read, and ends it with one click. The colleague reads the project on its map, with the author on every note.
@@ -14,6 +16,7 @@ All notable changes to this project are listed here.
 
 ### Changed
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
+- The reading "typed or reported" counts every note of a large memory, not only those of the opened district.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ## 2.0.0 - 2026-12-17
