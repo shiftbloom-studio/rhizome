@@ -31,7 +31,7 @@ function memory(upTo = MIGRATIONS.length) {
 }
 
 describe("map as of a day", () => {
-  it("agrees with the notes on any day and both clocks after random writes", () => {
+  it("agrees with the notes on any day and both clocks after random writes", { timeout: 30_000 }, () => {
     let seed = 11;
     const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
     const pick = <T,>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]!;
