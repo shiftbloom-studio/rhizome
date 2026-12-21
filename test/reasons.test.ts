@@ -134,6 +134,9 @@ describe("reasons of decisions", () => {
     const content = "We stay with the Hetzner host.";
     const first = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track });
     expect(first.given).toEqual([{ id: price, content: "The Hetzner host costs 20 euros a month." }]);
+    // Another conversation of the same connector was not given it.
+    const other = { conversation: "s2" };
+    expect((await mo.addNote(agent, { scope: "project:shop", content: "The Hetzner host is fine.", kind: "decision", track: other })).given).toBeUndefined();
     const second = await mo.addNote(agent, { scope: "project:shop", content, kind: "decision", track, reasons: [price] });
     expect(second.id).toBe(first.id);
     expect(links(first.id)).toEqual([price]);

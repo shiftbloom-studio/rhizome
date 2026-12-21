@@ -999,11 +999,13 @@ export class MemoryObject extends DurableObject<Env> {
     const where = inside ? { scope: inside, heldFor: target } : {};
     // An agent names the reasons in a second call, with the same words: they go to the decision it already wrote.
     const written = input.track && reasons.length
-      ? this.sql.exec("SELECT id FROM items WHERE kind = 'note' AND note_kind = 'decision' AND status IN ('active', 'disputed') AND scope = ? AND content = ? ORDER BY created_at DESC LIMIT 1", input.scope, content).toArray()[0]
+      ? this.sql.exec("SELECT id FROM items WHERE kind = 'note' AND note_kind = 'decision' AND status IN ('active', 'disputed') AND client_id = ? AND scope = ? AND content = ? ORDER BY created_at DESC LIMIT 1", client.id, input.scope, content).toArray()[0]
       : undefined;
     if (written) {
       const decision = String(written.id);
-      const added = reasons.filter((r) => r !== decision);
+      const had = new Set(this.reasonsOf(decision).map((r) => r.id));
+      const added = reasons.filter((r) => r !== decision && !had.has(r));
+      if (added.length && had.size + added.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
       this.ctx.storage.transactionSync(() => {
         for (const r of added) this.link(r, decision, "supports", 1, now);
         this.askAboutReasons(decision, now);
@@ -1011,7 +1013,7 @@ export class MemoryObject extends DurableObject<Env> {
       });
       return { id: decision, ...where };
     }
-    const given = input.track && input.kind === "decision" && !reasons.length ? this.givenNotes(client, input.track, content, now) : [];
+    const given = input.track && input.kind === "decision" && !reasons.length ? this.givenNotes(client, input.track, input.scope, content, now) : [];
     this.ctx.storage.transactionSync(() => {
       this.insertNote(client, id, { ...input, content }, now);
       if (inside) this.hold(id, inside, target, "remember", now);
@@ -6437,21 +6439,27 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The notes this conversation was given lately that share most words with a decision, as
-   * proposals for its reasons. Without a conversation handle, what the connector was given within
-   * WINDOW_MS counts. Read from the touch log, no model involved.
+   * proposals for its reasons. With a conversation handle only that conversation's reads count:
+   * others of the same connector stay out. Without one, what the connector was given within
+   * WINDOW_MS counts, and no note from behind another wall than the decision's. Read from the
+   * touch log, no model involved.
    */
-  private givenNotes(client: Client, track: Tracked, decision: string, now: number): { id: string; content: string }[] {
+  private givenNotes(client: Client, track: Tracked, scope: string, decision: string, now: number): { id: string; content: string }[] {
     const terms = keywordTerms(decision);
+    const walls = this.walls();
+    const wall = wallOf(scope, walls);
+    const [session, since] = track.conversation ? [track.conversation, now - HANDLE_TTL_MS] : [null, now - WINDOW_MS];
     return this.sql
       .exec(
-        `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?) t
+        `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?1) t
          JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
-         WHERE t.kind = 'read' AND t.client_id = ? AND (t.at > ? OR (t.session = ? AND t.at > ?))
+         WHERE t.kind = 'read' AND t.client_id = ?2 AND t.at > ?3 AND (?4 IS NULL OR t.session = ?4)
          GROUP BY i.id ORDER BY last DESC`,
-        PROPOSE_TOUCHES, client.id, now - WINDOW_MS, track.conversation ?? null, now - HANDLE_TTL_MS,
+        PROPOSE_TOUCHES, client.id, since, session,
       )
       .toArray()
-      .filter((r) => can(client, "read", String(r.scope)))
+      .filter((r) => can(client, "read", String(r.scope)) && [null, wall].includes(wallOf(String(r.scope), walls)))
+      .filter((r) => !sameText(r.content, decision))
       .map((r) => ({ id: String(r.id), content: String(r.content), shared: keywordCoverage(terms, String(r.content)) }))
       .filter((r) => r.shared > 0)
       .sort((a, b) => b.shared - a.shared)
