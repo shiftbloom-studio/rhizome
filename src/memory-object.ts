@@ -473,8 +473,8 @@ export type ReasonAnswer = { answer: "keep" } | { answer: "revise"; content: str
 
 /** What a delete did to the reasons of decisions, settled once the notes are gone (settleReasons). */
 interface ReasonEffects {
-  /** Decisions that lost a reason. */
-  lost: Set<string>;
+  /** Decisions that lost a reason, each with the scopes the lost reasons were in. */
+  lost: Map<string, Set<string>>;
   /** Notes that became current again or got another replacement. */
   changed: Set<string>;
 }
@@ -1979,7 +1979,7 @@ export class MemoryObject extends DurableObject<Env> {
     for (const ep of out.sources) {
       this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND kind = 'chunk')", ep);
     }
-    const reasons: ReasonEffects = { lost: new Set(this.decisionsLosing(doomed)), changed: new Set(earlier.map((p) => String(p.id))) };
+    const reasons: ReasonEffects = { lost: this.decisionsLosing(doomed), changed: new Set(earlier.map((p) => String(p.id))) };
     for (const d of doomed) {
       // Rollups quote the note: they go with it, including earlier versions.
       this.dropRollupsOf(d, now, reasons);
@@ -2677,6 +2677,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
+        // Questions about the decision's reasons are read and answered where the decision is.
+        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action = 'reason'", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", itemId, now);
       }
@@ -4731,6 +4733,9 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("UPDATE OR IGNORE links SET src = ?1 WHERE src = ?2 AND kind = 'supports' AND dst != ?1", survivor, loser);
     this.sql.exec("UPDATE OR IGNORE links SET dst = ?1 WHERE dst = ?2 AND kind = 'supports' AND src != ?1", survivor, loser);
     this.link(loser, survivor, "merged_into", 1, now);
+    // An open question about a forgotten reason moves on to the decision that stays.
+    const forgotten = this.forgottenQuestion(loser);
+    if (forgotten) this.askAboutForgotten(survivor, forgotten.scopes, now);
     this.reasonsTouched([survivor, loser], now);
     this.rescore(survivor, now);
   }
@@ -6234,7 +6239,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Deletes one rollup; the older rollups it replaced become current again. */
   private dropRollup(r: string, now: number, reasons: ReasonEffects): void {
-    for (const d of this.decisionsLosing([r])) reasons.lost.add(d);
+    for (const [d, scopes] of this.decisionsLosing([r])) reasons.lost.set(d, new Set([...(reasons.lost.get(d) ?? []), ...scopes]));
     for (const p of this.sql.exec("SELECT id FROM items WHERE superseded_by = ?", r).toArray()) reasons.changed.add(String(p.id));
     this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
     this.dropDerived(r);
@@ -6400,6 +6405,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** The notes named as reasons, each as the note it lives on in when it was merged. Throws for one the client cannot read. */
   private reasonIds(client: Client, ids: string[], decision?: string): string[] {
+    if (ids.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
     const out = new Set<string>();
     for (const given of ids) {
       let id = given;
@@ -6413,7 +6419,6 @@ export class MemoryObject extends DurableObject<Env> {
       if (id === decision) throw new Error("reasons must be other notes than the decision itself");
       out.add(id);
     }
-    if (out.size > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
     return [...out];
   }
 
@@ -6466,7 +6471,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.askAboutReasons(id, now);
       this.audit(client, "reasons.set", { id, reasons: next });
     });
-    return { id, reasons: this.reasonsOf(id).map((r) => r.id) };
+    return { id, reasons: this.reasonsOf(id).map((r) => r.id).filter((r) => can(client, "read", this.scopeOf(r) ?? "")) };
   }
 
   /** What a decision rests on, in the order it was given. */
@@ -6491,14 +6496,15 @@ export class MemoryObject extends DurableObject<Env> {
     const reasons = this.reasonsOf(decision);
     const known = new Set([decision, ...reasons.map((r) => r.id)]);
     const out: { was: string; now: string }[] = [];
-    for (const r of reasons) {
+    // Newest first: after a Keep the version it was kept with is the one that changed, not the first one.
+    for (const r of reasons.reverse()) {
       if (!r.replaced) continue;
       const now = this.latest(r.id);
       if (known.has(now)) continue;
       known.add(now);
       out.push({ was: r.id, now });
     }
-    return out;
+    return out.reverse();
   }
 
   /** Whether a question about a reason still stands. */
@@ -6513,6 +6519,8 @@ export class MemoryObject extends DurableObject<Env> {
   /** Whether the client may read the reasons a journal row names. Rows of dreaming stay inside one scope. */
   private reasonReadable(client: Client, c: Record<string, SqlStorageValue>): boolean {
     if (c.action !== "reason") return true;
+    const { scopes = [] } = JSON.parse(String(c.detail)) as { scopes?: string[] };
+    if (!scopes.every((s) => can(client, "read", s))) return false;
     return (JSON.parse(String(c.refs)) as string[]).every((id) => {
       const scope = this.scopeOf(id);
       return scope === null || can(client, "read", scope);
@@ -6539,14 +6547,15 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** One question in the journal: a reason of this decision was replaced, or forgotten (`changed` null). */
-  private askOwner(decision: string, changed: { was: string; now: string } | null, now: number): void {
+  private askOwner(decision: string, changed: { was: string; now: string } | null, now: number, scopes: string[] = []): void {
     const seq = Number(
       this.sql
         .exec(
           "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, NULL, 'reason', ?, ?, ?, NULL, NULL, ?, ?, 'asked') RETURNING seq",
           now, decision, changed?.now ?? null, this.scopeOf(decision) ?? "",
           // Ids only: the texts are read from the notes, so a forgotten one leaves nothing here.
-          JSON.stringify(changed ? { was: changed.was } : {}),
+          // The scopes a forgotten reason was in decide who may see the question (reasonReadable).
+          JSON.stringify(changed ? { was: changed.was } : { scopes }),
           JSON.stringify(changed ? [decision, changed.was, changed.now] : [decision]),
         )
         .toArray()[0]!.seq,
@@ -6575,23 +6584,46 @@ export class MemoryObject extends DurableObject<Env> {
    * Decisions that lose a reason when these notes are deleted. Not when only an earlier version goes
    * and the person already kept the decision with the current one.
    */
-  private decisionsLosing(ids: string[]): string[] {
+  private decisionsLosing(ids: string[]): Map<string, Set<string>> {
     const list = JSON.stringify(ids);
-    const out = new Set<string>();
-    for (const l of this.sql.exec("SELECT src, dst FROM links WHERE kind = 'supports' AND src IN (SELECT value FROM json_each(?1)) AND dst NOT IN (SELECT value FROM json_each(?1))", list).toArray()) {
-      const current = this.latest(String(l.src));
-      const kept = !ids.includes(current) && this.sql.exec("SELECT 1 FROM links WHERE src = ? AND dst = ? AND kind = 'supports'", current, String(l.dst)).toArray().length > 0;
-      if (!kept) out.add(String(l.dst));
+    const out = new Map<string, Set<string>>();
+    for (const l of this.sql.exec("SELECT l.src, l.dst, i.scope FROM links l JOIN items i ON i.id = l.src WHERE l.kind = 'supports' AND l.src IN (SELECT value FROM json_each(?1)) AND l.dst NOT IN (SELECT value FROM json_each(?1))", list).toArray()) {
+      const decision = String(l.dst);
+      if (this.laterReason(String(l.src), decision, ids)) continue;
+      out.set(decision, (out.get(decision) ?? new Set()).add(String(l.scope)));
     }
-    return [...out];
+    return out;
+  }
+
+  /** Whether a newer version of this reason, other than the ones left out, is a reason of the decision too. */
+  private laterReason(reason: string, decision: string, without: string[]): boolean {
+    let id = reason;
+    for (const seen = new Set([id]); ; seen.add(id)) {
+      const up = this.sql.exec("SELECT superseded_by AS id FROM items WHERE id = ? AND status = 'superseded'", id).toArray()[0]?.id;
+      if (up == null || seen.has(String(up))) return false;
+      id = String(up);
+      if (!without.includes(id) && this.sql.exec("SELECT 1 FROM links WHERE src = ? AND dst = ? AND kind = 'supports'", id, decision).toArray().length) return true;
+    }
+  }
+
+  /** The open question about forgotten reasons of a decision; there is at most one. */
+  private forgottenQuestion(decision: string): { seq: number; scopes: string[] } | null {
+    const c = this.sql.exec("SELECT seq, detail FROM dream_changes WHERE note = ? AND action = 'reason' AND other IS NULL AND state = 'asked'", decision).toArray()[0];
+    return c ? { seq: Number(c.seq), scopes: (JSON.parse(String(c.detail)) as { scopes?: string[] }).scopes ?? [] } : null;
+  }
+
+  /** Asks about forgotten reasons, or adds them to the question that is already open. */
+  private askAboutForgotten(decision: string, scopes: Iterable<string>, now: number): void {
+    const open = this.forgottenQuestion(decision);
+    if (!open) return this.askOwner(decision, null, now, [...scopes]);
+    this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify({ scopes: [...new Set([...open.scopes, ...scopes])] }), open.seq);
   }
 
   /** After a delete: asks about lost reasons, one open question per decision, and looks again at what the delete brought back. */
   private settleReasons(effects: ReasonEffects, now: number): void {
-    for (const d of effects.lost) {
+    for (const [d, scopes] of effects.lost) {
       const live = this.sql.exec("SELECT 1 FROM items WHERE id = ? AND status != 'superseded'", d).toArray().length;
-      const open = this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'reason' AND other IS NULL AND state = 'asked'", d).toArray().length;
-      if (live && !open) this.askOwner(d, null, now);
+      if (live) this.askAboutForgotten(d, scopes, now);
     }
     if (effects.changed.size) this.reasonsTouched([...effects.changed], now);
   }
@@ -6786,7 +6818,7 @@ export class MemoryObject extends DurableObject<Env> {
       } else if (c.action === "kind") {
         this.sql.exec("UPDATE items SET note_kind = ?, updated_at = ? WHERE id = ?", d.before ?? "note", now, note);
       } else if (c.action === "rollup") {
-        const reasons: ReasonEffects = { lost: new Set(), changed: new Set() };
+        const reasons: ReasonEffects = { lost: new Map(), changed: new Set() };
         this.dropRollup(note, now, reasons);
         this.settleReasons(reasons, now);
       }
