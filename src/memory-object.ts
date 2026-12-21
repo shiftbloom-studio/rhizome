@@ -8,7 +8,8 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
-import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
+import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
+import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap } from "./map";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -291,9 +292,13 @@ export interface RecordGroup {
 
 export interface MemoryItem {
   id: string;
-  kind: "chunk" | "note";
+  /** `atom`: a claim with typed fields (docs/atoms.md). Its content is the claim and, in brackets, what its fields add. */
+  kind: "chunk" | "note" | "atom";
   scope: string;
   content: string;
+  /** Atoms only: the claim alone. */
+  claim?: string;
+  /** The kind of a note or the mode of an atom. */
   noteKind: string | null;
   trust: string;
   agent: string;
@@ -622,6 +627,7 @@ type WipePhase = (typeof WIPE_PHASES)[number];
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
   private atoms: AtomStore;
+  private atomReader: AtomReader;
 
   private flags = new FlagCache();
 
@@ -629,6 +635,7 @@ export class MemoryObject extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.atoms = new AtomStore(this.sql);
+    this.atomReader = new AtomReader(this.sql);
     ctx.blockConcurrencyWhile(async () => {
       const from = this.migrate();
       await this.flags.ready(env);
@@ -1098,7 +1105,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   async recordAtoms(client: Client, input: RecordAtomsInput): Promise<RecordAtomsResult> {
     this.userId(client);
-    if (!atomsEnabled(this.env)) throw new Error("atoms are off");
+    if (!this.atomsOn) throw new Error("atoms are off");
     const registry = await loadRegistry(this.env);
     const now = Date.now();
     const walls = this.walls();
@@ -1166,7 +1173,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const written = this.ctx.storage.transactionSync(() => {
       const out = this.atoms.write(
-        { client, atoms, registry, producer: "agent", machine: connectionName(client), session: input.sessionId, model: input.model, episode, now },
+        { client, atoms, registry, producer: "agent", machine: connectionName(client), session: input.sessionId, conversation: input.track?.conversation, model: input.model, episode, now },
         (to) => this.linkTarget(client, to),
       );
       // Kept behind a wall: the person can release it to where it was meant to go, as with a note.
@@ -1503,6 +1510,13 @@ export class MemoryObject extends DurableObject<Env> {
           .toArray()
           .map((r) => this.item(r))
       : [];
+    // Atoms stand in one order with the notes. What both say in the same words is told once.
+    if (scopes.length && this.atomsOn) {
+      const said = new Set(candidates.map((n) => claimForm(n.content)));
+      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !said.has(claimForm(a.claim!))));
+      const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
+      candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
+    }
     const notes: MemoryItem[] = [];
     for (const n of candidates) {
       const cost = estimateTokens(n.content) + 6;
@@ -1654,14 +1668,17 @@ export class MemoryObject extends DurableObject<Env> {
     // Superseded or merged memories are replaced by their current version, unless
     // recall runs as of a past time: then the version that was true back then counts.
     const current = (ids: string[]) => (asOf !== undefined ? ids : ids.map((id) => this.currentVersion(id)));
+    // Atoms join with places of their own, so they push no note and no excerpt out of the candidates.
+    const atomFilter: AtomFilter | null = features.has("atoms") && this.atomsOn ? { scopes, asOf, ...(window ? { window } : {}) } : null;
+    const atomRanks = atomFilter ? [...rrf(this.atomReader.search(queries, qvecs, this.embeddingModel, atomFilter)).entries()].sort((a, b) => b[1] - a[1]).slice(0, ATOM_CANDIDATES) : [];
     const fused = rrf([...vecLists.map(current), ...windowVecLists.map(current), ...ftsLists.map(current), recentIds.slice(0, 5), ...(recordIds.length ? [recordIds.slice(0, 50)] : [])]);
     const ranked = [...fused.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24);
     const vectorCount = vecLists.reduce((n, l) => n + l.length, 0) + windowVecLists.reduce((n, l) => n + l.length, 0);
     const ftsCount = ftsLists.reduce((n, l) => n + l.length, 0);
-    const sources = { vector: vectorCount, fts: ftsCount, recent: recentIds.length, ...(recordGroups.length ? { records: recordIds.length } : {}) };
+    const sources = { vector: vectorCount, fts: ftsCount, recent: recentIds.length, ...(atomRanks.length ? { atoms: atomRanks.length } : {}), ...(recordGroups.length ? { records: recordIds.length } : {}) };
     const asOfOut = asOf !== undefined ? { asOf: iso(asOf) } : {};
     const windowOut = window && { from: iso(window.from), to: window.to >= Number.MAX_SAFE_INTEGER ? null : iso(window.to), source: window.source, ...(window.text ? { text: window.text } : {}) };
-    if (ranked.length === 0) {
+    if (ranked.length === 0 && atomRanks.length === 0) {
       return { items: [], text: "", tookMs: Date.now() - started, sources, ...(features.has("abstain") ? { abstained: true } : {}), ...(windowOut ? { window: windowOut } : {}), ...asOfOut, ...notices };
     }
 
@@ -1685,8 +1702,29 @@ export class MemoryObject extends DurableObject<Env> {
       const vec = vecs.get(id) ?? null;
       const similarity = vec && qvecs.length ? Math.max(...qvecs.map((q) => cosine(q, vec))) : null;
       const coverage = Math.max(...terms.map((t) => keywordCoverage(t, item.content)));
-      return [{ ...item, score: s, similarity, coverage, vec }];
+      return [{ ...item, score: s, similarity, coverage, vec: vec as ArrayLike<number> | null }];
     });
+    if (atomFilter) {
+      // A note that was split into atoms gives its place to them.
+      const splits = this.atomReader.splits(candidates.filter((c) => c.kind === "note").map((c) => c.id), atomFilter);
+      const scores = new Map(atomRanks);
+      for (const c of candidates) for (const id of splits.get(c.id) ?? []) scores.set(id, Math.max(scores.get(id) ?? 0, c.score));
+      const atoms = this.atomReader.items([...scores.keys()], atomFilter, started, queries.join("\n"));
+      const atomVecs = this.atomReader.vectors([...atoms.keys()], this.embeddingModel);
+      const added = [...atoms.values()].map((item) => {
+        const vec = atomVecs.get(item.id) ?? null;
+        return {
+          ...item, score: scores.get(item.id)!, similarity: vec && qvecs.length ? Math.max(...qvecs.map((q) => cosine(q, vec))) : null,
+          coverage: Math.max(...terms.map((t) => keywordCoverage(t, item.content))), vec: vec as ArrayLike<number> | null,
+        };
+      });
+      // The same words as a note and as an atom are told once, by the one that is trusted more.
+      const rank = (i: MemoryItem) => TRUST_RANK[i.trust] ?? 0;
+      const same = (n: MemoryItem) => added.find((a) => claimForm(a.claim!) === claimForm(n.content));
+      const notes = candidates.filter((c) => c.kind !== "note" || (!splits.has(c.id) && !(same(c) && rank(same(c)!) >= rank(c))));
+      const kept = new Set(notes.filter((c) => c.kind === "note").map((c) => claimForm(c.content)));
+      candidates = [...notes, ...added.filter((a) => !kept.has(claimForm(a.claim!)))];
+    }
 
     // Rows under a label the query asks for are an answer, also when the window holds no excerpt:
     // labels need real similarity (src/records.ts pickLabels), so this does not open on broad tags.
@@ -1785,6 +1823,7 @@ export class MemoryObject extends DurableObject<Env> {
         now,
         JSON.stringify([...items.map((i) => i.id), ...recordShown.map((r) => r.id)]),
       );
+      if (atomFilter) this.atomReader.used(items.filter((i) => i.kind === "atom").map((i) => i.id), now);
       logReads(this.sql, client, items, "recall", input.track?.conversation, now);
     }
     this.audit(client, "recall", { scopes, results: items.length });
@@ -1807,7 +1846,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     const lines = items
       .map((i) => {
-        const head = `- [${i.scope} · ${i.kind === "note" ? i.noteKind : "episode"} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}] ${i.content}`;
+        const head = `- [${i.scope} · ${i.kind === "chunk" ? "episode" : i.noteKind} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}] ${i.content}`;
         return i.evidence ? `${head}\n  source (${i.evidence.tEvent.slice(0, 10)}): ${i.evidence.content}` : head;
       })
       .join("\n");
@@ -1851,11 +1890,16 @@ export class MemoryObject extends DurableObject<Env> {
     // extracted from: when the best hits are notes, their turns still compete.
     const lead = new Map<string, (typeof candidates)[number]>();
     const wanted: string[] = [];
-    for (const c of candidates) {
+    // Atoms come last here: their conversations only take places that are left.
+    for (const c of [...candidates.filter((x) => x.kind !== "atom"), ...candidates.filter((x) => x.kind === "atom")]) {
       if (c.kind === "chunk") {
         if (!c.episodeId || lead.has(c.episodeId)) continue;
         lead.set(c.episodeId, c);
         if (!wanted.includes(c.episodeId)) wanted.push(c.episodeId);
+        continue;
+      }
+      if (c.kind === "atom") {
+        for (const ep of this.atomReader.conversations(c.id, NOTE_SOURCE_EPISODES)) if (!wanted.includes(ep)) wanted.push(ep);
         continue;
       }
       for (const r of this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' ORDER BY created_at LIMIT ?", c.id, NOTE_SOURCE_EPISODES).toArray()) {
@@ -1896,7 +1940,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     // Notes keep their place; the conversations share the rest of the reranker call,
     // so one very long conversation cannot crowd out the others or the notes.
-    const notes = new Map(candidates.filter((c) => c.kind === "note").map((c) => [c.id, c] as const));
+    const notes = new Map(candidates.filter((c) => c.kind !== "chunk").map((c) => [c.id, c] as const));
     const noteUnits: CardUnit[] = [...notes.values()].slice(0, MAX_CARD_UNITS).map((n) => ({ key: n.id, order: 0, text: n.content, rank: n.content }));
     const groups = episodes.map((ep) => {
       const parts = excerpts.get(ep) ?? [];
@@ -2587,6 +2631,10 @@ export class MemoryObject extends DurableObject<Env> {
         .toArray()
         .map((e) => ({ id: String(e.id), name: String(e.name), type: String(e.type) }));
 
+    if (isAtomId(id)) {
+      const atom = this.atoms.detail(id, (s) => can(client, "read", s));
+      return atom && { type: "atom" as const, atom, ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
+    }
     const item = this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0];
     if (item) {
       if (!can(client, "read", String(item.scope))) return null;
@@ -2786,6 +2834,11 @@ export class MemoryObject extends DurableObject<Env> {
     );
   }
 
+  /** Atoms are written and read (docs/atoms.md). */
+  private get atomsOn(): boolean {
+    return atomsEnabled(this.env);
+  }
+
   // ---------------------------------------------------------------- ledger
 
   private get ledgerOn(): boolean {
@@ -2817,9 +2870,11 @@ export class MemoryObject extends DurableObject<Env> {
     const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
-        `SELECT d.item_id, d.last_at, d.scope, i.id AS present, i.content, i.updated_at, i.expired_at FROM deliveries d
-         LEFT JOIN items i ON i.id = d.item_id
-         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (${marks}) AND (i.id IS NULL OR i.status = 'superseded')
+        `SELECT d.item_id, d.last_at, d.scope, COALESCE(i.id, a.id) AS present, COALESCE(i.content, a.claim) AS content, i.updated_at,
+                COALESCE(i.expired_at, a.expired_at) AS expired_at
+         FROM deliveries d LEFT JOIN items i ON i.id = d.item_id LEFT JOIN atoms a ON a.id = d.item_id
+         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (${marks})
+           AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded')
          ORDER BY d.last_at LIMIT 100`,
         client.id, ...scopes,
       )
@@ -2841,13 +2896,15 @@ export class MemoryObject extends DurableObject<Env> {
       const steps: Step[] = [];
       let current = id;
       for (let n = 0; n < 8; n++) {
-        const next = this.sql.exec("SELECT superseded_by FROM items WHERE id = ? AND status = 'superseded'", current).toArray()[0]?.superseded_by;
+        const next = this.sql
+          .exec(isAtomId(current) ? "SELECT superseded_by FROM atoms WHERE id = ? AND state = 'superseded'" : "SELECT superseded_by FROM items WHERE id = ? AND status = 'superseded'", current)
+          .toArray()[0]?.superseded_by;
         if (!next) break;
-        const merged = this.sql.exec("SELECT 1 FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", current, String(next)).toArray().length > 0;
+        const merged = isAtomId(current) ? this.atoms.saysTheSame(current, String(next)) : this.sql.exec("SELECT 1 FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", current, String(next)).toArray().length > 0;
         steps.push({ merged });
         current = String(next);
       }
-      const cur = this.sql.exec("SELECT id, scope, content FROM items WHERE id = ?", current).toArray()[0];
+      const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, content FROM items WHERE id = ?", current).toArray()[0];
       if (current === id) {
         // Superseded without a successor: nothing to tell.
         told.push(id);
@@ -5375,6 +5432,7 @@ export class MemoryObject extends DurableObject<Env> {
         }
       }
     });
+    if (this.atomsOn && !("archived" in report)) this.ctx.storage.transactionSync(() => this.atoms.decay(now, IMPORTANCE_LAG));
     report.archived ??= archived;
     report.restored ??= restored;
     // Ledger rows that were told long ago, or whose connector stopped asking for the memory.
