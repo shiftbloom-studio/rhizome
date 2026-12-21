@@ -47,6 +47,8 @@ describe("atoms in recall", () => {
     await background();
     const [hit] = (await recall("deploy halfway")).items;
     expect(hit).toMatchObject({ id: a.id, kind: "atom", noteKind: "event", claim: "The deploy stopped halfway.", content: "The deploy stopped halfway. (outcome: failure; why: expired login)" });
+    // A scope that holds nothing but atoms is known, so whoever reads every scope finds them.
+    expect(mo.scopes(web)).toEqual(["profile"]);
     expect((await recall("what broke with wrangler?")).items[0]?.content).toContain("tool: wrangler");
     expect(await ids("deploy", { features: ["turns"] })).toEqual([]);
     env.ATOMS = "off";

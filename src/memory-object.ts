@@ -3430,8 +3430,11 @@ export class MemoryObject extends DurableObject<Env> {
       .exec(
         `WITH RECURSIVE s(scope) AS (
            SELECT MIN(scope) FROM items
-           UNION ALL SELECT (SELECT MIN(scope) FROM items WHERE scope > s.scope) FROM s WHERE s.scope IS NOT NULL)
-         SELECT scope FROM s WHERE scope IS NOT NULL UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope`,
+           UNION ALL SELECT (SELECT MIN(scope) FROM items WHERE scope > s.scope) FROM s WHERE s.scope IS NOT NULL),
+         a(scope) AS (
+           SELECT MIN(scope) FROM atoms
+           UNION ALL SELECT (SELECT MIN(scope) FROM atoms WHERE scope > a.scope) FROM a WHERE a.scope IS NOT NULL)
+         SELECT scope FROM s WHERE scope IS NOT NULL UNION SELECT scope FROM a WHERE scope IS NOT NULL UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope`,
       )
       .toArray()
       .map((r) => String(r.scope))
