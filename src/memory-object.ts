@@ -181,8 +181,16 @@ export interface NoteInput {
   tEvent?: number;
   /** Set for notes an agent writes from a conversation (MCP remember), see walls rule 3. */
   track?: Tracked;
+  /** The person who wrote it, when that is not the holder of this memory. Set by rhizome itself, never taken from a request. */
+  author?: Author;
   /** Ids of the notes a decision rests on (kind `decision` only). */
   reasons?: string[];
+}
+
+/** A person other than the holder who wrote a note. Whose hand a note is in (typed or reported) is a separate fact. */
+export interface Author {
+  id: string;
+  name: string;
 }
 
 export interface RecordAtomsInput {
@@ -294,6 +302,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
+  /** Who wrote it, or null for the holder of this memory. */
+  author: Author | null;
   /** Notes only: whose hand it is in, see saidBy. */
   saidBy: SaidBy | null;
   importance: number;
@@ -767,7 +777,7 @@ export class MemoryObject extends DurableObject<Env> {
     const colon = key.indexOf(":");
     const kind = key.slice(0, colon) as ChainKind;
     const id = key.slice(colon + 1);
-    const cols = CHAIN_FIELDS[kind].join(", ");
+    const cols = [...CHAIN_FIELDS[kind], ...(kind === "item" ? ["author"] : [])].join(", ");
     let row: Record<string, unknown> | undefined;
     if (kind === "block") {
       const nl = id.indexOf("\n");
@@ -1064,16 +1074,18 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
   private insertNote(client: Client, id: string, input: NoteInput, now: number): void {
+    const author = input.author && input.author.id !== client.userId ? input.author : null;
     this.sql.exec(
       `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                          origin, importance, updated_at)
-       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          origin, importance, updated_at, author)
+       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
       client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
       client.agent === "web" ? "user" : "agent",
       importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
-      now,
+      now, author?.id ?? null,
     );
+    if (author) this.sql.exec("INSERT INTO people (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", author.id, author.name);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
   }
 
@@ -1479,7 +1491,7 @@ export class MemoryObject extends DurableObject<Env> {
             ...scopes,
           )
           .toArray()
-          .map(toItem)
+          .map((r) => this.item(r))
       : [];
     const notes: MemoryItem[] = [];
     for (const n of candidates) {
@@ -1654,7 +1666,7 @@ export class MemoryObject extends DurableObject<Env> {
           ...cond.args,
         )
         .toArray()
-        .map((r) => [String(r.id), toItem(r)] as const),
+        .map((r) => [String(r.id), this.item(r)] as const),
     );
     const vecs = this.storedVectors([...rows.keys()]);
     let candidates = ranked.flatMap(([id, s]) => {
@@ -1869,7 +1881,7 @@ export class MemoryObject extends DurableObject<Env> {
       const key = String(r.episode_id);
       excerpts.set(key, [...(excerpts.get(key) ?? []), String(r.content)]);
       // A conversation that came in through a note is carried by its first excerpt.
-      if (!lead.has(key)) lead.set(key, { ...toItem(r), similarity: null, coverage: 0 });
+      if (!lead.has(key)) lead.set(key, { ...this.item(r), similarity: null, coverage: 0 });
     }
 
     // Notes keep their place; the conversations share the rest of the reranker call,
@@ -2231,7 +2243,7 @@ export class MemoryObject extends DurableObject<Env> {
     const items = this.sql
       .exec("SELECT * FROM items WHERE id > ? ORDER BY id LIMIT ?", after, Math.min(limit, 1000))
       .toArray()
-      .map(toItem);
+      .map((r) => this.item(r));
     const next = items.length ? items[items.length - 1]!.id : null;
     const blocks = after === "" ? this.sql.exec("SELECT * FROM blocks").toArray().map(toBlock) : [];
     const versions = after === "" ? this.sql.exec("SELECT * FROM block_versions ORDER BY scope, label, version DESC").toArray().map(toBlockVersion) : [];
@@ -2565,7 +2577,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (item) {
       if (!can(client, "read", String(item.scope))) return null;
       return {
-        type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: toItem(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
+        type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
         ...(item.kind === "note" ? this.decisionCard(client, id, item.note_kind === "decision") : {}),
       };
@@ -2638,7 +2650,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.rescore(id, now);
       this.audit(client, "note.confirm", { id });
     });
-    return toItem(this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0]!);
+    return this.item(this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0]!);
   }
 
   /** The person's walls, name -> project scopes. Empty when walls are off. */
@@ -2678,6 +2690,13 @@ export class MemoryObject extends DurableObject<Env> {
     });
     this.audit(client, "wall", { name, scopes: wanted });
     return { name, scopes: wanted.sort(byCodeUnit) };
+  }
+
+  /** A row of `items` as it is answered. A foreign author is rare, so the name is looked up only then. */
+  private item(r: Row): MemoryItem {
+    if (r.author == null) return toItem(r, null);
+    const id = String(r.author);
+    return toItem(r, { id, name: String(this.sql.exec("SELECT name FROM people WHERE id = ?", id).toArray()[0]?.name ?? "") });
   }
 
   private scopeOf(itemId: string): string | null {
@@ -6383,9 +6402,9 @@ export class MemoryObject extends DurableObject<Env> {
         const before = newId();
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic)
+                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic, author)
            SELECT ?, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ?, known_from, topic FROM items WHERE id = ?`,
+                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ?, known_from, topic, author FROM items WHERE id = ?`,
           before, now, now, w.id,
         );
         this.link(w.id, before, "reworded_from", 1, now);
@@ -7349,7 +7368,7 @@ export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
   return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
 }
 
-function toItem(r: Row): MemoryItem {
+function toItem(r: Row, author: Author | null): MemoryItem {
   return {
     id: String(r.id),
     kind: r.kind as "chunk" | "note",
@@ -7363,6 +7382,7 @@ function toItem(r: Row): MemoryItem {
     tEvent: iso(r.t_event),
     status: String(r.status ?? "active"),
     origin: String(r.origin ?? "agent"),
+    author,
     saidBy: r.kind === "note" ? saidBy(r) : null,
     importance: Number(r.importance ?? 0.5),
     confirmations: Number(r.confirmations ?? 1),
