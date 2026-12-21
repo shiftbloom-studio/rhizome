@@ -774,6 +774,7 @@ export const MIGRATIONS: string[] = [
     context_id    INTEGER,
     core_id       TEXT,
     pole          TEXT,                   -- + | -, NULL: takes no side
+    embedded      INTEGER NOT NULL DEFAULT 0, -- 1: atom_vectors has its vectors of the current model
     importance    REAL NOT NULL DEFAULT 0.5,
     confirmations INTEGER NOT NULL DEFAULT 1,
     access_count  INTEGER NOT NULL DEFAULT 0,
@@ -784,6 +785,7 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX atoms_mode ON atoms (mode, occurred_at);
   CREATE INDEX atoms_core ON atoms (core_id, seq) WHERE core_id IS NOT NULL;
   CREATE INDEX atoms_episode ON atoms (episode_id) WHERE episode_id IS NOT NULL;
+  CREATE INDEX atoms_unembedded ON atoms (seq) WHERE embedded = 0;
   CREATE INDEX atoms_context ON atoms (context_id);
   CREATE INDEX atoms_superseded ON atoms (superseded_by) WHERE superseded_by IS NOT NULL;
 
