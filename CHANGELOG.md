@@ -5,6 +5,8 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- Receipts for notes: one HTML file with the note, its entry in the write chain and the seal of that day. It prints, and it checks itself offline. `/check.html` checks any receipt without a network, and `GET /v1/memory/items/:id/receipt` returns one as JSON.
+- Deletion receipts: forgetting names the day recovery copies of the database end, and the receipt lists what was deleted without any text, salt or hash of it. `RECOVERY_DAYS` states how long your own backups are kept.
 - A note can name its author when that is not the person whose memory it is in. The export and the note's details carry it, and the write chain covers it. Nothing writes such notes yet; it is the base for sharing.
 - Sharing: a person can open one project of their memory to one named colleague until a date, read-only (`/ui/api/shares`, `/ui/api/shared`). The profile, private agent notes, other projects and raw conversations stay out, every read is in the holder's activity log, and admins can list and end shares but not open them. On by default, `SHARING=off` turns it off. Needs D1 migration `0012_shares.sql`. See docs/sharing.md.
 - The memory map can be asked for any day, on two clocks: what rhizome knew then, or what was true then. It can also count what is new or reworded since a time, per district. Forgotten notes are gone from past days too.
