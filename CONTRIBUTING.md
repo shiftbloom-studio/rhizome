@@ -38,7 +38,7 @@ To measure a change to extraction or recall, run the LongMemEval benchmark on th
 ## Pull requests
 
 * One topic per pull request, with a short description of what changes and why.
-* Changes to the Durable Object schema go into a new entry at the end of `MIGRATIONS` in `src/schema.ts`. Never edit an existing migration.
+* Changes to the Durable Object schema go into a new entry at the end of `MIGRATIONS` in `src/schema.ts`, with its hash added at the end of the list in `test/schema-pins.test.ts` (the test prints the line). Never edit or move an existing migration.
 * Changes to the control plane go into a new numbered file in `migrations/`.
 * Never commit secrets, API keys, `.env`, `.env.deploy`, `data/` or real memory content.
 * Everything in the repository is written in English.

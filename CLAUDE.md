@@ -21,6 +21,7 @@ Current work and what comes next: [docs/roadmap.md](docs/roadmap.md). Other docs
 
 - They live in the `MIGRATIONS` array in `src/schema.ts`. A migration's number is its position in that array, counting from 1, and the array is append-only.
 - Several PRs often add a migration at the same time. Take the next free number when you push, and expect to renumber it after a merge. When you do, merge `main` into your branch; don't rebase a branch that is already pushed.
+- Every migration is pinned by its hash in `test/schema-pins.test.ts`. A new one needs a new line at the end of that list (the failing test prints it). Never change, move or remove an existing line: after a merge, move your own migration to the end instead.
 - D1 migrations of the control database are separate files in `migrations/`.
 
 ## Gotchas

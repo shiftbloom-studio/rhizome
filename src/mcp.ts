@@ -769,7 +769,9 @@ async function handle(memory: MemoryApi, client: Client, req: JsonRpcRequest, ve
         }
         const validation = e instanceof ToolError || (e instanceof Error && /must be|empty|limit is|not allowed|may not/.test(e.message));
         const message = e instanceof ToolError ? e.message : validation ? (e as Error).message : "the memory service failed, try again";
-        if (!(e instanceof ToolError)) console.error(e);
+        // The answer is a normal 200, so this line is what alerting on error logs sees of an outage: say what broke.
+        if (validation) { if (!(e instanceof ToolError)) console.error(e); }
+        else console.error("memory service failed, the tool call got no answer:", e);
         const result = { content: [{ type: "text", text: message }], isError: true } satisfies ToolResult;
         report(result, validation ? "validation" : "internal");
         return result;
