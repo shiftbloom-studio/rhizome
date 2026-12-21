@@ -6149,9 +6149,9 @@ export class MemoryObject extends DurableObject<Env> {
         const before = newId();
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from)
+                              origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic)
            SELECT ?, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ?, known_from FROM items WHERE id = ?`,
+                  origin, importance, confirmations, ?, 'superseded', id, valid_from, ?, known_from, topic FROM items WHERE id = ?`,
           before, now, now, w.id,
         );
         this.link(w.id, before, "reworded_from", 1, now);

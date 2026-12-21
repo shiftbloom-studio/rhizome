@@ -252,6 +252,14 @@ export const TOP_PER_RUN = 200;
 const TOP_SAMPLE = 500;
 
 /**
+ * SQL: the note `t` is an earlier wording or a merged duplicate of the note that replaced it. The
+ * mentions are with that note, so `t` stands where it stands, and past days keep it in its district.
+ */
+const FOLLOWS = (t: string) => `(${t}.status = 'superseded' AND EXISTS (SELECT 1 FROM items n WHERE n.id = ${t}.superseded_by AND n.scope = ${t}.scope
+  AND (EXISTS (SELECT 1 FROM links l WHERE l.src = n.id AND l.dst = ${t}.id AND l.kind = 'reworded_from')
+    OR EXISTS (SELECT 1 FROM links l WHERE l.src = ${t}.id AND l.dst = n.id AND l.kind = 'merged_into'))))`;
+
+/**
  * Reflection's part: choose each scope's topics and place the notes on them.
  *
  * A topic stays while enough notes mention it, so districts do not change from one night to the
@@ -302,11 +310,18 @@ export function rebuildMap(sql: SqlStorage, now = Date.now()): number {
        WHERE i.kind = 'note' AND (i.topic = ?1
          OR NOT EXISTS (SELECT 1 FROM map_topics k WHERE k.scope = i.scope AND k.topic = i.topic)
          OR NOT EXISTS (SELECT 1 FROM mentions m WHERE m.ref = i.id AND m.entity_id = i.topic))
+         AND NOT ${FOLLOWS("i")}
      ) AS placed
      WHERE items.id = placed.id AND items.topic != placed.topic`,
     OTHER,
   );
-  const moved = Number(sql.exec("SELECT changes() AS n").toArray()[0]?.n ?? 0);
+  let moved = Number(sql.exec("SELECT changes() AS n").toArray()[0]?.n ?? 0);
+  sql.exec(
+    `UPDATE items SET topic = s.topic FROM (
+       SELECT i.id, n.topic FROM items i JOIN items n ON n.id = i.superseded_by WHERE i.kind = 'note' AND ${FOLLOWS("i")}
+     ) AS s WHERE items.id = s.id AND items.topic != s.topic`,
+  );
+  moved += Number(sql.exec("SELECT changes() AS n").toArray()[0]?.n ?? 0);
   // A renamed thing renames its topic.
   sql.exec("UPDATE map_cells SET label = e.name FROM entities e WHERE map_cells.level = 1 AND map_cells.topic = e.id AND map_cells.label != e.name");
   // Names on topics and buildings: what their newest notes mention most, a bounded number of cells per run.

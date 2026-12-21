@@ -3,7 +3,7 @@
 // themselves on every day and both clocks, whatever wrote, changed or deleted them.
 import { describe, expect, it } from "vitest";
 import { type Clock, mapCellsAsOf, mapTime, markChanged } from "../src/as-of";
-import { buildingCell, cellNotes, mapCells, scopeCell, topicCell } from "../src/map";
+import { buildingCell, cellNotes, mapCells, rebuildMap, scopeCell, topicCell } from "../src/map";
 import { MIGRATIONS } from "../src/schema";
 import { fakeState } from "./support/fake-do";
 
@@ -126,6 +126,22 @@ describe("map as of a day", () => {
     m.state.storage.sql.exec(MIGRATIONS[22]!);
     expect([10, 40, 70].map((d) => m.ids(T0 + d * DAY, "known"))).toEqual([["w1"], ["w2"], ["n"]]);
     expect(mapCellsAsOf(m.sql, ["project:a"], { at: T0 + 40 * DAY, clock: "known" }).find((c) => c.id === buildingCell("project:a", "~", "fact"))!.notes).toBe(1);
+  });
+
+  it("keeps an earlier wording and a merged duplicate in the district of their note", () => {
+    const m = memory();
+    m.db.prepare("INSERT INTO entities (id, key, name, type, mentions, first_seen, last_seen) VALUES ('e', 'e', 'E', 'tool', 0, 0, 0)").run();
+    for (const id of ["n", "n2", "n3", "n4"]) {
+      m.note(id, T0);
+      m.db.prepare("INSERT INTO mentions (ref, entity_id) VALUES (?, 'e')").run(id);
+    }
+    m.note("wording", T0, { status: "superseded", superseded_by: "n", expired_at: T0 + 30 * DAY });
+    m.note("twin", T0, { status: "superseded", superseded_by: "n", expired_at: T0 + 30 * DAY });
+    m.db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('n', 'wording', 'reworded_from', 1, 0), ('twin', 'n', 'merged_into', 1, 0)").run();
+    m.db.prepare("UPDATE items SET known_from = ? WHERE id = 'n'").run(T0 + 30 * DAY);
+    expect(rebuildMap(m.sql)).toBe(6);
+    expect(m.ids(T0 + 10 * DAY, "known", topicCell("project:a", "e"))).toEqual(["n2", "n3", "n4", "twin", "wording"]);
+    expect(rebuildMap(m.sql)).toBe(0);
   });
 
   it("reads the question's time", () => {
