@@ -7,15 +7,21 @@ All notable changes to this project are listed here.
 ### Added
 - `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.
+- "Before you hand over" in the explorer: for one project, what somebody else would find and what they would miss. It lists names no note explains, decisions without a reason and claims only an agent reported, what is still open, and notes that contradict each other. Each finding can be answered, left for the next person or set aside with a reason. Only the person sees it, and it needs no model.
 - Receipts for notes: one HTML file with the note, its entry in the write chain and the seal of that day. It prints, and it checks itself offline. `/check.html` checks any receipt without a network, and `GET /v1/memory/items/:id/receipt` returns one as JSON.
 - Deletion receipts: forgetting names the day recovery copies of the database end, and the receipt lists what was deleted without any text, salt or hash of it. `RECOVERY_DAYS` states how long your own backups are kept.
 - A note can name its author when that is not the person whose memory it is in. The export and the note's details carry it, and the write chain covers it. Nothing writes such notes yet; it is the base for sharing.
+- Sharing: a person can open one project of their memory to one named colleague until a date, read-only (`/ui/api/shares`, `/ui/api/shared`). The profile, private agent notes, other projects and raw conversations stay out, every read is in the holder's activity log, and admins can list and end shares but not open them. On by default, `SHARING=off` turns it off. Needs D1 migration `0012_shares.sql`. See docs/sharing.md.
 - The memory map can be asked for any day, on two clocks: what rhizome knew then, or what was true then. It can also count what is new or reworded since a time, per district. Forgotten notes are gone from past days too.
+- A time dial in the explorer: pick a day and see the memory as it was known then, or as it was true then, in every district. The day is part of the view link.
+- Back after a while, the explorer marks what is new or reworded since the last visit: a rim on each note and a count on each district.
 - The export holds everything a person can take with them: besides notes, summaries, loops, walls, standing orders, raw conversations and the activity log, it now pages through the links between notes and conversations, the dream journal and the ledger of which connector was given which memory (`?section=links|dreams|ledger`). Every row follows the client's read grants; a link needs both ends.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 
 ### Changed
+- The time dial replaces the slider that faded notes by their date. It moves by whole days, where the slider also moved within one. Links with the old `time` value open the map of today.
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
+- The reading "typed or reported" counts every note of a large memory, not only those of the opened district.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ## 2.0.0 - 2026-12-17

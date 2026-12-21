@@ -23,7 +23,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 
 | Endpoint | Answer |
 | --- | --- |
-| `GET /ui/api/map?scopes=a,b` | `{ cells }`: every non-empty cell with notes, states, sources, kinds, ages (this calendar month / the five before / the six before those / older), time range, top names, site |
+| `GET /ui/api/map?scopes=a,b` | `{ cells }`: every non-empty cell with notes, states, sources, kinds, `said` (typed by the person, from their folder, reported by an agent), ages (this calendar month / the five before / the six before those / older), time range, top names, site |
 | `GET /ui/api/map/notes?cell=&cursor=&limit=` | one page (max 500) of a topic's or building's notes, newest first, and `next` |
 | `GET /ui/api/map/district?scope=&limit=` | a scope's own notes as a graph with their links: contradicting notes first, then the newest of every topic in proportion to its size (default 1,200, max 2,000) |
 | `GET /ui/api/map/nodes?ids=a,b` | single notes (max 100) with the topic they stand on, to show a search hit that is not loaded |
@@ -34,27 +34,34 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 - Up to 2,000 notes the map is drawn note by note from `/ui/api/graph` (`web/src/canopyData.ts`), with
   sub-topics, links and conversations.
 - Above that it is drawn from cells (`web/src/cityData.ts`). Every leaf is a mark that stands for about the
-  same number of notes and carries their state, source and age in proportion; a contradiction always gets a
-  mark in its building. The line below the map says how many notes a leaf stands for.
+  same number of notes and carries their state, source and age in proportion; a contradiction gets a
+  mark wherever its building has more than one. The line below the map says how many notes a leaf stands for.
 - An opened district loads its own notes and shows its buildings. The other districts keep their marks.
   Regions come from the cells alone, so loading notes never changes them.
 - Search hits, a note from a link and the notes of the open journal are fetched one by one and drawn at
   their place. Choosing one opens its district and flies to it.
-- The legend counts states, sources and kinds exactly. Numbers read off the marks are written with "≈".
-- The time slider only fades marks by age on a large memory; the captions keep the count of today.
+- The legend counts states, sources, kinds and typed or reported notes exactly. Numbers read off the marks are written with "≈".
+- The time dial (`web/src/Dial.tsx`) sets a day and a clock ("known then" or "true then"), and the whole map follows:
+  counts, notes, an opened district and the search hits drawn on it. The way a memory is drawn, note by note or in marks,
+  is decided by its size today, so it does not change while the dial turns. The day travels in the view link.
+- Search and the detail panel read today's memory. On a past day the panel says so, and a result that was not on the map that day is marked.
+- When someone comes back, notes that are new or reworded since their last visit carry a rim and every district says how
+  many it holds. The last visit is kept in the browser: a visit ends after half an hour away. One click hides the marks.
 
 ## As of any day
 
-`/ui/api/map` and `/ui/api/map/notes` take a time (code: `src/as-of.ts`):
+`/ui/api/map`, `/ui/api/map/notes`, `/ui/api/map/district`, `/ui/api/map/nodes` and `/ui/api/graph` take a time (code: `src/as-of.ts`):
 
 - `asOf=2026-11-03` (end of that day, UTC) or `asOf=<ISO time>` shows the map as it stood then. `clock` says which question is asked:
   - `clock=known` (default): what rhizome held then, in the wording it had then.
   - `clock=true`: what held in the world then, by everything that is known now. A note learned in March about January shows in January.
 - `since=<ISO time>` leaves the map as it is today and adds `changed`: per cell the number of current notes that are new or reworded since then, per note `true` or `false`.
 
-The map answer also says `first`, the earliest day of that clock, where a dial can start.
+The map answer also says `first: { known, true }`, the earliest day of each clock, where a dial can start.
 
-An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes. Some things are today's: the district a note stands in, its project, kind and trust. So a note that was moved to the profile is in the profile on every past day, and no past day of the project shows or counts it. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
+An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes; `said` is absent. Some things are today's: the district a note stands in, its project, kind and trust. So a note that was moved to the profile is in the profile on every past day, and no past day of the project shows or counts it. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
+
+Answers with links (`/map/district`, `/map/nodes`, `/graph`) also leave out what came later: conversations, things that only later notes mention, and on the clock of what was known the links found after that day. A thing weighs as much as the notes of that day mention it. An earlier wording stands with the things its note mentions today.
 
 `map_spans` (migration 23) counts notes per building, source and clock by the bucket (2^31 ms, 24.9 days) their time starts and ends in; triggers keep it. The notes that start or end inside the asked bucket are looked up by index, from the side of the day that holds fewer, so every day is exact and a big import on one day does not slow it down. `items.known_from` says since when a note has its present wording.
 
@@ -88,9 +95,10 @@ As of a day (notes over three years, 40 % of them imported on one day, 4 to 8 % 
 
 The slow pages are the earliest days: a page skips the notes that came later. Many open contradictions cost extra: with 50,000 of them a day takes up to 0.7 s. For comparison, counting from the notes themselves takes 2.5 s.
 
+An opened district as of a day took 0.11 to 0.31 s with the same 1M notes (136k in the district, 0.12 s for today), a single note 1 ms. The graph view asks for the most important notes of all, which reads every note of the scopes: about 2 s for a past day.
+
 ## Next steps
 
 1. Page through a topic's notes in a list next to the map (`/map/notes`).
-2. Counts per cell and month exposed for the time dial (G2.3); the buckets already hold months.
-3. webgl-voronoi3d: take stored sites as layout seeds (G2.4).
-4. Stacked floors and the underground link network fit as further levels or a dimension of cells.
+2. webgl-voronoi3d: take stored sites as layout seeds (G2.4). Until then districts move when their sizes change, also while the dial turns.
+3. Stacked floors and the underground link network fit as further levels or a dimension of cells.
