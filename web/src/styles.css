@@ -229,3 +229,14 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .drop-zone p { font-size: 18px; margin: 0; }
 .folder-import .field { display: grid; gap: 4px; margin: 12px 0; }
 .folder-import .field input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbf8f6; }
+
+/* The checklist before a handover: the journal's cards, with one button each and two quiet ways out. */
+.checklist select, .checklist .revise input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: #fff; font-size: 14px; }
+.checklist .finds { margin: 12px 0 6px; font-size: 14px; }
+.checklist .else { justify-content: flex-start; gap: 16px; }
+.checklist .else .link { color: var(--ink60); overflow: visible; }
+.checklist details { margin-top: 18px; }
+.checklist summary { cursor: pointer; }
+.checklist .aside { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
+.checklist .aside li { display: grid; gap: 2px; justify-items: start; }
+.results.checklist .aside .link { border: 0; background: none; padding: 0; width: auto; }
