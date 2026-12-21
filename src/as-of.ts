@@ -4,7 +4,7 @@
 //   known: what rhizome held on that day, in the wording it had then (created_at/known_from to expired_at)
 //   true:  what held in the world on that day, by all that is known now (valid_from to valid_to)
 //
-// The counts come from `map_spans` (schema.ts, migration 22): per building, clock and source, how many
+// The counts come from `map_spans` (schema.ts, migration 23): per building, clock and source, how many
 // notes start in which bucket of 2^31 ms (24.9 days) and end in which. A day inside a bucket is exact:
 // the notes that start or end in that one bucket are looked up by index. So the cost follows the
 // number of buildings and the notes of one bucket, not the size of the memory.

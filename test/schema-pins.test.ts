@@ -30,7 +30,8 @@ const RELEASED = [
   "0d1531d5966745a2", // 19: touch log
   "5e294ac98753c681", // 20: folder imports
   "c7e80c6ed2234993", // 21: write chain
-  "3e35516e5644a19d", // 22: map as of any day
+  "101eb36a63f3f500", // 22: atom store
+  "3e35516e5644a19d", // 23: map as of any day
 ];
 
 const hash = (sql: string) => createHash("sha256").update(sql).digest("hex").slice(0, 16);

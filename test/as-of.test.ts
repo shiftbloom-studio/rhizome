@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The map as of any day (src/as-of.ts, migration 22): the counts kept by triggers agree with the notes
+// The map as of any day (src/as-of.ts, migration 23): the counts kept by triggers agree with the notes
 // themselves on every day and both clocks, whatever wrote, changed or deleted them.
 import { describe, expect, it } from "vitest";
 import { type Clock, mapCellsAsOf, mapTime, markChanged } from "../src/as-of";
@@ -114,8 +114,8 @@ describe("map as of a day", () => {
     expect(mapCellsAsOf(m.sql, ["project:a"], { at: T0 + 40 * DAY, clock: "known" })).toEqual([]);
   });
 
-  it("migration 22 gives every earlier wording its own time", () => {
-    const m = memory(21);
+  it("migration 23 gives every earlier wording its own time", () => {
+    const m = memory(22);
     const reworded = (id: string, at: number) => {
       m.note(id, T0, { status: "superseded", superseded_by: "n", expired_at: at });
       m.db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('n', ?, 'reworded_from', 1, ?)").run(id, at);
@@ -123,7 +123,7 @@ describe("map as of a day", () => {
     m.note("n", T0);
     reworded("w1", T0 + 30 * DAY);
     reworded("w2", T0 + 60 * DAY);
-    m.state.storage.sql.exec(MIGRATIONS[21]!);
+    m.state.storage.sql.exec(MIGRATIONS[22]!);
     expect([10, 40, 70].map((d) => m.ids(T0 + d * DAY, "known"))).toEqual([["w1"], ["w2"], ["n"]]);
     expect(mapCellsAsOf(m.sql, ["project:a"], { at: T0 + 40 * DAY, clock: "known" }).find((c) => c.id === buildingCell("project:a", "~", "fact"))!.notes).toBe(1);
   });

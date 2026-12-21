@@ -40,7 +40,7 @@ The map answer also says `first`, the earliest day of that clock, where a dial c
 
 An answer for a past day holds only notes that stood on the map that day: replaced notes after their end are left out, and `states` has `active` and `disputed` as of that day. `ages`, `from` and `to` follow the chosen clock (right to 25 days), and `top` is empty because those names come from today's notes. Some things are today's: the district a note stands in, its project, kind and trust. A note that was replaced and later restored counts as known all along. A forgotten note is deleted, so no past day shows it or counts it.
 
-`map_spans` (migration 22) counts notes per building, source and clock by the bucket (2^31 ms, 24.9 days) their time starts and ends in; triggers keep it. The notes that start or end inside the asked bucket are looked up by index, from the side of the day that holds fewer, so every day is exact and a big import on one day does not slow it down. `items.known_from` says since when a note has its present wording.
+`map_spans` (migration 23) counts notes per building, source and clock by the bucket (2^31 ms, 24.9 days) their time starts and ends in; triggers keep it. The notes that start or end inside the asked bucket are looked up by index, from the side of the day that holds fewer, so every day is exact and a big import on one day does not slow it down. `items.known_from` says since when a note has its present wording.
 
 ## Cost
 
@@ -63,7 +63,7 @@ The answer size follows the number of cells, not notes (uncompressed JSON; gzip 
 
 As of a day (notes over three years, 40 % of them imported on one day, 4 to 8 % replaced; five days per clock, best of three runs):
 
-| notes | rows in `map_spans` | map as of a day | first page of the biggest district | migration 22 |
+| notes | rows in `map_spans` | map as of a day | first page of the biggest district | migration 23 |
 | --- | --- | --- | --- | --- |
 | 1M | 254k | 53 to 212 ms | 3 to 217 ms (122k notes in it) | 7.9 s |
 
