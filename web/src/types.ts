@@ -34,6 +34,8 @@ export interface MapCell {
   label: string;
   ord: number;
   site: [number, number];
+  /** Only on scopes: where the explorer drew it on an earlier visit. */
+  placed?: boolean;
   notes: number;
   states: Record<string, number>;
   sources: Record<string, number>;

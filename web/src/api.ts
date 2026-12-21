@@ -49,6 +49,7 @@ export const api = {
   graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
   map: (scopes?: string[]) => call<{ cells: MapCell[] }>("GET", `/map${scopes?.length ? `?${new URLSearchParams({ scopes: scopes.join(",") })}` : ""}`),
   /** The notes, conversations and links to draw for one opened scope of a large memory. */
+  place: (sites: Record<string, [number, number]>) => call<{ placed: number }>("POST", "/map/sites", { sites }),
   district: (scope: string) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope })}`),
   /** Named notes and conversations with their place on the map. */
   nodes: (ids: string[]) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(",") })}`),

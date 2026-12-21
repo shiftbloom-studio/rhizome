@@ -27,6 +27,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 | `GET /ui/api/map/notes?cell=&cursor=&limit=` | one page (max 500) of a topic's or building's notes, newest first, and `next` |
 | `GET /ui/api/map/district?scope=&limit=` | a scope's own notes as a graph with their links: contradicting notes first, then the newest of every topic in proportion to its size (default 1,200, max 2,000) |
 | `GET /ui/api/map/nodes?ids=a,b` | single notes (max 100) with the topic they stand on, to show a search hit that is not loaded |
+| `POST /ui/api/map/sites` `{ sites }` | keeps where the explorer drew each scope; the first place of a scope wins |
 | `GET /ui/api/map/locate?id=` | the note's path of cells, scope first |
 
 ## The explorer
@@ -40,6 +41,8 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
   Regions come from the cells alone, so loading notes never changes them.
 - Search hits, a note from a link and the notes of the open journal are fetched one by one and drawn at
   their place. Choosing one opens its district and flies to it.
+- A scope keeps the place it was first drawn at (`placed` on its cell), and every later visit starts from it, on
+  any device. New notes change the size of a district, not where it lies.
 - The legend counts states, sources and kinds exactly. Numbers read off the marks are written with "≈".
 - The time slider only fades marks by age on a large memory; the captions keep the count of today.
 
@@ -68,5 +71,4 @@ all sources (710 KB) the map answer takes 0.25 s over HTTP and an opened distric
 
 1. Page through a topic's notes in a list next to the map (`/map/notes`).
 2. Counts per cell and month exposed for the time dial (G2.3); the buckets already hold months.
-3. webgl-voronoi3d: take stored sites as layout seeds (G2.4).
-4. Stacked floors and the underground link network fit as further levels or a dimension of cells.
+3. Stacked floors and the underground link network fit as further levels or a dimension of cells.

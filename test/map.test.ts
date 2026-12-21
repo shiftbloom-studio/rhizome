@@ -2,7 +2,7 @@
 // The server-side map (src/map.ts, migration 18): counts kept by triggers on every write, stable
 // cells and sites, topics placed by reflection, paged notes and locate.
 import { describe, expect, it } from "vitest";
-import { buildingCell, cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap, scopeCell, topicCell } from "../src/map";
+import { buildingCell, cellNotes, districtRows, locate, mapCells, nodeRows, placeScopes, rebuildMap, scopeCell, topicCell } from "../src/map";
 import { MIGRATIONS } from "../src/schema";
 import { fakeState } from "./support/fake-do";
 
@@ -110,6 +110,18 @@ describe("map", () => {
     expect(district.map((n) => n.id)).not.toContain(secret);
 
     expect(nodeRows(m.sql, ["project:a"], [old, secret, "nope"]).notes.map((n) => n.id)).toEqual([old]);
+  });
+
+  it("keeps the first place a scope was drawn at, and only places that fit on a map", () => {
+    const m = memory();
+    for (const s of ["project:a", "project:b", "project:c"]) m.note(s);
+    const scopes = ["project:a", "project:b"];
+    expect(placeScopes(m.sql, scopes, { "project:a": [12.5, -40], "project:b": [Number.NaN, 1], "project:c": [1, 1] })).toBe(1);
+    expect(placeScopes(m.sql, scopes, { "project:a": [90, 90], "project:b": [1e9, 0] })).toBe(0);
+    const at = new Map(mapCells(m.sql, [...scopes, "project:c"], NOW).filter((c) => c.level === "scope").map((c) => [c.scope, c]));
+    expect(at.get("project:a")).toMatchObject({ site: [12.5, -40], placed: true });
+    expect(at.get("project:b")!.placed).toBeUndefined();
+    expect(at.get("project:c")!.placed).toBeUndefined();
   });
 
   it("migration 18 maps a memory that already has notes", () => {

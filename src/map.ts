@@ -54,8 +54,10 @@ export interface MapCell {
   label: string;
   /** Position among its siblings, in order of creation. */
   ord: number;
-  /** Stored place in the parent's frame. Never changes once set. */
+  /** Stored place in the parent's frame. It stays, except that `placeScopes` replaces a scope's first one once. */
   site: [number, number];
+  /** Only on scopes: the site is where the explorer drew it, in the units of its bed, and no longer the first one. */
+  placed?: boolean;
   /** Notes that are not archived. */
   notes: number;
   states: Record<string, number>;
@@ -94,10 +96,12 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
     .exec("SELECT id, parent, level, scope, topic, kind, label, ord, site_x, site_y, top FROM map_cells WHERE scope IN (SELECT value FROM json_each(?))", scopeJson)
     .toArray()) {
     const level = LEVELS[Number(r.level)] ?? "building";
+    const site: [number, number] = [Number(r.site_x), Number(r.site_y)];
+    const first = siteOf(Number(r.ord));
     cells.set(String(r.id), {
       id: String(r.id), parent: r.parent == null ? null : String(r.parent), level, scope: String(r.scope),
       ...(r.topic == null ? {} : { topic: String(r.topic) }), ...(r.kind == null ? {} : { kind: String(r.kind) }),
-      label: String(r.label), ord: Number(r.ord), site: [Number(r.site_x), Number(r.site_y)],
+      label: String(r.label), ord: Number(r.ord), site, ...(level === "scope" && (site[0] !== first[0] || site[1] !== first[1]) ? { placed: true } : {}),
       notes: 0, states: {}, sources: {}, ...(level === "building" ? {} : { kinds: {} }), ages: { month: 0, half: 0, year: 0, older: 0 },
       from: "", to: "", top: parseTop(r.top),
     });
@@ -279,6 +283,28 @@ export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[]): { no
       .toArray(),
     episodes: sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside).toArray(),
   };
+}
+
+/** Further out than any bed the explorer draws: such a place is not one it sent. */
+const MAX_SITE = 1000;
+
+/**
+ * Keeps where the explorer drew each scope, so the next visit starts from the map someone learnt, on any
+ * device. The first place wins and stays: later drawings start from it and must not let it drift.
+ */
+export function placeScopes(sql: SqlStorage, scopes: string[], sites: Record<string, unknown>): number {
+  let placed = 0;
+  for (const scope of scopes) {
+    const at = Object.hasOwn(sites, scope) ? sites[scope] : undefined;
+    if (!Array.isArray(at) || at.length !== 2 || !at.every((v) => typeof v === "number" && Math.abs(v) <= MAX_SITE)) continue;
+    const cell = sql.exec("SELECT ord, site_x, site_y FROM map_cells WHERE id = ?", scopeCell(scope)).toArray()[0];
+    if (!cell) continue;
+    const [x, y] = siteOf(Number(cell.ord));
+    if (cell.site_x != null && (Number(cell.site_x) !== x || Number(cell.site_y) !== y)) continue;
+    sql.exec("UPDATE map_cells SET site_x = ?, site_y = ? WHERE id = ?", round(at[0]), round(at[1]), scopeCell(scope));
+    placed++;
+  }
+  return placed;
 }
 
 /** Cells whose names reflection refreshes per run, those refreshed longest ago first. */

@@ -8,7 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { MIGRATIONS } from "./schema";
 import { ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
-import { cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap } from "./map";
+import { cellNotes, districtRows, locate, mapCells, nodeRows, placeScopes, rebuildMap } from "./map";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
@@ -2288,6 +2288,12 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const cells = mapCells(this.sql, scopes.filter((s) => can(client, "read", s)));
     return { cells };
+  }
+
+  /** Keeps where the explorer drew the scopes the first time (src/map.ts). */
+  mapPlace(client: Client, scopes: string[], sites: Record<string, unknown>): number {
+    this.userId(client);
+    return placeScopes(this.sql, scopes.filter((s) => can(client, "write", s)), sites);
   }
 
   /** What the map draws of one opened scope: a share of every topic's notes, with their links (src/map.ts). */

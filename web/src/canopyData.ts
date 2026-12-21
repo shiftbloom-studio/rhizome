@@ -21,11 +21,8 @@ export interface Building {
   conversations: number;
 }
 
-/** A region with the place the server keeps for it. A package version that does not know `site` lays it out by size. */
-export type SitedRegion = RegionInput & { site?: [number, number] };
-
 export interface CanopyData {
-  regions: SitedRegion[];
+  regions: RegionInput[];
   nodes: NodeInput[];
   hubs: HubInput[];
   links: LinkInput[];
@@ -221,8 +218,7 @@ export function leafOf(n: GraphNode, region: string): NodeInput {
   };
 }
 
-/** `sites`: the place the server keeps for each scope (src/map.ts), so a scope stays where it was when notes arrive. */
-export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, number]>): CanopyData {
+export function toCanopy(graph: Graph): CanopyData {
   const notes = graph.nodes.filter((n) => n.type !== "entity");
   const entities = graph.nodes.filter((n) => n.type === "entity");
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -240,7 +236,7 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
 
   const byScope = groupBy(notes, scopeOf);
   const scopes = [...byScope.keys()].sort(byCodeUnit);
-  const regions: SitedRegion[] = [];
+  const regions: RegionInput[] = [];
   const buildings = new Map<string, Building>();
   /** scope -> territory id -> child region id */
   const topicOf = new Map<string, Map<number, string>>();
@@ -252,7 +248,7 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
     const mine = byScope.get(scope)!;
     const count = mine.filter((n) => n.type === "note").length;
     const label = scopeLabel(scope);
-    regions.push({ id: regionId(scope), parent: null, label, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: scope === "profile", ...(sites?.has(scope) ? { site: sites.get(scope)! } : {}) });
+    regions.push({ id: regionId(scope), parent: null, label, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: scope === "profile" });
     const sizes = new Map<number, number>();
     for (const n of mine) {
       const t = territoryOf.get(n.id);

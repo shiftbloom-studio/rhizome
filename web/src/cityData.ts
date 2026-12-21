@@ -6,10 +6,10 @@
 // that is opened gets its own notes; the others keep their marks. Cells keep their id and their place, so the
 // map someone learnt is the map they find again.
 
-import { type Building, type CanopyData, buildingForm, leafOf, plural, regionId, scopeLabel, type SitedRegion } from "./canopyData";
+import { type Building, type CanopyData, buildingForm, leafOf, plural, regionId, scopeLabel } from "./canopyData";
 import { GRAPH_LIMIT } from "./graphPath";
 import type { Graph, GraphNode, MapCell } from "./types";
-import type { HubInput, LinkInput, NodeInput } from "@shiftbloom-studio/webgl-voronoi3d";
+import type { HubInput, LinkInput, NodeInput, RegionInput } from "@shiftbloom-studio/webgl-voronoi3d";
 
 /** The overview draws about this many marks, however many notes there are. */
 const MARKS = 1200;
@@ -102,21 +102,21 @@ export function cityGraph(cells: readonly MapCell[], opened: { scope: string; gr
  * the room the marks need to be read at a glance.
  */
 export function toCity(cells: readonly MapCell[], graph: Graph, opened: string | null, review = false): CanopyData {
-  const regions: SitedRegion[] = [];
+  const regions: RegionInput[] = [];
   const buildings = new Map<string, Building>();
   const known = new Set<string>();
   const topics = new Map(cells.filter((c) => c.level === "topic").map((c) => [c.id, c]));
   const hubsAt = new Map<string, { label: string; notes: number; scopes: string[] }>();
   for (const c of cells) {
-    let region: SitedRegion;
+    let region: RegionInput;
     if (c.level === "scope") {
       const caption = review ? `${short(c.states.disputed ?? 0)} to review` : c.notes === 1 ? "1 note" : `${short(c.notes)} notes`;
       // The square root keeps small projects on the map next to very large ones.
-      region = { id: regionId(c.scope), parent: null, label: scopeLabel(c.scope), caption, pin: c.scope === "profile", weight: Math.sqrt(c.notes), site: c.site };
+      region = { id: regionId(c.scope), parent: null, label: scopeLabel(c.scope), caption, pin: c.scope === "profile", weight: Math.sqrt(c.notes) };
     } else if (c.level === "topic") {
       // A topic named like its scope says nothing inside it.
       const label = c.label === c.scope || c.label === scopeLabel(c.scope) ? "general" : c.label;
-      region = { id: topicRegion(c.scope, c.topic!), parent: regionId(c.scope), label, site: c.site };
+      region = { id: topicRegion(c.scope, c.topic!), parent: regionId(c.scope), label };
       if (c.topic !== OTHER) {
         const h = hubsAt.get(c.topic!) ?? hubsAt.set(c.topic!, { label: c.label, notes: 0, scopes: [] }).get(c.topic!)!;
         h.notes += c.notes;
@@ -128,7 +128,7 @@ export function toCity(cells: readonly MapCell[], graph: Graph, opened: string |
       if (c.scope !== opened || !topic || topic.notes < MIN_CITY || c.notes === topic.notes) continue;
       const about: Building = { topic: topicRegion(c.scope, c.topic!), by: "kind", specific: c.kind!, notes: c.notes, conversations: 0 };
       const form = buildingForm(about);
-      region = { id: buildingRegion(c.scope, c.topic!, c.kind!), parent: about.topic, label: c.label, site: c.site, ...(form ? { form } : {}) };
+      region = { id: buildingRegion(c.scope, c.topic!, c.kind!), parent: about.topic, label: c.label, ...(form ? { form } : {}) };
       buildings.set(region.id, about);
     }
     regions.push(region);

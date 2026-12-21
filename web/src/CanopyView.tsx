@@ -6,6 +6,7 @@
 
 import { type CanopyHit, Voronoi3D, type Voronoi3DHandle } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "./api";
 import { describeBuilding, regionId, toCanopy } from "./canopyData";
 import { toCity } from "./cityData";
 import { explain, explainCell, scopeKind } from "./explain";
@@ -68,10 +69,20 @@ function useInset(rightPanel: boolean) {
 
 export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, time, reading, only, walls }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
+  const sent = useRef(new Set<string>());
   const plain = useMemo(
-    () => (city ? toCity(cells, graph, opened, review) : toCanopy(graph, new Map(cells.filter((c) => c.level === "scope").map((c) => [c.scope, c.site] as const)))),
+    () => (city ? toCity(cells, graph, opened, review) : toCanopy(graph)),
     [city, cells, graph, opened, review],
   );
+  // Scopes stand where they stood on earlier visits; the server keeps the place each one is first drawn at.
+  const [sites] = useState(() => Object.fromEntries(cells.filter((c) => c.placed).map((c) => [regionId(c.scope), c.site])));
+  const keep = (drawn: Record<string, [number, number]>) => {
+    const news = cells.filter((c) => c.level === "scope" && !c.placed && !sent.current.has(c.scope) && drawn[regionId(c.scope)]);
+    if (news.length === 0) return;
+    for (const c of news) sent.current.add(c.scope);
+    // Not kept is not lost: the next visit draws and sends them again.
+    api.place(Object.fromEntries(news.map((c) => [c.scope, drawn[regionId(c.scope)]!]))).catch(() => {});
+  };
   // A project behind a wall names the wall in its title, whatever the colours show.
   const data = useMemo(() => {
     const wallOf = new Map(walls.flatMap((w) => w.scopes.map((s) => [regionId(s), w.name] as const)));
@@ -155,6 +166,8 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       hubs={drawn.hubs}
       links={drawn.links}
       params={PARAMS}
+      sites={sites}
+      onSitesChange={keep}
       highlight={shown}
       selected={selected}
       onSelect={(hit: CanopyHit | null) => {
