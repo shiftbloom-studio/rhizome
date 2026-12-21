@@ -7,10 +7,13 @@ All notable changes to this project are listed here.
 ### Added
 - A note can name its author when that is not the person whose memory it is in. The export and the note's details carry it, and the write chain covers it. Nothing writes such notes yet; it is the base for sharing.
 - The memory map can be asked for any day, on two clocks: what rhizome knew then, or what was true then. It can also count what is new or reworded since a time, per district. Forgotten notes are gone from past days too.
+- A time dial in the explorer: pick a day and see the memory as it was known then, or as it was true then, in every district. The day is part of the view link.
+- Back after a while, the explorer marks what is new or reworded since the last visit: a rim on each note and a count on each district.
 - The export holds everything a person can take with them: besides notes, summaries, loops, walls, standing orders, raw conversations and the activity log, it now pages through the links between notes and conversations, the dream journal and the ledger of which connector was given which memory (`?section=links|dreams|ledger`). Every row follows the client's read grants; a link needs both ends.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 
 ### Changed
+- The time dial replaces the slider that faded notes by their date. Links with the old `time` value open the map of today.
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 

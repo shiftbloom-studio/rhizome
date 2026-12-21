@@ -3,9 +3,10 @@
 // themselves on every day and both clocks, whatever wrote, changed or deleted them.
 import { describe, expect, it } from "vitest";
 import { type Clock, mapCellsAsOf, mapTime, markChanged } from "../src/as-of";
-import { buildingCell, cellNotes, mapCells, rebuildMap, scopeCell, topicCell } from "../src/map";
+import { buildingCell, cellNotes, districtRows, mapCells, nodeRows, rebuildMap, scopeCell, topicCell } from "../src/map";
+import { MemoryObject } from "../src/memory-object";
 import { MIGRATIONS } from "../src/schema";
-import { fakeState } from "./support/fake-do";
+import { fakeEnv, fakeState } from "./support/fake-do";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2025, 0, 1);
@@ -88,6 +89,12 @@ describe("map as of a day", () => {
           expect(Date.parse(c.to)).toBeLessThanOrEqual(at);
         }
         expect(m.ids(at, clock)).toEqual(want.filter((r) => r.scope === "project:a").map((r) => r.id).sort().slice(0, 500));
+        const inA = want.filter((r) => r.scope === "project:a");
+        const district = districtRows(m.sql, "project:a", 2000, { asOf: { at, clock } });
+        expect(district.notes.map((n) => n.id).sort()).toEqual(inA.map((r) => r.id).sort());
+        if (!links.some((l) => l.src === l.dst)) expect(district.notes.filter((n) => n.status === "disputed").map((n) => n.id).sort()).toEqual(inA.filter((r) => disputed.has(r.id)).map((r) => r.id).sort());
+        const some = rows.slice(i, i + 100);
+        expect(nodeRows(m.sql, ["project:a"], some.map((r) => r.id), { asOf: { at, clock } }).notes.map((n) => n.id).sort()).toEqual(some.filter((r) => r.scope === "project:a" && ids.has(r.id)).map((r) => r.id).sort());
         seen += want.length;
       }
       const now = mapCells(m.sql, ["project:a"]);
@@ -142,6 +149,37 @@ describe("map as of a day", () => {
     expect(rebuildMap(m.sql)).toBe(6);
     expect(m.ids(T0 + 10 * DAY, "known", topicCell("project:a", "e"))).toEqual(["n2", "n3", "n4", "twin", "wording"]);
     expect(rebuildMap(m.sql)).toBe(0);
+  });
+
+  it("draws a past day without the notes, things and links that came later, and marks what is new since a time", () => {
+    const m = memory(0);
+    // The memory object brings its own schema up to date.
+    const mo = new MemoryObject(m.state as never, fakeEnv(() => "").env as never);
+    const client = { id: "web", userId: "u1", name: "explorer", agent: "explorer", provider: "human", grants: { read: ["project:*"], write: [] } };
+    m.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('user_id', 'u1')").run();
+    for (const e of ["early", "late"]) m.db.prepare("INSERT INTO entities (id, key, name, type, mentions, first_seen, last_seen) VALUES (?, ?, ?, 'tool', 9, 0, ?)").run(e, e, e, T0 + 90 * DAY);
+    const mention = (ref: string, e: string) => m.db.prepare("INSERT INTO mentions (ref, entity_id) VALUES (?, ?)").run(ref, e);
+    m.note("a", T0, { dreamed_at: T0 + 50 * DAY, known_from: T0 + 60 * DAY });
+    m.note("a-before", T0, { status: "superseded", superseded_by: "a", expired_at: T0 + 60 * DAY });
+    m.db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('a', 'a-before', 'reworded_from', 1, ?)").run(T0 + 60 * DAY);
+    m.note("b", T0 + DAY);
+    m.note("c", T0 + 80 * DAY);
+    mention("a", "early");
+    mention("c", "late");
+    m.contradicts("a-before", "b", T0 + 20 * DAY);
+    const at = (day: number) => mo.graph(client, ["project:a"], 900, { asOf: { at: T0 + day * DAY, clock: "known" } });
+    const ids = (g: ReturnType<typeof at>) => g.nodes.map((n) => n.id).sort();
+    expect(ids(at(10))).toEqual(["a-before", "b", "early"]);
+    expect(at(10).nodes.map((n) => n.status).filter(Boolean)).toEqual(["active", "active"]);
+    expect(at(10).edges).toEqual([{ source: "a-before", target: "early", kind: "mentions", weight: 0.5 }]);
+    expect(at(10).nodes.find((n) => n.id === "early")).toMatchObject({ weight: 1, t: null });
+    expect(at(30).nodes.filter((n) => n.status === "disputed").map((n) => n.id).sort()).toEqual(["a-before", "b"]);
+    expect(ids(at(85))).toEqual(["a", "b", "c", "early", "late"]);
+    const then = { asOf: { at: T0 + 10 * DAY, clock: "known" as const } };
+    expect(ids(mo.mapDistrict(client, "project:a", undefined, then)!)).toEqual(["a-before", "b", "early"]);
+    expect(ids(mo.mapNodes(client, ["project:a"], ["a", "c", "b"], then))).toEqual(["b"]);
+    const since = mo.graph(client, ["project:a"], 900, { since: T0 + 40 * DAY });
+    expect(since.nodes.filter((n) => n.changed).map((n) => n.id).sort()).toEqual(["a", "c"]);
   });
 
   it("reads the question's time", () => {

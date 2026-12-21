@@ -30,8 +30,9 @@ export const notesIn = (cells: readonly MapCell[]) => cells.reduce((s, c) => s +
 /** Whether the map is drawn from cells: the graph answer would leave notes out. */
 export const isCity = (cells: readonly MapCell[]) => notesIn(cells) > GRAPH_LIMIT;
 
-/** Notes one mark stands for: 2, 5, 10, 20, 50, ... */
+/** Notes one mark stands for: 2, 5, 10, 20, 50, ... An early day may hold few enough for a mark each. */
 export function unitOf(notes: number): number {
+  if (notes <= MARKS) return 1;
   for (let ten = 1; ; ten *= 10) for (const k of [2, 5, 10]) if (notes <= k * ten * MARKS) return k * ten;
 }
 
@@ -62,6 +63,8 @@ function marksOf(c: MapCell, unit: number, now: number): GraphNode[] {
   const d = new Date(now);
   const month = (back: number) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - back, 1);
   const span: Record<string, [number, number]> = { month: [month(0), to], half: [month(5), month(0)], year: [month(11), month(5)], older: [from, month(11)] };
+  // What changed is recent, so the newest marks carry it, and a building where anything changed shows at least one.
+  const changed = c.changed ? Math.max(1, Math.round((m * c.changed) / c.notes)) : 0;
   const at = new Map<string, number>();
   return Array.from({ length: m }, (_, i) => {
     const age = ages[i]!;
@@ -74,6 +77,7 @@ function marksOf(c: MapCell, unit: number, now: number): GraphNode[] {
     return {
       id: `mark:${c.id}:${i}`, type: "note", label: `${plural(stands, "note", "notes")} · ${c.kind}`, scope: c.scope, topic: c.topic, kind: c.kind ?? "note",
       trust: sources[i] ?? null, status: states[i] ?? "active", importance: 0.5, agent: null, provider: null, t: new Date(t).toISOString(), weight: 1, stands,
+      ...(i < changed ? { changed: true } : {}),
     };
   });
 }
