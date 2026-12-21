@@ -23,7 +23,6 @@ An atom as an agent writes it:
 {
   "claim": "The deploy from the laptop failed because the login had expired.",
   "mode": "event",
-  "said_by": "agent",
   "source_kind": "witnessed",
   "frame": { "subject": "deploy", "predicate": "failed", "object": "expired login" },
   "valence": -1,
@@ -34,7 +33,7 @@ An atom as an agent writes it:
 }
 ```
 
-Only `claim` and `mode` are required. What is left out gets the cautious default: `said_by` is `agent`, `holder` follows `said_by`, `source_kind` is `inferred` for an agent, `told` for the person and `read` for a tool, `sensitivity` is `general`, and `sphere` is `work` when a project or repository is named, else `personal`. A time without an offset is UTC.
+Only `claim` and `mode` are required. What is left out gets the cautious default: `holder` is `agent` and `source_kind` is `inferred`, or `user` and `told` with `said_by_user`, `sensitivity` is `general`, and `sphere` is `work` when a project or repository is named, else `personal`. A time without an offset is UTC.
 
 ## Change the fields
 
@@ -64,7 +63,10 @@ With `ATOMS=on`, the MCP tool `record` and `POST /v1/memory/atoms` take up to 50
 
 - `ref`: a label for this call, so its atoms can link to each other.
 - `links`: `{ "to": …, "rel": … }`, to a `ref` or to the id of an atom, note or conversation the connection may read.
+- `said_by_user`: `true` when the person said it in their own words. The atom gets the higher trust.
 - `scope`: `profile`, `project` or `private` (the agent's own notes). Left out, it is the project of the call, else `profile`.
+
+`said_by` is not taken from the writer. It says whose hand an atom is in: `user` typed it, `file` came from a file the person brought in, `agent` reported it. Everything written through these two is `agent`, also with `said_by_user`.
 
 A call is stored as a whole or not at all: if one atom is wrong, the answer lists every problem and nothing is written.
 
@@ -91,7 +93,7 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 | --- | --- |
 | `same` | The claim is there already. It counts as confirmed if another conversation said it |
 | `update` | A fact, opinion, feeling, preference or rule has the same frame as an older one and the opposite `valence`: the older one is replaced |
-| `contradiction` | The same, but the older one is more trusted (the person said it, and this comes from an agent): both stay, linked |
+| `contradiction` | The same, but the older one is more trusted (the agent marked it as said by the person, and this one is not): both stay, linked |
 | `past` | A later one with the opposite `valence` is there already |
 | `new` | Everything else, also a frame with another `object` |
 

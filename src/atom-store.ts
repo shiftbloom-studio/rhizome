@@ -64,7 +64,6 @@ type Row = Record<string, SqlStorageValue>;
 
 /** Modes that say how things stand, so a later one can replace an earlier one. The others happened, or are open. */
 const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
-const TRUST_OF: Record<string, string> = { user: "user_explicit", tool: "tool", agent: "agent_inference" };
 const DAY = 86_400_000;
 
 const claimForm = (claim: string) => {
@@ -125,7 +124,7 @@ export class AtomStore {
     const holder = this.name("person", c.holder, now);
     const machine = this.name("machine", c.machine ?? b.machine, now);
     const agent = this.name("agent", c.agent ?? client.agent, now);
-    const trust = TRUST_OF[c.said_by] ?? "agent_inference";
+    const trust = a.saidByUser ? "user_explicit" : c.source_kind === "read" ? "tool" : "agent_inference";
     const occurredAt = c.occurred_at ?? now;
     const ref = a.ref !== undefined ? { ref: a.ref } : {};
 

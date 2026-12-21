@@ -15,7 +15,7 @@
 import { sha256Hex } from "./ids";
 
 export type FieldType = "text" | "enum" | "scale" | "entity" | "number" | "date" | "ref";
-export type FilledBy = "agent" | "hook" | "dreaming";
+export type FilledBy = "agent" | "hook" | "dreaming" | "server";
 /** Fields that travel together inside one object of the wire format, e.g. frame.subject. */
 export const GROUPS = ["frame", "time", "context", "commitment"] as const;
 export type Group = (typeof GROUPS)[number];
@@ -104,9 +104,10 @@ const CORE: Field[] = [
   { key: "mode", pack: "core", type: "enum", join: true, filter: true, values: MODES, description: "What kind of statement it is." },
   { key: "holder", pack: "core", type: "entity", vocab: "person", join: true, personal: true, description: "Whose view or action it is: user, agent, or a person's name." },
   {
-    key: "said_by", pack: "core", type: "enum",
-    values: values({ user: "The person said it in their own words.", agent: "The agent put it that way.", tool: "A tool's output says so." }),
-    description: "Who said it.",
+    // Never taken from a writer: what an agent files as the person's words is still its report (see said_by_user).
+    key: "said_by", pack: "core", type: "enum", filledBy: "server",
+    values: values({ user: "The person typed it.", file: "From a file the person brought in.", agent: "An agent reported it." }),
+    description: "Whose hand it is in.",
   },
   {
     key: "source_kind", pack: "core", type: "enum",
@@ -224,7 +225,7 @@ export type Relation = (typeof RELATIONS)[number];
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const TYPES: readonly FieldType[] = ["text", "enum", "scale", "entity", "number", "date", "ref"];
 /** Keys of the wire format that are no fields. */
-const RESERVED = new Set<string>([...GROUPS, "v", "ref", "scope", "links", "constructor", "prototype"]);
+const RESERVED = new Set<string>([...GROUPS, "v", "ref", "scope", "links", "said_by_user", "constructor", "prototype"]);
 const MAX_FIELDS = 150;
 const MAX_VALUES = 200;
 const MAX_MANY = 20;
@@ -485,6 +486,8 @@ export interface NormalAtom {
   };
   values: AtomValue[];
   links: { to: string; rel: Relation }[];
+  /** An agent reports these as the person's own words. Raises the trust; said_by stays agent. */
+  saidByUser: boolean;
 }
 
 export type AtomCheck = { ok: true; atom: NormalAtom } | { ok: false; errors: FieldError[] };
@@ -568,8 +571,6 @@ export function offered(f: Field, by: FilledBy = "agent"): FieldValue[] {
   return (f.values ?? []).filter((v) => !v.retired && (!v.by || v.by === by));
 }
 
-const SAID_BY_SOURCE: Record<string, string> = { user: "told", tool: "read", agent: "inferred" };
-
 /**
  * Checks one atom as an agent sent it against the registry. Answers the normalised atom:
  * aliases resolved, times in ms, defaults filled in, fields outside the core as value rows.
@@ -590,17 +591,20 @@ export function validateAtom(raw: unknown, registry: Registry, by: FilledBy = "a
     const f = byName.get(name);
     if (!f || f.group !== group) return fail(path, f ? `belongs ${f.group ? `into ${f.group}` : "directly into the atom"}` : "unknown field");
     if (!inPack(registry, f)) return fail(path, `the pack ${f.pack} is off`);
+    if (f.filledBy === "server") return fail(path, f.key === "said_by" ? "is set by rhizome; use said_by_user for what the person said" : "is set by rhizome");
     if (given.has(f)) return fail(path, "given twice");
     given.set(f, value);
   };
   for (const [name, value] of Object.entries(raw)) {
-    if (name === "v" || name === "ref" || name === "scope" || name === "links") continue;
+    if (name === "v" || name === "ref" || name === "scope" || name === "links" || name === "said_by_user") continue;
     const group = GROUPS.find((g) => g === name);
     if (!group) take(name, value);
     else if (isObject(value)) for (const [k, v] of Object.entries(value)) take(k, v, group);
     else if (value !== null && value !== undefined) fail(name, "must be an object");
   }
   if (raw.v !== undefined && raw.v !== null && raw.v !== 1) fail("v", "must be 1");
+  const saidByUser = raw.said_by_user ?? false;
+  if (typeof saidByUser !== "boolean") fail("said_by_user", "must be true or false");
 
   const core: Record<string, CoreValue> = {};
   const values: AtomValue[] = [];
@@ -660,9 +664,8 @@ export function validateAtom(raw: unknown, registry: Registry, by: FilledBy = "a
   }
   if (errors.length) return { ok: false, errors };
 
-  const saidBy = (core.said_by as string | undefined) ?? "agent";
   const text = (k: string, fallback: string) => (core[k] as string | undefined) ?? fallback;
-  const holder = text("holder", saidBy === "user" ? "user" : "agent");
+  const holder = text("holder", saidByUser ? "user" : "agent");
   const num = (k: string) => (core[k] as number | undefined) ?? null;
   return {
     ok: true,
@@ -673,8 +676,8 @@ export function validateAtom(raw: unknown, registry: Registry, by: FilledBy = "a
         mode: core.mode as string,
         // "User" and "user" are the person, not somebody of that name.
         holder: ["user", "agent"].includes(fold(holder)) ? fold(holder) : holder,
-        said_by: saidBy,
-        source_kind: text("source_kind", SAID_BY_SOURCE[saidBy] ?? "inferred"),
+        said_by: "agent",
+        source_kind: text("source_kind", saidByUser ? "told" : "inferred"),
         sensitivity: text("sensitivity", "general"),
         sphere: text("sphere", has("project") || has("repo") ? "work" : "personal"),
         occurred_at: num("occurred_at"),
@@ -686,6 +689,7 @@ export function validateAtom(raw: unknown, registry: Registry, by: FilledBy = "a
       },
       values,
       links,
+      saidByUser: saidByUser === true,
     },
   };
 }

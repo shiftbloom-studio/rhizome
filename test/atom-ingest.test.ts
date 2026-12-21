@@ -46,7 +46,7 @@ const count = (table: string) => Number(all(`SELECT COUNT(*) AS n FROM ${table}`
 const likes = (valence: number, extra: Record<string, unknown> = {}) => ({
   claim: valence > 0 ? "The user likes tabs." : "The user no longer likes tabs.",
   mode: "preference",
-  said_by: "user",
+  said_by_user: true,
   frame: { subject: "user", predicate: "likes", object: "tabs" },
   valence,
   ...extra,
@@ -65,7 +65,7 @@ describe("record", () => {
       atoms: [
         { ref: "a1", claim: "The login had expired.", mode: "fact" },
         { ref: "a2", claim: "The deploy failed.", mode: "event", outcome: "failure", links: [{ to: "a1", rel: "because" }] },
-        { claim: "The user prefers short replies.", mode: "preference", said_by: "user", scope: "profile" },
+        { claim: "The user prefers short replies.", mode: "preference", said_by_user: true, scope: "profile" },
       ],
     });
     expect(r.error).toBe(false);
@@ -98,13 +98,20 @@ describe("record", () => {
     expect(all("SELECT confirmations FROM atoms")[0]!.confirmations).toBe(2);
 
     now += 86_400_000;
-    const guess = (await record({ atoms: [likes(-1, { said_by: "agent", holder: "user", claim: "The user seems to dislike tabs." })] })).atoms[0]!;
+    const guess = (await record({ atoms: [likes(-1, { said_by_user: false, holder: "user", claim: "The user seems to dislike tabs." })] })).atoms[0]!;
     expect(guess).toMatchObject({ outcome: "contradiction", others: [first!.id] });
     now += 86_400_000;
     const turned = (await record({ atoms: [likes(-1)] })).atoms[0]!;
     expect(turned).toMatchObject({ outcome: "update", others: [first!.id] });
     expect({ ...all(`SELECT state, superseded_by FROM atoms WHERE id = '${first!.id}'`)[0] }).toEqual({ state: "superseded", superseded_by: turned.id });
     expect(all("SELECT pole, flips FROM cores").map((c) => ({ ...c }))).toEqual([{ pole: "-", flips: 1 }]);
+  });
+
+  it("counts what an agent files as reported, also when it says the person said it", async () => {
+    await record({ atoms: [likes(1)] });
+    expect({ ...all("SELECT said_by, trust, holder, source_kind FROM atoms")[0] }).toEqual({ said_by: "agent", trust: "user_explicit", holder: "user", source_kind: "told" });
+    expect((await record({ atoms: [{ claim: "Typed.", mode: "fact", said_by: "user" }] })).text).toMatch(/said_by: is set by rhizome/);
+    expect(count("atoms")).toBe(1);
   });
 
   it("writes only where the connection may, and links only to what it may read", async () => {

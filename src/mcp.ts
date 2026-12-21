@@ -393,7 +393,7 @@ function fieldSchema(f: Field): Record<string, unknown> {
 
 /** The record tool. Its atom schema is built from the instance's field registry. */
 export function recordTool(registry: Registry) {
-  const fields = activeFields(registry);
+  const fields = activeFields(registry).filter((f) => f.filledBy !== "server");
   const properties: Record<string, unknown> = {
     ref: { type: "string", maxLength: 40, description: "Your own short label, e.g. a1, so other atoms of this call can link to it." },
   };
@@ -402,6 +402,7 @@ export function recordTool(registry: Registry) {
     const inside = fields.filter((f) => f.group === g);
     if (inside.length) properties[g] = { type: "object", properties: Object.fromEntries(inside.map((f) => [f.key, fieldSchema(f)])), additionalProperties: false };
   }
+  properties.said_by_user = { type: "boolean", default: false, description: "true only when the person said this explicitly in their own words." };
   properties.scope = { ...scopeProp, description: `Where it belongs. ${scopeProp.description} Left out: the project when the call names one, else profile.` };
   properties.links = {
     type: "array",
