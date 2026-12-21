@@ -45,7 +45,7 @@ describe("reasons of decisions", () => {
     expect(open()).toEqual([]);
     // The next change of the reason asks again.
     replace(c, await add("The host closes in March."));
-    expect(open()).toHaveLength(1);
+    expect(open()).toMatchObject([{ was: c }]);
   });
 
   it("forgetting a reason asks once and leaves none of its text, also in an open question", async () => {
@@ -79,6 +79,34 @@ describe("reasons of decisions", () => {
     expect(open()).toMatchObject([{ note: e, was: d, other: made }]);
   });
 
+  it("decisions that rest on each other end with a Keep, and a kept version speaks for the earlier one", async () => {
+    const a = await add("Price is 1.");
+    const d = await add("We buy.", [a]);
+    const e = await add("We sell.", [d]);
+    mo.setReasons(me, d, [a, e]);
+    replace(d, await add("We rent.", [e]));
+    expect(open()).toMatchObject([{ note: e, was: d }]);
+    await mo.answerReason(me, open()[0]!.seq, { answer: "revise", content: "We lease out." });
+    expect(open()).toHaveLength(1);
+    await mo.answerReason(me, open()[0]!.seq, { answer: "keep" });
+    expect(open()).toEqual([]);
+    // Kept with b, then b is replaced: forgetting a leaves the question about b alone.
+    const b = await add("Price is 2.");
+    const g = await add("We wait.", [a]);
+    replace(a, b);
+    await mo.answerReason(me, open().find((c) => c.note === g)!.seq, { answer: "keep" });
+    replace(b, await add("Price is 3."));
+    await mo.forget(me, a);
+    expect(open().filter((c) => c.note === g)).toMatchObject([{ was: b }]);
+    // A question about a forgotten reason survives the merge of its decision.
+    const x = await add("Rain is coming.");
+    const h = await add("We stay in.", [x]);
+    await mo.forget(me, x);
+    const same = await add("We stay in!", []);
+    (mo as unknown as Inner).merge(same, h, Date.now());
+    expect(open().filter((c) => c.note === same)).toMatchObject([{ other: null }]);
+  });
+
   it("closes the question when the reason comes back, and merging equal notes asks nothing", async () => {
     const a = await add("Release on Fridays works.");
     const d = await add("We release on Fridays.", [a]);
@@ -108,8 +136,18 @@ describe("reasons of decisions", () => {
     expect(((await mo.exportSection(shop, "dreams")) as { dreams: unknown[] }).dreams).toEqual([]);
     const mine = (await mo.exportSection(me, "links")) as { links: { src: string; dst: string; kind: string }[] };
     expect(mine.links).toContainEqual(expect.objectContaining({ src: secret, dst: d, kind: "supports" }));
+    // A forgotten reason does not show itself to that client either, and neither does the list.
+    const pub = await add("The office is open.");
+    const e = await add("We rent a desk.", [secret]);
+    expect(mo.setReasons(shop, e, [pub])).toEqual({ id: e, reasons: [pub] });
+    await mo.forget(me, secret);
+    expect(open().filter((c) => c.note === e)).toHaveLength(1);
+    expect(mo.dreams(shop)).toEqual([]);
     // Taking a reason out closes its question.
-    expect(mo.setReasons(me, d, [])).toEqual({ id: d, reasons: [] });
-    expect(open()).toEqual([]);
+    const f = await add("We hire nobody.", [pub]);
+    replace(pub, await add("The office is closed."));
+    expect(open().filter((c) => c.note === f)).toHaveLength(1);
+    expect(mo.setReasons(me, f, [])).toEqual({ id: f, reasons: [] });
+    expect(open().filter((c) => c.note === f)).toEqual([]);
   });
 });
