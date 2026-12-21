@@ -130,7 +130,7 @@ describe("validateAtom", () => {
     expect(parseWhen("2026")).toEqual({ at: Date.UTC(2026, 0, 1), precision: "year" });
     expect(parseWhen("2026-12-16")).toEqual({ at: Date.UTC(2026, 11, 16), precision: "day" });
     expect(parseWhen("2026-12-16T21:40+01:30")).toEqual({ at: Date.UTC(2026, 11, 16, 20, 10), precision: "minute" });
-    for (const s of ["16.12.2026", "2026-13", "2026-12-16T24:00", "", 5]) expect(parseWhen(s)).toBeNull();
+    for (const s of ["16.12.2026", "2026-13", "2026-12-16T24:00", "2026-12-16T21:40+99:99", "", 5]) expect(parseWhen(s)).toBeNull();
   });
 });
 

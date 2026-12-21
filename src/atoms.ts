@@ -512,7 +512,10 @@ export function parseWhen(raw: unknown): { at: number; precision: "minute" | "da
   let offset = 0;
   if (zone && zone.toUpperCase() !== "Z") {
     const digits = zone.slice(1).replace(":", "");
-    offset = (zone[0] === "-" ? -1 : 1) * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2))) * 60_000;
+    const hours = Number(digits.slice(0, 2));
+    const minutes = Number(digits.slice(2));
+    if (hours > 23 || minutes > 59) return null;
+    offset = (zone[0] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
   }
   return {
     at: day + ((Number(h) * 60 + Number(mi)) * 60 + Number(s)) * 1000 - offset,

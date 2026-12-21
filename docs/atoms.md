@@ -69,4 +69,4 @@ A row `atom_fields` in the control database's `settings` table wins over the var
 - `contexts`: each combination of context slots once.
 - `cores`, `core_flips`: what claims are about (holder, subject, predicate), where that stands now, and when it changed. Cores span scopes, so nothing from them may be shown without checking the scope of the atom behind it.
 
-Deleting an atom deletes its values, links, vectors and flips.
+Deleting an atom deletes its values, links, vectors and flips. Its names stay in `vocab`, `contexts` and `cores`, which atoms share: whatever deletes atoms also has to remove the rows there that no atom uses any more. Deleting a note or a conversation does not delete atoms yet; that has to come with the first code that writes them.
