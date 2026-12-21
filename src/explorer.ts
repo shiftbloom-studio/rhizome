@@ -168,6 +168,21 @@ explorer.post("/items/:id/confirm", async (c) => {
   return res ? c.json(res) : json(c, 404, "not found");
 });
 
+/** Move a note out of its project to the profile. GET says what would go along; the journal takes a move back. */
+explorer.get("/items/:id/move", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).previewMove(client, c.req.param("id"));
+  if (!res) return json(c, 404, "not found");
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
+});
+
+explorer.post("/items/:id/move", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).moveToProfile(client, c.req.param("id"));
+  if (!res) return json(c, 404, "not found");
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
+});
+
 /** New words for a note: they take its place, and the old note stays in the history. */
 explorer.post("/items/:id/revise", async (c) => {
   const client = c.get("client");
