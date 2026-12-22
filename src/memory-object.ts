@@ -4508,6 +4508,16 @@ export class MemoryObject extends DurableObject<Env> {
     return { userId, suspended };
   }
 
+  /**
+   * Notes in the person's own audit trail that somebody changed who can reach this memory (src/approvals.ts):
+   * a key issued, approved or ended, an address or stem account changed. `by` is `admin:<id>` or `web:<user id>`.
+   */
+  recordAccessChange(userId: string, by: string, action: string, detail: Record<string, unknown>): void {
+    const client: Client = { id: by, userId, name: by, agent: "admin", provider: "rhizome", grants: { read: [], write: [] } };
+    this.userId(client);
+    this.audit(client, action, detail);
+  }
+
   // ------------------------------------------------------------ open loops
 
   /**

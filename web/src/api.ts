@@ -4,7 +4,7 @@ import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
 import type { OwnRule, RuleAction, SampleCall } from "./ownRule";
-import type { Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import type { AccessKey, AccessKeys, Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 /** One request to the explorer's API. An error carries the HTTP status. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -129,6 +129,10 @@ export const api = {
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
   held: () => call<{ held: Held[] }>("GET", "/held"),
   decideHeld: (id: number, decision: "release" | "dismiss") => call<{ id: number; scope: string }>("POST", `/held/${id}/${decision}`),
+  keys: () => call<AccessKeys>("GET", "/keys"),
+  approveKey: (k: AccessKey) => call<unknown>("POST", `/keys/${encodeURIComponent(k.client)}/${encodeURIComponent(k.prefix)}/approve`),
+  endKey: (k: AccessKey) => call<unknown>("DELETE", `/keys/${encodeURIComponent(k.client)}/${encodeURIComponent(k.prefix)}`),
+  stopChange: (id: string) => call<unknown>("POST", `/changes/${encodeURIComponent(id)}/stop`),
   orders: () => call<{ orders: StandingOrder[]; strikes: Strike[] }>("GET", "/orders"),
   /** What a rule would do to these calls, in their order; null: the call goes through. Nothing is stored. */
   tryOrder: (rule: OwnRule, calls: SampleCall[]) => call<{ results: (RuleAction | null)[] }>("POST", "/orders/try", { ...rule, calls }),

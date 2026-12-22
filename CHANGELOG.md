@@ -5,6 +5,8 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The explorer lists the keys that open your memory (connectors you allowed on the consent page are under "connected agents"), who issued each and what it may read, and you can end it there. Keys an admin issues and changes of your address or stem account also appear in your audit trail.
+- `COMPANY=<name>`: keys an admin issues wait for the approval of the person whose memory they open, and changing someone's address or stem account takes two named admins, with a day for the person to stop it. Without it admin keys work at once, as before. Apply control-database migration 0011 before you deploy this version.
 - Bring in what ChatGPT or Gemini remembers about you: copy it there, paste it under "Bring in files" and see what would be kept, what is there already and which lines stay out. Nothing is saved before you say so. Agents and scripts can use the import formats `chatgpt` and `gemini`; notes from them stay unconfirmed until you confirm them.
 - The explorer works on a phone: one Menu button opens everything the side panel holds, such as scopes, walls, connected agents, export and sign-out. Search and "Write a note" stay outside it. On a wide screen "remember" is now at the top of the side panel.
 - "What your agents did" also lists when an agent started and which notes it was given then, in their words of today. Deleted notes are left out, and summaries are not listed.

@@ -18,6 +18,7 @@ import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, MemoryItem,
 import { Activity } from "./Activity";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
+import { Keys } from "./Keys";
 import { Orders } from "./Orders";
 import { Rules } from "./Rules";
 import { ReasonDraft } from "./Decision";
@@ -887,6 +888,7 @@ export function App() {
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         {me.orders && <Orders open={ruling && !covered} onToggle={toggleRules} />}
+        <Keys onNotice={setNotice} />
         <Connections onNotice={setNotice} />
         <KeepBookmark onNotice={setNotice} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />

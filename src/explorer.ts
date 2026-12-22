@@ -6,7 +6,8 @@
 
 import { Hono, type Context } from "hono";
 import { mapTime } from "./as-of";
-import type { Env } from "./env";
+import { approveKey, endKey, keysOf, openLinkChanges, stopLinkChange } from "./approvals";
+import { companyName, type Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
 import { deletionAnswer, previewInput, runInput } from "./deletion";
@@ -342,6 +343,29 @@ explorer.get("/activity/given", async (c) => {
   const by = c.req.query("client") ?? "", at = Date.parse(c.req.query("at") ?? "");
   if (!by || !Number.isFinite(at)) return json(c, 400, "client and at are needed");
   return c.json({ notes: await memory(c.env, client).givenAt(client, by, at) });
+});
+
+// Who can reach this memory: its keys, and changes of the person's sign-in that admins have asked for (src/approvals.ts).
+explorer.get("/keys", async (c) => {
+  const { userId } = c.get("client");
+  const company = companyName(c.env);
+  const [keys, changes] = await Promise.all([keysOf(c.env, userId, company !== null), openLinkChanges(c.env, userId)]);
+  return c.json({ company, keys, changes: changes.map(({ id, kind, value, userId: to, requestedAt, requestedBy, lapsesAt }) => ({ id, kind, value: to === userId ? value : null, requestedAt, requestedBy, lapsesAt })) });
+});
+
+explorer.post("/keys/:client/:prefix/approve", async (c) => {
+  const done = await approveKey(c.env, c.get("client").userId, c.req.param("client"), c.req.param("prefix"));
+  return done ? c.json({ approved: true }) : json(c, 404, "no key with this prefix waits for you");
+});
+
+explorer.delete("/keys/:client/:prefix", async (c) => {
+  const done = await endKey(c.env, c.get("client").userId, c.req.param("client"), c.req.param("prefix"));
+  return done ? c.json({ ended: true }) : json(c, 404, "no active key with this prefix");
+});
+
+explorer.post("/changes/:id/stop", async (c) => {
+  const done = await stopLinkChange(c.env, c.req.param("id"), { userId: c.get("client").userId });
+  return done ? c.json({ stopped: true }) : json(c, 404, "this change is not open any more");
 });
 
 /** One page of the person's own export (README, "Export"). The explorer pages through all three sections and saves one file. */

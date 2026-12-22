@@ -6,7 +6,8 @@
 import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, grantsProblem, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
-import type { Env } from "./env";
+import { approveLinkChange, needsSecondAdmin, openLinkChanges, requestLinkChange, stopLinkChange, tellPerson } from "./approvals";
+import { companyName, type Env } from "./env";
 import { deletionAnswer, DeletionError, previewInput, runInput } from "./deletion";
 import { isForgetEqual } from "./forget";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
@@ -23,7 +24,7 @@ import { loadRegistry } from "./atoms";
 import { atomsEnabled } from "./atom-store";
 import { endShareAsAdmin, listSharesForAdmin, ShareError } from "./shares";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
-import { authMode } from "./identity";
+import { authMode, signInProblem } from "./identity";
 import { login } from "./login";
 import { signin } from "./signin";
 import { linkByHand, preflight, reconcile, RECONCILE_CRON } from "./people";
@@ -207,6 +208,19 @@ async function refusedAdminToken(c: Context<App>, given: string): Promise<void> 
   console.warn("admin token refused", JSON.stringify({ address, kind: given.startsWith(ADMIN_TOKEN_PREFIX) ? "named" : given ? "other" : "none" }));
 }
 
+/** Tells the person about a key an admin issued for them, and the admin what happens next. */
+async function keyIssued(c: Context<App>, userId: string, clientId: string, prefix: string) {
+  const by = c.get("admin");
+  const waits = companyName(c.env) !== null;
+  await tellPerson(c.env, userId, `admin:${by.id}`, "key.issue", { client: clientId, key: prefix, by: by.name, ...(waits ? { waiting: true } : {}) });
+  if (!waits) return { note: "Store the apiKey now. It is not shown again." };
+  const problem = signInProblem(c.env);
+  return {
+    waitsForApproval: true,
+    note: `Store the apiKey now. It is not shown again. It works once the person approves it in the memory explorer.${problem ? ` Nobody can sign in there yet: ${problem}.` : ""}`,
+  };
+}
+
 const admin = new Hono<App>();
 // A named admin's token (src/admins.ts) or the shared ADMIN_TOKEN, which stays as the break-glass path.
 // Every call that passes is written to the admin audit log with its actor, target and result.
@@ -284,18 +298,46 @@ admin.post("/clients", async (c) => {
     grants,
     label: str(b.label, "label", 120)?.trim() || null,
     expiresAt: expiresAt(b.expiresAt),
+    issuedBy: c.get("admin").name,
   });
   c.set("auditTarget", `clients:${created.client.id}`);
-  return c.json({ ...created, note: "Store the apiKey now. It is not shown again." }, 201);
+  return c.json({ ...created, ...(await keyIssued(c, b.userId, created.client.id, created.apiKey.slice(0, 10))) }, 201);
 });
 
 admin.patch("/users/:id", async (c) => {
   const b = await body<{ email?: string | null }>(c);
   const email = b.email === null ? null : str(b.email, "email", 254)?.trim().toLowerCase();
   if (email !== null && (!email || !/^[^@\s]+@[^@\s]+$/.test(email))) throw new HttpError(400, "email must be an email address or null");
-  const res = await c.env.CONTROL_DB.prepare("UPDATE users SET email = ? WHERE id = ?").bind(email, c.req.param("id")).run();
-  if (!res.meta.changes) throw new HttpError(404, "unknown user");
-  return c.json({ id: c.req.param("id"), email });
+  const id = c.req.param("id");
+  const user = await c.env.CONTROL_DB.prepare("SELECT email FROM users WHERE id = ?").bind(id).first<{ email: string | null }>();
+  if (!user) throw new HttpError(404, "unknown user");
+  if (user.email === email) return c.json({ id, email });
+  if (companyName(c.env) && (await needsSecondAdmin(c.env, id, null))) return askSecondAdmin(c, { userId: id, otherId: null, kind: "email", value: email });
+  const by = c.get("admin");
+  await c.env.CONTROL_DB.prepare("UPDATE users SET email = ? WHERE id = ?").bind(email, id).run();
+  await tellPerson(c.env, id, `admin:${by.id}`, "link.changed", { kind: "email", by: by.name });
+  return c.json({ id, email });
+});
+
+/** Answers 202: the change waits for a second named admin (src/approvals.ts). */
+async function askSecondAdmin(c: Context<App>, want: Parameters<typeof requestLinkChange>[2]) {
+  const change = await requestLinkChange(c.env, c.get("admin"), want);
+  if ("error" in change) throw new HttpError(change.status, change.error);
+  return c.json({ change, note: `Nothing has changed yet. Another named admin approves this with POST /v1/admin/changes/${change.id}/approve; the person can stop it until then.` }, 202);
+}
+
+/** Changes of a person's address or stem account that wait for a second named admin. */
+admin.get("/changes", async (c) => c.json({ changes: await openLinkChanges(c.env, null) }));
+
+admin.post("/changes/:id/approve", async (c) => {
+  const done = await approveLinkChange(c.env, c.get("admin"), c.req.param("id"));
+  if ("error" in done) throw new HttpError(done.status, done.error);
+  return c.json(done);
+});
+
+admin.delete("/changes/:id", async (c) => {
+  if (!(await stopLinkChange(c.env, c.req.param("id"), { admin: c.get("admin") }))) throw new HttpError(404, "no open change with this id");
+  return c.json({ withdrawn: true });
 });
 
 admin.get("/users/:id/clients", async (c) => c.json({ clients: await listClients(c.env, c.req.param("id")) }));
@@ -412,18 +454,29 @@ admin.put("/users/:id/stem", async (c) => {
   const b = await body<{ sub?: string; move?: unknown }>(c);
   const sub = str(b.sub, "sub", 255)?.trim();
   if (!sub) throw new HttpError(400, "sub is required: the person's stem user id");
-  const res = await linkByHand(c.env, c.req.param("id"), sub, b.move === true);
+  const id = c.req.param("id");
+  const move = b.move === true;
+  const own = await c.env.CONTROL_DB.prepare("SELECT stem_sub FROM users WHERE id = ?").bind(id).first<{ stem_sub: string | null }>();
+  const other = await c.env.CONTROL_DB.prepare("SELECT id FROM users WHERE stem_sub = ? AND id != ?").bind(sub, id).first<{ id: string }>();
+  const changes = own !== null && own.stem_sub !== sub;
+  // A stem account on another person without "move" is refused by linkByHand below.
+  if (companyName(c.env) && changes && (move || !other) && (await needsSecondAdmin(c.env, id, other?.id ?? null))) {
+    return askSecondAdmin(c, { userId: id, otherId: other?.id ?? null, kind: "stem", value: sub });
+  }
+  const res = await linkByHand(c.env, id, sub, move);
   if (res === "unknown user") throw new HttpError(404, res);
   if (res === "taken") throw new HttpError(400, 'another person here is linked to this stem account already; send "move": true to move it to this person (the other one keeps their memory, without the account)');
   if (res === "not a member") throw new HttpError(400, "this stem account must be in one of rhizome's organizations in stem");
+  const by = c.get("admin");
+  if (changes) for (const person of [id, res.movedFrom?.id]) if (person) await tellPerson(c.env, person, `admin:${by.id}`, "link.changed", { kind: "stem", by: by.name });
   return c.json(res);
 });
 
 admin.post("/clients/:id/keys", async (c) => {
   const b = await body<{ label?: string; expiresAt?: number | string }>(c);
   try {
-    const created = await createKey(c.env, c.req.param("id"), { label: str(b.label, "label", 120)?.trim() || null, expiresAt: expiresAt(b.expiresAt) });
-    return c.json({ ...created, note: "Store the apiKey now. It is not shown again." }, 201);
+    const { userId, ...created } = await createKey(c.env, c.req.param("id"), { label: str(b.label, "label", 120)?.trim() || null, expiresAt: expiresAt(b.expiresAt), issuedBy: c.get("admin").name });
+    return c.json({ ...created, ...(await keyIssued(c, userId, c.req.param("id"), created.prefix)) }, 201);
   } catch (e) {
     if (e instanceof Error && e.message === "unknown client") throw new HttpError(404, e.message);
     throw e;

@@ -124,6 +124,13 @@ export function says(e: Entry, times = 1): string {
     case "share.open": return `opened ${text(d.scope) ? place(text(d.scope)!) : "a project"} to a colleague`;
     case "share.change": return "changed how long a colleague can read a project";
     case "share.end": return "ended a colleague's access to a project";
+    case "key.issue": return d.waiting ? "issued a key to your memory that waits for your approval" : "issued a key to your memory";
+    case "key.approve": return "approved a key to your memory";
+    case "key.revoke": return "ended a key to your memory";
+    case "link.requested": return "asked to change how you sign in";
+    case "link.changed": return "changed how you sign in";
+    case "link.stopped": return "stopped a change of how you sign in";
+    case "link.withdrawn": return "withdrew a change of how you sign in";
     case "dream.answer": case "reason.answer": return "answered a question";
     case "dream.undo": return "took a change back";
     case "extract": return times > 1 ? `took notes from ${count(times, "conversation")}` : "took notes from a conversation";

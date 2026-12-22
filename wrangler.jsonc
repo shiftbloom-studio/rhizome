@@ -25,6 +25,8 @@
     // How people sign in: "stem" (default, when empty), "password", "proxy" or "access" (README, "Signing in").
     "AUTH_MODE": "<AUTH_MODE?>",
     "LOGIN_EMAIL": "<LOGIN_EMAIL?>",
+    // Company name: an admin's keys wait for the person's approval (README, "Admins and people"). Empty: off.
+    "COMPANY": "<COMPANY?>",
     "PROXY_AUTH_HEADER": "<PROXY_AUTH_HEADER?>",
     "ACCESS_AUD": "<ACCESS_AUD?>",
     "ACCESS_TEAM_DOMAIN": "<ACCESS_TEAM_DOMAIN?>",
