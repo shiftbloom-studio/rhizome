@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The explorer works on a phone: one Menu button opens everything the side panel holds, such as scopes, walls, connected agents, export and sign-out. Search and "Write a note" stay outside it. On a wide screen "remember" is now at the top of the side panel.
 - "Keep in rhizome", a bookmark for text from websites: mark text, click it, and the explorer opens with the text and its source in a note for you to save or drop. It needs no agent and no extension.
 - Deletion runs: delete everything about a name, some words, a project, a conversation, an agent or a stretch of time. A dry run lists what would go and what would stay and why, and offers matches by meaning to choose from. The run then deletes exactly that list, answers a receipt and can be repeated after a break-off. For the signed-in person (`/ui/api/deletions`) and admins (`/v1/admin/users/:id/deletions`), never for an agent's key. `scripts/forget.mjs` does it from the command line. See docs/deletion.md.
 - `FORGET_EQUAL=delete` makes a forget delete the same words from another source too, and `equal` on a request chooses for that request. The default stays `keep`: they stay and the answer names them.
