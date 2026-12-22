@@ -14,6 +14,7 @@ import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere 
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
 import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, MemoryItem, SearchResult, Wall } from "./types";
+import { Activity } from "./Activity";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
@@ -675,6 +676,7 @@ export function App() {
             </button>
           )}
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
+          <Activity onOpenNote={(id) => { setResult(null); setSelected(id); }} />
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           {me.orders && <button className="btn ghost narrow" onClick={toggleRules}>Rules for agents</button>}
