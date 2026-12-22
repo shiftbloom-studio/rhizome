@@ -66,9 +66,14 @@ export interface View {
   summaryAfter: number | null;
 }
 
-/** Works out what of a project a guest may see. */
-export function guestView(sql: SqlStorage, scope: string): View {
-  const seeds = sql.exec("SELECT item_id, state, decided_at FROM promotions WHERE from_scope = ? AND state IN ('held', 'released')", scope).toArray();
+/**
+ * Works out what of a project a guest may see. With `at`, for the holder's record of a share that is over (src/walk.ts):
+ * what waited for the person's word at that time counts as closed, and what came to wait later does not.
+ */
+export function guestView(sql: SqlStorage, scope: string, at?: number): View {
+  const seeds = at === undefined
+    ? sql.exec("SELECT item_id, state, decided_at FROM promotions WHERE from_scope = ? AND state IN ('held', 'released')", scope).toArray()
+    : sql.exec("SELECT item_id, state, decided_at FROM promotions WHERE from_scope = ?1 AND created_at <= ?2 AND (state IN ('held', 'released') OR decided_at > ?2)", scope, at).toArray();
   const kept = sql.exec("SELECT w.item_id FROM withheld w JOIN items i ON i.id = w.item_id WHERE i.scope = ?", scope).toArray();
   const hidden = new Set([...seeds, ...kept].map((r) => String(r.item_id)));
   // Rollups quote their members; one that quotes a note that is gone from the project is not shown either.

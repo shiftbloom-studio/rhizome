@@ -33,6 +33,11 @@
 .record li.deleted strong { color: inherit; }
 .activity .words { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 4px; max-width: 68ch; color: var(--ink60); overflow-wrap: anywhere; }
 .activity .words:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.given { margin-top: 4px; color: var(--ink60); }
+.given summary { width: fit-content; padding: 4px 0; cursor: pointer; color: var(--root); }
+.given summary:focus-visible { outline: 2px solid var(--bloom); outline-offset: 3px; border-radius: 3px; }
+.record .given li { display: block; padding: 8px 0; }
+.given li span { font-size: 14px; }
 .record .gone { margin-top: 4px; color: var(--ink60); }
 .record footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 10px; font-size: 14px; color: var(--ink60); max-width: 68ch; }
 
