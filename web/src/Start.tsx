@@ -2,17 +2,19 @@
 import { useEffect, useState } from "react";
 import { App } from "./App";
 import { dropKept, KeepPage, takeKept } from "./Keep";
+import { paperIn } from "./paper";
+import { ProjectPaper } from "./ProjectPaper";
 import { sharedIn } from "./sharing";
 import { SharedProject } from "./SharedProject";
 
-/** The person's own memory, text they marked elsewhere and may want to keep, or, when the address names a share, the project somebody opened to them. */
+/** The person's own memory, or what the address names: text they marked elsewhere and may want to keep, a project somebody opened to them, or one of their own as a page to read. */
 export function Start() {
   const [kept, setKept] = useState(takeKept);
-  const [share, setShare] = useState(() => sharedIn(window.location.hash));
+  const [hash, setHash] = useState(() => window.location.hash);
   useEffect(() => {
     const follow = () => {
       setKept(takeKept());
-      setShare(sharedIn(window.location.hash));
+      setHash(window.location.hash);
     };
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
@@ -26,5 +28,8 @@ export function Start() {
     };
     return <KeepPage key={kept} hash={kept} onClose={close} />;
   }
-  return share ? <SharedProject key={share} id={share} /> : <App />;
+  const share = sharedIn(hash);
+  if (share) return <SharedProject key={share} id={share} />;
+  const paper = paperIn(hash);
+  return paper === null ? <App /> : <ProjectPaper scope={paper} />;
 }
