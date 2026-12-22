@@ -126,6 +126,10 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .journal .text.before, .asks .text.before, .reasons .before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
 :is(.journal, .detail) .foot-line { margin: 0; display: flex; justify-content: space-between; align-items: center; }
 .journal .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
+.journal .change-lines { display: grid; gap: 2px; }
+.journal .change-lines button:not(.link) { border: 0; border-radius: 6px; padding: 2px 0; background: none; }
+.journal .change-lines button:hover .text { text-decoration: underline; }
+.journal .change-lines button:hover .text.before { text-decoration: line-through underline; }
 .journal li.undone article { opacity: 0.6; }
 .journal > .btn { margin-top: 12px; }
 :is(.journal, .detail) .asks { margin-bottom: 16px; }

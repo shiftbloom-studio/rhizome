@@ -14,7 +14,7 @@ import { FINDINGS, isFindingKind } from "./checklist";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
-import { changeShare, endShare, listShares, openShare, readShare, sharingEnabled } from "./shares";
+import { changeShare, endShare, findColleague, listShares, openShare, previewShare, readShare, shareActivity, sharingEnabled } from "./shares";
 import type { GuestRequest } from "./guest";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
@@ -522,10 +522,26 @@ for (const path of ["/shares", "/shares/*", "/shared/*"]) {
 
 explorer.get("/shares", async (c) => c.json(await listShares(c.env, c.get("client"))));
 
-explorer.post("/shares", async (c) => {
-  // Every try answers whether an address belongs to somebody here, so there are few tries.
+// Every try answers whether an address belongs to somebody here, so there are few tries.
+async function triesLeft(c: Context<Explorer>): Promise<boolean> {
   const limiter = c.env.LOGIN_RATE_LIMITER ?? c.env.RATE_LIMITER;
-  if (limiter && !(await limiter.limit({ key: `share:${c.get("client").userId}` })).success) return json(c, 429, "too many tries; wait a minute");
+  return !limiter || (await limiter.limit({ key: `share:${c.get("client").userId}` })).success;
+}
+
+// Before anything is opened: who an address belongs to, and what a share would show and leave closed.
+explorer.post("/shares/person", async (c) => {
+  if (!(await triesLeft(c))) return json(c, 429, "too many tries; wait a minute");
+  const b = (await c.req.json().catch(() => null)) as { email?: unknown } | null;
+  const { name, email } = await findColleague(c.env, c.get("client"), b?.email);
+  return c.json({ name, email });
+});
+
+explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.get("client"), c.req.query("scope") ?? "", c.req.query("cursor"))));
+
+explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
+
+explorer.post("/shares", async (c) => {
+  if (!(await triesLeft(c))) return json(c, 429, "too many tries; wait a minute");
   const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   return c.json(await openShare(c.env, c.get("client"), b ?? {}), 201);
 });

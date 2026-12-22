@@ -18,6 +18,7 @@ import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
 import { ReasonDraft } from "./Decision";
+import { Sharing } from "./Sharing";
 import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
@@ -631,6 +632,7 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
+          {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
           <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>

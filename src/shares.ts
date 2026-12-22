@@ -42,7 +42,9 @@ interface ShareMemory {
   changeShare(client: Client, share: string, endsAt: number): Promise<boolean>;
   endShare(holder: string, share: string, by: string): Promise<boolean>;
   guestRead(pass: GuestPass, req: GuestRequest): Promise<Record<string, unknown> | null>;
-  shareReads(client: Client, shares: string[]): Promise<Record<string, { day: string; reads: number }[]>>;
+  sharePreview(client: Client, scope: string, cursor?: string): Promise<Record<string, unknown> | null>;
+  shareActivity(client: Client, share: string): Promise<Record<string, unknown>[]>;
+  shareReads(client: Client, shares: string[]): Promise<Record<string, { day: string; reads: number; last: string }[]>>;
 }
 const memory = (env: Env, holder: string) => env.MEMORY.get(env.MEMORY.idFromName(`user:${holder}`)) as unknown as ShareMemory;
 
@@ -85,6 +87,30 @@ function checkEnd(startsAt: number, endsAt: number, now: number): void {
   if (endsAt > now + MAX_SHARE_MS) throw new ShareError(400, `until must be within ${MAX_SHARE_MS / 86_400_000} days; it can be extended later`);
 }
 
+/** The person behind an address, so the holder sees a name before anything is opened. */
+export async function findColleague(env: Env, client: Client, address: unknown): Promise<{ id: string; name: string; email: string }> {
+  const email = typeof address === "string" ? address.trim().toLowerCase() : "";
+  if (!email) throw new ShareError(400, "email is required: the colleague's address here");
+  const guest = await env.CONTROL_DB.prepare("SELECT id, name FROM users WHERE email = ? AND suspended_at IS NULL AND deleting_at IS NULL").bind(email).first<{ id: string; name: string }>();
+  if (!guest) throw new ShareError(404, "nobody here has this address");
+  if (guest.id === client.userId) throw new ShareError(400, "this is your own address");
+  return { ...guest, email };
+}
+
+/** What a share of this project would open and what it would leave closed. Opens nothing. */
+export async function previewShare(env: Env, client: Client, scope: string, cursor?: string) {
+  const res = isWallableScope(scope) ? await memory(env, client.userId).sharePreview(client, scope, cursor) : null;
+  if (!res) throw new ShareError(404, "there is no such project in your memory");
+  return res;
+}
+
+/** What was read through a share, for its holder, also after it ended. */
+export async function shareActivity(env: Env, client: Client, id: string) {
+  const mine = await env.CONTROL_DB.prepare("SELECT 1 AS n FROM shares WHERE id = ? AND holder_id = ?").bind(id, client.userId).first();
+  if (!mine) throw new ShareError(404, "no such share");
+  return { reads: await memory(env, client.userId).shareActivity(client, id) };
+}
+
 /** Opens a project to a colleague. The memory first, then this database: until both have it, nobody can read. */
 export async function openShare(env: Env, client: Client, b: { scope?: unknown; email?: unknown; purpose?: unknown; from?: unknown; until?: unknown }) {
   const now = Date.now();
@@ -95,12 +121,8 @@ export async function openShare(env: Env, client: Client, b: { scope?: unknown; 
   if (startsAt < now - 60_000) throw new ShareError(400, "from must not be in the past");
   const endsAt = parseMoment(b.until, "until");
   checkEnd(startsAt, endsAt, now);
-  const email = typeof b.email === "string" ? b.email.trim().toLowerCase() : "";
-  if (!email) throw new ShareError(400, "email is required: the colleague's address here");
+  const guest = await findColleague(env, client, b.email);
   const db = env.CONTROL_DB;
-  const guest = await db.prepare("SELECT id FROM users WHERE email = ? AND suspended_at IS NULL AND deleting_at IS NULL").bind(email).first<{ id: string }>();
-  if (!guest) throw new ShareError(404, "nobody here has this address");
-  if (guest.id === client.userId) throw new ShareError(400, "this is your own address");
   const same = await db
     .prepare("SELECT ends_at FROM shares WHERE holder_id = ? AND guest_id = ? AND scope = ? AND ended_at IS NULL AND ends_at > ?")
     .bind(client.userId, guest.id, b.scope, now)
