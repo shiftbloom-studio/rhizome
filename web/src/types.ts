@@ -198,6 +198,26 @@ export interface Reason {
   earlier: boolean;
 }
 
+/** One claim on the way to another one, or on the way from it (src/atom-path.ts). */
+export interface PathStep {
+  id: string;
+  rel: string;
+  /** The claim it belongs to. */
+  from: string;
+  depth: number;
+  label: string;
+  status: string;
+  at: string;
+  setBy: string;
+}
+
+/** How a claim came about and what came of it, each step right behind the one it belongs to. */
+export interface ClaimPath {
+  causes: PathStep[];
+  results: PathStep[];
+  more: boolean;
+}
+
 /** One claim with typed fields (docs/atoms.md). */
 export interface Atom {
   id: string;
@@ -226,8 +246,8 @@ export interface Atom {
 }
 
 export type Detail =
-  | { type: "atom"; atom: Atom; deliveredTo?: Delivery[] }
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[] }
+  | { type: "atom"; atom: Atom; path: ClaimPath; deliveredTo?: Delivery[] }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[]; path?: ClaimPath }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };

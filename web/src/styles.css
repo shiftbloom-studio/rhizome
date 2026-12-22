@@ -176,6 +176,12 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .neighbours { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .neighbours button { width: 100%; text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; font-size: 13px; }
 .neighbours button:hover { background: var(--blush); }
+.claim-path { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.claim-path button { width: 100%; text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; font: inherit; color: var(--ink); display: grid; gap: 2px; overflow-wrap: anywhere; }
+.claim-path button:hover { background: var(--blush); }
+.claim-path button:focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
+.claim-path .what { font: 12px var(--mono); letter-spacing: 0.04em; color: var(--ink60); }
+.claim-path .before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
 .story { list-style: none; margin: 0 0 0 4px; padding: 0; display: grid; font-size: 13px; }
 .story li { position: relative; display: grid; gap: 4px; padding: 0 0 14px 18px; border-left: 1px solid var(--line); }
 .story li:last-child { border-left-color: transparent; padding-bottom: 0; }
