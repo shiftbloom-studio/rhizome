@@ -58,6 +58,7 @@ All notable changes to this project are listed here.
 - `/v1/health` and the MCP server report the version of the release instead of 0.3.0.
 - The nightly reflection and the import of notes no longer run out of time in a large project. From about 4,000 notes in one project on, a night after many changes could need more than the 30 seconds of CPU Cloudflare gives it, and was then cut off and started over. It reads the notes of a project once now, not once per changed note.
 - A background job that is cut off in the middle counts as a failed try. Until now it came first again each time and kept the jobs behind it waiting.
+- Standing orders follow walls like notes do: an order of a walled project still stops a call, and only a conversation that may read the project is told its words. `standing_orders` and `check_tool_call` take `conversation`. A key limited to some projects gets the counts of those from `/v1/memory/stats`.
 
 ## 2.0.0 - 2026-12-17
 
