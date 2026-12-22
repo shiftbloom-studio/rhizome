@@ -12,7 +12,7 @@
 // both, also while it is empty. The hierarchy is a parent chain with a level, so deeper levels (floors,
 // sub-topics) can be added without changing the answer's shape.
 
-import { disputedAt, isLive, knownSince, type MapTime } from "./as-of";
+import { disputedAt, isLive, knownSince, mapCellsAsOf, type MapTime } from "./as-of";
 
 /** A thing becomes a topic of a scope from this many notes that mention it. */
 export const MIN_TOPIC = 4;
@@ -64,6 +64,8 @@ export interface MapCell {
   sources: Record<string, number>;
   /** Only on scopes and topics: a building holds one kind. */
   kinds?: Record<string, number>;
+  /** Notes by whose hand they are in (saidBy in memory-object.ts). Absent as of a past day and in a guest's view. */
+  said?: { user: number; file: number; agent: number };
   /**
    * Notes by age: this month, up to half a year, up to a year, and before. Counted by
    * calendar month, so a note may stand on the other side of an edge by up to a month.
@@ -81,13 +83,15 @@ export interface MapCell {
 type Value = ArrayBuffer | string | number | null;
 type Row = Record<string, Value>;
 
-/** Every cell of the scopes with its place and names, and no notes counted yet. */
-export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCell> {
+/** Every cell of the scopes with its place and names, and no notes counted yet. With `write` false nothing is stored. */
+export function readCells(sql: SqlStorage, scopes: string[], write = true): Map<string, MapCell> {
   const scopeJson = JSON.stringify(scopes);
+  const sites = new Map<string, [number, number]>();
   // Sites are stored the first time a cell is shown (the triggers that create cells cannot do trigonometry).
   for (const r of sql.exec("SELECT id, ord FROM map_cells WHERE site_x IS NULL AND scope IN (SELECT value FROM json_each(?))", scopeJson).toArray()) {
     const [x, y] = siteOf(Number(r.ord));
-    sql.exec("UPDATE map_cells SET site_x = ?, site_y = ? WHERE id = ?", x, y, r.id);
+    if (!write) sites.set(String(r.id), [x, y]);
+    else sql.exec("UPDATE map_cells SET site_x = ?, site_y = ? WHERE id = ?", x, y, r.id);
   }
   const cells = new Map<string, MapCell>();
   for (const r of sql
@@ -97,7 +101,7 @@ export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCel
     cells.set(String(r.id), {
       id: String(r.id), parent: r.parent == null ? null : String(r.parent), level, scope: String(r.scope),
       ...(r.topic == null ? {} : { topic: String(r.topic) }), ...(r.kind == null ? {} : { kind: String(r.kind) }),
-      label: String(r.label), ord: Number(r.ord), site: [Number(r.site_x), Number(r.site_y)],
+      label: String(r.label), ord: Number(r.ord), site: sites.get(String(r.id)) ?? [Number(r.site_x), Number(r.site_y)],
       notes: 0, states: {}, sources: {}, ...(level === "building" ? {} : { kinds: {} }), ages: { month: 0, half: 0, year: 0, older: 0 },
       from: "", to: "", top: parseTop(r.top),
     });
@@ -105,13 +109,23 @@ export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCel
   return cells;
 }
 
+/** The rows of map_counts, counted from the notes themselves and without those in ?3. */
+const COUNTS_WITHOUT = `(
+         SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, status AS state, trust AS source,
+                (CAST(strftime('%Y', t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', t_event / 1000, 'unixepoch') AS INTEGER) - 1 AS month,
+                1 AS n, t_event AS t_min, t_event AS t_max FROM items
+         WHERE kind = 'note' AND scope IN (SELECT value FROM json_each(?1)) AND id NOT IN (SELECT value FROM json_each(?3)))`;
+
 /**
  * The cells of the given scopes with their counts. The answer grows with the number of cells, not
  * with the number of notes. Empty cells are left out but keep their place for when they fill again.
+ *
+ * With `hidden` (a guest's view, src/guest.ts) the counts leave these notes out and nothing is written:
+ * they are counted from the notes themselves, since the kept counters know no single note.
  */
-export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): MapCell[] {
+export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hidden?: string[]): MapCell[] {
   if (scopes.length === 0) return [];
-  const cells = readCells(sql, scopes);
+  const cells = readCells(sql, scopes, !hidden);
   const scopeJson = JSON.stringify(scopes);
   const thisMonth = monthOf(now);
   const t = new Map<string, [number, number]>();
@@ -120,9 +134,9 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
       // The age is summed here and not below: a memory of many years has a row for every month of every building.
       `SELECT scope, topic, kind, state, source,
               CASE WHEN month >= ?2 THEN 'month' WHEN month > ?2 - 6 THEN 'half' WHEN month > ?2 - 12 THEN 'year' ELSE 'older' END AS age,
-              SUM(n) AS n, MIN(t_min) AS t_min, MAX(t_max) AS t_max FROM map_counts
+              SUM(n) AS n, MIN(t_min) AS t_min, MAX(t_max) AS t_max FROM ${hidden ? COUNTS_WITHOUT : "map_counts"}
        WHERE scope IN (SELECT value FROM json_each(?1)) GROUP BY scope, topic, kind, state, source, age`,
-      scopeJson, thisMonth,
+      scopeJson, thisMonth, ...(hidden ? [JSON.stringify(hidden)] : []),
     )
     .toArray()) {
     const scope = String(r.scope), topic = String(r.topic), kind = String(r.kind), state = String(r.state), source = String(r.source);
@@ -142,6 +156,7 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
       t.set(id, span ? [Math.min(span[0], lo), Math.max(span[1], hi)] : [lo, hi]);
     }
   }
+  if (!hidden) countSaid(sql, cells, scopeJson);
   const out: MapCell[] = [];
   for (const c of cells.values()) {
     const span = t.get(c.id);
@@ -151,6 +166,27 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
     out.push(c);
   }
   return inOrder(out);
+}
+
+/** Only the person's own notes are read, from an index that holds nothing else (migration 25); the rest are the agents'. */
+function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: string) {
+  for (const c of cells.values()) c.said = { user: 0, file: 0, agent: c.notes };
+  for (const r of sql
+    .exec(
+      `SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, origin, COUNT(*) AS n FROM items INDEXED BY items_said
+       WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*'
+         AND scope IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3, 4`,
+      scopeJson,
+    )
+    .toArray()) {
+    const scope = String(r.scope), topic = String(r.topic);
+    for (const id of [scopeCell(scope), topicCell(scope, topic), buildingCell(scope, topic, String(r.kind))]) {
+      const said = cells.get(id)?.said;
+      if (!said) continue;
+      said[r.origin === "user" ? "user" : "file"] += Number(r.n);
+      said.agent -= Number(r.n);
+    }
+  }
 }
 
 /** Parents first, then siblings in their stable order. */
@@ -208,6 +244,16 @@ export interface MapNote {
   changed?: boolean;
 }
 
+/** SQL: the note stands on the map, today or at the time asked for (parameter `at`, see timeArg). */
+export const onMap = ({ asOf }: MapTime, at: string) => (asOf ? isLive(asOf.clock, "items", at) : "status != 'archived'");
+/** SQL columns `status`, as it was at that time, and `changed`: new or reworded since then. */
+export const stateThen = ({ asOf, since }: MapTime, at: string) =>
+  `${asOf ? `CASE WHEN ${disputedAt(asOf.clock, "items", at)} THEN 'disputed' ELSE 'active' END AS status` : "status"}, ${since === undefined ? "NULL" : knownSince("items", at)} AS changed`;
+/** SQL: the conversation had been held then; on the clock of what was known, also saved. */
+export const heldThen = ({ asOf }: MapTime, at: string) => (asOf ? `${asOf.clock === "known" ? "MAX(t_event, created_at)" : "t_event"} <= ${at}` : "1");
+/** The value of the parameter those three share. None when the question names no time: then none of them uses it. */
+export const timeArg = ({ asOf, since }: MapTime): number[] => (asOf ? [asOf.at] : since === undefined ? [] : [since]);
+
 /**
  * One page of the notes of a topic or building, newest first (event time), archived notes left out.
  * The order is the index order, so a page reads only the rows it returns, also in a cell of 100,000.
@@ -217,7 +263,7 @@ export function cellNotes(
   sql: SqlStorage,
   cellId: string,
   scopes: string[],
-  opts: { cursor?: string; limit?: number } & MapTime = {},
+  opts: { cursor?: string; limit?: number; hidden?: string[] } & MapTime = {},
 ): { cell: string; notes: MapNote[]; next: string | null } | undefined {
   const cell = sql.exec("SELECT scope, topic, kind, level FROM map_cells WHERE id = ?", cellId).toArray()[0];
   if (!cell || Number(cell.level) < 1 || !scopes.includes(String(cell.scope))) return undefined;
@@ -227,13 +273,13 @@ export function cellNotes(
   const { asOf, since } = opts;
   const rows = sql
     .exec(
-      `SELECT id, content, note_kind, trust, ${asOf ? `CASE WHEN ${disputedAt(asOf.clock, "items", "?7")} THEN 'disputed' ELSE 'active' END AS status` : "status"},
-              ${since === undefined ? "NULL" : knownSince("items", "?7")} AS changed, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+      `SELECT id, content, note_kind, trust, ${stateThen(opts, "?8")}, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
        WHERE kind = 'note' AND scope = ?1 AND topic = ?2 ${byKind ? "AND COALESCE(note_kind, 'note') = ?3" : ""}
-         AND ${asOf ? isLive(asOf.clock, "items", "?7") : "status != 'archived'"}
+         AND ${onMap(opts, "?8")}
+         AND id NOT IN (SELECT value FROM json_each(?7))
          AND (?4 IS NULL OR t_event < ?4 OR (t_event = ?4 AND id < ?5))
        ORDER BY t_event DESC, id DESC LIMIT ?6`,
-      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, ...(asOf ? [asOf.at] : since === undefined ? [] : [since]),
+      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, JSON.stringify(opts.hidden ?? []), ...timeArg(opts),
     )
     .toArray();
   const page = rows.slice(0, limit);
@@ -255,7 +301,8 @@ export const MAX_DISTRICT = 2000;
 export const MAX_NODES = 100;
 /** Disputed notes an opened scope draws before the others: they are what needs a look. */
 const DISPUTED_FIRST = 100;
-const NOTE_COLUMNS = "id, scope, topic, content, note_kind, trust, status, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id";
+export const noteColumns = (time: MapTime, at: string) =>
+  `id, scope, topic, content, note_kind, trust, ${stateThen(time, at)}, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id`;
 /** The largest kept topic a conversation mentions, or null: it stands on the scope itself. */
 const EPISODE_COLUMNS = `id, scope, agent, provider, t_event, preview, chars,
   (SELECT k.topic FROM mentions m JOIN map_topics k ON k.scope = episodes.scope AND k.topic = m.entity_id
@@ -264,41 +311,57 @@ const EPISODE_COLUMNS = `id, scope, agent, provider, t_event, preview, chars,
 /**
  * The notes an opened scope draws: disputed ones first, then the newest of every topic, each topic with its
  * share of the scope, so the district keeps the proportions it has on the overview. A topic is read in index
- * order, so this costs about the rows it returns, whatever the scope holds. Conversations: the newest third as many.
+ * order, so this costs about the rows it returns, whatever the scope holds; for a past day it skips over the
+ * notes that came later. Conversations: the newest third as many.
  */
-export function districtRows(sql: SqlStorage, scope: string, wanted = 1200): { notes: Row[]; episodes: Row[]; truncated: boolean } {
+export function districtRows(sql: SqlStorage, scope: string, wanted = 1200, time: MapTime = {}): { notes: Row[]; episodes: Row[]; truncated: boolean } {
   const limit = Math.min(Math.max(Math.floor(wanted), 50), MAX_DISTRICT);
-  const topics = sql.exec("SELECT topic, SUM(n) AS n FROM map_counts WHERE scope = ? AND state != 'archived' GROUP BY topic ORDER BY topic", scope).toArray();
-  const total = topics.reduce((s, r) => s + Number(r.n), 0);
+  const { asOf } = time;
+  const topics: { topic: string; n: number }[] = asOf
+    ? mapCellsAsOf(sql, [scope], asOf).flatMap((c) => (c.level === "topic" ? [{ topic: c.topic!, n: c.notes }] : []))
+    : sql.exec("SELECT topic, SUM(n) AS n FROM map_counts WHERE scope = ? AND state != 'archived' GROUP BY topic ORDER BY topic", scope).toArray().map((r) => ({ topic: String(r.topic), n: Number(r.n) }));
+  const total = topics.reduce((s, r) => s + r.n, 0);
   const notes = new Map<string, Row>();
   const take = (rows: Row[]) => {
     for (const r of rows) notes.set(String(r.id), r);
   };
-  if (total > limit) take(sql.exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE status = 'disputed' AND kind = 'note' AND scope = ? ORDER BY t_event DESC LIMIT ?`, scope, DISPUTED_FIRST).toArray());
+  if (total > limit) {
+    // On a past day: the notes that contradicted another one then, found by their links.
+    const from = asOf
+      ? `(SELECT src AS side FROM links INDEXED BY links_contradicts WHERE kind = 'contradicts' UNION SELECT dst FROM links INDEXED BY links_contradicts WHERE kind = 'contradicts')
+         CROSS JOIN items ON items.id = side WHERE kind = 'note' AND ${onMap(time, "?3")} AND ${disputedAt(asOf.clock, "items", "?3")}`
+      : "items WHERE status = 'disputed' AND kind = 'note'";
+    take(sql.exec(`SELECT ${noteColumns(time, "?3")} FROM ${from} AND scope = ?1 ORDER BY t_event DESC LIMIT ?2`, scope, DISPUTED_FIRST, ...timeArg(time)).toArray());
+  }
   for (const r of topics) {
-    const share = total <= limit ? Number(r.n) : Math.max(1, Math.floor((limit * Number(r.n)) / total));
+    const share = total <= limit ? r.n : Math.max(1, Math.floor((limit * r.n) / total));
     take(
       sql
-        .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE kind = 'note' AND scope = ? AND topic = ? AND status != 'archived' ORDER BY t_event DESC, id DESC LIMIT ?`, scope, r.topic, share)
+        .exec(`SELECT ${noteColumns(time, "?4")} FROM items WHERE kind = 'note' AND scope = ?1 AND topic = ?2 AND ${onMap(time, "?4")} ORDER BY t_event DESC, id DESC LIMIT ?3`, scope, r.topic, share, ...timeArg(time))
         .toArray(),
     );
   }
-  const episodes = sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE scope = ? ORDER BY t_event DESC LIMIT ?`, scope, Math.round(limit / 3)).toArray();
+  const episodes = sql
+    .exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE scope = ?1 AND ${heldThen(time, "?3")} ORDER BY t_event DESC LIMIT ?2`, scope, Math.round(limit / 3), ...(asOf ? [asOf.at] : []))
+    .toArray();
   return { notes: [...notes.values()], episodes, truncated: total > notes.size };
 }
 
 /**
- * Notes and conversations by id, those in the given scopes only. Archived notes are not on the map.
+ * Notes and conversations by id, those in the given scopes only, and those on the map: no archived notes,
+ * for a past day only what stood on it then.
  * The `+` keeps SQLite on the id: by the index on kind or scope it would read every note of the memory.
  */
-export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[]): { notes: Row[]; episodes: Row[] } {
+export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[], time: MapTime = {}): { notes: Row[]; episodes: Row[] } {
   const wanted = JSON.stringify(ids.slice(0, MAX_NODES));
   const inside = JSON.stringify(scopes);
   return {
     notes: sql
-      .exec(`SELECT ${NOTE_COLUMNS} FROM items WHERE +kind = 'note' AND status != 'archived' AND id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside)
+      .exec(`SELECT ${noteColumns(time, "?3")} FROM items WHERE +kind = 'note' AND ${onMap(time, "?3")} AND id IN (SELECT value FROM json_each(?1)) AND +scope IN (SELECT value FROM json_each(?2))`, wanted, inside, ...timeArg(time))
       .toArray(),
-    episodes: sql.exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?))`, wanted, inside).toArray(),
+    episodes: sql
+      .exec(`SELECT ${EPISODE_COLUMNS} FROM episodes WHERE id IN (SELECT value FROM json_each(?1)) AND ${heldThen(time, "?3")} AND +scope IN (SELECT value FROM json_each(?2))`, wanted, inside, ...(time.asOf ? [time.asOf.at] : []))
+      .toArray(),
   };
 }
 
@@ -311,7 +374,7 @@ const TOP_SAMPLE = 500;
  * SQL: the note `t` is an earlier wording or a merged duplicate of the note that replaced it. The
  * mentions are with that note, so `t` stands where it stands, and past days keep it in its district.
  */
-const FOLLOWS = (t: string) => `(${t}.status = 'superseded' AND EXISTS (SELECT 1 FROM items n WHERE n.id = ${t}.superseded_by AND n.scope = ${t}.scope
+export const FOLLOWS = (t: string) => `(${t}.status = 'superseded' AND EXISTS (SELECT 1 FROM items n WHERE n.id = ${t}.superseded_by AND n.scope = ${t}.scope
   AND (EXISTS (SELECT 1 FROM links l WHERE l.src = n.id AND l.dst = ${t}.id AND l.kind = 'reworded_from')
     OR EXISTS (SELECT 1 FROM links l WHERE l.src = ${t}.id AND l.dst = n.id AND l.kind = 'merged_into'))))`;
 
