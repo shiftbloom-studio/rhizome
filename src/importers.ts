@@ -136,7 +136,8 @@ export const MAX_FOLDER_PAGE_CHARS = 1_000_000;
 const MAX_PATH_CHARS = 300;
 
 const FRONT_MATTER = /^---\n([\s\S]*?)\n(?:---|\.\.\.)\n?/;
-const FRONT_DATE = /^(?:date|created|updated):\s*["']?([^"'\n]+?)["']?\s*$/im;
+/** Takes the whole line: a pattern that also cut quotes and spaces off took half a minute for 4,000 spaces. */
+const FRONT_DATE = /^(?:date|created|updated):\s*(\S[^\n]*)$/im;
 const NAME_DATE = /(?:^|[^0-9])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![0-9])/;
 
 /** A file path as the person sees it: forward slashes, no leading "./" or "/", no control characters. */
@@ -159,7 +160,7 @@ export function parseFolderFile(path: string, content: string, modified?: number
   if (front) {
     text = text.slice(front[0].length);
     const d = FRONT_DATE.exec(front[1]!);
-    if (d) date = plausible(Date.parse(d[1]!), now);
+    if (d) date = plausible(Date.parse(d[1]!.trim().replace(/^["']|["']$/g, "").trim()), now);
   }
   if (date === null) {
     const n = NAME_DATE.exec(path.split("/").pop() ?? "");

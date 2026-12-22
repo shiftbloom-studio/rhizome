@@ -76,7 +76,7 @@ const dates = (s: ShareRow) => ({ from: iso(s.starts_at), until: iso(s.ends_at) 
 
 /** A point in time: milliseconds, or ISO 8601 with a time and a zone. A bare date would end a day early or late somewhere. */
 export function parseMoment(v: unknown, field: string): number {
-  const t = typeof v === "number" ? v : typeof v === "string" && /T.*(Z|[+-]\d\d:?\d\d)$/i.test(v) ? Date.parse(v) : NaN;
+  const t = typeof v === "number" ? v : typeof v === "string" && /T[^T]*(?:Z|[+-]\d\d:?\d\d)$/i.test(v) ? Date.parse(v) : Number.NaN;
   if (!Number.isSafeInteger(t)) throw new ShareError(400, `${field} must be a time with its time zone, e.g. 2027-01-14T18:00:00+01:00`);
   return t;
 }
