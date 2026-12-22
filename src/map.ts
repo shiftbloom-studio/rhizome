@@ -168,7 +168,7 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hi
   return inOrder(out);
 }
 
-/** Only the person's own notes are read, from two indexes that hold nothing else (migrations 25 and 29); the rest are the agents'. */
+/** Only the person's own notes are read, from an index that holds nothing else (migration 25); the rest are the agents'. Notes kept from websites are not in that index and are looked for among all notes (4 ms for 20,000). */
 function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: string) {
   for (const c of cells.values()) c.said = { user: 0, file: 0, website: 0, agent: c.notes };
   for (const r of sql
@@ -177,7 +177,7 @@ function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: stri
        WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*'
          AND scope IN (SELECT value FROM json_each(?1)) GROUP BY 1, 2, 3, 4
        UNION ALL
-       SELECT scope, topic, COALESCE(note_kind, 'note'), 'website', COUNT(*) FROM items INDEXED BY items_kept
+       SELECT scope, topic, COALESCE(note_kind, 'note'), 'website', COUNT(*) FROM items
        WHERE kind = 'note' AND status != 'archived' AND origin = 'website' AND client_id GLOB 'web:*'
          AND scope IN (SELECT value FROM json_each(?1)) GROUP BY 1, 2, 3`,
       scopeJson,

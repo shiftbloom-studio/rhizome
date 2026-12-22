@@ -1049,9 +1049,4 @@ export const MIGRATIONS: string[] = [
     DELETE FROM walk_marks WHERE item_id = old.id;
   END;
   `,
-  // 29: text the person marked on a website and kept (saidBy "website"), counted for the map like the notes of migration 25.
-  `
-  CREATE INDEX items_kept ON items (scope, topic, note_kind)
-    WHERE kind = 'note' AND status != 'archived' AND origin = 'website' AND client_id GLOB 'web:*';
-  `,
 ];
