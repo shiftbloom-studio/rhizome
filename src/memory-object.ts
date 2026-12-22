@@ -1111,6 +1111,11 @@ export class MemoryObject extends DurableObject<Env> {
     return modelsOff(this.env);
   }
 
+  /** SQL condition on jobs that can run: with MODELS=off a conversation waits to be read, and keeps its tries. */
+  private get jobDoable(): string {
+    return this.modelsOff ? "kind != 'extract'" : "1";
+  }
+
   /** SQL condition on outbox rows the drain can do: with MODELS=off only deletes, as upserts need an embedding. */
   private get outboxDoable(): string {
     return this.modelsOff ? "op = 'delete'" : "1";
@@ -3631,11 +3636,14 @@ export class MemoryObject extends DurableObject<Env> {
     const mode = this.dreamers;
     this.tidyThoughts(mode);
 
+    // Conversations that used up tries on MODELS=off, before such jobs waited, get them back.
+    if (!this.modelsOff) this.sql.exec("UPDATE jobs SET attempts = 0, not_before = MIN(not_before, ?), last_error = NULL WHERE kind = 'extract' AND last_error LIKE 'ModelsOffError%'", Date.now());
+
     // A job that waits for a dreamer is not due. With DREAMERS=on its not_before is the end of
     // the dreamer's patience: from then on the instance's own model does it.
     const due = this.sql
       .exec(
-        "SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ? AND not_before <= ? AND (waiting = 0 OR ?) ORDER BY seq LIMIT ?",
+        `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ? AND not_before <= ? AND (waiting = 0 OR ?) AND ${this.jobDoable} ORDER BY seq LIMIT ?`,
         MAX_JOB_ATTEMPTS, Date.now(), mode === "on" ? 1 : 0, JOBS_PER_ALARM,
       )
       .toArray();
@@ -4204,7 +4212,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** When the next job is due. A job that waits for a dreamer is no reason to wake, except for the end of patience (DREAMERS=on). */
   private nextJobAt(mode: DreamersMode): SqlStorageValue | undefined {
-    return this.sql.exec("SELECT MIN(not_before) AS t FROM jobs WHERE attempts < ? AND (waiting = 0 OR ?)", MAX_JOB_ATTEMPTS, mode === "on" ? 1 : 0).toArray()[0]?.t;
+    return this.sql.exec(`SELECT MIN(not_before) AS t FROM jobs WHERE attempts < ? AND (waiting = 0 OR ?) AND ${this.jobDoable}`, MAX_JOB_ATTEMPTS, mode === "on" ? 1 : 0).toArray()[0]?.t;
   }
 
   /**
