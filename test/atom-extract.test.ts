@@ -174,12 +174,13 @@ describe("atoms from a conversation without any", () => {
     expect(all("SELECT confirmations FROM atoms")).toEqual([{ confirmations: 2 }]);
   });
 
-  it("keeps an agent's reason the agent's when the person says the claim later", async () => {
+  it("gives the claim the person's trust when they say it later, and leaves the reason an agent's", async () => {
     answers.Friday = [fact("The user moved the shop's deploys to Friday.", { mode: "decision", rationale: "Mondays carry more risk" }, { trust: "agent_inference" })];
     await say(TALK, { sessionId: "s1" });
     answers.Friday = [{ ...friday(), relation: "same", related: 0 }];
     await say([...TALK, { role: "user", content: "As I said." }], { sessionId: "s2" });
-    expect(all("SELECT trust, confirmations FROM atoms")).toEqual([{ trust: "agent_inference", confirmations: 2 }]);
+    expect(all("SELECT trust, confirmations FROM atoms")).toEqual([{ trust: "user_explicit", confirmations: 2 }]);
+    expect(all("SELECT text FROM atom_values WHERE field = 'reasons_by'")).toEqual([{ text: "agent" }]);
     expect(all("SELECT trust FROM items WHERE kind = 'note'")).toEqual([{ trust: "user_explicit" }]);
   });
 
@@ -242,7 +243,7 @@ describe("atoms beside a note that is remembered", () => {
   it("keeps an agent's reason the agent's when the same words are remembered as the person's", async () => {
     await remember({ holder: "user", rationale: "Mondays carry more risk" }, { trust: "agent_inference" });
     await remember();
-    expect(all("SELECT a.trust FROM atoms a JOIN atom_values v ON v.atom_id = a.id WHERE v.field = 'rationale'")).toEqual([{ trust: "agent_inference" }]);
+    expect(all("SELECT a.trust, v.text FROM atoms a JOIN atom_values v ON v.atom_id = a.id WHERE v.field = 'reasons_by'")).toEqual([{ trust: "user_explicit", text: "agent" }]);
   });
 
   it("tells the note itself when there is nothing to add, and writes none with ATOMS=off", async () => {

@@ -40,7 +40,7 @@ export interface MemoryApi {
   addEpisode(
     client: Client,
     input: { scope: string; sessionId?: string; model?: string; messages?: { role: string; content: string }[]; text?: string; track?: Tracked },
-  ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string }>;
+  ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string }>;
   importNotes(
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
@@ -634,13 +634,18 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
         // have been passed on reads, so what the connector read lately counts too.
         track: args.conversation === undefined ? { ...track({ conversation: args.session_id }), window: true } : track(args),
       });
+      // Over a daily limit the reading waits, so the agent that brought the conversation is asked to do it.
+      const waits = res.waitsUntil ? { facts_wait_until: res.waitsUntil } : {};
+      const reading = res.waitsUntil
+        ? `It can be searched now. rhizome's own model has reached its daily limit and draws facts from it after ${res.waitsUntil}. Save what matters from it yourself now, with record if you have that tool, otherwise with remember, one fact or decision per call.`
+        : "Facts are extracted in the background within a minute.";
       if (res.scope && res.wanted) {
         return text(
-          `Saved to ${res.scope} (id ${res.id}) instead of ${res.wanted}: this conversation was given memory from behind a wall. Facts are extracted in the background within a minute and stay there until the person releases them.`,
-          { id: res.id, scope: res.scope, wanted: res.wanted },
+          `Saved to ${res.scope} (id ${res.id}) instead of ${res.wanted}: this conversation was given memory from behind a wall. Facts from it stay there until the person releases them. ${reading}`,
+          { id: res.id, scope: res.scope, wanted: res.wanted, ...waits },
         );
       }
-      return text(`Saved to ${scope} (id ${res.id}). Facts are extracted in the background within a minute.`, { id: res.id, scope });
+      return text(`Saved to ${scope} (id ${res.id}). ${reading}`, { id: res.id, scope, ...waits });
     }
     case "import_memory_file": {
       const content = str(args.content, "content", MAX_IMPORT_CHARS, true)!;

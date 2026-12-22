@@ -4,7 +4,7 @@
 // read and checks them on the atom itself. Cores are never read: they span scopes.
 
 import { fold } from "./atoms";
-import { stands, telling } from "./atom-store";
+import { REASONS_BY, stands, telling } from "./atom-store";
 import { cosine } from "./intel";
 import { SIMILARITY_FLOOR } from "./recall";
 import { ftsQuery } from "./text";
@@ -242,8 +242,9 @@ function details(a: Row, values: Row[], at: number, asked: ReadonlySet<string>):
   if (due) out.push(`due ${day(Number(due.num))}`);
   add("owed by ", named("owed_by")[0]);
   add("owed to ", named("owed_to")[0]);
-  add("why: ", named("rationale")[0]);
-  add("blocked by: ", named("blocked_by")[0]);
+  const whose = named(REASONS_BY).length ? ", says an agent" : "";
+  add(`why${whose}: `, named("rationale")[0]);
+  add(`blocked by${whose}: `, named("blocked_by")[0]);
   for (const field of ["project", "repo", "tool", "machine", "place", "people", "org"]) {
     for (const name of named(field)) if (asked.has(fold(name))) add(`${field}: `, name);
   }

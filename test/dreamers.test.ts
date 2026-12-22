@@ -2,6 +2,7 @@
 // Dreamers in the MemoryObject: jobs that suspend on thoughts and run again when
 // an answer arrives, and the proof that this ends in the same memory as a run on
 // the instance's own model (test/support/dreamers.ts holds the two worlds).
+import { LocalD1 } from "../src/node/d1";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DREAM_PROMPT } from "../src/dreaming";
 import { DISPUTE_PROMPT, NOTE_ENTITIES_PROMPT, PROFILE_PROMPT, PROJECT_PROMPT, RESOLVER_PROMPT } from "../src/intel";
@@ -560,6 +561,51 @@ describe("DREAMERS=on", () => {
     const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
     await w.mo.exchange(thinker, ask({ results: [answer(t)] }));
     expect(notes(w)).toHaveLength(2);
+  });
+
+  it("gives a dreamer the jobs that wait because today's model volume is used up", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off" });
+    const control = new LocalD1(":memory:");
+    control.migrate("migrations");
+    Object.assign(w.env, { CONTROL_DB: control, AI_DAILY_NEURONS: "8000", DREAMERS: "on" });
+    // Room for embeddings, none for a chat model. No dreamer is known yet, so the job is the instance's own.
+    control.db.prepare("INSERT INTO settings VALUES ('ai_neurons', ?, 0)").run(`${new Date(now).toISOString().slice(0, 10)}|6800`);
+    await say(w, "APACHE", "2026-11-20");
+    await settle(w, 3);
+    expect(w.chats()).toBe(0);
+    expect(rows(w, "SELECT waiting, attempts FROM jobs")).toEqual([{ waiting: 0, attempts: 0 }]);
+    expect(w.mo.stats(agent)).toMatchObject({ limited: { conversations: 1 } });
+
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    expect(t.class).toBe("extract");
+    expect(w.mo.stats(agent)).not.toHaveProperty("limited");
+    await w.mo.exchange(thinker, ask({ results: [answer(t)] }));
+    expect(notes(w)).toHaveLength(1);
+    expect(rows(w, "SELECT 1 FROM jobs")).toEqual([]);
+    expect(w.chats()).toBe(0);
+  });
+
+  it("leaves a conversation with the dreamer that got it, also when it waited for model volume longer than the patience", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off" });
+    const control = new LocalD1(":memory:");
+    control.migrate("migrations");
+    Object.assign(w.env, { CONTROL_DB: control, AI_DAILY_NEURONS: "8000", DREAMERS: "on" });
+    const full = () => control.db.prepare("INSERT OR REPLACE INTO settings VALUES ('ai_neurons', ?, 0)").run(`${new Date(now).toISOString().slice(0, 10)}|6800`);
+    full();
+    await say(w, "APACHE", "2026-11-20");
+    await settle(w, 3);
+    now += 30 * HOUR;
+    full();
+    await settle(w, 3);
+
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    // The alarm fires while the dreamer thinks: it must not take the work back.
+    await settle(w, 3);
+    expect((await w.mo.exchange(thinker, ask({ results: [answer(t)] }))).ignored).toEqual([]);
+    expect(notes(w)).toHaveLength(1);
+    expect(w.chats()).toBe(0);
   });
 
   it("ends in the same memory as the instance's own model when a dreamer does the thinking", async () => {

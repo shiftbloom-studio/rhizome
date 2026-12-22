@@ -30,6 +30,18 @@ export function describeChange(c: DreamChange): { did: string; before: string; a
 
 const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
+/** What waits because a daily limit of the instance's own models is reached, and until when. */
+export function limitedLine(l: NonNullable<Stats["limited"]>, dreamers: boolean): string {
+  const what = [
+    ...(l.conversations ? [`${count(l.conversations, "conversation", "conversations")} to be read`] : []),
+    ...(l.vectors ? [`${count(l.vectors, "text", "texts")} to be made searchable by meaning`] : []),
+    ...(l.other ? [`${count(l.other, "background job", "background jobs")}`] : []),
+  ];
+  const why = l.reason === "volume" ? "Today's model volume is used up" : "Today's limit of conversations to read is reached";
+  const at = new Date(l.until).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return `${why}. Waiting until ${at}${dreamers ? ", or for a dreamer" : ""}: ${what.join(", ")}. Everything is saved and can be found by its words.`;
+}
+
 /** Today's dreaming in one line: what it read, what it changed, what it cost, and whether it holds back. */
 export function dreamingLine(d: NonNullable<Stats["dreaming"]>): string {
   const t = d.today;
