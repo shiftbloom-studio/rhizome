@@ -66,7 +66,7 @@ export function examined(db: DatabaseSync, dreamer: { id: string; name: string; 
 export const byText = (a: unknown, b: unknown): number => String(a ?? "").localeCompare(String(b ?? ""));
 
 /** True for the extraction prompt, the instance's own or the one a dreamer is given (it carries one more rule). */
-export const isExtraction = (system: string): boolean => system === EXTRACTION_PROMPT || system === DREAMER_EXTRACTION_PROMPT;
+export const isExtraction = (system: string): boolean => system.startsWith(EXTRACTION_PROMPT) || system === DREAMER_EXTRACTION_PROMPT;
 
 export const ask = (over: Partial<ExchangeRequest> = {}, dreamer = DREAMER): ExchangeRequest => ({ dreamer, results: [], working: [], want: 1, leaving: false, ...over });
 

@@ -25,7 +25,7 @@ const EXTRACTIONS: Record<string, unknown> = {
 };
 
 function generate(_model: string, system: string, user: string): string {
-  if (system === EXTRACTION_PROMPT) {
+  if (system.startsWith(EXTRACTION_PROMPT)) {
     const episode = user.split("\n\nRelated memory:")[0]!;
     const key = Object.keys(EXTRACTIONS).find((k) => episode.includes(k))!;
     return JSON.stringify(EXTRACTIONS[key]);

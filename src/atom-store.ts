@@ -37,6 +37,21 @@ export function isAtomId(id: string): boolean {
   return id.startsWith(ATOM_PREFIX);
 }
 
+/**
+ * SQL condition: `t` (atoms) still speaks for itself. An atom from the extraction speaks for the note
+ * that was written with it (its `source`), so it holds as long as that note does: not once the note is
+ * replaced, merged, archived or reworded. A conversation an agent recorded it from makes it stand alone.
+ * With `asOf` there is one parameter, the time.
+ */
+export const stands = (t: string, asOf = false): string =>
+  `(${t}.producer != 'extraction' OR EXISTS (
+     SELECT 1 FROM atom_links sl LEFT JOIN items sn ON sn.id = sl.dst WHERE sl.src = ${t}.id AND sl.rel = 'source' AND sl.set_by = 'server' AND (sn.id IS NULL OR (
+       (sn.known_from IS NULL OR sn.known_from <= ${t}.recorded_at) AND ${
+         asOf
+           ? "(sn.status IN ('active', 'disputed') OR (sn.status = 'superseded' AND sn.valid_to IS NOT NULL)) AND (sn.valid_to IS NULL OR sn.valid_to > ?)"
+           : "sn.status IN ('active', 'disputed')"
+       }))))`;
+
 export type AtomOutcome = "new" | "same" | "update" | "contradiction" | "past";
 
 export interface WrittenAtom {
@@ -50,14 +65,18 @@ export interface WrittenAtom {
 
 export interface AtomBatch {
   client: Client;
-  /** Each atom with the scope it goes to. */
-  atoms: { atom: NormalAtom; scope: string }[];
+  /** Each atom with the scope it goes to. From the extraction: also the note it speaks for, and that note's trust. */
+  atoms: { atom: NormalAtom; scope: string; note?: string; trust?: string }[];
   registry: LoadedRegistry;
-  producer: "agent";
+  producer: "agent" | "extraction";
+  /** Version of the prompt it was extracted with. */
+  prompt?: string;
   machine: string;
   session?: string;
   model?: string;
   episode?: string;
+  /** Extraction: the conversation that was read. Its atoms keep it as `episode_id`, their source is the note. */
+  read?: string;
   /** The conversation it is written from, when the caller has a handle for it. */
   conversation?: string;
   now: number;
@@ -117,8 +136,9 @@ export class AtomStore {
     const { registry, version } = batch.registry;
     this.sql.exec("INSERT OR IGNORE INTO atom_registry (version, json, created_at) VALUES (?, ?, ?)", version, registryJson(registry), batch.now);
     const ids = new Map<string, string>();
-    const out = batch.atoms.map(({ atom, scope }) => {
-      const written = this.writeOne(batch, atom, scope);
+    const out = batch.atoms.map(({ atom, scope, note, trust }) => {
+      const written = this.writeOne(batch, atom, scope, trust);
+      if (note !== undefined && this.extracted(written.id)) this.link(written.id, note, "source", "server", batch.now);
       if (atom.ref !== undefined) ids.set(atom.ref, written.id);
       return written;
     });
@@ -131,13 +151,13 @@ export class AtomStore {
     return out;
   }
 
-  private writeOne(b: AtomBatch, a: NormalAtom, scope: string): WrittenAtom {
+  private writeOne(b: AtomBatch, a: NormalAtom, scope: string, known?: string): WrittenAtom {
     const { client, now } = b;
     const c = a.core;
     const holder = this.name("person", c.holder, now);
     const machine = this.name("machine", c.machine ?? b.machine, now);
     const agent = this.name("agent", c.agent ?? client.agent, now);
-    const trust = a.saidByUser ? "user_explicit" : c.source_kind === "read" ? "tool" : "agent_inference";
+    const trust = known ?? (a.saidByUser ? "user_explicit" : c.source_kind === "read" ? "tool" : "agent_inference");
     const occurredAt = c.occurred_at ?? now;
     const ref = a.ref !== undefined ? { ref: a.ref } : {};
 
@@ -170,11 +190,11 @@ export class AtomStore {
     const weight = importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: occurredAt }, now) + lift;
     this.sql.exec(
       `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, machine, occurred_at, precision, valid_from, valid_to,
-                          recorded_at, episode_id, session, client_id, agent, provider, producer, model, registry, context_id, core_id, pole, importance)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          recorded_at, episode_id, session, client_id, agent, provider, producer, model, prompt, registry, context_id, core_id, pole, importance)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, scope, c.claim, claimKey(c.claim), c.mode, holder.text, c.said_by, c.source_kind, trust, c.sensitivity, c.sphere, machine.text, occurredAt, c.precision ?? "minute", c.valid_from, c.valid_to,
-      now, b.episode ?? null, b.session ?? null, client.id, agent.text, client.provider, b.producer, b.model ?? null, b.registry.version,
-      this.context(b.registry.registry, { ...names, sphere: c.sphere, client: client.id, ...(b.model ? { model: b.model } : {}) }, now), core, stand.pole,
+      now, b.episode ?? b.read ?? null, b.session ?? null, client.id, agent.text, client.provider, b.producer, b.model ?? null, b.prompt ?? null, b.registry.version,
+      this.context(b.registry.registry, { ...names, sphere: c.sphere, client: client.id, ...(b.model ? { model: b.model } : {}), ...(b.prompt ? { prompt: b.prompt } : {}) }, now), core, stand.pole,
       Math.round(Math.min(1, Math.max(0, weight)) * 1000) / 1000,
     );
     for (const v of values) {
@@ -195,7 +215,7 @@ export class AtomStore {
    */
   private confirm(r: Row, trust: string, b: AtomBatch): void {
     // Neither does an agent that was given the claim and only hands it back.
-    const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
+    const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session, b.read) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
     const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
     this.sql.exec(
@@ -206,9 +226,69 @@ export class AtomStore {
     if (b.episode !== undefined) this.link(String(r.id), b.episode, "source", "server", b.now);
   }
 
-  /** Whether a transcript of this session is already a source of the atom. */
-  private sourceSession(id: string, session: string): boolean {
-    return this.rows("SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ? AND l.rel = 'source' AND e.session_id = ? LIMIT 1", id, session).length > 0;
+  /** Whether a transcript of this session, other than the one being `read`, is already a source of the atom or of its note. */
+  private sourceSession(id: string, session: string, read?: string): boolean {
+    return this.rows(
+      `SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst OR e.id IN (SELECT dst FROM links WHERE src = l.dst AND kind = 'derived_from')
+       WHERE l.src = ? AND l.rel = 'source' AND e.session_id = ? AND e.id IS NOT ? LIMIT 1`,
+      id, session, read ?? null,
+    ).length > 0;
+  }
+
+  // -------------------------------------------------------------- atoms of a note
+
+  private extracted(id: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atoms WHERE id = ? AND producer = 'extraction'", id).length > 0;
+  }
+
+  /** Atoms the extraction wrote for these notes. */
+  ofNotes(notes: string[]): string[] {
+    return this.rows(
+      `SELECT DISTINCT a.id FROM atom_links l JOIN atoms a ON a.id = l.src
+       WHERE l.dst IN (SELECT value FROM json_each(?)) AND l.rel = 'source' AND l.set_by = 'server' AND a.producer = 'extraction'`,
+      JSON.stringify(notes),
+    ).map((r) => String(r.id));
+  }
+
+  /** The note an atom from the extraction speaks for. Null for every other atom, and for one an agent recorded too. */
+  noteOf(id: string): string | null {
+    const sources = this.rows(
+      `SELECT i.id AS note FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' LEFT JOIN items i ON i.id = l.dst
+       WHERE a.id = ? AND a.producer = 'extraction' ORDER BY i.status IN ('active', 'disputed') DESC, l.created_at DESC`,
+      id,
+    );
+    return sources.length && sources.every((r) => r.note !== null) ? String(sources[0]!.note) : null;
+  }
+
+  /** The extraction met a note again: its atoms are confirmed instead of written twice. False when none of them stands. */
+  repeat(note: string, trust: string, b: AtomBatch): boolean {
+    const known = this.rows(
+      `SELECT a.id, a.trust, a.session, a.client_id, a.confirmations, a.access_count FROM atoms a
+       WHERE a.id IN (SELECT value FROM json_each(?)) AND a.state = 'active' AND ${stands("a")}`,
+      JSON.stringify(this.ofNotes([note])),
+    );
+    for (const r of known) this.confirm(r, trust, b);
+    return known.length > 0;
+  }
+
+  /** Forgets the atoms that were written for these notes, before the notes go. */
+  forgetWith(notes: string[]): number {
+    const own = this.ofNotes(notes);
+    if (!own.length) return 0;
+    this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))", JSON.stringify(own), JSON.stringify(notes));
+    return this.forget(own.filter((id) => !this.sourced(id)));
+  }
+
+  /**
+   * Whether an agent wrote atoms from this conversation: with its transcript, or in the same session. A
+   * conversation without a handle counts what its connection wrote within WINDOW_MS of it, as with walls.
+   */
+  brought(episode: { id: string; client: string; at: number }, handles: string[]): boolean {
+    return this.rows(
+      `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent' AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
+         OR (a.client_id = ?2 AND (a.session IN (SELECT value FROM json_each(?3)) OR (a.recorded_at BETWEEN ?4 AND ?5 AND (a.session IS NULL OR ?3 = '[]'))))) LIMIT 1`,
+      episode.id, episode.client, JSON.stringify(handles), episode.at - WINDOW_MS, episode.at + WINDOW_MS,
+    ).length > 0;
   }
 
   /** Holds a stance against the ones with the opposite sign on the same frame, scope and mode. */
@@ -217,7 +297,7 @@ export class AtomStore {
     const opposite = this.rows(
       `SELECT a.id, a.trust, a.valid_from, a.valid_to, COALESCE(a.valid_from, a.occurred_at) AS at FROM atoms a
        LEFT JOIN atom_values v ON v.atom_id = a.id AND v.field = 'object' AND v.pos = 0
-       WHERE a.core_id = ? AND a.scope = ? AND a.mode = ? AND a.state = 'active' AND a.pole IS NOT NULL AND a.pole != ? AND a.id != ? AND v.vocab_id IS ?
+       WHERE a.core_id = ? AND a.scope = ? AND a.mode = ? AND a.state = 'active' AND a.pole IS NOT NULL AND a.pole != ? AND a.id != ? AND v.vocab_id IS ? AND ${stands("a")}
        ORDER BY at, a.seq`,
       core, scope, a.mode, a.pole, a.id, a.object,
     );
@@ -272,11 +352,11 @@ export class AtomStore {
     return { id: Number(row.id), text: String(row.text) };
   }
 
-  /** The context tuple: the registry's slots plus the connection and the model that wrote. */
+  /** The context tuple: the registry's slots plus the connection, the model that wrote and, for the extraction, its prompt. */
   private context(registry: Registry, names: Record<string, string>, now: number): number {
     const pick = (keys: string[]) => JSON.stringify(Object.fromEntries(keys.sort().filter((k) => names[k] !== undefined).map((k) => [k, names[k]])));
     const slots = registry.fields.filter((f) => f.slot);
-    const all = pick([...slots.map((f) => f.key), "client", "model"]);
+    const all = pick([...slots.map((f) => f.key), "client", "model", "prompt"]);
     const found = this.rows("SELECT id FROM contexts WHERE slots = ?", all)[0];
     const row = found ?? this.rows("INSERT INTO contexts (slots, coarse, created_at) VALUES (?, ?, ?) RETURNING id", all, pick(slots.filter((f) => f.slot === "coarse").map((f) => f.key)), now)[0]!;
     return Number(row.id);
@@ -311,7 +391,8 @@ export class AtomStore {
   /** The current atom of a scope that says the same. What happened on another day is another event, however it is worded. */
   private sameClaim(scope: string, claim: string, mode: string, holder: string, occurredAt: number): Row | undefined {
     return this.rows(
-      "SELECT id, claim, trust, session, client_id, occurred_at, confirmations, access_count FROM atoms WHERE scope = ? AND claim_key = ? AND mode = ? AND holder = ? AND state = 'active' ORDER BY seq",
+      `SELECT a.id, a.claim, a.trust, a.session, a.client_id, a.occurred_at, a.confirmations, a.access_count FROM atoms a
+       WHERE a.scope = ? AND a.claim_key = ? AND a.mode = ? AND a.holder = ? AND a.state = 'active' AND ${stands("a")} ORDER BY a.seq`,
       scope, claimKey(claim), mode, holder,
     ).find((r) => claimForm(String(r.claim)) === claimForm(claim) && (STANCES.has(mode) || Math.floor(Number(r.occurred_at) / DAY) === Math.floor(occurredAt / DAY)));
   }
@@ -389,6 +470,8 @@ export class AtomStore {
   /**
    * Takes these conversations and notes away as sources, before they are deleted. Returns the atoms
    * that have no other source left, which have to go too. A `source` link to an atom is no source here.
+   * What the extraction read in a forgotten conversation goes unless an agent recorded it from another
+   * one: its fields hold words of that conversation, also where the note stays.
    */
   takeFrom(sources: string[]): string[] {
     const gone = JSON.stringify(sources);
@@ -397,16 +480,26 @@ export class AtomStore {
        UNION SELECT src FROM atom_links WHERE dst IN (SELECT value FROM json_each(?1)) AND rel = 'source'`,
       gone,
     ).map((r) => String(r.id));
+    const read = new Set(
+      this.rows("SELECT id FROM atoms WHERE producer = 'extraction' AND episode_id IN (SELECT value FROM json_each(?))", gone).map((r) => String(r.id)),
+    );
     this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND dst IN (SELECT value FROM json_each(?))", gone);
     this.sql.exec("UPDATE atoms SET episode_id = NULL WHERE episode_id IN (SELECT value FROM json_each(?))", gone);
-    return ids.filter(
-      (id) =>
-        !this.rows(
-          `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND (a.episode_id IS NOT NULL
-             OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = ?1 AND l.rel = 'source' AND substr(l.dst, 1, ?2) != ?3))`,
-          id, ATOM_PREFIX.length, ATOM_PREFIX,
-        ).length,
-    );
+    return ids.filter((id) => (read.has(id) ? !this.fromConversation(id) : !this.sourced(id)));
+  }
+
+  /** Whether anything the atom was taken from is left. For one from the extraction the conversation it read does not count: its note does. */
+  private sourced(id: string): boolean {
+    return this.rows(
+      `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND ((a.episode_id IS NOT NULL AND a.producer != 'extraction')
+         OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = ?1 AND l.rel = 'source' AND substr(l.dst, 1, ?2) != ?3))`,
+      id, ATOM_PREFIX.length, ATOM_PREFIX,
+    ).length > 0;
+  }
+
+  /** Whether an agent recorded the atom with a conversation that is still there. */
+  private fromConversation(id: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ? AND l.rel = 'source' LIMIT 1", id).length > 0;
   }
 
   /**

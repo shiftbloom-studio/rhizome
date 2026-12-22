@@ -112,7 +112,7 @@ describe("walls in recall", () => {
 });
 
 function extract(_model: string, system: string, user: string): string {
-  if (system === EXTRACTION_PROMPT && user.includes("RATE")) {
+  if (system.startsWith(EXTRACTION_PROMPT) && user.includes("RATE")) {
     return JSON.stringify({
       facts: [
         // The extractor files the rate under the profile because it is about the person.

@@ -94,6 +94,8 @@ export function fakeEnv(generate: (model: string, system: string, user: string) 
         deleteByIds: async (ids: string[]) => ids.forEach((id) => vectors.delete(id)),
         query: async () => ({ matches: [] }),
       },
+      /** A control database without settings: the atom fields are the defaults. */
+      CONTROL_DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) },
       AI: {
         run: async (model: string, input: { text?: string[]; messages?: { content: string }[]; query?: string; contexts?: unknown[] }) => {
           calls.push(model);
