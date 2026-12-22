@@ -3908,7 +3908,13 @@ export class MemoryObject extends DurableObject<Env> {
       return;
     }
     const wake = this.scheduleIdleDream();
-    const older = this.scheduleBackfill();
+    let older: number | null = null;
+    try {
+      older = this.scheduleBackfill();
+    } catch (err) {
+      // Older notes must not keep the alarm from being set: saving and search wait for it.
+      console.error("older notes could not be queued", String(err));
+    }
     const next = this.nextJobAt(mode);
     // Rows that were set aside get their next try with the next requeue.
     const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
@@ -5229,7 +5235,7 @@ export class MemoryObject extends DurableObject<Env> {
         const client: Client = { id: n.client, userId: "", name: n.agent, agent: n.agent, provider: n.provider, grants: { read: [], write: [] } };
         try {
           this.ctx.storage.transactionSync(() =>
-            this.atoms.write({ client, atoms: [{ atom, scope, note: n.id, trust: n.trust }], registry, producer: "extraction", prompt, machine: connectionName(client), model: this.author(model), backfill: true, now }, () => null),
+            this.atoms.write({ client, atoms: [{ atom, scope, note: n.id, trust: n.trust }], registry, producer: "backfill", prompt, machine: connectionName(client), model: this.author(model), now }, () => null),
           );
           written++;
         } catch (err) {

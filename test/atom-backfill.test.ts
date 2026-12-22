@@ -61,7 +61,7 @@ describe("the instance's own model", () => {
     expect(asked).toHaveLength(1);
     expect(atoms()).toMatchObject([
       { claim: "The shop uses tabs.", trust: "agent_inference", confirmations: 1 },
-      { claim: "Deploys moved to Friday because Mondays are busy.", trust: "user_explicit", confirmations: 1, producer: "extraction", occurred_at: START - 400 * 24 * HOUR },
+      { claim: "Deploys moved to Friday because Mondays are busy.", trust: "user_explicit", confirmations: 1, producer: "backfill", occurred_at: START - 400 * 24 * HOUR },
     ]);
     expect(all("SELECT text FROM atom_values WHERE field IN ('rationale', 'alternatives')")).toEqual([{ text: "Mondays are busy" }]);
     expect(all("SELECT rel FROM atom_links WHERE rel != 'source'")).toEqual([]);

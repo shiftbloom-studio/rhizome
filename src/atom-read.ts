@@ -145,10 +145,12 @@ export class AtomReader {
     )) values.set(String(v.atom_id), [...(values.get(String(v.atom_id)) ?? []), v]);
     // Disputed as far as this call may see: the other side has to be readable and to hold as well.
     const other = condition(filter, "o");
+    // Text a tool returned puts nothing in dispute that a person or an agent said: a web page could take a claim out of get_context.
+    const counts = "(o.trust != 'tool' OR s.trust = 'tool')";
     const disputed = new Set(
       this.rows(
-        `SELECT l.src AS id FROM atom_links l JOIN atoms o ON o.id = l.dst WHERE l.rel = 'contradicts' AND l.src IN (SELECT value FROM json_each(?)) AND ${other.sql}
-         UNION SELECT l.dst FROM atom_links l JOIN atoms o ON o.id = l.src WHERE l.rel = 'contradicts' AND l.dst IN (SELECT value FROM json_each(?)) AND ${other.sql}`,
+        `SELECT l.src AS id FROM atom_links l JOIN atoms o ON o.id = l.dst JOIN atoms s ON s.id = l.src WHERE l.rel = 'contradicts' AND l.src IN (SELECT value FROM json_each(?)) AND ${counts} AND ${other.sql}
+         UNION SELECT l.dst FROM atom_links l JOIN atoms o ON o.id = l.src JOIN atoms s ON s.id = l.dst WHERE l.rel = 'contradicts' AND l.dst IN (SELECT value FROM json_each(?)) AND ${counts} AND ${other.sql}`,
         list, ...other.args, list, ...other.args,
       ).map((r) => String(r.id)),
     );
