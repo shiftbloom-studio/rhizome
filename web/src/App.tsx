@@ -30,6 +30,7 @@ import { KeepBookmark } from "./Keep";
 import { FirstVisit, isBlank } from "./FirstVisit";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
+import { changesHash } from "./since";
 import { paperHash } from "./paper";
 import { vaultZip } from "./vault";
 import viewerHtml from "./viewer.html?raw";
@@ -771,7 +772,7 @@ export function App() {
               </button>
             ))}
           </div>
-          {toRead !== undefined && <p className="read-project"><a href={paperHash(toRead)}>Read a project as a page</a></p>}
+          {toRead !== undefined && <p className="read-project"><a href={paperHash(toRead)}>Read a project as a page</a> · <a href={changesHash(toRead)}>What changed since a day</a></p>}
         </section>
         {(disputed > 0 || reviewOnly) && (
           <section>

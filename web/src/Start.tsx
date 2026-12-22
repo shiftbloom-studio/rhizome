@@ -8,8 +8,10 @@ import { paperIn } from "./paper";
 import { ProjectPaper } from "./ProjectPaper";
 import { recordIn, sharedIn } from "./sharing";
 import { SharedProject } from "./SharedProject";
+import { Changes } from "./Changes";
+import { changesIn } from "./since";
 
-/** The person's own memory, or what the address names: text they marked elsewhere and may want to keep, a project somebody opened to them, the record of a handover that is over, or one of their own as a page to read. */
+/** The person's own memory, or what the address names: text they marked elsewhere and may want to keep, a project somebody opened to them, the record of a handover that is over, one of their own as a page to read, or what changed in it since a day. */
 export function Start() {
   const [keeping, setKeeping] = useState(isKeeping);
   const [hash, setHash] = useState(() => window.location.hash);
@@ -36,5 +38,7 @@ export function Start() {
   const record = recordIn(hash);
   if (record) return <HandoverRecordPage key={record} id={record} />;
   const paper = paperIn(hash);
-  return paper === null ? <App /> : <ProjectPaper scope={paper} />;
+  if (paper !== null) return <ProjectPaper scope={paper} />;
+  const changes = changesIn(hash);
+  return changes === null ? <App /> : <Changes {...changes} />;
 }
