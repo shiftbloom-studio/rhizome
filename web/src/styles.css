@@ -85,6 +85,12 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .remember textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fbf8f6; font-size: 14px; }
 .remember .row { display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
 .remember select { border: 1px solid var(--line); border-radius: 999px; padding: 5px 8px; background: #fbf8f6; font: 12px var(--mono); max-width: 112px; }
+.remember > .btn { margin-top: 12px; }
+.reason-draft { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; justify-items: start; }
+.reason-draft > :is(.reasons, .picker) { width: 100%; margin: 0; }
+.reason-draft .muted { font-size: 12px; margin: 0; }
+.reason-draft span.reason { cursor: default; }
+.reason-draft span.reason:hover { background: var(--panel); }
 .small { font-size: 12px; margin: 0 0 10px; }
 .walls { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
 .wall-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
@@ -144,7 +150,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .reason:hover { background: var(--blush); }
 .drop { border: 0; background: transparent; color: var(--ink60); font-size: 18px; line-height: 1; padding: 0 8px; cursor: pointer; }
 .drop:hover { color: var(--root); }
-.picker { display: grid; gap: 8px; }
+.picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .picker-head { display: flex; gap: 8px; }
 .picker-head input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; background: #fff; font-size: 14px; }
 :is(.journal, .detail) .revise textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fff; font-size: 14px; }
