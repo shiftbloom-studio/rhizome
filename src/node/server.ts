@@ -70,6 +70,9 @@ if (provider === "openai" && !noModels) {
   if (vars.EXTRACTION !== "off" && !vars.EXTRACTION_MODEL) fail("set EXTRACTION_MODEL to a chat model (e.g. qwen3:8b on Ollama), or EXTRACTION=off, or DREAMERS=only");
   if (!vars.RERANK_MODEL) vars.RERANK_MODEL = "reranker";
   if (!vars.REFLECTION_MODEL && vars.EXTRACTION_MODEL) vars.REFLECTION_MODEL = vars.EXTRACTION_MODEL;
+  // Without a chat model or a dreamer no record can be filed: off, instead of asking the server for a Workers AI model.
+  if (!vars.RECORDS_MODEL && vars.EXTRACTION_MODEL) vars.RECORDS_MODEL = vars.EXTRACTION_MODEL;
+  if (!vars.RECORDS_MODEL && vars.DREAMERS !== "on") vars.RECORDS = "off";
   if (!vars.REFLECTION_MODEL) console.warn("rhizome: no REFLECTION_MODEL or EXTRACTION_MODEL, nightly profile summaries will fail");
 }
 

@@ -26,6 +26,8 @@ type Input = {
   messages?: { role: string; content: string }[];
   max_tokens?: number;
   temperature?: number;
+  reasoning_effort?: string;
+  response_format?: { type: string };
   query?: string;
   contexts?: { text: string }[];
 };
@@ -44,7 +46,14 @@ async function post(url: string, body: unknown, apiKey: string | undefined, time
 }
 
 export class LocalAi {
-  constructor(private cfg: AiConfig) {}
+  /** Tells the memory it may ask for JSON mode (response_format). */
+  readonly jsonMode: boolean;
+  /** Optional chat fields a server refused, as "<model> <field>". */
+  private refused = new Set<string>();
+
+  constructor(private cfg: AiConfig) {
+    this.jsonMode = cfg.provider === "openai";
+  }
 
   async run(model: string, input: Input): Promise<unknown> {
     const timeout = this.cfg.timeoutMs ?? 180_000;
@@ -68,13 +77,27 @@ export class LocalAi {
       return { response: (res.results ?? []).map((r) => ({ id: r.index, score: r.relevance_score ?? r.score ?? 0 })) };
     }
     if (input.messages) {
-      const res = (await post(
-        `${base}/chat/completions`,
-        { model, messages: input.messages, max_tokens: input.max_tokens, temperature: input.temperature },
-        this.cfg.apiKey,
-        timeout,
-        model,
-      )) as { choices?: { message?: { content?: string } }[]; usage?: unknown };
+      // reasoning_effort "none" keeps a reasoning model such as qwen3 from spending the whole answer on its
+      // thoughts, and JSON mode keeps a small model's answer readable.
+      const optional: Record<string, unknown> = { reasoning_effort: input.reasoning_effort, response_format: input.response_format };
+      let fields = Object.keys(optional).filter((k) => optional[k] !== undefined && !this.refused.has(`${model} ${k}`));
+      const dropped: string[] = [];
+      let res: { choices?: { message?: { content?: string } }[]; usage?: unknown } | undefined;
+      while (!res) {
+        const body = { model, messages: input.messages, max_tokens: input.max_tokens, temperature: input.temperature, ...Object.fromEntries(fields.map((k) => [k, optional[k]])) };
+        try {
+          res = (await post(`${base}/chat/completions`, body, this.cfg.apiKey, timeout, model)) as NonNullable<typeof res>;
+        } catch (err) {
+          // Some servers and models refuse one of the two: ask again without the one the error names, or
+          // without both when it names none. Calls run side by side, so each keeps its own list until it worked.
+          const refusal = [400, 422].some((status) => String(err).includes(`${model}: HTTP ${status} `));
+          if (!refusal || fields.length === 0) throw err;
+          const named = fields.filter((k) => String(err).includes(k));
+          dropped.push(...(named.length ? named : fields));
+          fields = named.length ? fields.filter((k) => !named.includes(k)) : [];
+        }
+      }
+      for (const k of dropped) this.refused.add(`${model} ${k}`);
       // Reasoning models may wrap their thoughts in <think> tags before the answer.
       const content = (res.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
       return { response: content, usage: res.usage };

@@ -166,6 +166,26 @@ describe("Node bindings", () => {
     vi.unstubAllGlobals();
   });
 
+  it("Workers AI: asks again without a chat field the server refuses, and remembers it only when that was the reason", async () => {
+    const seen: string[] = [];
+    let answer: (b: Record<string, unknown>) => Response = () => Response.json({});
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const b = JSON.parse(String(init.body)) as Record<string, unknown>;
+      seen.push(["reasoning_effort", "response_format"].filter((k) => k in b).join("+"));
+      return answer(b);
+    });
+    const ai = new LocalAi({ provider: "openai", baseUrl: "http://ai.local/v1" });
+    const ask = () => ai.run("m", { messages: [{ role: "user", content: "JSON" }], reasoning_effort: "none", response_format: { type: "json_object" } });
+    const ok = () => Response.json({ choices: [{ message: { content: "{}" } }] });
+    answer = () => new Response("prompt too long", { status: 400 });
+    await expect(ask()).rejects.toThrow(/HTTP 400 prompt too long/);
+    answer = (b) => ("response_format" in b ? new Response("'response_format.type' must be 'json_schema'", { status: 400 }) : ok());
+    expect(await ask()).toEqual({ response: "{}" });
+    await ask();
+    expect(seen).toEqual(["reasoning_effort+response_format", "", "reasoning_effort+response_format", "reasoning_effort", "reasoning_effort"]);
+    vi.unstubAllGlobals();
+  });
+
   it("Workers AI: maps embeddings, chat and rerank to an OpenAI-compatible server", async () => {
     const seen: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
