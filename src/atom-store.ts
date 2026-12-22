@@ -38,19 +38,33 @@ export function isAtomId(id: string): boolean {
 }
 
 /**
- * SQL condition: `t` (atoms) still speaks for itself. An atom from the extraction speaks for the note
- * that was written with it (its `source`), so it holds as long as that note does: not once the note is
+ * SQL condition: `t` (atoms) speaks for a note. The extraction and `remember` write a note and its atom
+ * together, linked with a `source` the server set; a `source` an agent names is not that.
+ */
+const forNote = (t: string): string =>
+  `EXISTS (SELECT 1 FROM atom_links bl JOIN items bn ON bn.id = bl.dst WHERE bl.src = ${t}.id AND bl.rel = 'source' AND bl.set_by = 'server')`;
+
+/** SQL condition: `t` (atoms) tells something. One beside a note without a field of its own only repeats the note, so the note is told. */
+export const telling = (t: string): string =>
+  `(EXISTS (SELECT 1 FROM atom_values tv WHERE tv.atom_id = ${t}.id AND tv.field NOT IN ('holder', 'machine', 'agent', 'project')) OR NOT ${forNote(t)})`;
+
+/**
+ * SQL condition: `t` (atoms) still holds as far as its note goes: not once the note it speaks for is
  * replaced, merged, archived or reworded. A conversation an agent recorded it from makes it stand alone.
  * With `asOf` there is one parameter, the time.
  */
 export const stands = (t: string, asOf = false): string =>
-  `(${t}.producer != 'extraction' OR EXISTS (
+  `(NOT EXISTS (SELECT 1 FROM atom_links bl WHERE bl.src = ${t}.id AND bl.rel = 'source' AND bl.set_by = 'server') OR EXISTS (
      SELECT 1 FROM atom_links sl LEFT JOIN items sn ON sn.id = sl.dst WHERE sl.src = ${t}.id AND sl.rel = 'source' AND sl.set_by = 'server' AND (sn.id IS NULL OR (
        (sn.known_from IS NULL OR sn.known_from <= ${t}.recorded_at) AND ${
          asOf
            ? "(sn.status IN ('active', 'disputed') OR (sn.status = 'superseded' AND sn.valid_to IS NOT NULL)) AND (sn.valid_to IS NULL OR sn.valid_to > ?)"
            : "sn.status IN ('active', 'disputed')"
        }))))`;
+
+/** Fields that say what a claim is about. */
+const FRAME = new Set(["subject", "predicate", "object"]);
+type FieldRow = { field: string; pos: number; vocab: number | null; num: number | null; text: string | null };
 
 export type AtomOutcome = "new" | "same" | "update" | "contradiction" | "past";
 
@@ -65,7 +79,7 @@ export interface WrittenAtom {
 
 export interface AtomBatch {
   client: Client;
-  /** Each atom with the scope it goes to. From the extraction: also the note it speaks for, and that note's trust. */
+  /** Each atom with the scope it goes to. Written beside a note: also that note, and its trust. */
   atoms: { atom: NormalAtom; scope: string; note?: string; trust?: string }[];
   registry: LoadedRegistry;
   producer: "agent" | "extraction";
@@ -140,7 +154,7 @@ export class AtomStore {
     const ids = new Map<string, string>();
     const out = batch.atoms.map(({ atom, scope, note, trust }) => {
       const written = this.writeOne(batch, atom, scope, trust);
-      if (note !== undefined && this.extracted(written.id)) this.link(written.id, note, "source", "server", batch.now);
+      if (note !== undefined && (written.outcome !== "same" || this.speaksForNote(written.id))) this.link(written.id, note, "source", "server", batch.now);
       if (atom.ref !== undefined) ids.set(atom.ref, written.id);
       return written;
     });
@@ -170,17 +184,13 @@ export class AtomStore {
     }
 
     const id = ATOM_PREFIX + newId();
-    const values: { field: string; pos: number; vocab: number | null; num: number | null; text: string | null }[] = [
+    const values: FieldRow[] = [
       { field: "holder", pos: 0, vocab: holder.id, num: null, text: null },
       { field: "machine", pos: 0, vocab: machine.id, num: null, text: null },
       { field: "agent", pos: 0, vocab: agent.id, num: null, text: null },
     ];
     const names: Record<string, string> = { machine: machine.text, agent: agent.text };
-    for (const v of a.values) {
-      const name = v.kind === "name" ? this.name(v.vocab, v.text, now) : v.kind === "text" && v.type !== undefined ? this.name(v.vocab!, v.type, now) : null;
-      if (v.kind === "name" && v.pos === 0) names[v.field] = name!.text;
-      values.push({ field: v.field, pos: v.pos, vocab: name?.id ?? null, num: v.kind === "number" ? v.num : null, text: v.kind === "text" ? v.text : null });
-    }
+    values.push(...this.fieldRows(a.values, names, now));
     const vocabOf = (field: string) => values.find((v) => v.field === field)?.vocab ?? null;
     const subject = vocabOf("subject");
     const predicate = vocabOf("predicate");
@@ -210,6 +220,15 @@ export class AtomStore {
     return { ...ref, id, scope, ...settled };
   }
 
+  /** The rows of an atom's fields. `names` takes the first name of each, for the context tuple. */
+  private fieldRows(values: NormalAtom["values"], names: Record<string, string>, now: number): FieldRow[] {
+    return values.map((v) => {
+      const name = v.kind === "name" ? this.name(v.vocab, v.text, now) : v.kind === "text" && v.type !== undefined ? this.name(v.vocab!, v.type, now) : null;
+      if (v.kind === "name" && v.pos === 0) names[v.field] = name!.text;
+      return { field: v.field, pos: v.pos, vocab: name?.id ?? null, num: v.kind === "number" ? v.num : null, text: v.kind === "text" ? v.text : null };
+    });
+  }
+
   /**
    * The same claim again. It only counts as confirmed when another conversation said it, and once per
    * conversation: a hook sends one at compaction and again at its end. The atom keeps its first session;
@@ -217,7 +236,7 @@ export class AtomStore {
    */
   private confirm(r: Row, trust: string, b: AtomBatch): void {
     // Neither does an agent that was given the claim and only hands it back.
-    const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session, b.read) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
+    const again = (b.conversation !== undefined && r.session === b.conversation) || (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session, b.read) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
     const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
     // The person said the claim, not the reasons an agent gave for it: the atom rises and says whose they are.
@@ -247,38 +266,69 @@ export class AtomStore {
 
   // -------------------------------------------------------------- atoms of a note
 
-  private extracted(id: string): boolean {
-    return this.rows("SELECT 1 AS x FROM atoms WHERE id = ? AND producer = 'extraction'", id).length > 0;
+  private speaksForNote(id: string): boolean {
+    return this.rows(`SELECT 1 AS x FROM atoms a WHERE a.id = ? AND ${forNote("a")}`, id).length > 0;
   }
 
-  /** Atoms the extraction wrote for these notes. */
+  /** Atoms that were written beside these notes. */
   ofNotes(notes: string[]): string[] {
     return this.rows(
-      `SELECT DISTINCT a.id FROM atom_links l JOIN atoms a ON a.id = l.src
-       WHERE l.dst IN (SELECT value FROM json_each(?)) AND l.rel = 'source' AND l.set_by = 'server' AND a.producer = 'extraction'`,
+      `SELECT DISTINCT l.src AS id FROM atom_links l JOIN items i ON i.id = l.dst
+       WHERE l.dst IN (SELECT value FROM json_each(?)) AND l.rel = 'source' AND l.set_by = 'server'`,
       JSON.stringify(notes),
     ).map((r) => String(r.id));
   }
 
-  /** The note an atom from the extraction speaks for. Null for every other atom, and for one an agent recorded too. */
+  /** The note an atom speaks for. Null for an atom of its own, also when an agent recorded it from a conversation too. */
   noteOf(id: string): string | null {
     const sources = this.rows(
       `SELECT i.id AS note FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' LEFT JOIN items i ON i.id = l.dst
-       WHERE a.id = ? AND a.producer = 'extraction' ORDER BY i.status IN ('active', 'disputed') DESC, l.created_at DESC`,
+       WHERE a.id = ? ORDER BY i.status IN ('active', 'disputed') DESC, l.created_at DESC`,
       id,
     );
     return sources.length && sources.every((r) => r.note !== null) ? String(sources[0]!.note) : null;
   }
 
-  /** The extraction met a note again: its atoms are confirmed instead of written twice. False when none of them stands. */
-  repeat(note: string, trust: string, b: AtomBatch): boolean {
+  /**
+   * The extraction met a note again: its atoms are confirmed instead of written twice. One that
+   * `remember` wrote gets the fields it lacks. False when no atom of the note stands.
+   */
+  repeat(note: string, atom: NormalAtom, trust: string, b: AtomBatch): boolean {
     const known = this.rows(
-      `SELECT a.id, a.trust, a.session, a.client_id, a.confirmations, a.access_count FROM atoms a
+      `SELECT a.id, a.scope, a.mode, a.holder, a.trust, a.session, a.client_id, a.confirmations, a.access_count, a.core_id, a.prompt, COALESCE(a.valid_from, a.occurred_at) AS at FROM atoms a
        WHERE a.id IN (SELECT value FROM json_each(?)) AND a.state = 'active' AND ${stands("a")}`,
       JSON.stringify(this.ofNotes([note])),
     );
-    for (const r of known) this.confirm(r, trust, b);
+    for (const r of known) {
+      this.confirm(r, trust, b);
+      // What is trusted less than the atom adds nothing to it: an agent's reason would read as the person's.
+      if (r.prompt === null && (TRUST_RANK[trust] ?? 0) >= (TRUST_RANK[String(r.trust)] ?? 0)) this.fill(r, atom, b);
+    }
     return known.length > 0;
+  }
+
+  /** Adds the fields an atom does not have yet. Its claim, mode and holder stay. From here on it holds words of the conversation that was read. */
+  private fill(r: Row, a: NormalAtom, b: AtomBatch): void {
+    const id = String(r.id);
+    const has = new Set(this.rows("SELECT DISTINCT field FROM atom_values WHERE atom_id = ?", id).map((v) => String(v.field)));
+    // The frame is one thing: half of an older one and half of this would say something nobody said.
+    const framed = [...has].some((f) => FRAME.has(f));
+    const values = a.values.filter((v) => !has.has(v.field) && !(framed && FRAME.has(v.field)));
+    if (!values.length) return;
+    for (const v of this.fieldRows(values, {}, b.now)) {
+      this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, v.field, v.pos, v.vocab, v.num, v.text);
+    }
+    this.sql.exec("UPDATE atoms SET episode_id = COALESCE(episode_id, ?), prompt = ? WHERE id = ?", b.read ?? null, b.prompt ?? null, id);
+    this.sql.exec("UPDATE atoms SET embedded = 0 WHERE id = ?", id);
+    const vocab = (field: string) => this.rows("SELECT vocab_id AS v FROM atom_values WHERE atom_id = ? AND field = ? AND pos = 0", id, field)[0]?.v ?? null;
+    const [subject, predicate, object] = [vocab("subject"), vocab("predicate"), vocab("object")].map((v) => (v === null ? null : Number(v)));
+    if (framed || subject == null || predicate == null) return;
+    const mode = String(r.mode);
+    const core = this.core(String(r.holder), subject, predicate, mode, b.now);
+    const stand: Stand = { id, mode, pole: poleOf(mode, a.values), object: object ?? null, at: Number(r.at), rank: TRUST_RANK[String(r.trust)] ?? 1 };
+    this.sql.exec("UPDATE atoms SET core_id = ?, pole = ? WHERE id = ?", core, stand.pole, id);
+    this.settle(stand, core, String(r.scope), b.now);
+    this.foldCore(core, stand);
   }
 
   /** Forgets the atoms that were written for these notes, before the notes go. */
@@ -292,10 +342,11 @@ export class AtomStore {
   /**
    * Whether an agent wrote atoms from this conversation: with its transcript, or in the same session. A
    * conversation without a handle counts what its connection wrote within WINDOW_MS of it, as with walls.
+   * The atom of a single `remember` is no set.
    */
   brought(episode: { id: string; client: string; at: number }, handles: string[]): boolean {
     return this.rows(
-      `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent' AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
+      `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent' AND NOT ${forNote("a")} AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
          OR (a.client_id = ?2 AND (a.session IN (SELECT value FROM json_each(?3)) OR (a.recorded_at BETWEEN ?4 AND ?5 AND (a.session IS NULL OR ?3 = '[]'))))) LIMIT 1`,
       episode.id, episode.client, JSON.stringify(handles), episode.at - WINDOW_MS, episode.at + WINDOW_MS,
     ).length > 0;
@@ -480,7 +531,7 @@ export class AtomStore {
   /**
    * Takes these conversations and notes away as sources, before they are deleted. Returns the atoms
    * that have no other source left, which have to go too. A `source` link to an atom is no source here.
-   * What the extraction read in a forgotten conversation goes unless an agent recorded it from another
+   * What the extraction read (it has a `prompt`) in a forgotten conversation goes unless an agent recorded it from another
    * one: its fields hold words of that conversation, also where the note stays.
    */
   takeFrom(sources: string[]): string[] {
@@ -491,17 +542,19 @@ export class AtomStore {
       gone,
     ).map((r) => String(r.id));
     const read = new Set(
-      this.rows("SELECT id FROM atoms WHERE producer = 'extraction' AND episode_id IN (SELECT value FROM json_each(?))", gone).map((r) => String(r.id)),
+      this.rows("SELECT id FROM atoms WHERE prompt IS NOT NULL AND episode_id IN (SELECT value FROM json_each(?))", gone).map((r) => String(r.id)),
     );
     this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND dst IN (SELECT value FROM json_each(?))", gone);
     this.sql.exec("UPDATE atoms SET episode_id = NULL WHERE episode_id IN (SELECT value FROM json_each(?))", gone);
+    // Without its note an atom that stays speaks for itself, so it needs its vectors now.
+    this.sql.exec("UPDATE atoms SET embedded = 0 WHERE embedded = 2 AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
     return ids.filter((id) => (read.has(id) ? !this.fromConversation(id) : !this.sourced(id)));
   }
 
   /** Whether anything the atom was taken from is left. For one from the extraction the conversation it read does not count: its note does. */
   private sourced(id: string): boolean {
     return this.rows(
-      `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND ((a.episode_id IS NOT NULL AND a.producer != 'extraction')
+      `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND ((a.episode_id IS NOT NULL AND a.prompt IS NULL)
          OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = ?1 AND l.rel = 'source' AND substr(l.dst, 1, ?2) != ?3))`,
       id, ATOM_PREFIX.length, ATOM_PREFIX,
     ).length > 0;
@@ -644,8 +697,9 @@ export class AtomStore {
 
   // -------------------------------------------------------------- vectors
 
-  /** Atoms without vectors yet, with the two texts that get one. */
+  /** Atoms without vectors yet, with the two texts that get one. One that recall never tells gets none: 2 sets it aside. */
   unembedded(limit: number): { id: string; claim: string; frame: string | null }[] {
+    this.sql.exec(`UPDATE atoms AS a SET embedded = 2 WHERE a.embedded = 0 AND NOT ${telling("a")}`);
     return this.rows("SELECT id, claim FROM atoms WHERE embedded = 0 ORDER BY seq LIMIT ?", limit).map((a) => {
       const parts = this.rows(
         `SELECT v.text FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = ? AND x.field IN ('subject', 'predicate', 'object')

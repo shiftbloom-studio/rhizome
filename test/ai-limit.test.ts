@@ -148,6 +148,25 @@ describe("a memory at the limit", () => {
     expect(db.prepare("SELECT claim, trust, prompt IS NOT NULL AS prompt FROM atoms").all()).toEqual([{ claim: "The auditor sits in Vienna.", trust: "user_explicit", prompt: 1 }]);
   });
 
+  it("hands a conversation that waits for chat volume to a dreamer, which writes its notes and atoms the same day", async () => {
+    Object.assign(fake.env, { DREAMERS: "on" });
+    use(6800);
+    await say("the quarterly report waits for the auditor in Vienna");
+    await run();
+    expect(jobs()).toEqual([{ attempts: 0, waiting: 0, not_before: MIDNIGHT }]);
+    examined(db, undefined, {}, true);
+    const thinker = { ...claude, id: "c9", grants: { ...grants, compute: true } };
+    let results: { id: string; text: string }[] = [];
+    for (let i = 0; i < 4; i++) {
+      now += 5_000;
+      const { thoughts } = await mo.exchange(thinker as never, ask({ results }));
+      results = thoughts.map((t) => ({ id: t.id, text: FACT.replace('"entities":[]}]', '"entities":[],"atom":{"user_quote":"the auditor in Vienna","mode":"fact"}}]') }));
+    }
+    expect(jobs()).toEqual([]);
+    expect(db.prepare("SELECT claim, trust FROM atoms").all()).toEqual([{ claim: "The auditor sits in Vienna.", trust: "user_explicit" }]);
+    expect(new Set(fake.calls)).toEqual(new Set(["@cf/baai/bge-m3"]));
+  });
+
   it("still embeds and searches by meaning when only the chat models are at their limit", async () => {
     use(6800);
     await say("the quarterly report waits for the auditor in Vienna");

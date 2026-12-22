@@ -11,6 +11,8 @@
 import { activeFields, fold, GROUPS, offered, validateAtom, type Field, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { EXTRACTION_PROMPT, type ExtractedFact } from "./intel";
 
+/** Room for 12 facts with the fields of their atoms, about twice what facts alone take. */
+export const ATOM_EXTRACTION_TOKENS = 6000;
 /** Fields the server fills from the conversation and the fact, so the model is not asked for them. */
 const KNOWN = new Set(["claim", "said_by", "machine", "agent", "project", "repo", "valid_from", "valid_to", "precision"]);
 /** Fields that give reasons in free text. In the person's name they hold the person's words or nothing. */
@@ -128,13 +130,21 @@ export function atomOf(fact: Pick<ExtractedFact, "statement" | "kind" | "trust" 
     .map((l) => ({ to: `f${l.to}`, rel: l.rel }));
   if (said.project !== undefined && activeFields(said.registry).some((f) => f.key === "project")) raw.context = { ...object(raw.context), project: said.project };
 
-  for (let tries = 0; tries < 10; tries++) {
-    const check = validateAtom(raw, said.registry);
-    if (check.ok) {
-      const { core } = check.atom;
-      if (core.occurred_at === null) Object.assign(core, { occurred_at: said.at, precision: "minute" });
-      return { ...check.atom, core: { ...core, valid_from: valid.from, valid_to: valid.to } };
-    }
+  const atom = repairAtom(raw, said.registry, fact.kind)?.atom;
+  if (!atom) return null;
+  if (atom.core.occurred_at === null) Object.assign(atom.core, { occurred_at: said.at, precision: "minute" });
+  return { ...atom, core: { ...atom.core, valid_from: valid.from, valid_to: valid.to } };
+}
+
+/** `validateAtom` for an atom that is written beside a note: a field with a wrong value is left out and named in `ignored`. Null when the claim itself is no atom. */
+export function repairAtom(given: Record<string, unknown>, registry: Registry, kind: string): { atom: NormalAtom; ignored: string[] } | null {
+  const raw = { ...given };
+  const byName = new Map(activeFields(registry).flatMap((f) => [f.key, ...(f.aliases ?? [])].map((n) => [n, f] as const)));
+  const ignored = new Set<string>();
+  // Every round takes away at least one field, and an object without its predicate goes a round later.
+  for (let rounds = 0; rounds < 100; rounds++) {
+    const check = validateAtom(raw, registry);
+    if (check.ok) return { atom: check.atom, ignored: [...ignored] };
     let changed = false;
     for (const { field } of check.errors) {
       const [group, key] = field.split(".") as [string, string?];
@@ -142,7 +152,6 @@ export function atomOf(fact: Pick<ExtractedFact, "statement" | "kind" | "trust" 
       const holder = key === undefined ? raw : object(raw[group]);
       const f = byName.get(key ?? group);
       const names = f ? [f.key, ...(f.aliases ?? [])] : [key ?? group];
-      // A field that needs another one (an object without a predicate) goes with it.
       const needs = field === "frame.predicate" ? ["object"] : field === "frame.subject" ? ["predicate", "object"] : field === "quantity" ? ["unit"] : [];
       for (const n of [...names, ...needs]) {
         if (holder[n] === undefined) continue;
@@ -150,13 +159,28 @@ export function atomOf(fact: Pick<ExtractedFact, "statement" | "kind" | "trust" 
         changed = true;
       }
       if (key !== undefined) raw[group] = holder;
-      if (field === "mode") {
-        // The kinds of a fact are all modes too.
-        raw.mode = fact.kind;
+      if (raw.mode === undefined) {
+        // The kinds of a note are modes too, but for the one that says nothing.
+        raw.mode = kind === "note" ? "fact" : kind;
         changed = true;
-      }
+      } else ignored.add(field);
     }
     if (!changed) return null;
   }
   return null;
+}
+
+/** The atom of a note an agent or the person wrote, with the fields that came along. What the server knows is not taken from them. */
+export function atomOfNote(
+  note: { content: string; kind: string; theirs: boolean; at: number; project?: string },
+  fields: Record<string, unknown>,
+  registry: Registry,
+): { atom: NormalAtom; ignored: string[] } | null {
+  const { claim: _claim, said_by: _by, said_by_user: _user, scope: _scope, ref: _ref, links: _links, v: _v, ...rest } = fields;
+  const context = Object.fromEntries(Object.entries(object(rest.context)).filter(([k]) => k !== "project"));
+  if (note.project !== undefined && activeFields(registry).some((f) => f.key === "project")) context.project = note.project;
+  const { project: _project, ...raw } = rest;
+  const out = repairAtom({ mode: note.kind === "note" ? "fact" : note.kind, ...raw, context, claim: note.content, said_by_user: note.theirs }, registry, note.kind);
+  if (out && out.atom.core.occurred_at === null) Object.assign(out.atom.core, { occurred_at: note.at, precision: "minute" });
+  return out;
 }

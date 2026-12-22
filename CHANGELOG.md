@@ -7,6 +7,8 @@ All notable changes to this project are listed here.
 ### Added
 - The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
 - Conversations saved without atoms get them from the extraction, in the call that writes the notes. What counts as said by the person needs a quote the server finds in their messages. That makes the call about twice as expensive; `ATOMS=off` keeps it as it was.
+- `remember` and `POST /v1/memory/notes` write an atom beside the note. Agents can send its fields along as `atom`; no model is asked for them.
+- A dreamer can do the whole extraction of a conversation, notes and atoms, without a call to the instance's own model. The exam has a new question for that, so every dreamer sits the exam once more after the update. One that fails it goes on reading conversations without atoms.
 - The explorer shows atoms in search, opens them with their fields and links, and can forget them.
 - `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.

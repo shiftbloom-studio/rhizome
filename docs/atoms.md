@@ -103,13 +103,23 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 
 ## From conversations
 
-A conversation that comes without atoms, saved by an agent without the plugin or imported, gets them from the extraction (`src/atom-extract.ts`). It is the same single model call that takes the notes out of a conversation: with atoms on, each fact in the answer also carries fields. The prompt is about 1,300 tokens longer and the answer about twice as long. If the answer cannot be used, or the longer call failed twice, the model is asked for facts alone, so no note is lost.
+A conversation that comes without atoms (what `remember` wrote does not count as a set), saved by an agent without the plugin or imported, gets them from the extraction (`src/atom-extract.ts`). It is the same single model call that takes the notes out of a conversation: with atoms on, each fact in the answer also carries fields. The prompt is about 1,300 tokens longer and the answer about twice as long. If the answer cannot be used, or the longer call failed twice, the model is asked for facts alone, so no note is lost.
 
 - **One set per conversation.** Where an agent recorded atoms with the transcript, under the same session or conversation handle, or without a handle through the same connection within 30 minutes, the extraction writes notes only. An agent that records later than that adds a second set.
 - **Whose words.** `said_by` is `agent`. A claim counts as the person's only when the model quotes them and the server finds that quote in a message they typed, without pasted text. If it does not, there is no atom, only the note. Reasons, alternatives and obstacles that are not in the quote are dropped. The server checks the quote, not whether the claim says more than it. The Claude Code plugin files messages of other agents under the person too, so for its conversations nothing counts as quoted.
 - **Beside the note.** `producer` is `extraction`, `prompt` the version of the prompt, `episode_id` the conversation that was read, and a `source` link names the note that says the same. The atom holds as long as that note does: when the note is replaced, reworded, merged or archived, recall stops showing the atom, and a disputed note makes it disputed. The atom takes the note's place in recall, and use of it counts for the note.
 - **Forgetting.** The note and its atom go together, whichever is forgotten. Forgetting the conversation takes the atom along, also when another conversation keeps the note.
-- A dreamer is asked for facts alone, so conversations it reads get no atoms. With `MODELS=off` or `EXTRACTION=off` nothing is extracted. Conversations read before this existed are not read again.
+- **Read by a dreamer.** A dreamer that passed the exam question about fields gets the same request and writes notes and atoms in one answer, checked by the same rules; the instance's own model is not asked. If no such dreamer was there lately, or the conversation is too long for its context, a dreamer is asked for facts alone and the conversation gets no atoms. See [dreamers.md](dreamers.md).
+- With `MODELS=off` or `EXTRACTION=off` nothing is extracted. Conversations read before this existed are not read again.
+
+## From `remember`
+
+A note written with `remember` or `POST /v1/memory/notes` gets an atom in the same step, without a model. The agent can send the fields along as `atom`, named as in the tool `record`: `{ "content": "...", "kind": "decision", "atom": { "frame": { "subject": "shop", "predicate": "deploys on", "object": "Friday" }, "rationale": "..." } }`.
+
+- The claim is the note, and scope, trust, project and `said_by` come from the note and the server; what the agent sends for them is dropped. A field with a wrong value is left out and named in the answer. The note is stored either way.
+- Without fields the atom only repeats its note. Recall then tells the note, and the atom gets no vectors. When a conversation that is read later says the same, the extraction adds the fields that are missing instead of writing a second atom.
+- The atom holds as long as its note does, and both are forgotten together. Fields that came from a conversation go with it: forgetting the conversation takes the atom and leaves the note.
+- A note written by somebody other than the holder of the memory gets no atom.
 
 ## Reading
 

@@ -470,7 +470,7 @@ mem.post("/episodes", async (c) => {
 
 mem.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown }>(c);
+  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown; atom?: unknown }>(c);
   const scope = writableScope(client, b.scope);
   const content = str(b.content, "content", 8000)?.trim();
   if (!content) throw new HttpError(400, "content is required");
@@ -485,6 +485,7 @@ mem.post("/notes", async (c) => {
     model: str(b.model, "model", 200),
     tEvent: parseTime(b.tEvent),
     reasons: b.reasons as string[] | undefined,
+    ...(b.atom && typeof b.atom === "object" && !Array.isArray(b.atom) ? { atom: b.atom as Record<string, unknown> } : {}),
   });
   return c.json(res, 201);
 });
