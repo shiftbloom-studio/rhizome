@@ -142,6 +142,7 @@ The web UI at `/` shows the memory as a 3D graph.
 
 * Notes are coloured by trust, and their size follows importance.
 * Conversations and the people, projects and tools they mention are nodes too.
+* The export comes as one offline HTML file, as JSON, or as a zip of Markdown files for Obsidian. The zip has a file for every note, claim and conversation, with its properties and links to the others. Notes that were replaced or archived are in folders called `earlier`. The browser builds the zip.
 * Search runs the same hybrid recall as the agents and shows the scores and sources of every result.
 * A detail panel shows where a memory came from, what it replaced and what contradicts it. From there you can confirm or forget it, everywhere. A note of a project can also be moved to your profile.
 * You can also write notes about yourself, and start a reflection.
