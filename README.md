@@ -1,12 +1,14 @@
 # rhizome.
 
-Long-term memory for your AI agents. One shared memory across Claude, ChatGPT and friends, served over MCP from Cloudflare.
+A long-term memory people can read, and their agents can use.
 
-![The rhizome explorer: 115 notes linked by similarity and tied to the projects and tools they name, with scopes, legend and memory stats](docs/explorer-graph.png)
+![The memory of an invented joinery workshop as a map: the profile in the middle, three projects around it, every note a leaf coloured by its state](docs/explorer-map.png)
 
 **License:** MIT
 
-rhizome is a long-horizon memory that belongs to a person, not to an agent. Claude, ChatGPT, Hermes, Cursor and your own agents all read and write the same memory, so each of them knows how you work, what you decided and what you prefer, whichever provider it comes from.
+rhizome keeps what you know, decided and prefer as short notes and draws them as a map. Every project is a region and every note a mark in it. Open a note to see who said it, when, and what it replaced, then confirm it, correct it or forget it. You can use it on your own, without any agent.
+
+With agents, it is one shared memory across all of them, served over MCP. It is a long-horizon memory that belongs to a person, not to an agent. Claude, ChatGPT, Hermes, Cursor and your own agents all read and write the same memory, so each of them knows how you work, what you decided and what you prefer, whichever provider it comes from.
 
 It was built for Cloudflare: one Durable Object per person, Vectorize for semantic search, R2 for the raw history and Workers AI for embeddings and reranking. There is no server, database or GPU to run yourself, and an idle memory costs only its storage.
 
@@ -16,13 +18,19 @@ The same code also runs on your own machine. `npm run local` or `docker compose 
 
 ## Features
 
+- The memory as a map in the browser. It can show any past day, and it marks what is new since your last visit.
+- Decisions keep the notes they rest on. When one of those is replaced or forgotten, rhizome asks you whether the decision still stands.
+- Open one project to a colleague until a date. They walk through it note by note, and both of you see what is read and what is still open. A checklist shows you beforehand what they would miss.
+- Read a project as a page, print it, or export the whole memory as one offline HTML file, as JSON or as Markdown for Obsidian.
+- See which agent searched, wrote or deleted what, and write rules for them. With a hook in the agent's harness, rhizome can stop a call that breaks one.
+- Receipts for notes and deletions that check themselves offline, and deletion runs that remove everything about a name or a project after a dry run.
 - One memory per person, shared by every agent and provider, split into scopes for the profile, each project and each agent's private notes.
 - Hybrid recall: vector search, full-text search and recent items, fused and reranked, within a token budget.
 - Notes are extracted from conversations in the background, compared with what is already known, and updated or marked as disputed. What you said yourself beats what an agent guessed.
 - A nightly reflection recomputes importance, archives what is stale, merges duplicates and rewrites your profile and project summaries.
 - A 3D memory explorer to search, confirm and forget memories.
 - A remote MCP server with OAuth for Claude, ChatGPT and other MCP clients, plus API keys for Claude Code, Hermes and your own agents.
-- Imports of `CLAUDE.md`, `AGENTS.md` and Hermes memory files.
+- Imports of `CLAUDE.md`, `AGENTS.md` and Hermes memory files, and of folders with Markdown, text, PDF, Word and mail files.
 - Runs on Cloudflare, or on your own machine with Node, SQLite and any OpenAI-compatible model server.
 - Optionally, the background model work runs on your own machine through a dreamer, and the instance only embeds and reranks.
 
@@ -151,6 +159,10 @@ The web UI at `/` shows the memory as a 3D graph.
 * "What your agents did" lists which agent searched, wrote or deleted something, and when. It shows the latest 200 entries of the memory's log. A deleted note is listed as deleted, without its text. `GET /ui/api/activity?limit=200` answers the same rows.
 
 A memory that holds nothing yet opens with four ways to begin: write a note, bring in files, connect an assistant by its address, or look around an invented example. The example is part of the page (`web/src/exampleMemory.ts`): opening it sends no request and stores nothing.
+
+The graph view:
+
+![The rhizome explorer: 115 notes linked by similarity and tied to the projects and tools they name, with scopes, legend and memory stats](docs/explorer-graph.png)
 
 In the grove view each scope is a crown and its topics are tufts on it. A topic with 12 or more notes and conversations can become a small city. rhizome splits it again by what its notes are about and puts up a building for each part with at least three notes and conversations, nine at most per topic. A building is named after the person, project or tool its notes mention often and the other parts of the topic rarely do; parts that would carry the same name share one building. When a topic has no such inner structure, its notes are grouped by kind and its conversations by the agent that had them; decisions get a tower, preferences a small house, and a long run of one agent's conversations a hall. A topic that splits neither way, for example one whose notes are all of one kind, stays a plain tuft. Notes that fit no building stay on the topic, and a small memory looks the same as before. Click a scope to open it. Hovering a building tells whether it is a sub-topic, the notes of one kind or the conversations of one agent, and how many it holds; its name shows on the roof once you zoom in. A click on a building opens its scope, and only notes, conversations and entities open the detail panel. The grove shows up to 2000 of the most important notes; the graph view keeps to 900, since it settles its layout before the first frame.
 
