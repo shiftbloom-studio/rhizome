@@ -6,6 +6,7 @@
 
 import { useState } from "react";
 import { RELATION } from "./AtomCard";
+import { importedFrom } from "./assistants";
 import type { DreamChange, Stats } from "./types";
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -15,6 +16,7 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { tim
 export function describeChange(c: DreamChange): { did: string; before: string; after: string } {
   if (c.action === "import") {
     const i = c.import ?? { name: "a folder", files: 0, added: 0, skipped: 0 };
+    if (i.from) return { did: `you brought in ${count(i.added, "note", "notes")} ${importedFrom(i.from, "from a list")}`, before: "", after: "" };
     return { did: `you brought in ${i.name}: ${count(i.added, "note", "notes")} from ${count(i.files, "file", "files")}`, before: "", after: "" };
   }
   if (c.action === "move") {

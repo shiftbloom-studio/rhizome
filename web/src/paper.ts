@@ -3,6 +3,7 @@
 // One project of the memory, sorted for reading from top to bottom (ProjectPaper.tsx): what was decided and why, what
 // is open, what contradicts each other, what else is noted, and what no longer holds. Built from the export, no model.
 
+import { importedFrom } from "./assistants";
 import type { DreamChange, Wall } from "./types";
 
 /** A note as the export holds it (toItem in src/memory-object.ts). */
@@ -180,7 +181,7 @@ export function whoSaid(n: PaperNote, owner: string): string {
   if (n.author) return `${n.author.name || "a colleague"} wrote it`;
   if (n.saidBy === "user") return `${owner} typed it`;
   const confirmed = n.trust === "user_confirmed" ? `, ${owner} confirmed it` : "";
-  if (n.saidBy === "file") return `from a file ${owner} brought in${confirmed}`;
+  if (n.saidBy === "file") return `${importedFrom(n.agent, `from a file ${owner} brought in`)}${confirmed}`;
   if (n.saidBy === "website") return `${owner} kept it from a website${confirmed}`;
   if (n.trust === "user_explicit") return `${owner}'s words, reported by ${n.agent}`;
   if (confirmed) return `${n.agent} noted it${confirmed}`;

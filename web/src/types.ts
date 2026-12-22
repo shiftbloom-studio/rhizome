@@ -364,7 +364,7 @@ export interface DreamChange {
   /** Links between memories only: how `note` relates to `other`. */
   relation?: string;
   /** Imports only: the folder, how many of its files were read, the notes they added and the ones already here. `kept`: notes a take-back left (other notes were merged into them). */
-  import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+  import?: { name: string; from?: string; files: number; added: number; skipped: number; kept?: number };
   /** Moves only: the project the note was in, and how many conversations left it too. */
   move?: { from: string; conversations: number };
   undone_at: string | null;

@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- Bring in what ChatGPT or Gemini remembers about you: copy it there, paste it under "Bring in files" and see what would be kept, what is there already and which lines stay out. Nothing is saved before you say so. Agents and scripts can use the import formats `chatgpt` and `gemini`; notes from them stay unconfirmed until you confirm them.
 - The explorer works on a phone: one Menu button opens everything the side panel holds, such as scopes, walls, connected agents, export and sign-out. Search and "Write a note" stay outside it. On a wide screen "remember" is now at the top of the side panel.
 - "What your agents did" also lists when an agent started and which notes it was given then, in their words of today. Deleted notes are left out, and summaries are not listed.
 - "Keep in rhizome", a bookmark for text from websites: mark text, click it, and the explorer opens with the text and its source in a note for you to save or drop. It needs no agent and no extension.
@@ -53,6 +54,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.
 - Forgetting a conversation also deletes notes from it that dreaming had merged into another note. When the kept note is the one that goes, the notes merged into it stand for themselves again. An earlier wording of a note that stays goes too when only the forgotten conversation had said it, with the summaries and journal reasons written from it. Names on the map are read again right away.
 - The dream journal says why a change can no longer be taken back.
 - The answer of a forget lists in `still` the notes and atoms that say the same words and stay for another source. A claim that an agent records first and remembers later is one memory with its note. `GET /v1/memory/forget/leftovers` counts merged notes that have no conversation of their own any more, and changes nothing.

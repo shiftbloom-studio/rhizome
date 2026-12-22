@@ -30,6 +30,17 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 /** Changes of the dream journal fetched per call. */
 export const DREAMS_PAGE = 50;
 
+export type Assistant = "chatgpt" | "gemini";
+export interface MemoryPreview {
+  entries: { text: string; at: number | null; cut?: true }[];
+  /** Lines that would not become a note. */
+  left: { text: string; why: string }[];
+  /** Entries the scope holds already, by position. */
+  known: number[];
+  /** Entries beyond what fits at once. */
+  over: number;
+}
+
 type ExportPage = Record<string, unknown> & { next: string | null };
 
 const EXPORT = ["memory", "conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"];
@@ -96,6 +107,10 @@ export const api = {
   /** One page of a folder import; pass the `change` of the first page that added notes with every later page. */
   importFiles: (body: { scope: string; name: string; files: { path: string; content: string; modified?: number }[]; change?: number }) =>
     call<{ scope: string; change: number | null; added: number; skipped: number; waiting: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }>("POST", "/imports", body),
+  /** Reads a pasted list of memories and stores nothing. */
+  previewMemories: (scope: string, text: string) => call<MemoryPreview>("POST", "/memories/preview", { scope, text }),
+  saveMemories: (body: { scope: string; from: Assistant; confirmed: boolean; entries: { text: string; at: number | null }[] }) =>
+    call<{ change: number | null; added: number; skipped: number; waiting: number }>("POST", "/memories", body),
   undoDream: (seq: number) => call<{ undone: boolean; left?: number }>("POST", `/dreams/${seq}/undo`),
   answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
   /** A reason of a decision changed: keep the decision, or replace it with new words. */
