@@ -269,7 +269,11 @@ export class AtomStore {
    * for them, into fields of their own (`agent_...`). A reason the person gave before stays.
    */
   private addReasons(id: string, a: NormalAtom, b: AtomBatch): void {
-    const given = a.values.filter((v) => REASONS.includes(v.field));
+    // An agent that was told its reason in recall may hand it back as the person's. Only a quote the server found proves whose it is.
+    const told = new Set(b.producer === "extraction" ? [] : this.rows(
+      `SELECT field, text FROM atom_values WHERE atom_id = ?1 AND (substr(field, 1, ${AGENT.length}) = '${AGENT}' OR EXISTS (SELECT 1 FROM atom_values m WHERE m.atom_id = ?1 AND m.field = '${REASONS_BY}'))`, id,
+    ).map((v) => `${String(v.field).replace(AGENT, "")} ${fold(String(v.text ?? ""))}`));
+    const given = a.values.filter((v) => REASONS.includes(v.field) && !(v.kind === "text" && told.has(`${v.field} ${fold(v.text)}`)));
     if (!given.length) return;
     const has = new Set(this.rows("SELECT DISTINCT field FROM atom_values WHERE atom_id = ?", id).map((v) => String(v.field)));
     if (has.has(REASONS_BY)) {
@@ -294,6 +298,16 @@ export class AtomStore {
 
   /** Takes out the reasons that came from forgotten conversations. An agent's reasons take their place again. */
   private dropReasonsFrom(sources: string[]): void {
+    // What an atom was written with came from its first conversation. Another one keeps the claim, not these reasons.
+    for (const r of this.rows("SELECT id FROM atoms WHERE episode_id IN (SELECT value FROM json_each(?))", JSON.stringify(sources))) {
+      const id = String(r.id);
+      const gone = this.rows(
+        `DELETE FROM atom_values WHERE atom_id = ?1 AND (field = '${REASONS_BY}' OR field IN (SELECT '${AGENT}' || value FROM json_each(?2)) OR (field IN (SELECT value FROM json_each(?2))
+           AND NOT EXISTS (SELECT 1 FROM atom_values f WHERE f.atom_id = ?1 AND f.field = '${REASONS_FROM}' AND substr(f.text, 1, instr(f.text, ' ') - 1) = atom_values.field))) RETURNING field`,
+        id, REASON_LIST,
+      );
+      if (gone.length) this.rechain(id);
+    }
     for (const r of this.rows(
       `SELECT atom_id AS id, pos, text FROM atom_values WHERE field = '${REASONS_FROM}' AND substr(text, instr(text, ' ') + 1) IN (SELECT value FROM json_each(?))`,
       JSON.stringify(sources),

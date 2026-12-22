@@ -145,6 +145,21 @@ describe("record", () => {
     expect((await record({ atoms: [guess] })).atoms[0]).toMatchObject({ outcome: "contradiction", others: [first!.id] });
   });
 
+  it("keeps a reason an agent hands back the agent's, and forgets reasons with their conversation", async () => {
+    const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user" };
+    const saved = async (atom: object, sessionId: string, text: string) => (await mo.recordAtoms(client, { atoms: [{ ...claim, ...atom }], scope: "profile", sessionId, transcript: { text } })) as { episode: string };
+    const reasons = () => all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' OR field = 'reasons_by' ORDER BY field").map((v) => `${v.field}: ${v.text}`);
+    const { episode } = await saved({ rationale: "Mondays carry more risk" }, "s1", "assistant: Mondays carry more risk");
+    await record({ atoms: [{ ...claim, said_by_user: true }] });
+    await record({ atoms: [{ ...claim, said_by_user: true, rationale: "Mondays carry more risk" }] });
+    expect(reasons()).toEqual(["rationale: Mondays carry more risk", "reasons_by: agent"]);
+    await saved({ rationale: "Mondays are too busy", said_by_user: true }, "s2", "user: Mondays are too busy");
+    await record({ atoms: [{ ...claim, said_by_user: true, rationale: "Mondays carry more risk" }] });
+    await mo.forget(client, episode);
+    expect(reasons()).toEqual(["rationale: Mondays are too busy"]);
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+  });
+
   it("writes only where the connection may, and links only to what it may read", async () => {
     const other: Client = { ...client, id: "c2", agent: "other", name: "Other", grants: { read: ["profile"], write: ["profile"] } };
     const [hidden] = (await record({ project: "site", atoms: [{ claim: "Internal.", mode: "fact" }] })).atoms;
