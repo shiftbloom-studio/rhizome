@@ -165,6 +165,13 @@ nothing else is left, rhizome starts a dream pass for it right away instead of
 waiting for ten quiet minutes, unless the pass is finished and no note has
 arrived since.
 
+### Links between atoms
+
+After the dream pass, a dreamer that passed the exam question about dreaming is asked how
+small groups of [atoms](atoms.md#relations-found-by-dreaming) relate (class `dream`). Only
+a dreamer is asked: when it stays away until its patience ends, the question is dropped and
+put again on a later visit.
+
 ### A dream pass uses the slots a dreamer has
 
 The instance's own model reads one neighbourhood of a dream pass after the

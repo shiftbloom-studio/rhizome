@@ -307,7 +307,7 @@ export interface DreamChange {
   /** "import" is no dreaming: a folder the person brought in, listed so it can be taken back. */
   /** "move" is no dreaming either: a note the person moved out of a project to the profile. */
   /** "reason" is a question about a decision: one of its reasons was replaced or forgotten. */
-  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
+  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "relate";
   /** The note that changed: the dropped, replaced, reworded or re-filed note, or the new summary. */
   note: string;
   /** The note that was kept or took its place, or the earlier wording. */
@@ -319,6 +319,8 @@ export interface DreamChange {
   before: string | null;
   after: string | null;
   members?: string[];
+  /** Links between memories only: how `note` relates to `other`. */
+  relation?: string;
   /** Imports only: the folder, how many of its files were read, the notes they added and the ones already here. `kept`: notes a take-back left (other notes were merged into them). */
   import?: { name: string; files: number; added: number; skipped: number; kept?: number };
   /** Moves only: the project the note was in, and how many conversations left it too. */
