@@ -6,6 +6,7 @@
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
+import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type WrittenAtom } from "./atom-store";
@@ -450,6 +451,10 @@ function recallCondition(t: string, window?: { from: number; to: number }, asOf?
 const IMPORTANCE_LAG = 0.01;
 const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
+/** `last_error` of a conversation that waits because EXTRACTION_DAILY_LIMIT is reached. */
+const CAPPED = `${WAITS}today's conversations are read`;
+/** Workers AI turned the call away (rate limit, no capacity) without running it. */
+const REFUSED_AI_CALL = /\b(429|3040)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
 const SYSTEM_DREAMING = "system:dreaming";
@@ -1075,11 +1080,11 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Caps fact extraction per person and UTC day (EXTRACTION_DAILY_LIMIT, default 200),
    * so a chatty or misbehaving agent cannot run up Workers AI usage. Episodes over
-   * the cap are still stored and searchable, they just get no extracted notes.
+   * the cap are stored and searchable at once, and are read on a later day or by a dreamer.
    */
   private takeExtractionBudget(): boolean {
     const limit = Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200);
-    const day = new Date().toISOString().slice(0, 10);
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
     const [d, n] = (this.meta("extraction_budget") ?? "").split("|");
     const used = d === day ? Number(n) || 0 : 0;
     if (Number.isFinite(limit) && used >= limit) return false;
@@ -1116,14 +1121,120 @@ export class MemoryObject extends DurableObject<Env> {
     return this.modelsOff ? "kind != 'extract'" : "1";
   }
 
-  /** SQL condition on outbox rows the drain can do: with MODELS=off only deletes, as upserts need an embedding. */
+  /** SQL condition on outbox rows the drain can do: with MODELS=off, or with today's model volume used up, only deletes, as upserts need an embedding. */
   private get outboxDoable(): string {
-    return this.modelsOff ? "op = 'delete'" : "1";
+    return this.modelsOff || this.vectorsWait > Date.now() ? "op = 'delete'" : "1";
+  }
+
+  /** Until when new vectors wait for model volume (src/ai-limit.ts). 0 when they never did. */
+  private get vectorsWait(): number {
+    return dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_vectors_wait") ?? 0);
+  }
+
+  /**
+   * Calls a model, if today's volume has room for it (src/ai-limit.ts), and throws AiLimit if not.
+   * Every model call goes through here.
+   */
+  private async callAi<T>(lane: AiLane, model: string, input: AiInput & Record<string, unknown>): Promise<T> {
+    const limit = dailyNeurons(this.env);
+    if (limit === null) return runAi<T>(this.env.AI, model, input);
+    const cost = costAtMost(model, input);
+    if (lane === "search") {
+      await this.takeForSearch(limit, cost);
+      return runAi<T>(this.env.AI, model, input);
+    }
+    let held;
+    try {
+      held = await takeNeurons(this.env, limit, lane, cost);
+    } catch (err) {
+      // Remembered so that whoever saves the next conversation can be told.
+      if (lane === "chat" && err instanceof AiLimit) this.setMeta("ai_chat_wait", String(err.until));
+      throw err;
+    }
+    let res: T;
+    try {
+      res = await runAi<T>(this.env.AI, model, input);
+    } catch (err) {
+      // Turned away before a model ran: nothing is billed. After any other error the estimate stays.
+      if (REFUSED_AI_CALL.test(String(err))) await settleNeurons(this.env, held, 0);
+      throw err;
+    }
+    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
+    const [sent, wrote] = [Number(usage?.prompt_tokens), Number(usage?.completion_tokens)];
+    if (lane === "chat" && sent > 0 && wrote >= 0) await settleNeurons(this.env, held, neurons(model, sent, wrote));
+    return res;
+  }
+
+  /** Pays a search from the lot this memory holds, and takes a new lot when it runs out. */
+  private async takeForSearch(limit: number, cost: number): Promise<void> {
+    const left = () => {
+      const [day, n] = (this.meta("ai_search_lot") ?? "").split("|");
+      return day === utcDay(Date.now()) ? Number(n) || 0 : 0;
+    };
+    const keep = (n: number) => this.setMeta("ai_search_lot", `${utcDay(Date.now())}|${n}`);
+    const now = left();
+    if (now >= cost) return keep(now - cost);
+    try {
+      const held = await takeNeurons(this.env, limit, "search", cost + SEARCH_LOT);
+      if (held.day === utcDay(Date.now())) keep(left() + SEARCH_LOT);
+    } catch {
+      // No room for a whole lot: the last neurons of the day still pay for single searches.
+      await takeNeurons(this.env, limit, "search", cost);
+    }
+  }
+
+  /** Puts a job off until a limit lets it run. No try is used, and what it did so far is kept. */
+  private putOff(seq: number, until: number, reason: string, run?: Run): void {
+    this.sql.exec(
+      "UPDATE jobs SET waiting = 0, not_before = ?, last_error = ?, memo = COALESCE(?, memo), pinned_at = COALESCE(pinned_at, ?) WHERE seq = ?",
+      until, reason, run ? JSON.stringify(run.memo) : null, run ? run.at : null, seq,
+    );
+  }
+
+  /**
+   * Gives the jobs that wait for a limit of the instance's own models to a dreamer that can do
+   * them: its thinking costs the instance nothing. The dreamer's patience counts from here (see
+   * `park`): a conversation that waited longer than that would be taken back from it at once.
+   */
+  private releaseTo(exam: ExamResult): void {
+    const kinds = [
+      ...(exam.classes.extract ? ["extract"] : []),
+      ...(exam.classes.records ? ["type"] : []),
+      ...(exam.classes.reflect && exam.classes.settle && exam.classes.entities ? ["reflect"] : []),
+      ...(exam.classes.dream ? ["dream"] : []),
+    ];
+    this.sql.exec(
+      `UPDATE jobs SET not_before = ?1, last_error = NULL, memo = json_set(COALESCE(memo, '{}'), '$.released', ?1) WHERE waiting = 0 AND not_before > ?1 AND last_error LIKE '${WAITS}%'
+         AND kind IN (SELECT value FROM json_each(?2)) AND json_extract(memo, '$.own') IS NULL`,
+      Date.now(), JSON.stringify(kinds),
+    );
+  }
+
+  /** What waits for a limit of the instance's own models, for stats. Undefined when nothing does. */
+  private limitStats() {
+    if (this.modelsOff) return undefined;
+    const now = Date.now();
+    const jobs = this.sql
+      .exec(`SELECT kind, COUNT(*) AS n, MIN(not_before) AS t, SUM(last_error = ?) AS capped FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before > ? AND last_error LIKE '${WAITS}%' GROUP BY kind`, CAPPED, MAX_JOB_ATTEMPTS, now)
+      .toArray();
+    const wait = this.vectorsWait;
+    const vectors = wait > now ? Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert'").toArray()[0]?.n ?? 0) : 0;
+    if (!jobs.length && !vectors) return undefined;
+    const conversations = Number(jobs.find((j) => j.kind === "extract")?.n ?? 0);
+    const count = jobs.reduce((n, j) => n + Number(j.n), 0);
+    return {
+      // "volume": today's model volume is used up. "conversations": only EXTRACTION_DAILY_LIMIT is.
+      reason: !vectors && jobs.every((j) => Number(j.capped) === Number(j.n)) ? ("conversations" as const) : ("volume" as const),
+      conversations,
+      other: count - conversations,
+      vectors,
+      until: new Date(Math.min(...jobs.map((j) => Number(j.t)), ...(vectors ? [wait] : []))).toISOString(),
+    };
   }
 
   // ---------------------------------------------------------------- writes
 
-  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string }> {
+  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string }> {
     const userId = this.userId(client);
     const text = input.messages?.length ? transcript(input.messages) : (input.text ?? "").trim();
     if (!text) throw new Error("episode is empty");
@@ -1153,6 +1264,7 @@ export class MemoryObject extends DurableObject<Env> {
     );
     const chunking = input.chunking ?? (this.env.CHUNKING === "rounds" ? "rounds" : "fixed");
     const parts = chunking === "rounds" && input.messages?.length ? roundChunks(input.messages) : chunk(text);
+    let waitsUntil: number | null = null;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         `INSERT INTO episodes (id, scope, session_id, client_id, agent, provider, model, t_event, created_at, r2_key, chars, preview)
@@ -1172,11 +1284,18 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "episode.add", { id, scope: input.scope, chunks: parts.length });
       // A dreamer's compute is the person's own: the daily cap on the instance's model is not touched.
       // The job remembers that, so the cap still counts if the instance's own model ends up doing it.
-      const unpaid = this.dreamersTake("extract");
-      if (this.extractionEnabled && text.length >= 40 && (unpaid || this.takeExtractionBudget())) this.enqueue("extract", id, 2_000, unpaid ? { unpaid: true } : undefined);
+      // Over the cap the job is kept too: it waits for the next day, or for a dreamer (see runJob).
+      const dreamt = this.dreamersTake("extract");
+      if (!this.extractionEnabled || text.length < 40 || (!dreamt && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) return;
+      const paid = !dreamt && this.takeExtractionBudget();
+      this.enqueue("extract", id, 2_000, paid ? undefined : { unpaid: true });
+      if (dreamt) return;
+      const full = dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_chat_wait") ?? 0);
+      if (!paid) waitsUntil = nextMidnight(now);
+      else if (full > now) waitsUntil = full;
     });
     await this.kick();
-    return inside ? { id, chunks: parts.length, scope: inside, wanted } : { id, chunks: parts.length };
+    return { id, chunks: parts.length, ...(inside ? { scope: inside, wanted } : {}), ...(waitsUntil === null ? {} : { waitsUntil: new Date(waitsUntil).toISOString() }) };
   }
 
   async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }> {
@@ -1727,7 +1846,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (parsed) window = { from: parsed.from, to: parsed.to, source: "query", text: parsed.text };
     }
 
-    const queryVectors = this.embed(queries).catch(() => [] as number[][]);
+    const queryVectors = this.embed(queries, "search").catch(() => [] as number[][]);
     const vectorIds = queryVectors.then((vs) =>
       Promise.all(vs.map((v) => this.vectorSearch(userId, v, scopes).catch(() => [] as string[]))),
     );
@@ -1881,8 +2000,8 @@ export class MemoryObject extends DurableObject<Env> {
     const maxRrf = Math.max(...candidates.map((c) => c.score ?? 0), 1e-9);
     if (input.rerank !== false && candidates.length > 1 && !this.modelsOff) {
       try {
-        const res = await runAi<{ response?: { id: number; score: number }[] }>(
-          this.env.AI,
+        const res = await this.callAi<{ response?: { id: number; score: number }[] }>(
+          "search",
           this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL,
           { query: input.query, contexts: candidates.map((c) => ({ text: c.content.slice(0, 2000) })) },
         );
@@ -1927,7 +2046,7 @@ export class MemoryObject extends DurableObject<Env> {
     const cards =
       features.has("turns") && input.cards !== false && input.rerank !== false
         ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, limit).catch((err) => {
-            console.error("turn cards failed, recall hands out plain excerpts", String(err));
+            if (!(err instanceof AiLimit)) console.error("turn cards failed, recall hands out plain excerpts", String(err));
             return null;
           })
         : null;
@@ -2099,7 +2218,7 @@ export class MemoryObject extends DurableObject<Env> {
     ];
     if (units.length === 0 || this.modelsOff) return null;
 
-    const res = await runAi<{ response?: { id: number; score: number }[] }>(this.env.AI, this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
+    const res = await this.callAi<{ response?: { id: number; score: number }[] }>("search", this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
       query,
       contexts: units.map((u) => ({ text: u.rank.slice(0, 2000) })),
     });
@@ -2773,6 +2892,7 @@ export class MemoryObject extends DurableObject<Env> {
       // Also without dreaming: a changed reason is asked about with no model at all.
       questions: this.openQuestions(),
       ...(this.modelsOff ? { modelsOff: true } : {}),
+      ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
     };
@@ -3500,9 +3620,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (client) this.userId(client);
     else if (!this.meta("user_id")) return { scheduled: false };
     if (at !== undefined && !Number.isFinite(at)) throw new Error("reflection time must be epoch milliseconds");
-    const pending = this.sql.exec("SELECT waiting FROM jobs WHERE kind = 'reflect' AND ref != 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
+    const pending = this.sql.exec(`SELECT (waiting = 1 OR (not_before > ? AND COALESCE(last_error, '') LIKE '${WAITS}%')) AS waiting FROM jobs WHERE kind = 'reflect' AND ref != 'tidy' AND attempts < ? LIMIT 1`, Date.now(), MAX_JOB_ATTEMPTS).toArray()[0];
     if (!pending) this.enqueue("reflect", at === undefined ? "all" : `at:${at}`);
-    // A reflection that waits for a dreamer can wait for days, and it did its model-free steps on
+    // A reflection that waits for a dreamer, or for model volume, can wait for days, and it did its model-free steps on
     // its first run. Importance, decay, archiving and the merging of duplicates still run every
     // night, as a job of their own that asks no model and leaves the waiting one as it is.
     else if (Number(pending.waiting) === 1 && !this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'reflect' AND ref = 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0]) {
@@ -3662,7 +3782,9 @@ export class MemoryObject extends DurableObject<Env> {
     // Rows that were set aside get their next try with the next requeue.
     const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
     const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue);
+    // Vectors that wait for model volume are made as soon as there is some.
+    const vectors = this.vectorsWait > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? this.vectorsWait : Infinity;
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
@@ -3746,6 +3868,12 @@ export class MemoryObject extends DurableObject<Env> {
       if (retryAt) this.sql.exec("DELETE FROM meta WHERE key IN ('outbox_retry_at', 'outbox_failures')");
       return "ok";
     } catch (err) {
+      if (err instanceof AiLimit) {
+        // No room for embeddings today: the rows stay as they are, and until then only deletes are due.
+        this.setMeta("ai_vectors_wait", String(err.until));
+        await this.kick(err.until - Date.now());
+        return "ok";
+      }
       this.sql.exec("UPDATE outbox SET attempts = attempts + 1 WHERE seq IN (SELECT value FROM json_each(?))", seqs);
       const failures = Number(this.meta("outbox_failures") ?? 0) + 1;
       const next = Date.now() + Math.min(2 ** Math.min(failures, 20) * 1000, 300_000);
@@ -3787,12 +3915,12 @@ export class MemoryObject extends DurableObject<Env> {
     return this.env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
   }
 
-  private async embed(texts: string[]): Promise<number[][]> {
+  private async embed(texts: string[], lane: "index" | "search" = "index"): Promise<number[][]> {
     if (this.modelsOff) throw new ModelsOffError();
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += 50) {
       const part = texts.slice(i, i + 50).map((t) => t.slice(0, 8000));
-      const emb = await runAi<{ data?: number[][] }>(this.env.AI, this.embeddingModel, { text: part });
+      const emb = await this.callAi<{ data?: number[][] }>(lane, this.embeddingModel, { text: part });
       // One vector per text, or nothing: a short answer would file vectors under the wrong texts.
       if (!Array.isArray(emb?.data) || emb.data.length !== part.length || emb.data.some((v) => !v?.length)) {
         throw new Error(`embedding model returned ${Array.isArray(emb?.data) ? emb.data.length : "no"} usable vectors for ${part.length} texts`);
@@ -3812,7 +3940,7 @@ export class MemoryObject extends DurableObject<Env> {
       const thought = await this.think(system, user, maxTokens, { json, thinking: extra?.reasoning_effort !== "none", temperature: 0 });
       if (thought !== null) return thought;
     }
-    const res = await runAi<unknown>(this.env.AI, model, {
+    const res = await this.callAi<unknown>("chat", model, {
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
@@ -4085,7 +4213,7 @@ export class MemoryObject extends DurableObject<Env> {
         // No budget unit was taken for this episode, because a dreamer was to do it. The instance's
         // own model does it after all, so the daily cap counts now. Spent: it waits for tomorrow.
         if (!this.takeExtractionBudget()) {
-          this.sql.exec("UPDATE jobs SET not_before = ? WHERE seq = ?", (Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS, seq);
+          this.sql.exec("UPDATE jobs SET not_before = ?, last_error = ? WHERE seq = ?", nextMidnight(Date.now()), CAPPED, seq);
           return "waiting";
         }
         delete memo.unpaid;
@@ -4104,6 +4232,10 @@ export class MemoryObject extends DurableObject<Env> {
       return "done";
     } catch (caught) {
       let err = caught;
+      if (err instanceof AiLimit) {
+        this.putOff(seq, err.until, err.message, run);
+        return "waiting";
+      }
       if (err instanceof Waiting) {
         const parked = this.park(run, err);
         if (typeof parked === "string") return parked;
@@ -4184,11 +4316,12 @@ export class MemoryObject extends DurableObject<Env> {
         waiting, notBefore, voided, JSON.stringify(run.memo), run.at, run.seq,
       );
     let voided = run.moved ? 0 : Number(job.voided);
+    const since = Number(run.memo.released ?? run.at);
     // Only to run again (memory was cut under it, or the instance's own model has to do it): due now.
     if (signal.thought === null) {
       if (signal.visit) {
         // Waits for a dreamer to come; with DREAMERS=on no longer than its patience.
-        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : now) + patienceMs(this.env) : Number(job.not_before), voided);
+        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? since : now) + patienceMs(this.env) : Number(job.not_before), voided);
         return "waiting";
       }
       keep(0, now, voided);
@@ -4208,8 +4341,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (voided > MAX_VOIDED) return new Error(`the prompt of model call ${slot} changed ${voided} times in a row while its answer was awaited`);
     // With DREAMERS=on the wait ends when the oldest open thought has used up the dreamer's patience.
     const oldest = this.sql.exec("SELECT MIN(created_at) AS t FROM thoughts WHERE job_seq = ? AND state IN ('pending', 'leased')", run.seq).toArray()[0]?.t;
-    // A conversation's patience counts from its arrival: its thought is only made when a dreamer visits.
-    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
+    // A conversation's patience counts from its arrival, or from when it was released to a dreamer: its thought is only made when a dreamer visits.
+    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? since : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
     return "waiting";
   }
 
@@ -4548,6 +4681,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     // 3. The exam, 4. the jobs, 5. the next thoughts.
     const exam = this.examine(me, now, req.retakeExam === true);
+    if (!req.leaving && exam.state !== "pending") this.releaseTo(exam);
     const pumped = req.leaving ? true : await this.pump(me, exam, req.want, answered);
     const thoughts = req.leaving ? [] : this.lease(me, exam, req.want);
 
@@ -4944,6 +5078,9 @@ export class MemoryObject extends DurableObject<Env> {
     // call (the embedding of the facts) then repeats without paying for the extraction again.
     const keptKey = `extraction:${episodeId}`;
     let extraction = this.keptExtraction(keptKey);
+    // Kept while the job was put off, for up to a day: its labels point at the notes shown then, so
+    // its facts are compared with memory as it is now instead.
+    if (extraction && this.run?.resumed) related = [];
     if (!extraction) {
       const refs = pin ? pin.refs : this.dreamers === "off" ? [] : this.pinRefs(related.map((r) => r!.id));
       extraction = await this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
@@ -5525,10 +5662,16 @@ export class MemoryObject extends DurableObject<Env> {
       if (pinning) this.memo.batches = batches.length;
     }
     const total = batches.reduce((k, b) => k + b.notes.length, 0);
+    let full = null as AiLimit | null;
     const asked = await Promise.all(
       batches.map(({ notes: b, prompt, refs }, n) =>
         this.asked(`type:${n}`, refs, () => this.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
           // A batch that waits for a dreamer: the others still ask for theirs before the job is parked.
+          // One that found no room in today's model volume: what the others answered is paid for, so it is filed first.
+          if (err instanceof AiLimit) {
+            full = err;
+            return "transient" as const;
+          }
           if (err instanceof Waiting) return err;
           console.error("records batch failed", String(err));
           // Output the model got wrong twice is marked failed; a call that did not go through (rate limit, outage) is not.
@@ -5578,6 +5721,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM record_labels WHERE label NOT IN (SELECT category FROM records) AND label NOT IN (SELECT label FROM record_tags)");
     this.labelCache = null;
     // Calls that did not go through: the job backs off and the notes are tried again.
+    if (full) throw full;
     if (transient) throw new Error(`records: ${transient} of ${batches.length} batches did not reach the model`);
     if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.enqueue("type", "all");
     // Notes that came in while this run waited for a dreamer, or moved under it, were left out of it: they get their own run.
@@ -5723,7 +5867,7 @@ export class MemoryObject extends DurableObject<Env> {
     const window = input.from !== undefined || input.to !== undefined ? { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER } : undefined;
     let labels: string[] = [];
     if (input.category) labels = [normalizeLabel(input.category)].filter(Boolean);
-    else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query]).catch(() => [] as number[][]));
+    else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query], "search").catch(() => [] as number[][]));
     let rows: RecordRow[] = [];
     let total = 0;
     if (labels.length) {

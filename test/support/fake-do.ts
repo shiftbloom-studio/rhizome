@@ -84,6 +84,8 @@ export function fakeEnv(generate: (model: string, system: string, user: string) 
     r2,
     vectors,
     env: {
+      // No control database here, so no count of Workers AI (test/ai-limit.test.ts has one).
+      AI_DAILY_NEURONS: "off",
       EPISODES: {
         put: async (k: string, v: string) => void r2.set(k, v),
         get: async (k: string) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)!) } : null),

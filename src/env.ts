@@ -20,6 +20,12 @@ export interface Env {
    */
   MODELS?: string;
   /**
+   * The most rhizome may use of Workers AI per UTC day, in neurons, over all people (src/ai-limit.ts).
+   * Checked before every call. Cloudflare gives an account 10,000 a day for free, shared by all its
+   * Workers. Default: 8000. "off": no limit. On Node with an OpenAI-compatible server there is none.
+   */
+  AI_DAILY_NEURONS?: string;
+  /**
    * Days your backups of the database reach back, for deletion receipts (src/receipts.ts). On
    * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
    */
@@ -126,7 +132,7 @@ export interface Env {
   RECALL_FEATURES?: string;
   /** How conversations are cut for search: "fixed" (1,200 characters, default) or "rounds" (one question and its answers). */
   CHUNKING?: string;
-  /** Maximum episodes per person and UTC day that go through fact extraction. Default: 200. */
+  /** Episodes per person and UTC day that the instance's own model reads. The rest wait for the next day or a dreamer. Default: 200. "0": none are read. */
   EXTRACTION_DAILY_LIMIT?: string;
 
   /** Static files of the memory explorer. */
