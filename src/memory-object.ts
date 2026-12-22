@@ -3723,10 +3723,12 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Orders in the given scopes the client may read, oldest first. With `track` (an agent's
    * conversation) a project behind another wall is left out, and the active ones count as given.
+   * Without scopes: every order the client may read, also of a project that holds nothing else.
    */
-  listOrders(client: Client, scopes: string[], track?: Tracked): { version: string; orders: (Order & { strikes: number })[]; notices?: string[] } {
+  listOrders(client: Client, scopes: string[] | null, track?: Tracked): { version: string; orders: (Order & { strikes: number })[]; notices?: string[] } {
     this.userId(client);
     this.requireOrders();
+    scopes ??= this.sql.exec("SELECT DISTINCT scope FROM orders").toArray().map((r) => String(r.scope));
     const { scopes: readable, notices } = this.orderScopes(client, scopes, track);
     const rows = this.sql
       .exec(
