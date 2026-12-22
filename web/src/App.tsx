@@ -17,6 +17,7 @@ import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, SearchResul
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { Questions } from "./Questions";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import viewerHtml from "./viewer.html?raw";
@@ -113,6 +114,8 @@ export function App() {
   const [depth, setDepth] = useState(opened.depth ?? 0);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** The questions that wait for the person, while their panel is open. */
+  const [asking, setAsking] = useState<DreamChange[] | null>(null);
   const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
@@ -386,6 +389,17 @@ export function App() {
     try {
       const { changes } = await api.dreams();
       setJournal({ changes, more: changes.length === DREAMS_PAGE });
+      setAsking(null);
+      setSelected(null);
+      setResult(null);
+    } catch (err) {
+      setNotice(String((err as Error).message));
+    }
+  };
+  const openQuestions = async () => {
+    try {
+      setAsking((await api.questions()).changes);
+      setJournal(null);
       setSelected(null);
       setResult(null);
     } catch (err) {
@@ -416,6 +430,7 @@ export function App() {
   const openFolder = (picked: { name: string; files: Picked[] }) => {
     setImporting(picked);
     setJournal(null);
+    setAsking(null);
     setSelected(null);
     setResult(null);
   };
@@ -438,7 +453,7 @@ export function App() {
       // The notes have moved on since the question: the server says what stands in the way.
       setNotice(`This question is closed: ${(err as Error).message}.`);
     }
-    await Promise.all([openJournal(), load()]);
+    await Promise.all([openQuestions(), load()]);
   };
   const answerReason = async (seq: number, content?: string) => {
     try {
@@ -447,7 +462,7 @@ export function App() {
     } catch (err) {
       setNotice(`The decision was not changed: ${(err as Error).message}.`);
     }
-    await Promise.all([openJournal(), load()]);
+    await Promise.all([openQuestions(), load()]);
   };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
@@ -575,7 +590,7 @@ export function App() {
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result || journal)}
+            rightPanel={Boolean(selected || result || journal || asking)}
             depth={depth}
             onDepthChange={setDepth}
             marking={Boolean(shown?.since)}
@@ -617,7 +632,12 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
+          {(stats?.questions || asking) && (
+            <button className="btn ghost waiting" onClick={() => (asking ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking)} title="Decisions whose reason changed, and what dreaming would not decide without you">
+              {stats?.questions ? `${stats.questions} ${stats.questions === 1 ? "question" : "questions"} for you` : "Questions"}
+            </button>
+          )}
+          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
             ref={folderInput}
@@ -781,7 +801,7 @@ export function App() {
         </section>
       )}
 
-      {importing && !selected && !result && !journal && (
+      {importing && !selected && !result && !journal && !asking && (
         <FolderImport
           key={importing.name + importing.files.length}
           name={importing.name}
@@ -793,7 +813,9 @@ export function App() {
         />
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onAnswerReason={answerReason} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
+
+      {asking && !selected && !result && <Questions asked={asking} onSelect={setSelected} onAnswer={answerDream} onAnswerReason={answerReason} onJournal={() => void openJournal()} onClose={() => setAsking(null)} />}
 
       {selected && (
         <DetailPanel
@@ -804,6 +826,8 @@ export function App() {
           onChanged={(msg) => {
             setNotice(msg);
             void load();
+            // The card may have answered one of the questions behind it.
+            if (asking) void api.questions().then((r) => setAsking(r.changes)).catch(() => undefined);
           }}
         />
       )}

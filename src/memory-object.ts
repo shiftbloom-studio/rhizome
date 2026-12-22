@@ -7380,6 +7380,16 @@ export class MemoryObject extends DurableObject<Env> {
       .map((c) => this.journalRow(client, c));
   }
 
+  /** Every question the person can still answer, newest first: the ones `stats.questions` counts. */
+  questions(client: Client) {
+    this.userId(client);
+    return this.sql
+      .exec("SELECT * FROM dream_changes WHERE state = 'asked' ORDER BY seq DESC")
+      .toArray()
+      .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c) && this.askBlocked(c) === null)
+      .map((c) => this.journalRow(client, c));
+  }
+
   /** One journal row as the explorer shows it, with the texts read from the notes. */
   private journalRow(client: Client, c: Record<string, SqlStorageValue>) {
     const text = (id: unknown) => {

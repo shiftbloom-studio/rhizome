@@ -39,6 +39,8 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .btn.ghost:hover { box-shadow: inset 0 0 0 1px var(--root); color: var(--root); }
+.btn.waiting { color: var(--root); box-shadow: inset 0 0 0 1px var(--root); }
+.btn.waiting[aria-pressed="true"] { background: var(--blush); }
 .btn.danger { background: var(--ink); }
 .btn:focus-visible, .chip:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
 
