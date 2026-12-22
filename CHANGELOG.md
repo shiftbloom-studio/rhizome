@@ -6,6 +6,7 @@ All notable changes to this project are listed here.
 
 ### Added
 - The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
+- The explorer shows atoms in search, opens them with their fields and links, and can forget them.
 - `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.
 - "Before you hand over" in the explorer: for one project, what somebody else would find and what they would miss. It lists names no note explains, decisions without a reason and claims only an agent reported, what is still open, and notes that contradict each other. Each finding can be answered, left for the next person or set aside with a reason. Only the person sees it, and it needs no model.
