@@ -27,6 +27,8 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 | `GET /ui/api/map/notes?cell=&cursor=&limit=` | one page (max 500) of a topic's or building's notes, newest first, and `next` |
 | `GET /ui/api/map/district?scope=&limit=` | a scope's own notes as a graph with their links: contradicting notes first, then the newest of every topic in proportion to its size (default 1,200, max 2,000) |
 | `GET /ui/api/map/nodes?ids=a,b` | single notes (max 100) with the topic they stand on, to show a search hit that is not loaded |
+| `GET /ui/api/map/fields?scopes=a,b&field=` | how many claims stand where, by one field of the atoms ([atoms.md](atoms.md#counts-by-field)): the fields in use, up to 12 values with their totals, and per topic the number for each. Without `field` it counts `outcome`, or the first field in use |
+| `GET /ui/api/map/claims?scope=&topic=&field=&value=` | the claims behind one of those numbers, the newest 50, and `more` |
 | `GET /ui/api/map/locate?id=` | the note's path of cells, scope first |
 
 ## The explorer

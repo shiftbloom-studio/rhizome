@@ -86,6 +86,8 @@ export interface Stats {
   pendingJobs: number;
   failedJobs: number;
   lastReflection: string | null;
+  /** Current claims with typed fields. Absent while atoms are off. */
+  atoms?: number;
   bytes: number;
   /** MODELS=off on this instance: no model is called. */
   modelsOff?: boolean;
@@ -215,6 +217,20 @@ export interface PathStep {
 export interface ClaimPath {
   causes: PathStep[];
   results: PathStep[];
+  more: boolean;
+}
+
+/** How many claims stand where, by one of their fields (src/atom-counts.ts). */
+export interface FieldCounts {
+  fields: { key: string; description: string }[];
+  field: string | null;
+  values: { value: string; label: string; claims: number }[];
+  others: number;
+  places: { cell: string; scope: string; topic: string; label: string; counts: Record<string, number> }[];
+}
+
+export interface ClaimPage {
+  claims: { id: string; claim: string; mode: string; at: string }[];
   more: boolean;
 }
 
