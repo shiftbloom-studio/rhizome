@@ -292,3 +292,27 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .checklist .aside { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
 .checklist .aside li { display: grid; gap: 2px; justify-items: start; }
 .results.checklist .aside .link { border: 0; background: none; padding: 0; width: auto; }
+
+/* Writing a rule for agents, and what the rules stopped. */
+.rules > h3 { margin: 26px 0 10px; }
+.rules p { font-size: 13px; margin: 0 0 10px; }
+.rule-form { display: grid; gap: 14px; }
+.rule-form label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
+.rule-form :is(small, .muted) { font-size: 12px; font-weight: 400; }
+.rule-form :is(textarea, select, input) { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: #fff; font-size: 14px; font-weight: 400; }
+.rule-form textarea { resize: vertical; }
+.rule-form :is(.mono, input) { font: 13px/1.5 var(--mono); }
+.rule-form ::placeholder { color: var(--ink40); }
+.rule-form .problem { color: var(--root); }
+.tried { list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; }
+.tried li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+.tried strong { font-weight: 500; }
+.tried .hit { color: var(--root); }
+.rules code { background: none; padding: 0; overflow-wrap: anywhere; }
+.rules .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.rule-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.rule-list li { display: grid; gap: 3px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.rule-list .muted { font-size: 12px; }
+.rule-list .off .text { color: var(--ink60); }
+.results .rule-list li button { width: auto; border: 0; border-radius: 0; background: none; padding: 4px 0; overflow: visible; display: inline; }
+@media (max-width: 900px) { .rule-form :is(textarea, select, input, .mono) { font-size: 16px; } }

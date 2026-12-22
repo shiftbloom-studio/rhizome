@@ -3,6 +3,7 @@ import type { ActivityLog } from "./activityLog";
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
+import type { OwnRule, RuleAction, SampleCall } from "./ownRule";
 import type { Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 /** One request to the explorer's API. An error carries the HTTP status. */
@@ -108,6 +109,9 @@ export const api = {
   held: () => call<{ held: Held[] }>("GET", "/held"),
   decideHeld: (id: number, decision: "release" | "dismiss") => call<{ id: number; scope: string }>("POST", `/held/${id}/${decision}`),
   orders: () => call<{ orders: StandingOrder[]; strikes: Strike[] }>("GET", "/orders"),
+  /** What a rule would do to these calls, in their order; null: the call goes through. Nothing is stored. */
+  tryOrder: (rule: OwnRule, calls: SampleCall[]) => call<{ results: (RuleAction | null)[] }>("POST", "/orders/try", { ...rule, calls }),
+  addOrder: (scope: string, rule: OwnRule) => call<StandingOrder>("POST", "/orders", { scope, ...rule }),
   setOrderState: (id: string, state: "active" | "disabled") => call<StandingOrder>("POST", `/orders/${encodeURIComponent(id)}/${state}`),
   deleteOrder: (id: string) => call<{ deleted: number }>("DELETE", `/orders/${encodeURIComponent(id)}`),
 };

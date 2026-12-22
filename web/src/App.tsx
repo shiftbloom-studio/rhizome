@@ -18,6 +18,7 @@ import { Activity } from "./Activity";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { Rules } from "./Rules";
 import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
@@ -124,6 +125,8 @@ export function App() {
   const [asking, setAsking] = useState<DreamChange[] | null>(null);
   /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
   const [checking, setChecking] = useState<{ scope: string | null } | null>(null);
+  /** The panel with the person's rules for agents. A note or a search lies over it, so a half-written rule is kept. */
+  const [ruling, setRuling] = useState(false);
   const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
@@ -441,6 +444,19 @@ export function App() {
       setNotice(left ? `Taking the import back stopped with ${left.toLocaleString()} ${left === 1 ? "note" : "notes"} left: ${(err as Error).message}. Choose Take back again to go on.` : `This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const toggleRules = () => {
+    setRuling(!ruling || covered);
+    setChecking(null);
+    setJournal(null);
+    setAsking(null);
+    setImporting(null);
+    setSelected(null);
+    setResult(null);
+  };
+  // Another panel was opened: it takes the place.
+  useEffect(() => {
+    if (checking || journal || asking || importing) setRuling(false);
+  }, [checking, journal, asking, importing]);
   const toggleChecklist = () => {
     const projects = scopes?.filter((s) => s.startsWith("project:"));
     setChecking(checking ? null : { scope: projects?.length === 1 ? projects[0]! : null });
@@ -626,7 +642,7 @@ export function App() {
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result || journal || asking || checking)}
+            rightPanel={Boolean(selected || result || journal || asking || checking || ruling)}
             depth={depth}
             onDepthChange={setDepth}
             marking={Boolean(shown?.since)}
@@ -677,6 +693,7 @@ export function App() {
           <Activity onOpenNote={(id) => { setResult(null); setSelected(id); }} />
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
+          {me.orders && <button className="btn ghost narrow" onClick={toggleRules}>Rules for agents</button>}
           <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page.">Bring in files</button>
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
@@ -823,7 +840,7 @@ export function App() {
           </section>
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
-        <Orders onNotice={setNotice} />
+        {me.orders && <Orders open={ruling && !covered} onToggle={toggleRules} />}
         <Connections onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
@@ -898,6 +915,8 @@ export function App() {
           }}
         />
       )}
+
+      {ruling && <Rules hidden={covered} scopes={me.scopes ?? []} onNotice={setNotice} onClose={() => setRuling(false)} />}
 
       {cells && city && view === "grove" && !district && <p className="truncated label">{notesIn(cells).toLocaleString()} notes{past ? ` ${clockSays} on ${sayDay(past.day)}` : ""}{unitOf(notesIn(cells)) > 1 ? ` · one leaf stands for about ${unitOf(notesIn(cells)).toLocaleString()} · open a district to see its own` : ""}</p>}
       {past && !city && cells && !empty && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
