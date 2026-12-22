@@ -121,11 +121,17 @@ describe("record", () => {
     expect(count("atoms")).toBe(1);
   });
 
-  it("keeps an agent's reason the agent's when the person says the claim later", async () => {
-    const claim = { claim: "The user moved the shop's deploys to Friday.", mode: "decision", holder: "user" };
-    await record({ atoms: [{ ...claim, rationale: "Mondays carry more risk" }] });
-    expect((await record({ atoms: [{ ...claim, said_by_user: true }] })).atoms[0]).toMatchObject({ outcome: "same" });
-    expect(all("SELECT trust FROM atoms").map((a) => a.trust)).toEqual(["agent_inference"]);
+  it("gives a claim the person repeats their trust, and the reason in it stays an agent's", async () => {
+    const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user", frame: { subject: "user", predicate: "prefers", object: "Friday deploys" }, valence: 1 };
+    const [first] = (await record({ atoms: [{ ...claim, rationale: "Mondays carry more risk" }] })).atoms;
+    expect((await record({ atoms: [{ ...claim, said_by_user: true }] })).atoms[0]).toMatchObject({ id: first!.id, outcome: "same" });
+    expect(all("SELECT trust FROM atoms").map((a) => a.trust)).toEqual(["user_explicit"]);
+    const { items } = await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] });
+    expect(items[0]?.content).toContain("why, says an agent: Mondays carry more risk");
+    // What an agent concludes later does not replace what the person confirmed.
+    now += 86_400_000;
+    const guess = { ...claim, claim: "The user avoids deploys on Friday.", valence: -1 };
+    expect((await record({ atoms: [guess] })).atoms[0]).toMatchObject({ outcome: "contradiction", others: [first!.id] });
   });
 
   it("writes only where the connection may, and links only to what it may read", async () => {
