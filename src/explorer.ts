@@ -22,7 +22,6 @@ import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
 import { type Entry, refOf } from "../web/src/activityLog";
-import { listClients } from "./auth";
 
 type Explorer = { Bindings: Env; Variables: { client: Client; email: string } };
 export const explorer = new Hono<Explorer>();
