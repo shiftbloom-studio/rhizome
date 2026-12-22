@@ -107,7 +107,7 @@ describe("receipts", () => {
 
   it("answers a forget with a deletion receipt that names the end of recovery and holds nothing to guess from", async () => {
     const { db, mo } = setup();
-    const { id } = await mo.addNote(web, { scope: "profile", content: "The PIN is 4711.", kind: "fact" });
+    const { id } = await mo.addNote(web, { scope: "profile", content: "The PIN is Swordfish.", kind: "fact" });
     const other = await mo.addNote(web, { scope: "profile", content: "Unrelated.", kind: "fact" });
     const head = db.prepare("SELECT salt, leaf FROM chain_heads WHERE key = ?").get(`item:${id}`) as { salt: string; leaf: string };
     const deletedAt = now;
@@ -120,8 +120,9 @@ describe("receipts", () => {
     expect(check(r).problems).toEqual([]);
     expect(check(r).sealed).not.toBeNull();
     expect(r).toMatchObject({ type: "deletion", refs: [`item:${id}`], recoveryEnds: ends });
+    // Words with capitals: ids and hashes have none, so they cannot match by chance.
     const file = JSON.stringify(r);
-    for (const secret of [head.salt, head.leaf, "4711", "PIN"]) expect(file).not.toContain(secret);
+    for (const secret of [head.salt, head.leaf, "Swordfish", "PIN"]) expect(file).not.toContain(secret);
     expect(JSON.stringify(db.prepare("SELECT * FROM chain_heads").all())).not.toContain(head.salt);
 
     expect(check({ ...r, recoveryEnds: "2026-12-18" }).problems).not.toEqual([]);
