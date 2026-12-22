@@ -26,6 +26,9 @@ export const BACKFILL_RETRY_MS = 3_600_000;
 /** Questions without a usable answer before a group is passed over. */
 export const BACKFILL_TRIES = 3;
 
+/** Atoms taken back per step (MemoryObject.removeBackfill). */
+export const BACKFILL_REMOVE = 200;
+
 /** Where the pass stands (meta atom_backfill). Ids and counts, never text. */
 export interface BackfillState {
   /** Newest note when the pass began. Later ones get their atom when they are written. */

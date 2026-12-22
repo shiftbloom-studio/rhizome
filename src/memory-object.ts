@@ -12,6 +12,7 @@ import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type L
 import {
   BACKFILL_CHARS,
   BACKFILL_PAUSE_MS,
+  BACKFILL_REMOVE,
   BACKFILL_RETRY_MS,
   BACKFILL_TOKENS,
   BACKFILL_TRIES,
@@ -2665,13 +2666,15 @@ export class MemoryObject extends DurableObject<Env> {
    * search: the conversation it came from still holds the text, so its id is returned.
    * `receipt` names the day recovery copies end; the full receipt comes from `receipt()`.
    */
-  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }> {
+  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
     if (isAtomId(id)) {
       // An atom from the extraction and its note are one memory: the note would say it again.
       const note = this.atoms.noteOf(id);
       if (note === null) return this.forgetAtom(client, id);
+      // One that was added to an older note goes alone. The note still says it, so the answer names it.
+      if (this.atoms.fromBackfill(id)) return { ...(await this.forgetAtom(client, id)), note };
       const res = await this.forget(client, note);
       return { ...res, deleted: res.deleted + (await this.forgetAtom(client, id)).deleted };
     }
@@ -5229,6 +5232,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.saveBackfill(s);
     }
     let atoms: ReturnType<typeof backfillAtoms> = null;
+    let full: number | null = null;
     try {
       const text = own
         ? await this.generate(model, system, backfillInput(shown), BACKFILL_TOKENS, { reasoning_effort: "none" }, true)
@@ -5236,12 +5240,14 @@ export class MemoryObject extends DurableObject<Env> {
       atoms = text === null ? null : backfillAtoms(parseJsonObject(text), shown, registry.registry);
     } catch (err) {
       // The share for work that can wait is used up: the rest is for what happens today.
-      if (err instanceof AiLimit) return this.saveBackfill({ ...s, at: err.until });
-      if (err instanceof Waiting) throw err;
-      console.error("older notes got no atoms", String(err));
+      if (err instanceof AiLimit) full = err.until;
+      else if (err instanceof Waiting) throw err;
+      else console.error("older notes got no atoms", String(err));
     }
     // Something was forgotten meanwhile, and the answer may repeat it: the group is asked about again.
+    // Or the atoms of older notes were taken back: then the pass is over, and nothing is saved over that.
     if (run.forgets !== this.forgets) return;
+    if (full !== null) return this.saveBackfill({ ...s, at: full });
     if (atoms === null) {
       if (s.tries + 1 >= BACKFILL_TRIES) return passed();
       return this.saveBackfill({ ...s, tries: s.tries + 1, ...(own ? { at: Date.now() + BACKFILL_RETRY_MS } : {}) });
@@ -5273,6 +5279,37 @@ export class MemoryObject extends DurableObject<Env> {
       );
       passed();
     });
+  }
+
+  /**
+   * Takes back what the pass over older notes did: its atoms go, the notes stay as they are, and what those
+   * atoms had replaced is current again. The pass is over for good. An atom somebody confirmed, gave a
+   * reason for or linked since is kept and counted.
+   */
+  async removeBackfill(client: Client): Promise<{ removed: number; kept: number }> {
+    this.userId(client);
+    this.ctx.storage.transactionSync(() => {
+      this.saveBackfill({ ...newBackfill(this.sql), done: true });
+      // A question that is under way counts as cut off, so its answer is not written.
+      this.dropThoughts();
+      this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
+    });
+    const all = this.atoms.backfilled().filter((a) => can(client, "write", a.scope));
+    const ids = all.filter((a) => !a.used).map((a) => a.id);
+    let removed = 0;
+    for (let i = 0; i < ids.length; i += BACKFILL_REMOVE) {
+      // Between two steps others get their turn, so what was used meanwhile is looked at again.
+      if (i > 0) await new Promise((next) => setTimeout(next, 0));
+      const step = this.atoms.backfilled(ids.slice(i, i + BACKFILL_REMOVE)).filter((a) => !a.used).map((a) => a.id);
+      this.ctx.storage.transactionSync(() => {
+        removed += this.atoms.forget(step);
+        this.dropThoughts();
+      });
+    }
+    const kept = all.length - removed;
+    this.audit(client, "atoms.backfill.remove", { removed, kept });
+    await this.kick();
+    return { removed, kept };
   }
 
   /** What changed since an audit row, as counts per class of work. Never content. */

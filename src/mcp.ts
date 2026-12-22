@@ -46,7 +46,7 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
   ): Promise<{ added: number; skipped: number; scope?: string; heldFor?: string }>;
-  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }>;
+  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }>;
   scopes(client: Client): Promise<string[]> | string[];
   /** Open loops (OPEN_LOOPS=on). */
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
@@ -677,6 +677,9 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (!res.deleted) throw new ToolError("nothing found with this id");
       if (res.episode) {
         return text(`Removed the excerpt ${id} from search. The conversation ${res.episode} still holds its text: forget that id to delete it for good.`, { episode: res.episode });
+      }
+      if (res.note) {
+        return text(`Removed ${id}, the fields that were added to an older note. The note ${res.note} still says the same: forget that id to delete it for good.`, { note: res.note });
       }
       const ends = res.receipt?.recoveryEnds;
       return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}`);

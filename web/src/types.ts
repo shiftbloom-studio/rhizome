@@ -216,6 +216,8 @@ export interface Atom {
   validTo: string | null;
   agent: string;
   provider: string;
+  /** What wrote it: an agent, the extraction, or "backfill" for fields added to an older note. */
+  producer: string;
   confirmations: number;
   accessCount: number;
   /** Every other field, each with its values. */

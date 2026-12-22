@@ -125,11 +125,12 @@ A note written with `remember` or `POST /v1/memory/notes` gets an atom in the sa
 
 Notes from before there were atoms get theirs in the background. The facts of older conversations are notes already, so those are not read again: a model gets up to 10 notes of one scope at a time, newest first, and adds the fields.
 
-- **Nothing counts twice.** The claim is the note as it stands. Trust, scope, date and `said_by` come from the note. Where an atom with the same claim exists, no second one is written, and it gains no confirmation and no trust. The usual rules for opposite claims hold. Reasons, alternatives and obstacles count only in words the note has.
+- **Nothing counts twice.** The claim is the note as it stands. Trust, scope, date and `said_by` come from the note. Where an atom with the same claim exists, no second one is written, and it gains no confirmation and no trust. The usual rules for opposite claims hold, so this can mark an atom that is there already as replaced or disputed. Reasons, alternatives and obstacles count only in words the note has.
 - **A dreamer goes first**, when it passed the exam question about fields and has nothing else to do. As long as such a dreamer came within `DREAMER_PATIENCE_HOURS`, the instance's own model is not asked.
 - **A small share of the day.** The instance's own model gets 4 questions per person and UTC day (`ATOM_BACKFILL_DAILY`), after 10 minutes without use, 10 minutes apart. It is not asked once 30 % of `AI_DAILY_NEURONS` are used. `ATOM_BACKFILL_DAILY=0` leaves the work to dreamers, `off` turns it off.
 - **It can stop anywhere.** The place is kept after every group. A group without a usable answer is passed over after three tries. When all notes were looked at, the pass is over for good.
 - Left out: notes of colleagues, imported mail and documents, Dreaming's summaries, notes over 1,000 characters, and notes in which the model finds no field. Forgetting the note takes the atom along.
+- **Taking it back.** These atoms have `producer: backfill`. Forgetting one keeps its note, and the answer names the note, because it still says the same. The explorer shows "Remove all added fields" on each of them, which is `DELETE /ui/api/atoms/backfill`: all of them go, the notes stay as they are, what they had replaced or disputed is as before, and the pass does not start again. An atom that somebody confirmed, gave a reason for or linked to another since is kept and counted.
 
 ## Reading
 

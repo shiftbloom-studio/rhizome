@@ -112,6 +112,73 @@ describe("the instance's own model", () => {
   });
 });
 
+describe("taking it back", () => {
+  const notes = () => all("SELECT * FROM items ORDER BY rowid");
+  const others = () => [all("SELECT id, claim, trust, state, superseded_by, valid_to, expired_at, confirmations FROM atoms WHERE producer != 'backfill' ORDER BY seq"), all("SELECT * FROM atom_links WHERE src NOT IN (SELECT id FROM atoms WHERE producer = 'backfill') ORDER BY src, dst"), all("SELECT * FROM cores ORDER BY id")];
+  const tabs = (valence: number) => ({ mode: "preference", frame: { subject: "shop", predicate: "prefers", object: "tabs" }, valence });
+  const several = Array.from({ length: 25 }, (_, i) => [`Note ${i} of the shop.`] as [string]);
+
+  it("removes every atom of the pass, keeps the notes, brings back what they replaced, and does not start again", async () => {
+    await old([...several, ["The shop avoids tabs."], ["The shop uses tabs."]]);
+    // Said before the note was, so the atom of the note replaces it.
+    for (const atom of [{ claim: "The shop prefers tabs.", ...tabs(1), time: { occurred_at: "2020-01-01T00:00:00Z" } }, { claim: "The shop uses tabs.", mode: "fact" }]) {
+      const res = await mo.recordAtoms(agent, { atoms: [atom], sessionId: "s1", scope: "profile" });
+      expect(res).toMatchObject({ ok: true });
+    }
+    reply = (user) => JSON.stringify({ notes: [...user.matchAll(/^\[(\d+)\].*: "(.*)"$/gm)].map((m) => ({ n: Number(m[1]), atom: m[2]!.includes("avoids") ? tabs(-1) : { topics: ["shop"] } })) });
+    const before = [notes(), others()];
+    await quiet(4);
+    expect(all("SELECT state FROM atoms WHERE claim = 'The shop prefers tabs.'")).toEqual([{ state: "superseded" }]);
+    const made = atoms().filter((a) => a.producer === "backfill").length;
+    expect(made).toBe(26);
+
+    expect(await mo.removeBackfill(web)).toEqual({ removed: made, kept: 0 });
+    expect([notes(), others()]).toEqual(before);
+    const questions = asked.length;
+    mo = new MemoryObject((mo as unknown as { ctx: never }).ctx, w.env as never);
+    await quiet(72);
+    expect([asked.length, notes(), others()]).toEqual([questions, ...before]);
+  });
+
+  it("does not write the answer to a question that was under way", async () => {
+    await old([["The shop uses tabs."]]);
+    const run = (w.env.AI as { run: (...a: unknown[]) => Promise<unknown> }).run;
+    let removed: unknown;
+    (w.env.AI as { run: unknown }).run = async (...a: unknown[]) => {
+      if ((a[1] as { messages?: unknown }).messages) removed ??= await mo.removeBackfill(web);
+      return run(...a);
+    };
+    await quiet(48);
+    expect([removed, asked.length, atoms()]).toEqual([{ removed: 0, kept: 0 }, 1, []]);
+  });
+
+  it("keeps an atom the person has confirmed since, and says so", async () => {
+    await old([["The shop uses tabs."], ["The shop opens at nine."]]);
+    await quiet(2);
+    const held = all("SELECT claim, mode, holder FROM atoms WHERE claim LIKE '%tabs%'")[0]!;
+    await mo.recordAtoms(agent, { atoms: [{ ...held, said_by_user: true }], sessionId: "s2", scope: "profile" });
+    expect(await mo.removeBackfill(web)).toEqual({ removed: 1, kept: 1 });
+    expect(atoms()).toMatchObject([{ claim: "The shop uses tabs.", trust: "user_explicit" }]);
+  });
+
+  it("keeps the note when one of them is forgotten, and names it", async () => {
+    const [id] = await old([["The shop uses tabs."]]);
+    await quiet(2);
+    const before = notes();
+    const atom = String(all("SELECT id FROM atoms")[0]!.id);
+    expect(await mo.forget(web, atom)).toEqual({ deleted: 1, note: id });
+    await quiet(48);
+    expect([atoms(), notes()]).toEqual([[], before]);
+  });
+
+  it("does not hold up the alarm when its state cannot be read", async () => {
+    await old([["The shop uses tabs."]]);
+    w.db.exec("INSERT INTO meta (key, value) VALUES ('atom_backfill', '{broken')");
+    now += HOUR;
+    await expect(mo.alarm()).resolves.toBeUndefined();
+  });
+});
+
 describe("a dreamer", () => {
   it("goes first, and the own model only takes over once it stayed away", async () => {
     await old([["The shop uses tabs."], ["A note of the shop.", "agent_inference", "project:shop"]], { DREAMERS: "on" });
