@@ -99,7 +99,7 @@ export interface AtomBatch {
 type Row = Record<string, SqlStorageValue>;
 
 /** Modes that say how things stand, so a later one can replace an earlier one. The others happened, or are open. */
-const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
+export const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
 const REASON_LIST = JSON.stringify(REASONS);
 /** Where an agent's reasons go when the person gives their own: `agent_rationale` and so on. */
 const AGENT = "agent_";
@@ -524,7 +524,22 @@ export class AtomStore {
   }
 
   private link(src: string, dst: string, rel: Relation | "depends_on", by: "agent" | "server", now: number): void {
-    this.sql.exec("INSERT OR IGNORE INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, ?, ?)", src, dst, rel, by, now);
+    // What an agent or the server says itself is no longer Dreaming's to take back.
+    this.sql.exec(
+      "INSERT INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (src, dst, rel) DO UPDATE SET set_by = excluded.set_by WHERE set_by = 'dreaming'",
+      src, dst, rel, by, now,
+    );
+  }
+
+  /** An atom leaves its scope: Dreaming only relates atoms of one scope, and its journal row would show the one in the other. */
+  unrelate(id: string): void {
+    this.sql.exec("DELETE FROM atom_links WHERE set_by = 'dreaming' AND (src = ?1 OR dst = ?1)", id);
+    this.dropJournal(id);
+  }
+
+  /** Takes an atom out of the dream journal: the rows quote it, or show it beside an atom of the scope it leaves. */
+  private dropJournal(id: string): void {
+    this.sql.exec("DELETE FROM dream_changes WHERE action = 'relate' AND (note = ?1 OR other = ?1)", id);
   }
 
   /** A name's entry in the vocabulary, or the entry it was folded into. */
@@ -553,6 +568,7 @@ export class AtomStore {
     if (!a) return;
     const twin = a.state === "active" ? this.sameClaim(scope, String(a.claim), String(a.mode), String(a.holder), Number(a.occurred_at)) : undefined;
     this.sql.exec("UPDATE atoms SET scope = ? WHERE id = ?", scope, id);
+    this.unrelate(id);
     if (twin) {
       this.sql.exec("UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?", String(twin.id), now, id);
       return;
@@ -715,6 +731,7 @@ export class AtomStore {
         this.sql.exec("UPDATE atoms SET state = 'active', superseded_by = NULL, expired_at = NULL, valid_to = CASE WHEN valid_to = ? THEN NULL ELSE valid_to END WHERE id = ?", closed, String(p.id));
       }
       this.sql.exec("DELETE FROM atoms WHERE id = ?", id);
+      this.dropJournal(id);
       deleted++;
     }
     for (const core of cores) {

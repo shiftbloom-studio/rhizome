@@ -6,6 +6,7 @@
 // sources. A cheap model files the notes in batches after extraction; the note text
 // stays the source of truth and a record is dropped whenever its note changes.
 // Everything here is pure; src/memory-object.ts wires it to SQLite and Workers AI.
+import { foreignNotice, quoted } from "./text";
 
 /** Fast instruct model, outside the paid models' per-minute limit. */
 export const DEFAULT_RECORDS_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
@@ -106,10 +107,10 @@ export function validateRecords(raw: unknown, notes: number): (TypedRecord | nul
 }
 
 /** The model's input: the vocabulary, then one line per note with its date. */
-export function recordsInput(vocabulary: string[], notes: { content: string; at: number }[]): string {
+export function recordsInput(vocabulary: string[], notes: { content: string; at: number; trust?: string }[]): string {
   const vocab = vocabulary.length ? vocabulary.join(", ") : "(none yet)";
   const lines = notes.map((n, i) => `${i}. (${new Date(n.at).toISOString().slice(0, 10)}) ${n.content.replace(/\s+/g, " ").slice(0, 600)}`);
-  return `Categories in use: ${vocab}\n\nNotes:\n${lines.join("\n")}`;
+  return `Categories in use: ${vocab}\n\n${foreignNotice(notes)}Notes:\n${lines.join("\n")}`;
 }
 
 /**
@@ -157,6 +158,7 @@ export interface RecordRow {
   date: string;
   /** The note itself, the row's source of truth. */
   content: string;
+  trust: string;
   status: string;
   /** Episodes the note was extracted from. */
   sources: string[];
@@ -191,7 +193,8 @@ export function aggregate(rows: RecordRow[], op: RecordOp): Record<string, unkno
 export function recordLine(r: RecordRow): string {
   const amount = r.quantity !== null ? ` · ${r.quantity}${r.unit ? ` ${r.unit}` : ""}` : "";
   const flag = r.status === "disputed" ? " · disputed" : "";
-  return `- ${r.date.slice(0, 10)} [${r.id}] (${r.type}${amount}${flag}) ${r.content}`;
+  const foreign = r.trust === "tool" ? " · tool" : "";
+  return `- ${r.date.slice(0, 10)} [${r.id}] (${r.type}${amount}${foreign}${flag}) ${quoted(r.content, r.trust)}`;
 }
 
 /** The section recall adds when a query asks for a kind of thing: every row on file, oldest first. */
