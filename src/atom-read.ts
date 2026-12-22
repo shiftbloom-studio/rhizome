@@ -55,7 +55,7 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
 
 /** The runs of one to three words in a query, in the comparison form of names, also without a plural s. */
 export function namesIn(query: string): string[] {
-  const words = fold(query).split(" ").map((w) => w.replace(/^[^\p{L}\p{N}@]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean).slice(0, 40);
+  const words = fold(query).split(" ").map((w) => /^.*[\p{L}\p{N}]/su.exec(w.replace(/^[^\p{L}\p{N}@]+/u, ""))?.[0] ?? "").filter(Boolean).slice(0, 40);
   const out = new Set<string>();
   for (let i = 0; i < words.length; i++) {
     for (let n = 1; n <= MAX_NAME_WORDS && i + n <= words.length; n++) {
