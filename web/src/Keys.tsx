@@ -95,7 +95,7 @@ export function Keys({ onNotice }: { onNotice: (msg: string) => void }) {
         <details>
           <summary className="small">{active.length} {active.length === 1 ? "key opens" : "keys open"} this memory</summary>
           <ul className="walls">{active.map(row)}</ul>
-          <p className="muted small">Connectors you allowed yourself on the consent page are not listed here.</p>
+          <p className="muted small">Connectors you allowed yourself on the consent page are under "connected agents".</p>
         </details>
       )}
     </section>
