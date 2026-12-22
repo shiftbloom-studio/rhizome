@@ -12,6 +12,7 @@ import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type 
 import { MAX_NODES } from "./map";
 import { FINDINGS, isFindingKind } from "./checklist";
 import { isValidScope, type Client } from "./scopes";
+import { disconnect, listConnections } from "./oauth";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
 import { changeShare, endShare, findColleague, listShares, openShare, previewShare, readShare, shareActivity, sharingEnabled } from "./shares";
@@ -584,3 +585,10 @@ explorer.post("/shared/:id/search", async (c) => {
   if (!query) return json(c, 400, "query is required");
   return shared(c, { kind: "search", query, limit: typeof b?.limit === "number" ? b.limit : undefined });
 });
+
+// The agents this person allowed on the consent page. They can disconnect their own; nobody else's exists here.
+explorer.get("/connections", async (c) => c.json({ connections: await listConnections(c.env, c.get("client").userId) }));
+
+explorer.delete("/connections/:id", async (c) =>
+  (await disconnect(c.env, c.get("client").userId, c.req.param("id"))) ? c.json({ disconnected: true }) : json(c, 404, "no such connection"),
+);
