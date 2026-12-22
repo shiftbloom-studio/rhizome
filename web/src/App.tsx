@@ -18,6 +18,7 @@ import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
 import { Sharing } from "./Sharing";
+import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import viewerHtml from "./viewer.html?raw";
@@ -114,6 +115,8 @@ export function App() {
   const [depth, setDepth] = useState(opened.depth ?? 0);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
+  const [checking, setChecking] = useState<{ scope: string | null } | null>(null);
   const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
@@ -387,6 +390,7 @@ export function App() {
     try {
       const { changes } = await api.dreams();
       setJournal({ changes, more: changes.length === DREAMS_PAGE });
+      setChecking(null);
       setSelected(null);
       setResult(null);
     } catch (err) {
@@ -414,8 +418,17 @@ export function App() {
       setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const toggleChecklist = () => {
+    const projects = scopes?.filter((s) => s.startsWith("project:"));
+    setChecking(checking ? null : { scope: projects?.length === 1 ? projects[0]! : null });
+    setJournal(null);
+    setImporting(null);
+    setSelected(null);
+    setResult(null);
+  };
   const openFolder = (picked: { name: string; files: Picked[] }) => {
     setImporting(picked);
+    setChecking(null);
     setJournal(null);
     setSelected(null);
     setResult(null);
@@ -576,7 +589,7 @@ export function App() {
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result || journal)}
+            rightPanel={Boolean(selected || result || journal || checking)}
             depth={depth}
             onDepthChange={setDepth}
             marking={Boolean(shown?.since)}
@@ -620,6 +633,7 @@ export function App() {
         <div className="who">
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
           <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
+          {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
             ref={folderInput}
@@ -753,6 +767,19 @@ export function App() {
             </dl>
           </section>
         )}
+        {(me.scopes ?? []).some((s) => s.startsWith("project:")) && (
+          <section>
+            <h2 className="label">before you hand over</h2>
+            <p className="muted small">See what somebody else would find in one of your projects, and what is still only in your head.</p>
+            <button
+              className="btn ghost"
+              aria-pressed={checking !== null}
+              onClick={toggleChecklist}
+            >
+              {checking ? "Close the checklist" : "Look through a project"}
+            </button>
+          </section>
+        )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
@@ -796,6 +823,20 @@ export function App() {
       )}
 
       {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onAnswerReason={answerReason} onClose={() => setJournal(null)} />}
+
+      {checking && !selected && !result && !journal && (
+        <Checklist
+          scope={checking.scope}
+          onScope={(scope) => setChecking({ scope })}
+          onSelect={setSelected}
+          onChanged={(msg) => {
+            setNotice(msg);
+            void load();
+          }}
+          onError={setNotice}
+          onClose={() => setChecking(null)}
+        />
+      )}
 
       {selected && (
         <DetailPanel

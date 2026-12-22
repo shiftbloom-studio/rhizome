@@ -302,3 +302,31 @@ export interface DreamChange {
   /** A question the person can still answer here. */
   can_answer?: boolean;
 }
+
+/** The holder's checklist for one project (src/checklist.ts). */
+export type FindingKind = "name" | "why" | "reported" | "loop" | "reason" | "quiet" | "conflict";
+
+export interface Finding {
+  kind: FindingKind;
+  /** The id of the note or loop it is about, or the name in small letters. */
+  ref: string;
+  text: string;
+  /** Names: how many notes use it. */
+  notes?: number;
+  /** A quiet project: the date of its newest note. */
+  at?: string;
+  /** Contradictions: the other note. */
+  other?: { id: string; text: string };
+}
+
+export interface ChecklistPage {
+  projects: string[];
+  project: {
+    scope: string;
+    finds: { notes: number; decisions: number; topics: string[]; from: string | null; to: string | null };
+    /** Set when the lists were made from the newest notes only. */
+    newest?: number;
+    lists: Record<"names" | "source" | "open" | "conflict", { items: Finding[]; more: boolean }>;
+    settled: { kind: FindingKind; ref: string; text: string; as: "handed" | "dismissed"; why: string | null; at: string }[];
+  } | null;
+}

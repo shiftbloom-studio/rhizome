@@ -62,6 +62,7 @@ import {
   type WireThought,
   type WorkClass,
 } from "./thoughts";
+import { CHECKLIST, checklist, findingText, FINDINGS, type FindingKind, isNamed, MAX_FINDINGS, nameKey, settledKey } from "./checklist";
 import { DUE_SHOWN, dueSection, isLoopId, isValidDue, LOOP_PREFIX, loopsEnabled, MAX_OPEN_LOOPS, type DueLoop } from "./loops";
 import {
   assignFactKeys,
@@ -520,7 +521,11 @@ interface Pin {
 /** "import" is no dreaming: a folder a person brought in, listed in the journal so it can be taken back. */
 /** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
 /** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
+/** "missing" is what the person set aside on their checklist (src/checklist.ts). The journal does not list it. */
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing";
+
+/** What the person does with a finding of their checklist; `reopen` takes "handed" and "dismissed" back. */
+export type Settle = { do: "answer"; text: string } | { do: "hand" } | { do: "dismiss"; why: string } | { do: "reopen" };
 
 /** The person's answer when a reason of a decision changed: it stands as it is, or it reads differently now. */
 export type ReasonAnswer = { answer: "keep" } | { answer: "revise"; content: string };
@@ -608,7 +613,7 @@ export function sameText(a: unknown, b: unknown): boolean {
 }
 
 /** The export sections that come page by page beside exportPage (see exportSection). */
-export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger", "chain"] as const;
+export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"] as const;
 export type ExportSection = (typeof EXPORT_SECTIONS)[number];
 export const isExportSection = (s: string | undefined): s is ExportSection => (EXPORT_SECTIONS as readonly (string | undefined)[]).includes(s);
 
@@ -785,6 +790,7 @@ export class MemoryObject extends DurableObject<Env> {
     const colon = key.indexOf(":");
     const kind = key.slice(0, colon) as ChainKind;
     const id = key.slice(colon + 1);
+    if (kind === "atom") return { kind, id, row: this.atoms.chained(id) };
     const cols = [...CHAIN_FIELDS[kind], ...(kind === "item" ? ["author"] : [])].join(", ");
     let row: Record<string, unknown> | undefined;
     if (kind === "block") {
@@ -1033,6 +1039,8 @@ export class MemoryObject extends DurableObject<Env> {
                 AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'item:' || i.id))
            + (SELECT COUNT(*) FROM episodes e WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'episode:' || e.id)
                 AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'episode:' || e.id))
+           + (SELECT COUNT(*) FROM atoms a WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'atom:' || a.id)
+                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'atom:' || a.id))
            + (SELECT COUNT(*) FROM blocks b WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'block:' || b.scope || char(10) || b.label)
                 AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'block:' || b.scope || char(10) || b.label)) AS n`,
         )
@@ -1242,7 +1250,7 @@ export class MemoryObject extends DurableObject<Env> {
     };
 
     const errors: AtomError[] = [];
-    const atoms: { atom: NormalAtom; scope: string }[] = [];
+    const atoms: { atom: NormalAtom; scope: string; /** Where it was meant to go, when a wall keeps it. */ wanted?: string }[] = [];
     const refs = new Set<string>();
     if (!input.atoms.length || input.atoms.length > MAX_ATOMS) return { ok: false, errors: [{ atom: -1, field: "atoms", message: `must be a list of 1 to ${MAX_ATOMS}` }] };
     const inUse = new Set(activeFields(registry.registry).map((f) => f.key));
@@ -1276,7 +1284,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (errors.length) return { ok: false, errors: errors.slice(0, MAX_ATOMS) };
     for (const a of atoms) {
       const project = a.atom.values.find((v) => v.field === "project");
-      a.scope = keepInside(a.scope, project?.kind === "name" ? project.text : undefined);
+      const inside = keepInside(a.scope, project?.kind === "name" ? project.text : undefined);
+      if (inside !== a.scope) a.wanted = a.scope;
+      a.scope = inside;
     }
     const blocked = atoms.findIndex((a) => !can(client, "write", a.scope));
     if (blocked >= 0) return { ok: false, errors: [{ atom: blocked, field: "scope", message: `it has to stay behind a wall, and this connection may not write to ${atoms[blocked]!.scope}` }] };
@@ -1292,6 +1302,11 @@ export class MemoryObject extends DurableObject<Env> {
         { client, atoms, registry, producer: "agent", machine: connectionName(client), session: input.sessionId, model: input.model, episode, now },
         (to) => this.linkTarget(client, to),
       );
+      // Kept behind a wall: the person can release it to where it was meant to go, as with a note.
+      out.forEach((w, i) => {
+        const wanted = atoms[i]!.wanted;
+        if (wanted !== undefined && w.outcome !== "same" && w.outcome !== "past") this.hold(w.id, w.scope, wanted, "record", now);
+      });
       const count = (o: string) => out.filter((w) => w.outcome === o).length;
       this.audit(client, "atoms.add", { ids: out.filter((w) => w.outcome !== "same").map((w) => w.id), same: count("same"), replaced: count("update"), disputed: count("contradiction") });
       this.queueAtomVectors();
@@ -2213,12 +2228,12 @@ export class MemoryObject extends DurableObject<Env> {
       this.relocate(plan.notes, plan.rollups, from, "profile", now);
       for (const c of plan.conversations) this.placeEpisode(c.id, shelf, now);
       this.sql.exec("UPDATE atoms SET scope = 'profile' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
-      // The person decided where a held note goes, so nothing is left to ask.
+      // The person decided where a held note or atom goes, so nothing is left to ask.
       const held = this.sql
         .exec(
           `UPDATE promotions SET state = CASE WHEN to_scope = 'profile' THEN 'released' ELSE 'dismissed' END, decided_at = ?
            WHERE state = 'held' AND item_id IN (SELECT value FROM json_each(?)) RETURNING seq`,
-          now, JSON.stringify(plan.notes),
+          now, JSON.stringify([...plan.notes, ...plan.atoms]),
         )
         .toArray()
         .map((r) => Number(r.seq));
@@ -2249,6 +2264,9 @@ export class MemoryObject extends DurableObject<Env> {
     const scope = String(row.scope);
     if (!scope.startsWith("project:")) return { why: "only a note of a project can be moved to the profile" };
     for (const s of [scope, "profile"]) if (!can(client, "write", s)) throw new ForbiddenError(s);
+    // What a colleague wrote stays in the project, also as an earlier wording or a merged duplicate: all of it would move along.
+    const foreign = this.sql.exec("SELECT 1 FROM items WHERE author IS NOT NULL AND id IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify(versionsOf(this.sql, id, scope)));
+    if (foreign.toArray().length) return { why: "only the person who wrote a note can move it to their profile" };
     return scope;
   }
 
@@ -2554,8 +2572,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
    * conversations as they were saved, `audit` is this memory's own log, `links` the typed edges
-   * between notes and conversations, `dreams` the dream journal and `ledger` which connector was
-   * given which memory. `after` is the `next` of the page before.
+   * between notes and conversations, `dreams` the dream journal, `ledger` which connector was
+   * given which memory and `atoms` the claims with typed fields (docs/atoms.md). `after` is the `next` of the page before.
    */
   async exportSection(client: Client, section: ExportSection, after = "", limit?: number) {
     this.userId(client);
@@ -2569,6 +2587,10 @@ export class MemoryObject extends DurableObject<Env> {
         ...(after === "" ? { seals: this.chainSeals() } : {}),
         next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
       };
+    }
+    if (section === "atoms") {
+      const page = this.atoms.page(Number(after) || 0, size(500, 2000), (s) => can(client, "read", s));
+      return { atoms: page.atoms, ...(after === "" ? { registries: this.atoms.registries() } : {}), next: page.next };
     }
     if (section === "links") {
       // A link leaves only when the client may read both ends; an end that no longer exists counts as unreadable.
@@ -2596,6 +2618,8 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         dreams: rows
           .filter((r) => can(client, "read", String(r.scope)) && this.reasonReadable(client, r))
+          // What the person set aside on their checklist is for them alone, not for their agents.
+          .filter((r) => r.action !== CHECKLIST || client.id.startsWith("web:"))
           .map((r) => ({
             seq: Number(r.seq), at: iso(r.at), run: r.run == null ? null : Number(r.run), action: String(r.action) as DreamAction,
             state: String(r.state), note: String(r.note), other: r.other == null ? null : String(r.other), scope: String(r.scope),
@@ -3076,7 +3100,7 @@ export class MemoryObject extends DurableObject<Env> {
     return last.scope;
   }
 
-  private hold(itemId: string, fromScope: string, toScope: string, via: "extraction" | "remember" | "import", now: number): void {
+  private hold(itemId: string, fromScope: string, toScope: string, via: "extraction" | "remember" | "import" | "record", now: number): void {
     this.sql.exec(
       "INSERT INTO promotions (item_id, from_scope, to_scope, via, created_at) VALUES (?, ?, ?, ?, ?)",
       itemId, fromScope, toScope, via, now,
@@ -3186,14 +3210,15 @@ export class MemoryObject extends DurableObject<Env> {
       }));
   }
 
-  /** Facts kept inside a wall that wanted to go elsewhere, oldest first. Forgotten notes drop out. */
+  /** Facts kept inside a wall that wanted to go elsewhere, oldest first. Forgotten notes and atoms drop out. */
   listHeld(client: Client) {
     this.userId(client);
     return this.sql
       .exec(
-        `SELECT p.seq, p.item_id, p.from_scope, p.to_scope, p.via, p.created_at, i.content, i.note_kind, i.status FROM promotions p
-         JOIN items i ON i.id = p.item_id
-         WHERE p.state = 'held' ORDER BY p.seq LIMIT 500`,
+        `SELECT p.seq, p.item_id, p.from_scope, p.to_scope, p.via, p.created_at,
+                COALESCE(i.content, a.claim) AS content, COALESCE(i.note_kind, a.mode) AS note_kind, COALESCE(i.status, a.state) AS status
+         FROM promotions p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN atoms a ON a.id = p.item_id
+         WHERE p.state = 'held' AND (i.id IS NOT NULL OR a.id IS NOT NULL) ORDER BY p.seq LIMIT 500`,
       )
       .toArray()
       .map((r) => ({
@@ -3217,7 +3242,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const row = this.sql
       .exec(
-        "SELECT p.item_id, p.from_scope, p.to_scope, i.scope FROM promotions p JOIN items i ON i.id = p.item_id WHERE p.seq = ? AND p.state = 'held'",
+        "SELECT p.item_id, p.from_scope, p.to_scope, COALESCE(i.scope, a.scope) AS scope FROM promotions p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN atoms a ON a.id = p.item_id WHERE p.seq = ? AND p.state = 'held' AND (i.id IS NOT NULL OR a.id IS NOT NULL)",
         id,
       )
       .toArray()[0];
@@ -3227,10 +3252,11 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", scope)) throw new ForbiddenError(scope);
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
-      if (decision === "release" && String(row.scope) !== scope) {
+      if (decision === "release" && isAtomId(itemId)) this.atoms.move(itemId, scope, now);
+      else if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
-        // Questions about the decision's reasons are read and answered where the decision is.
-        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action = 'reason'", scope, itemId);
+        // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
+        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", itemId, now);
       }
@@ -3492,6 +3518,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM loops WHERE id = ?", id);
+      this.dropJournalOf(id);
       this.audit(client, "forget.loop", { id });
     });
     return { deleted: 1 };
@@ -5320,6 +5347,10 @@ export class MemoryObject extends DurableObject<Env> {
   /** Forgotten memories take the names only they mentioned with them. */
   private dropOrphanEntities(): void {
     this.sql.exec("DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM mentions)");
+    // A name on the checklist goes once nothing in its project uses it any more.
+    for (const c of this.sql.exec("SELECT seq, scope, note FROM dream_changes WHERE action = ? AND json_extract(detail, '$.kind') = 'name'", CHECKLIST).toArray()) {
+      if (!isNamed(this.sql, String(c.scope), String(c.note))) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
+    }
   }
 
   /** Removes derived rows of an item or episode before it is deleted. */
@@ -7084,6 +7115,89 @@ export class MemoryObject extends DurableObject<Env> {
     return { reasons, questions };
   }
 
+  /**
+   * The person's own checklist for one project (src/checklist.ts): what somebody else would find
+   * there, and what they would miss. Without a scope, the project with the newest note.
+   */
+  checklist(client: Client, scope?: string, limit = FINDINGS) {
+    this.userId(client);
+    const newest = (s: string) => Number(this.sql.exec("SELECT MAX(t_event) AS t FROM items WHERE scope = ?", s).toArray()[0]?.t ?? 0);
+    const projects = this.scopes(client).filter((s) => s.startsWith("project:"));
+    const chosen = scope ?? projects.map((s) => ({ s, t: newest(s) })).sort((a, b) => b.t - a.t)[0]?.s;
+    if (chosen === undefined) return { projects, project: null };
+    if (!projects.includes(chosen)) return null;
+    const asked = this.sql
+      .exec("SELECT * FROM dream_changes WHERE action = 'reason' AND state = 'asked' AND scope = ? ORDER BY seq", chosen)
+      .toArray()
+      .filter((c) => this.reasonReadable(client, c) && this.reasonOpen(c))
+      .map((c) => String(c.note));
+    const size = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : FINDINGS, 1), MAX_FINDINGS);
+    return { projects, project: checklist(this.sql, chosen, { limit: size, loops: loopsEnabled(this.flagEnv()), asked: [...new Set(asked)], now: Date.now() }) };
+  }
+
+  /**
+   * The person settles one finding. An answer becomes a note typed by them, in the same project; an
+   * answer to an open loop closes it, and one to a decision without a reason becomes its reason.
+   */
+  async settleFinding(client: Client, scope: string, kind: FindingKind, given: string, input: Settle): Promise<{ settled: true; note?: string } | { settled: false; why: string } | null> {
+    this.userId(client);
+    if (!scope.startsWith("project:") || !can(client, "read", scope)) return null;
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    const ref = kind === "name" ? nameKey(given) : given;
+    const now = Date.now();
+    const clear = () => {
+      for (const c of this.sql.exec("SELECT seq, detail FROM dream_changes WHERE action = ? AND scope = ? AND note = ?", CHECKLIST, scope, ref).toArray()) {
+        const was = (JSON.parse(String(c.detail)) as { kind: FindingKind }).kind;
+        if (settledKey(was, ref) === settledKey(kind, ref)) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
+      }
+    };
+    if (input.do === "reopen") {
+      // Setting a finding aside or taking that back changes no memory and is for the person alone, so the activity log says nothing of it.
+      this.ctx.storage.transactionSync(clear);
+      return { settled: true };
+    }
+    const about = findingText(this.sql, scope, kind, ref);
+    if (about === null) return { settled: false, why: "this is no longer open" };
+    const keep = (state: "answered" | "handed" | "dismissed", why: string | null, refs: string[]) => {
+      clear();
+      this.sql.exec(
+        "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, NULL, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)",
+        now, CHECKLIST, ref, scope, why, JSON.stringify({ kind }), JSON.stringify(refs), state,
+      );
+    };
+    const self = kind === "name" ? [] : [ref];
+    if (input.do !== "answer") {
+      this.ctx.storage.transactionSync(() => keep(input.do === "hand" ? "handed" : "dismissed", input.do === "dismiss" ? input.why : null, self));
+      return { settled: true };
+    }
+    // The other kinds are answered on the note itself: Confirm, or Keep and Revise.
+    if (kind !== "name" && kind !== "why" && kind !== "loop" && kind !== "quiet") return { settled: false, why: "this one is answered on the note itself" };
+    const words = input.text.trim();
+    if (!words) throw new Error("the answer is empty");
+    const made = newId();
+    const content =
+      kind === "name" && !nameKey(words).includes(ref) ? `${given.trim()}: ${words}`
+      // A loop's text is gone from the open list once it is closed, so its answer carries the question.
+      : kind === "loop" ? `${about}\n\n${words}`
+      : words;
+    this.ctx.storage.transactionSync(() => {
+      this.insertNote(client, made, { scope, content, kind: "note", trust: "user_explicit" }, now);
+      if (kind === "why") {
+        this.link(made, ref, "supports", 1, now);
+        this.askAboutReasons(ref, now);
+      }
+      if (kind === "loop") this.sql.exec("UPDATE loops SET closed_at = ?, closed_by = ?, outcome = ? WHERE id = ?", now, client.id, words, ref);
+      // A closed loop and a project with a new note are settled by that. The others are remembered, as long as the answer exists.
+      if (kind === "name" || kind === "why") keep("answered", null, [...self, made]);
+      else clear();
+      // Logged like any other note and closed loop, not as an answer to a finding.
+      this.audit(client, "note.add", { id: made, scope });
+      if (kind === "loop") this.audit(client, "loop.close", { id: ref });
+    });
+    await this.kick();
+    return { settled: true, note: made };
+  }
+
   /** The person rewrites a note: their words take its place, and the old note stays in the history. Decisions that rest on it are asked about. */
   async revise(client: Client, id: string, content: string): Promise<{ revised: true; note: string } | { revised: false; why: string } | null> {
     this.userId(client);
@@ -7347,7 +7461,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
     return this.sql
-      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null)
+      .exec("SELECT * FROM dream_changes WHERE (?1 IS NULL OR seq < ?1) AND action != ?2 ORDER BY seq DESC", before !== undefined && Number.isFinite(before) ? before : null, CHECKLIST)
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
       .slice(0, n)

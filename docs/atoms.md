@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: agents can write atoms once `ATOMS=on` is set. It is off by default because recall, `get_context`, the ledger, dreaming and the export do not read atoms yet. Notes work as before either way.
+State: agents can write atoms once `ATOMS=on` is set. It is off by default because recall, `get_context`, the ledger and dreaming do not read atoms yet. Walls, the touch log, the write chain and the export cover them. Notes work as before either way.
 
 ## Fields
 
@@ -85,7 +85,7 @@ curl -X POST https://memory.example.com/v1/memory/atoms \
   }'
 ```
 
-`context` (`machine`, `agent`, `project`, `repo`) holds for every atom that does not say otherwise. A `transcript` (`messages` or `text`) is kept as a conversation, and the atoms name it as their source. Without a `machine`, atoms get the label of the API key or the name of the connection; `get_context` tells the agent that name. Walls hold: what a conversation inside a wall or a walled project shows stays in it, and the answer says so in `walled`.
+`context` (`machine`, `agent`, `project`, `repo`) holds for every atom that does not say otherwise. A `transcript` (`messages` or `text`) is kept as a conversation, and the atoms name it as their source. Without a `machine`, atoms get the label of the API key or the name of the connection; `get_context` tells the agent that name. Walls hold: what a conversation inside a wall or a walled project shows stays in it, and the answer says so in `walled`. The explorer lists such an atom with the held notes. When the person releases it, it moves to where it was meant to go and is settled there by the rules below.
 
 The answer has one entry per atom with its `id`, `scope` and `outcome`. No model is asked for it, so the rules are narrow, and they only look within one scope:
 
@@ -110,4 +110,6 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 - `contexts`: each combination of context slots once.
 - `cores`, `core_flips`: what claims are about (holder, subject, predicate), where that stands now, and when it changed. Cores span scopes, so nothing from them may be shown without checking the scope of the atom behind it.
 
-Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes.
+Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it, and move them to another scope only through `AtomStore.move`. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes.
+
+Every write, change and deletion of an atom is in the touch log (`src/touches.ts`) and in the write chain ([write-chain.md](write-chain.md)). `GET /v1/memory/export?section=atoms` pages through atoms with their fields and links; the first page also has the registries they were written under. Cores are not exported: they are worked out from the atoms and span scopes.
