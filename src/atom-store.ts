@@ -93,6 +93,8 @@ export interface AtomBatch {
   read?: string;
   /** The conversation it is written from, when the caller has a handle for it. */
   conversation?: string;
+  /** Fields for notes that were there already: nothing is said anew, so nothing is confirmed by it. */
+  backfill?: true;
   now: number;
 }
 
@@ -190,7 +192,7 @@ export class AtomStore {
 
     const repeat = this.sameClaim(scope, c.claim, c.mode, holder.text, occurredAt);
     if (repeat) {
-      this.confirm(repeat, trust, b, a);
+      if (!b.backfill) this.confirm(repeat, trust, b, a);
       return { ...ref, id: String(repeat.id), scope, outcome: "same" };
     }
 
@@ -225,7 +227,7 @@ export class AtomStore {
     }
     if (core === null) return { ...ref, id, scope, outcome: "new" };
     // The writer had been given atoms about the same thing: what it says now is not independent of them.
-    for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
+    if (!b.backfill) for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
     const settled = this.settle(stand, core, scope, now);
     this.foldCore(core, stand);
     return { ...ref, id, scope, ...settled };

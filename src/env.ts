@@ -117,6 +117,12 @@ export interface Env {
    * flag in stem, src/flags.ts); "off" turns both off and keeps what is stored.
    */
   ATOMS?: string;
+  /**
+   * Notes from before there were atoms get theirs in the background (src/atom-backfill.ts): how many
+   * questions, of up to 10 notes each, the instance's own model gets per person and UTC day.
+   * Default: 4 (about 1,000 neurons). "0": only a dreamer does it. "off": nobody does.
+   */
+  ATOM_BACKFILL_DAILY?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
   RECORDS_MODEL?: string;
   /**

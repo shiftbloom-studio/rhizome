@@ -16,10 +16,11 @@ export const DEFAULT_DAILY_NEURONS = 8_000;
 
 /**
  * Who asks, and how much of the limit they may use up. Chat models stop first, so vectors can still be
- * made for what was written, and the last part is for search alone.
+ * made for what was written, and the last part is for search alone. Work on older notes ("backfill",
+ * src/atom-backfill.ts) only starts while half of the day's volume is left.
  */
-export type AiLane = "chat" | "index" | "search";
-const SHARE: Record<AiLane, number> = { chat: 0.85, index: 0.95, search: 1 };
+export type AiLane = "backfill" | "chat" | "index" | "search";
+const SHARE: Record<AiLane, number> = { backfill: 0.5, chat: 0.85, index: 0.95, search: 1 };
 
 /** Search takes neurons in small lots, so that most searches do not wait for the control database. */
 export const SEARCH_LOT = 40;
