@@ -4,7 +4,7 @@
 // MemoryObject. All memory logic lives in the Durable Object.
 
 import { Hono, type Context } from "hono";
-import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
+import { authenticate, createClient, createKey, createUser, grantsProblem, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
@@ -265,6 +265,10 @@ admin.post("/users", async (c) => {
 admin.post("/clients", async (c) => {
   const b = await body<{ userId?: string; name?: string; agent?: string; provider?: string; grants?: Grants; label?: string; expiresAt?: number | string }>(c);
   if (!b.userId || !b.agent || !b.provider) throw new HttpError(400, "userId, agent and provider are required");
+  if (b.grants != null) {
+    const problem = grantsProblem(b.grants);
+    if (problem) throw new HttpError(400, problem);
+  }
   const grants = b.grants ? parseGrants(JSON.stringify(b.grants)) : undefined;
   if (grants) for (const p of [...grants.read, ...grants.write]) if (!validGrantPattern(p)) throw new HttpError(400, `invalid grant pattern: ${p}`);
   const created = await createClient(c.env, {
