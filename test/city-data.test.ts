@@ -3,6 +3,7 @@
 // opening a district neither loses a note someone asked for nor moves a scope or a topic.
 import { describe, expect, it } from "vitest";
 import { cityGraph, isCity, toCity, unitOf } from "../web/src/cityData";
+import { readCity } from "../web/src/readings";
 import type { GraphNode, MapCell } from "../web/src/types";
 
 const NOW = Date.UTC(2026, 11, 17);
@@ -46,5 +47,12 @@ describe("a large memory's map", () => {
     expect(open.regions.filter((r) => !open.buildings.has(r.id))).toEqual(closed.regions);
     expect(open.nodes.find((n) => n.id === "needle")?.region).toBe("scope:project:b/e1");
     expect(open.nodes.find((n) => n.id === "n1")?.region).toBe("scope:project:a/e1#fact");
+  });
+
+  it("names the few notes the person typed, also where they are too few for a mark", () => {
+    const all = cells().map((c) => ({ ...c, said: { user: c.level === "scope" ? 3 : 0, file: 0, agent: c.notes - (c.level === "scope" ? 3 : 0) } }));
+    const marks = cityGraph(all, null, [], NOW);
+    const legend = readCity(marks, marks, all, "said", NOW).swatches.map((s) => [s.key, s.count, Boolean(s.about)]);
+    expect(legend).toEqual([["said-user", 6, false], ["said-agent", 1_999_994, false]]);
   });
 });

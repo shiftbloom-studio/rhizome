@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: agents can write atoms once `ATOMS=on` is set. It is off by default because recall, `get_context`, the ledger, dreaming and the export do not read atoms yet. Notes work as before either way.
+State: agents can write atoms once `ATOMS=on` is set. It is off by default. While it is on, recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
 
 ## Fields
 
@@ -87,7 +87,7 @@ curl -X POST https://memory.example.com/v1/memory/atoms \
 
 The [Claude Code plugin](../hooks/claude-code/README.md) does this by itself when a session ends or is compacted.
 
-`context` (`machine`, `agent`, `project`, `repo`) holds for every atom that does not say otherwise. A `transcript` (`messages` or `text`) is kept as a conversation, and the atoms name it as their source. Without a `machine`, atoms get the label of the API key or the name of the connection; `get_context` tells the agent that name. Walls hold: what a conversation inside a wall or a walled project shows stays in it, and the answer says so in `walled`.
+`context` (`machine`, `agent`, `project`, `repo`) holds for every atom that does not say otherwise. A `transcript` (`messages` or `text`) is kept as a conversation, and the atoms name it as their source. Without a `machine`, atoms get the label of the API key or the name of the connection; `get_context` tells the agent that name. Walls hold: what a conversation inside a wall or a walled project shows stays in it, and the answer says so in `walled`. The explorer lists such an atom with the held notes. When the person releases it, it moves to where it was meant to go and is settled there by the rules below.
 
 The answer has one entry per atom with its `id`, `scope` and `outcome`. No model is asked for it, so the rules are narrow, and they only look within one scope:
 
@@ -101,15 +101,30 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 
 `DELETE /v1/memory/items/:id` and the MCP tool `forget` take atom ids. What a forgotten atom had replaced becomes current again. Vectors are made in the background; with `MODELS=off` there are none, and everything else works.
 
+## Reading
+
+`recall` finds atoms in three ways: by the words of the claim, by names in their fields (a tool, a machine, a project the query mentions) and by meaning, comparing the latest 5,000 vectors exactly. Up to 12 atoms join the candidates. They take no candidate place from notes and excerpts, but they do share the token budget with them. The recall step is called `atoms`.
+
+- A result has `kind: "atom"`, the mode as `noteKind`, the bare `claim`, and `content` with the claim and the short fields it does not say itself, such as `(outcome: failure; machine: laptop)`.
+- `asOf` answers with what held then, also with atoms replaced since. `from`/`to` go by when it happened.
+- A note that rhizome split into atoms gives its place to them. When a note and an atom say the same, only the more trusted one is told. Only wording counts for that, because opposite claims are close in meaning.
+- An atom is shown only when the client may read the scope of the atom itself. Cores are never read for an answer.
+- `get_context` takes only what stands: preferences, rules, facts, decisions and the like. Events, and everything that is over, disputed or confidential, is left to recall. Atoms first get at most half of the room, so many of them do not push the notes out.
+- The ledger remembers who was given an atom and tells them once when it is replaced or deleted.
+
+When an agent records a claim after it was given another atom on the same matter in that conversation, the server links the two with `depends_on`. A claim that an agent only hands back is no confirmation, unless the person said it.
+
 ## Store
 
 - `atoms`: one row per atom, core fields as columns. `state` says whether it is current; `status` is a field of its own.
 - `atom_values`: every other field as rows, a name, a number or a text. Core fields that are names (`holder`, `machine`, `agent`) have a row here too, so all names can be joined the same way.
 - `vocab`: every name once, so spellings of one thing can be folded together.
-- `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`).
+- `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`), and `depends_on`, which only the server sets.
 - `atom_vectors`: the claim and the frame as int8 vectors. `atoms_fts`: full text over claims.
 - `atom_registry`: every registry an atom was written under, by its version.
 - `contexts`: each combination of context slots once.
 - `cores`, `core_flips`: what claims are about (holder, subject, predicate), where that stands now, and when it changed. Cores span scopes, so nothing from them may be shown without checking the scope of the atom behind it.
 
-Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes.
+Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it, and move them to another scope only through `AtomStore.move`. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes.
+
+Every write, change and deletion of an atom is in the touch log (`src/touches.ts`) and in the write chain ([write-chain.md](write-chain.md)). `GET /v1/memory/export?section=atoms` pages through atoms with their fields and links; the first page also has the registries they were written under. Cores are not exported: they are worked out from the atoms and span scopes.

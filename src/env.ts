@@ -78,7 +78,7 @@ export interface Env {
   /**
    * "on": feature flags from stem (src/flags.ts). Needs the STEM binding. Flag vars that are not set take the
    * value an operator set on stem's Flags page for this app: ledger, standing-orders, open-loops,
-   * dispute-resolution, dreaming, records. Default: off (then those vars, when unset, are on).
+   * dispute-resolution, dreaming, records, sharing. Default: off (then those vars, when unset, are on).
    */
   STEM_FLAGS?: string;
   /** PostHog project API key (phc_...). Set as a secret or deploy variable, never committed. */
@@ -95,13 +95,19 @@ export interface Env {
    */
   RECORDS?: string;
   /**
+   * "on": a person can open one project of their memory to one named colleague until a date, read-only
+   * (src/shares.ts, docs/sharing.md). Default: on (unset follows the flag in stem, src/flags.ts); "off"
+   * closes every share and hides the feature.
+   */
+  SHARING?: string;
+  /**
    * Which fields atoms have (src/atoms.ts, docs/atoms.md): a JSON object laid over the shipped default.
    * An override in the control database's settings wins. Default: the shipped fields.
    */
   ATOM_FIELDS?: string;
   /**
    * "on": agents can write atoms (src/atoms.ts), with the MCP tool `record` and POST /v1/memory/atoms.
-   * Default: off, because recall does not read atoms yet.
+   * Recall and get_context then read them beside the notes. Default: off.
    */
   ATOMS?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */

@@ -54,6 +54,8 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .search input::placeholder { color: var(--ink40); }
 .search kbd { font: 11px var(--mono); color: var(--ink40); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 .who { display: flex; align-items: center; gap: 14px; }
+/* For what stands in the side panel, which narrow screens do not show. */
+.who .narrow { display: none; }
 
 .side { position: absolute; top: 92px; left: 16px; bottom: 16px; width: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; padding: 20px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; z-index: 20; }
 .side h2 { margin: 0 0 10px; }
@@ -118,6 +120,10 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .journal .text.before, .asks .text.before, .reasons .before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
 :is(.journal, .detail) .foot-line { margin: 0; display: flex; justify-content: space-between; align-items: center; }
 .journal .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
+.journal .change-lines { display: grid; gap: 2px; }
+.journal .change-lines button:not(.link) { border: 0; border-radius: 6px; padding: 2px 0; background: none; }
+.journal .change-lines button:hover .text { text-decoration: underline; }
+.journal .change-lines button:hover .text.before { text-decoration: line-through underline; }
 .journal li.undone article { opacity: 0.6; }
 .journal > .btn { margin-top: 12px; }
 :is(.journal, .detail) .asks { margin-bottom: 16px; }
@@ -193,6 +199,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 
 .empty { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: 420px; text-align: center; padding-left: 280px; }
 .center-message { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 24px; max-width: 560px; margin: 0 auto; }
+.past-day { display: none; position: absolute; top: 204px; left: 50%; transform: translateX(-50%); z-index: 10; margin: 0; white-space: nowrap; }
 .truncated { position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 10; }
 .toast { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 50; animation: unfurl 600ms var(--ease); }
 
@@ -200,7 +207,11 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
   .bar { flex-wrap: wrap; }
   .who .label { display: none; }
   .side { display: none; }
-  .results, .detail { left: 16px; width: auto; top: 140px; }
+  .who { flex-wrap: wrap; }
+  .who .narrow { display: inline-block; }
+  .past-day { display: block; }
+  /* The header wraps to a height of its own here, so an open panel lies over it: its close button is never covered. */
+  .results, .detail { left: 16px; width: auto; top: 16px; z-index: 40; }
   .empty { padding-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -212,6 +223,15 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .dials { display: grid; gap: 12px; margin-top: 14px; }
 .dials label { display: grid; gap: 6px; }
 .dials input[type="range"] { width: 100%; accent-color: var(--root); }
+.dial { display: grid; gap: 10px; margin-top: 14px; }
+.dial label { display: grid; gap: 6px; }
+.dial input[type="range"] { width: 100%; accent-color: var(--root); }
+.dial-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dial input[type="date"] { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; background: #fbf8f6; font: 12px var(--mono); }
+.dial p { margin: 0; }
+:is(.dial, .past-day) .link { font: 12px var(--sans); color: var(--ink60); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; white-space: nowrap; }
+i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: #f4d3db; box-shadow: inset 0 0 0 2px var(--ink); }
+.legend i.rim { width: 10px; height: 10px; background: #f4d3db; }
 .legend i.ring { background: transparent; box-shadow: inset 0 0 0 2px var(--ink); }
 .explain { position: absolute; z-index: 20; width: min(340px, calc(100vw - 32px)); background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; animation: unfurl 600ms var(--ease); transform-origin: bottom left; }
 .explain-head { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: baseline; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; font: inherit; }
@@ -231,3 +251,14 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .drop-zone p { font-size: 18px; margin: 0; }
 .folder-import .field { display: grid; gap: 4px; margin: 12px 0; }
 .folder-import .field input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbf8f6; }
+
+/* The checklist before a handover: the journal's cards, with one button each and two quiet ways out. */
+.checklist select, .checklist .revise input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: #fff; font-size: 14px; }
+.checklist .finds { margin: 12px 0 6px; font-size: 14px; }
+.checklist .else { justify-content: flex-start; gap: 16px; }
+.checklist .else .link { color: var(--ink60); overflow: visible; }
+.checklist details { margin-top: 18px; }
+.checklist summary { cursor: pointer; }
+.checklist .aside { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
+.checklist .aside li { display: grid; gap: 2px; justify-items: start; }
+.results.checklist .aside .link { border: 0; background: none; padding: 0; width: auto; }

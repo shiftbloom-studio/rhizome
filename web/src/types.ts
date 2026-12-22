@@ -21,6 +21,8 @@ export interface GraphNode {
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
+  /** Notes only, when the map is compared with an earlier time: new or reworded since then. */
+  changed?: boolean;
   /** Only on marks of a large memory's overview: how many notes this leaf stands for. */
   stands?: number;
 }
@@ -40,10 +42,20 @@ export interface MapCell {
   states: Record<string, number>;
   sources: Record<string, number>;
   kinds?: Record<string, number>;
+  /** Notes by whose hand they are in. Absent as of a past day and on older servers. */
+  said?: Record<NonNullable<GraphNode["said_by"]>, number>;
   ages: { month: number; half: number; year: number; older: number };
   from: string;
   to: string;
   top: string[];
+  /** When the map is compared with an earlier time: how many of its notes are new or reworded since then. */
+  changed?: number;
+}
+
+export interface MapAnswer {
+  cells: MapCell[];
+  /** The first moment anything stood on the map, on each clock. */
+  first: { known: string | null; true: string | null };
 }
 
 export interface GraphEdge {
@@ -113,6 +125,8 @@ export interface Me {
   account?: string | null;
   stats?: Stats;
   scopes?: string[];
+  /** Projects can be shared here (docs/sharing.md). */
+  sharing?: boolean;
 }
 
 export interface MemoryItem {
@@ -154,6 +168,11 @@ export interface Neighbour {
   scope: string | null;
   status: string | null;
   trust: string | null;
+  /** When the two were connected. */
+  at?: string;
+  /** The reader's own notes only: whose hand the other note is in, and the agent that wrote it down. */
+  saidBy?: MemoryItem["saidBy"];
+  agent?: string;
 }
 
 /** One connector that was given a memory (only with the ledger on). */
@@ -178,7 +197,7 @@ export interface Reason {
 }
 
 export type Detail =
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[] }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[] }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };
@@ -285,6 +304,39 @@ export interface DreamChange {
   /** Changed reasons only: the text of the decision (`note`), and the id of the reason as it was (its text is `before`). Without `was` the reason was forgotten. */
   decision?: string | null;
   was?: string;
+  /** Answered with other words: the id and the text of the new decision. */
+  made?: string;
+  revised?: string | null;
+  /** Answered questions: when. */
+  answered_at?: string;
   /** A question the person can still answer here. */
   can_answer?: boolean;
+}
+
+/** The holder's checklist for one project (src/checklist.ts). */
+export type FindingKind = "name" | "why" | "reported" | "loop" | "reason" | "quiet" | "conflict";
+
+export interface Finding {
+  kind: FindingKind;
+  /** The id of the note or loop it is about, or the name in small letters. */
+  ref: string;
+  text: string;
+  /** Names: how many notes use it. */
+  notes?: number;
+  /** A quiet project: the date of its newest note. */
+  at?: string;
+  /** Contradictions: the other note. */
+  other?: { id: string; text: string };
+}
+
+export interface ChecklistPage {
+  projects: string[];
+  project: {
+    scope: string;
+    finds: { notes: number; decisions: number; topics: string[]; from: string | null; to: string | null };
+    /** Set when the lists were made from the newest notes only. */
+    newest?: number;
+    lists: Record<"names" | "source" | "open" | "conflict", { items: Finding[]; more: boolean }>;
+    settled: { kind: FindingKind; ref: string; text: string; as: "handed" | "dismissed"; why: string | null; at: string }[];
+  } | null;
 }
