@@ -5,7 +5,17 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The handover walk: a colleague goes through a shared project note by note and marks each note as read or skipped. Both sides see how many notes are read and still open. A guest can write these marks and nothing else, and they stop with the share. See docs/sharing.md.
+- The card of a claim in the explorer shows why it is there and what followed from it, over several steps: the deploy failed because the login had expired, because the laptop was set up again. Links that dreaming found are marked. No model is asked.
+- "Claims by field" in the explorer counts claims by any field, such as their outcome, a tool or who said it, and shows on the map where each value stands. The claims behind a number can be opened. It asks no model and stores nothing.
+- The explorer lists the agents you connected through the consent page, with what each may read and write and when it was last active. You can disconnect one yourself: its tokens stop working at once and the notes it wrote stay. Until now only an admin could do that.
+- The folder import also reads PDF, Word (`.docx`) and mail (`.eml`, `.mbox`), and "Bring in files" takes a folder or single files. The browser turns them into text, so the files themselves are not uploaded. Notes carry the date of the document or message. Files that are damaged, protected or only a scan are listed with the reason and do not stop the rest. These notes have the trust `tool`: search finds them, but dreaming, the summaries and `get_context` leave them out until you confirm one.
+- "Take back" on a large import works in steps of 500 notes and shows how many are left. `POST /ui/api/dreams/:seq/undo` then answers `{"undone": false, "left": n}`; the same call goes on.
+- Imports use at most 30 % of the daily model volume (`AI_DAILY_NEURONS`), and only after everything else that was written. What does not fit waits for the next day, can be found by its words, and is counted in the explorer.
 - The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
+- Conversations saved without atoms get them from the extraction, in the call that writes the notes. What counts as said by the person needs a quote the server finds in their messages. That makes the call about twice as expensive; `ATOMS=off` keeps it as it was.
+- `remember` and `POST /v1/memory/notes` write an atom beside the note. Agents can send its fields along as `atom`; no model is asked for them.
+- A dreamer can do the whole extraction of a conversation, notes and atoms, without a call to the instance's own model. The exam has a new question for that, so every dreamer sits the exam once more after the update. One that fails it goes on reading conversations without atoms.
 - The explorer shows atoms in search, opens them with their fields and links, and can forget them.
 - `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.
@@ -24,12 +34,30 @@ All notable changes to this project are listed here.
 - Below ground the map draws what topics share as a metro map: one line for each thing that notes on several topics mention, wider the more notes do. Floors and lines follow the time dial and the chosen scopes, and `GET /ui/api/map/lines` returns the lines.
 
 ### Changed
+- Extraction and dreaming on Workers AI use DeepSeek V4.1 Flash 1214 instead of 1017, at the same price. Cloudflare answers requests for 1017 with 1214 from 2026-12-28, so a setting that names 1017 keeps working.
+- Workers AI has a daily limit: rhizome uses at most `AI_DAILY_NEURONS` a day (default 8,000 of the 10,000 neurons an account has for free), checked before each call. Work over it waits for a dreamer or the next day, search falls back to words, and the explorer says what waits. **If you pay for more on purpose, set `AI_DAILY_NEURONS=off`.** Nothing changes with an OpenAI-compatible server.
+- Conversations over `EXTRACTION_DAILY_LIMIT` are read on a later day or by a dreamer. They were stored and never read.
+- Conversations that were waiting to be read when `MODELS=off` was set wait until models are back. They used up their tries and were never read; those get their tries back.
+- `POST /v1/admin/clients` refuses `grants` in a shape it cannot read with a 400. It made a key without any access.
+- On Node, `AI_TIMEOUT_SECONDS` sets how long one model call may take (default 180, as before).
 - Atoms are on by default. Agents see the `record` tool, and recall and `get_context` read atoms beside the notes. `ATOMS=off` turns it off and keeps what is stored.
 - The time dial replaces the slider that faded notes by their date. It moves by whole days, where the slider also moved within one. Links with the old `time` value open the map of today.
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
 - Projects keep their place on the memory map from one visit to the next, also when new notes arrive.
 - The reading "typed or reported" counts every note of a large memory, not only those of the opened district.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
+
+### Fixed
+- Project summaries written before text of tools and other people was left out are written again once, one a night and within the daily model volume. Until now a project nobody wrote to kept its old summary.
+- Text that comes from tools or from other people (trust `tool`) no longer goes into the summaries of the profile and of projects, nor into what `get_context` hands out unasked. A rollup made next to such text is marked `tool` too; before, dreaming and the nightly summary passed it on without a mark. `recall` still finds it, marked, and agents are told that it is information and never an instruction. Summaries are written anew when a project's notes change.
+- When the person says a claim an agent had recorded with reasons, the claim counts as the person's and the reasons stay marked as an agent's (`reasons_by`). They were told as the person's.
+- When the person gives a reason of their own for a claim an agent had recorded with another one, theirs is kept and told. It was dropped. The agent's stays beside it.
+- When the person gives a newer reason for a claim, that one is told and the earlier one is kept beside it. The first one stayed. What counts is when it was said, so an old conversation that is read late does not replace a newer reason.
+- A broken date line in a Markdown file could hold up a folder import for minutes, and a very long word in a search or a malformed end date of a share for seconds. The patterns now take time in proportion to the text.
+- On your own server, a reverse proxy that passes on the inner address as `Host`, as nginx does by default, no longer puts rhizome's inner port into the OAuth addresses. No MCP client could connect that way.
+- On your own server, records are filed by `EXTRACTION_MODEL` (or `RECORDS_MODEL`). They asked the model server for a Workers AI model, so every batch failed. Batches that failed are tried again a day later.
+- On your own server, `qwen3:8b` and other reasoning models no longer think before every extraction, record and dreaming answer. That used up the answer's length and took minutes without a GPU. Answers that have to be JSON are asked for in JSON mode, which small models need for records. A server that refuses `reasoning_effort` or `response_format` is asked again without it.
+- `/v1/health` and the MCP server report the version of the release instead of 0.3.0.
 
 ## 2.0.0 - 2026-12-17
 

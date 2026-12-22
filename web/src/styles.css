@@ -88,7 +88,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .seed { width: 7px; height: 7px; border-radius: 50%; background: var(--bloom); display: inline-block; }
 .remember textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fbf8f6; font-size: 14px; }
 .remember .row { display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
-.remember select { border: 1px solid var(--line); border-radius: 999px; padding: 5px 8px; background: #fbf8f6; font: 12px var(--mono); max-width: 112px; }
+.remember select { border: 1px solid var(--line); border-radius: 999px; padding: 5px 8px; background: #fbf8f6; font: 12px var(--mono); max-width: 100%; text-overflow: ellipsis; }
 .remember > .btn { margin-top: 12px; }
 .reason-draft { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; justify-items: start; }
 .reason-draft > :is(.reasons, .picker) { width: 100%; margin: 0; }
@@ -148,6 +148,16 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .decision { margin: 0 0 18px; }
 .decision .asks { margin-bottom: 14px; }
 .detail .asks article > button { width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fbf8f6; cursor: pointer; display: grid; gap: 4px; font-size: 14px; }
+.claim-counts, .claim-counts-says { margin-top: 12px; }
+.claim-counts select { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: #fff; font-size: 14px; }
+.claim-counts select + p { margin: 6px 0 10px; }
+.claim-counts h3 { margin: 14px 0 6px; }
+.claim-places { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.claim-places > li { border-top: 1px solid var(--line); }
+.claim-places > li > button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: baseline; text-align: left; border: 0; background: transparent; padding: 7px 0; cursor: pointer; overflow-wrap: anywhere; }
+.claim-places > li > button:hover { color: var(--root); }
+.claim-places :is(button, select):focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
+.claim-places .neighbours { margin-bottom: 10px; }
 .reasons { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
 .reasons li { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
 .reason { text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; font-size: 13px; }
@@ -176,6 +186,12 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .neighbours { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .neighbours button { width: 100%; text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; font-size: 13px; }
 .neighbours button:hover { background: var(--blush); }
+.claim-path { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.claim-path button { width: 100%; text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; font: inherit; color: var(--ink); display: grid; gap: 2px; overflow-wrap: anywhere; }
+.claim-path button:hover { background: var(--blush); }
+.claim-path button:focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
+.claim-path .what { font: 12px var(--mono); letter-spacing: 0.04em; color: var(--ink60); }
+.claim-path .before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
 .story { list-style: none; margin: 0 0 0 4px; padding: 0; display: grid; font-size: 13px; }
 .story li { position: relative; display: grid; gap: 4px; padding: 0 0 14px 18px; border-left: 1px solid var(--line); }
 .story li:last-child { border-left-color: transparent; padding-bottom: 0; }
@@ -264,6 +280,9 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .drop-zone p { font-size: 18px; margin: 0; }
 .folder-import .field { display: grid; gap: 4px; margin: 12px 0; }
 .folder-import .field input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbf8f6; }
+.folder-import .foot-line { display: flex; gap: 8px; }
+.left-out { margin: 12px 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; line-height: 1.45; max-height: 40vh; overflow-y: auto; }
+.left-out b { font-weight: 500; overflow-wrap: anywhere; }
 
 /* The checklist before a handover: the journal's cards, with one button each and two quiet ways out. */
 .checklist select, .checklist .revise input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: #fff; font-size: 14px; }

@@ -58,6 +58,8 @@ interface Props {
   only: ReadonlySet<string>;
   /** The person's walls: a walled project says so under its name. */
   walls: Wall[];
+  /** Numbers of claims to write under the districts, by region id (ClaimCounts.tsx). */
+  counted?: ReadonlyMap<string, string> | null;
   /** Somebody else's project (SharedProject.tsx): the page has its own card and room, and a pointed-at note names its author. */
   guest?: { inset: { top: number; right: number; bottom: number; left: number }; byline: (id: string) => string | undefined };
 }
@@ -82,7 +84,7 @@ function useInset(rightPanel: boolean, stacked: boolean) {
 /** How long the map has to stand still before its places are kept. */
 const SETTLED_MS = 1500;
 
-export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, whole, reading, only, walls, guest }: Props) {
+export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, whole, reading, only, walls, counted, guest }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
   const sent = useRef(new Set<string>());
   const plain = useMemo(
@@ -106,15 +108,15 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       api.place(Object.fromEntries(news.map((c) => [c.scope, drawn[regionId(c.scope)]!]))).catch(() => {});
     }, SETTLED_MS);
   };
-  // A district says how much changed since the last visit, and a project behind a wall names the wall, whatever the colours show.
+  // A district says how much changed since the last visit and how many claims were counted in it, and a project behind a wall names the wall, whatever the colours show.
   const data = useMemo(() => {
     const wallOf = new Map(walls.flatMap((w) => w.scopes.map((s) => [regionId(s), `wall ${w.name}`] as const)));
     const changedIn = new Map(marking ? cells.flatMap((c) => (c.level === "scope" && c.changed ? [[regionId(c.scope), `${c.changed.toLocaleString()} changed`] as const] : [])) : []);
-    if (wallOf.size === 0 && changedIn.size === 0) return plain;
+    if (wallOf.size === 0 && changedIn.size === 0 && !counted?.size) return plain;
     // The count of changes has a line of its own: a longer line would fold more districts into one.
-    const caption = (r: { id: string; caption?: string }) => [[r.caption, wallOf.get(r.id)].filter(Boolean).join(" · "), changedIn.get(r.id)].filter(Boolean).join("\n");
-    return { ...plain, regions: plain.regions.map((r) => (wallOf.has(r.id) || changedIn.has(r.id) ? { ...r, caption: caption(r) } : r)) };
-  }, [plain, walls, cells, marking]);
+    const caption = (r: { id: string; caption?: string }) => [[r.caption, wallOf.get(r.id)].filter(Boolean).join(" · "), changedIn.get(r.id), counted?.get(r.id)].filter(Boolean).join("\n");
+    return { ...plain, regions: plain.regions.map((r) => (wallOf.has(r.id) || changedIn.has(r.id) || counted?.has(r.id) ? { ...r, caption: caption(r) } : r)) };
+  }, [plain, walls, cells, marking, counted]);
   // Every floor says how much it holds, in all and per district. The counts are the server's, not the leaves'.
   const floors = useMemo(() => {
     if (raised.length === 0) return undefined;
@@ -135,10 +137,10 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       const total = [...at.values()].reduce((s, n) => s + (review ? n.disputed : n.notes), 0);
       return {
         id: f.id, label: f.label, caption: review ? `${total.toLocaleString()} to review` : total.toLocaleString(),
-        captions: Object.fromEntries([...at].map(([scope, n]) => [regionId(scope), [[count(n), wallOf.get(scope)].filter(Boolean).join(" · "), marking && n.changed ? `${n.changed.toLocaleString()} changed` : ""].filter(Boolean).join("\n")])),
+        captions: Object.fromEntries([...at].map(([scope, n]) => [regionId(scope), [[count(n), wallOf.get(scope)].filter(Boolean).join(" · "), marking && n.changed ? `${n.changed.toLocaleString()} changed` : "", counted?.get(regionId(scope))].filter(Boolean).join("\n")])),
       };
     });
-  }, [raised, cells, walls, city, review, marking]);
+  }, [raised, cells, walls, city, review, marking, counted]);
   // At a glance draws notes only: conversations and entities are not leaves on the overview.
   const notesOnly = reading.id === "glance";
   const drawn = useMemo(() => {

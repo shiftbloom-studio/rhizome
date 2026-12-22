@@ -121,6 +121,68 @@ describe("record", () => {
     expect(count("atoms")).toBe(1);
   });
 
+  it("gives a claim the person repeats their trust, and the reason in it stays an agent's", async () => {
+    const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user", frame: { subject: "user", predicate: "prefers", object: "Friday deploys" }, valence: 1 };
+    const saved = async (atom: object, sessionId: string, text: string) => (await mo.recordAtoms(client, { atoms: [atom], scope: "profile", sessionId, transcript: { text } })) as { atoms: { id: string }[]; episode: string };
+    const [first] = (await saved({ ...claim, rationale: "Mondays carry more risk" }, "s1", "assistant: Friday, Mondays carry more risk")).atoms;
+    expect((await record({ atoms: [{ ...claim, said_by_user: true }] })).atoms[0]).toMatchObject({ id: first!.id, outcome: "same" });
+    expect(all("SELECT trust FROM atoms").map((a) => a.trust)).toEqual(["user_explicit"]);
+    const { items } = await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] });
+    expect(items[0]?.content).toContain("why, says an agent: Mondays carry more risk");
+    // Their own reason takes the place, and the agent's stays beside it.
+    const { episode } = await saved({ ...claim, rationale: "Mondays are too busy", said_by_user: true }, "s2", "user: Fridays, Mondays are too busy");
+    expect((await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] })).items.map((i) => i.content).join()).toContain("why: Mondays are too busy");
+    const reasons = () => all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' OR field = 'reasons_by' ORDER BY field").map((v) => `${v.field}: ${v.text}`);
+    expect(reasons()).toEqual(["agent_rationale: Mondays carry more risk", "rationale: Mondays are too busy"]);
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+    // It goes with the conversation they said it in.
+    await mo.forget(client, episode);
+    expect(reasons()).toEqual(["rationale: Mondays carry more risk", "reasons_by: agent"]);
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+    // What an agent concludes later does not replace what the person confirmed.
+    now += 86_400_000;
+    const guess = { ...claim, claim: "The user avoids deploys on Friday.", valence: -1 };
+    expect((await record({ atoms: [guess] })).atoms[0]).toMatchObject({ outcome: "contradiction", others: [first!.id] });
+  });
+
+  it("keeps a reason an agent hands back the agent's, and forgets reasons with their conversation", async () => {
+    const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user" };
+    const saved = async (atom: object, sessionId: string, text: string) => (await mo.recordAtoms(client, { atoms: [{ ...claim, ...atom }], scope: "profile", sessionId, transcript: { text } })) as { episode: string };
+    const reasons = () => all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' OR field = 'reasons_by' ORDER BY field").map((v) => `${v.field}: ${v.text}`);
+    const { episode } = await saved({ rationale: "Mondays carry more risk" }, "s1", "assistant: Mondays carry more risk");
+    await record({ atoms: [{ ...claim, said_by_user: true }] });
+    await record({ atoms: [{ ...claim, said_by_user: true, rationale: "Mondays carry more risk" }] });
+    expect(reasons()).toEqual(["rationale: Mondays carry more risk", "reasons_by: agent"]);
+    await saved({ rationale: "Mondays are too busy", said_by_user: true }, "s2", "user: Mondays are too busy");
+    await record({ atoms: [{ ...claim, said_by_user: true, rationale: "Mondays carry more risk" }] });
+    await mo.forget(client, episode);
+    expect(reasons()).toEqual(["rationale: Mondays are too busy"]);
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+  });
+
+  it("tells the person's newest reason by when it was said, and the one before it once that is forgotten", async () => {
+    const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user", said_by_user: true };
+    const saved = async (rationale: string, occurred_at: string, sessionId: string) =>
+      ((await mo.recordAtoms(client, { atoms: [{ ...claim, rationale, time: { occurred_at } }], scope: "profile", sessionId, transcript: { text: `user: ${rationale}` } })) as { episode: string }).episode;
+    const reasons = () => all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' ORDER BY field, pos").map((v) => `${v.field}: ${v.text}`);
+    const first = await saved("Mondays are too busy", "2026-03-01", "s1");
+    const newer = await saved("The team is complete", "2026-05-01", "s2");
+    // Read late, said before the newest.
+    await saved("Customers are quiet", "2026-04-01", "s3");
+    expect(reasons()).toEqual(["earlier_rationale: Mondays are too busy", "earlier_rationale: Customers are quiet", "rationale: The team is complete"]);
+    // The same reason from a second conversation survives the first one.
+    const again = await saved("The team is complete", "2026-05-02", "s4");
+    await mo.forget(client, first);
+    await mo.forget(client, newer);
+    expect(reasons()).toEqual(["earlier_rationale: Customers are quiet", "rationale: The team is complete"]);
+    // Handed back without a conversation it is no source of its own.
+    await record({ atoms: [{ ...claim, rationale: "The team is complete" }] });
+    await mo.forget(client, again);
+    expect(reasons()).toEqual(["rationale: Customers are quiet"]);
+    expect((await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] })).items.map((i) => i.content).join()).toContain("why: Customers are quiet");
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+  });
+
   it("writes only where the connection may, and links only to what it may read", async () => {
     const other: Client = { ...client, id: "c2", agent: "other", name: "Other", grants: { read: ["profile"], write: ["profile"] } };
     const [hidden] = (await record({ project: "site", atoms: [{ claim: "Internal.", mode: "fact" }] })).atoms;

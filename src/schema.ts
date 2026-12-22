@@ -1034,7 +1034,22 @@ export const MIGRATIONS: string[] = [
     INSERT INTO chain_pending (key) VALUES ('atom:' || old.id);
   END;
   `,
-  // 28: the summaries of dreaming, few among many notes, so the map finds the floors above the ground (src/floors.ts).
+  // 28: the handover walk (src/walk.ts, docs/sharing.md): which notes a colleague marked as read or skipped in a
+  // project that is open to them. A guest writes this table and nothing else. A forgotten note takes its marks along.
+  `
+  CREATE TABLE walk_marks (
+    share   TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    mark    TEXT NOT NULL CHECK (mark IN ('read', 'skipped')),
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (share, item_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX walk_marks_item ON walk_marks (item_id);
+  CREATE TRIGGER walk_forget AFTER DELETE ON items BEGIN
+    DELETE FROM walk_marks WHERE item_id = old.id;
+  END;
+  `,
+  // 29: the summaries of dreaming, few among many notes, so the map finds the floors above the ground (src/floors.ts).
   `
   CREATE INDEX items_rollups ON items (scope, topic) WHERE kind = 'note' AND origin = 'reflection';
   `,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The floors and the lines of the map (src/floors.ts, migration 28): what stands above the ground is part of the
+// The floors and the lines of the map (src/floors.ts, migration 29): what stands above the ground is part of the
 // building's own counts on every day, and a line never says more than the notes of the scopes asked for.
 import { describe, expect, it } from "vitest";
 import { mapCellsAsOf, type Clock } from "../src/as-of";

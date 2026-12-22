@@ -6,11 +6,33 @@
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
+import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
-import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
-import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type WrittenAtom } from "./atom-store";
+import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
+import {
+  BACKFILL_CHARS,
+  BACKFILL_PAUSE_MS,
+  BACKFILL_REMOVE,
+  BACKFILL_RETRY_MS,
+  BACKFILL_TOKENS,
+  BACKFILL_TRIES,
+  backfillAtoms,
+  backfillDaily,
+  backfillInput,
+  backfillPrompt,
+  newBackfill,
+  nextNotes,
+  stillBare,
+  type BackfillState,
+} from "./atom-backfill";
+import { AtomCounts } from "./atom-counts";
+import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
+import { atomPath } from "./atom-path";
+import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
+import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
+import { guestWalk, walkCounts, writeAsGuest, type GuestWrite, type WalkCounts, type Written } from "./walk";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -21,9 +43,9 @@ import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrect
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, readsEverything } from "./scopes";
-import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
+import { byCodeUnit, chunk, estimateTokens, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
-import { parseFolderFile } from "./importers";
+import { FOREIGN_FILE, parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
@@ -41,6 +63,7 @@ import {
   PUMP_MS,
   RETRY_TEMPERATURES,
   UNUSABLE_ANSWER,
+  asksForAtoms,
   Waiting,
   WORK_CLASSES,
   classOfPrompt,
@@ -155,6 +178,7 @@ import {
   validateRelations,
   validateVerdicts,
   type DisputeVerdict,
+  type ExtractedFact,
   type Extraction,
   type Relation,
 } from "./intel";
@@ -191,6 +215,8 @@ export interface NoteInput {
   author?: Author;
   /** Ids of the notes a decision rests on (kind `decision` only). */
   reasons?: string[];
+  /** Fields for the atom beside the note, as `record` takes them. */
+  atom?: Record<string, unknown>;
 }
 
 /** A person other than the holder who wrote a note. Whose hand a note is in (typed or reported) is a separate fact. */
@@ -390,6 +416,10 @@ interface Dropped {
 }
 
 const OUTBOX_BATCH = 50;
+/** `created_at` of the outbox rows of an import. They go after everything else that was written, on the import's own share of the day's model volume. */
+const OUTBOX_IMPORT = 1;
+/** `ref` of the job that files the records of imported notes (importsApart). */
+const TYPE_IMPORTS = "imports";
 /** Chain entries written after one audited call; the alarm takes the rest (a migration queues every existing row). */
 const CHAIN_FLUSH_BATCH = 500;
 /** Chain entries one alarm writes before it hands over to the next. */
@@ -419,7 +449,22 @@ const MAX_CANDIDATES = 5000;
 const MAX_DISPUTES = 20;
 const DAY_MS = 86_400_000;
 const RECALLABLE = "('active', 'disputed')";
+/** Notes one call of "Take back" deletes from an import. */
+const TAKE_BACK_BATCH = 500;
+/**
+ * Notes (items i) from an imported mail or document. Whoever wrote them did not write to rhizome, so they
+ * are not put before a model together with the person's own notes: not in dreaming, nor when a conversation is read.
+ */
+const FOREIGN_IMPORT = "(i.origin = 'import' AND i.trust = 'tool')";
+/**
+ * Notes that may shape what agents are told unasked. Text marked `tool` comes from tool output, files or
+ * other people, and a summary shows no trust level, so neither such a note nor a rollup of one goes in.
+ */
+const OWN_WORDS = `items.trust != 'tool' AND NOT EXISTS (
+  SELECT 1 FROM links l JOIN items m ON m.id = l.dst WHERE l.src = items.id AND l.kind = 'rolls_up' AND m.trust = 'tool')`;
 const SYSTEM_EXTRACTION = "system:extraction";
+/** Whether role "user" means the person typed it. The Claude Code hook also files messages of other agents under it. */
+const whoTyped = (metadata: { source?: unknown } | null | undefined) => metadata?.source !== "claude-code-hook";
 
 /**
  * SQL condition on table alias `t` for what recall may return, with its
@@ -453,6 +498,10 @@ function recallCondition(t: string, window?: { from: number; to: number }, asOf?
 const IMPORTANCE_LAG = 0.01;
 const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
+/** `last_error` of a conversation that waits because EXTRACTION_DAILY_LIMIT is reached. */
+const CAPPED = `${WAITS}today's conversations are read`;
+/** Workers AI turned the call away (rate limit, no capacity) without running it. */
+const REFUSED_AI_CALL = /\b(429|3040)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
 const SYSTEM_DREAMING = "system:dreaming";
@@ -471,6 +520,24 @@ const DREAM_RETRY_MS = [60_000, 5 * 60_000];
 const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
 /** Questions to the person that can be open at a time; dreaming asks no more until some are answered. */
 const DREAM_ASK_OPEN = 20;
+/** Relations of atoms: how far the walk without a model looks back, and how often. */
+const RELATE_LOOK_BACK = 2_000;
+const RELATE_LOOK_BACK_MS = 7 * 86_400_000;
+/** Atoms tried as the middle of a group per step, atoms remembered as already asked about, and tokens of an answer. */
+const RELATE_SEEDS = 20;
+const RELATE_SEEN = 2_000;
+/** A group without an answer waits this long and lets the others go first, and is asked about this often. */
+const RELATE_AGAIN_MS = 86_400_000;
+const RELATE_TRIES = 3;
+const RELATE_AGAIN = 50;
+interface RelateState {
+  seq: number;
+  since: number;
+  asked: number;
+  seen: string[];
+  again?: { ids: string[]; scope: string; tries: number; at: number }[];
+}
+const RELATE_TOKENS = 1_200;
 /** Neighbourhoods of old notes in a row that needed no change before the instance's own model reads no more old notes that day. */
 const DREAM_DRY = 15;
 /** Dreaming pauses for the day when the guards turned down at least this many proposals, and more than DREAM_PAUSE_RATIO times what was applied. */
@@ -530,7 +597,7 @@ interface Pin {
 /** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
 /** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
 /** "missing" is what the person set aside on their checklist (src/checklist.ts). The journal does not list it. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing";
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing" | "relate";
 
 /** What the person does with a finding of their checklist; `reopen` takes "handed" and "dismissed" back. */
 export type Settle = { do: "answer"; text: string } | { do: "hand" } | { do: "dismiss"; why: string } | { do: "reopen" };
@@ -558,6 +625,8 @@ interface Run {
   seq: number;
   /** The kind of the job. */
   kind: string;
+  /** What the job is about: an episode, a scope, or a name of its own. */
+  ref: string;
   /** The job's logical time: fixed on its first run, so a run after a wait builds the same prompts. */
   at: number;
   /** True when the job was parked before. */
@@ -1070,7 +1139,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
+  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "relate" | "backfill" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
     const now = Date.now();
     this.sql.exec("INSERT INTO jobs (kind, ref, not_before, created_at, memo) VALUES (?, ?, ?, ?, ?)", kind, ref, now + delayMs, now, memo ? JSON.stringify(memo) : null);
   }
@@ -1078,11 +1147,11 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Caps fact extraction per person and UTC day (EXTRACTION_DAILY_LIMIT, default 200),
    * so a chatty or misbehaving agent cannot run up Workers AI usage. Episodes over
-   * the cap are still stored and searchable, they just get no extracted notes.
+   * the cap are stored and searchable at once, and are read on a later day or by a dreamer.
    */
   private takeExtractionBudget(): boolean {
     const limit = Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200);
-    const day = new Date().toISOString().slice(0, 10);
+    const day = new Date(Date.now()).toISOString().slice(0, 10);
     const [d, n] = (this.meta("extraction_budget") ?? "").split("|");
     const used = d === day ? Number(n) || 0 : 0;
     if (Number.isFinite(limit) && used >= limit) return false;
@@ -1101,8 +1170,18 @@ export class MemoryObject extends DurableObject<Env> {
   /** Files notes without a record (src/records.ts), once: a pending job covers every note. */
   private queueRecords(delayMs = 0): void {
     if (!this.recordsOn) return;
-    const pending = this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'type' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
-    if (!pending) this.enqueue("type", "all", delayMs);
+    const pending = (ref: string) => this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'type' AND ref = ? AND attempts < ? LIMIT 1", ref, MAX_JOB_ATTEMPTS).toArray().length > 0;
+    if (!pending("all")) this.enqueue("type", "all", delayMs);
+    if (!this.importsApart || pending(TYPE_IMPORTS)) return;
+    const unfiled = this.sql
+      .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.origin = 'import' AND i.status IN ${RECALLABLE} AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id) LIMIT 1`)
+      .toArray().length;
+    if (unfiled) this.enqueue("type", TYPE_IMPORTS, delayMs);
+  }
+
+  /** With a daily model volume, imported notes are filed by a job of their own, so that one that waits does not hold up the others. */
+  private get importsApart(): boolean {
+    return dailyNeurons(this.env) !== null;
   }
 
   private get extractionEnabled(): boolean {
@@ -1114,14 +1193,139 @@ export class MemoryObject extends DurableObject<Env> {
     return modelsOff(this.env);
   }
 
-  /** SQL condition on outbox rows the drain can do: with MODELS=off only deletes, as upserts need an embedding. */
+  /** SQL condition on jobs that can run: with MODELS=off a conversation waits to be read, and keeps its tries. */
+  private get jobDoable(): string {
+    return this.modelsOff ? "kind != 'extract'" : "1";
+  }
+
+  /** SQL condition on outbox rows the drain can do: with MODELS=off, or with today's model volume used up, only deletes, as upserts need an embedding. */
   private get outboxDoable(): string {
-    return this.modelsOff ? "op = 'delete'" : "1";
+    if (this.modelsOff || this.vectorsWait > Date.now()) return "op = 'delete'";
+    return this.importsWait > Date.now() ? `(op = 'delete' OR created_at != ${OUTBOX_IMPORT})` : "1";
+  }
+
+  /** Until when new vectors wait for model volume (src/ai-limit.ts). 0 when they never did. */
+  private get vectorsWait(): number {
+    return dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_vectors_wait") ?? 0);
+  }
+
+  /** Until when the vectors of imported notes wait, because the imports' share of the day is used up. */
+  private get importsWait(): number {
+    return dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_imports_wait") ?? 0);
+  }
+
+  /**
+   * Calls a model, if today's volume has room for it (src/ai-limit.ts), and throws AiLimit if not.
+   * Every model call goes through here.
+   */
+  private async callAi<T>(lane: AiLane, model: string, input: AiInput & Record<string, unknown>): Promise<T> {
+    const limit = dailyNeurons(this.env);
+    if (limit === null) return runAi<T>(this.env.AI, model, input);
+    const cost = costAtMost(model, input);
+    if (lane === "search") {
+      await this.takeForSearch(limit, cost);
+      return runAi<T>(this.env.AI, model, input);
+    }
+    let held;
+    try {
+      held = await takeNeurons(this.env, limit, lane, cost);
+    } catch (err) {
+      // Remembered so that whoever saves the next conversation can be told.
+      if (lane === "chat" && err instanceof AiLimit) this.setMeta("ai_chat_wait", String(err.until));
+      throw err;
+    }
+    let res: T;
+    try {
+      res = await runAi<T>(this.env.AI, model, input);
+    } catch (err) {
+      // Turned away before a model ran: nothing is billed. After any other error the estimate stays.
+      if (REFUSED_AI_CALL.test(String(err))) await settleNeurons(this.env, held, 0);
+      throw err;
+    }
+    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
+    const [sent, wrote] = [Number(usage?.prompt_tokens), Number(usage?.completion_tokens)];
+    if (input.messages && sent > 0 && wrote >= 0) await settleNeurons(this.env, held, neurons(model, sent, wrote));
+    return res;
+  }
+
+  /** Pays a search from the lot this memory holds, and takes a new lot when it runs out. */
+  private async takeForSearch(limit: number, cost: number): Promise<void> {
+    const left = () => {
+      const [day, n] = (this.meta("ai_search_lot") ?? "").split("|");
+      return day === utcDay(Date.now()) ? Number(n) || 0 : 0;
+    };
+    const keep = (n: number) => this.setMeta("ai_search_lot", `${utcDay(Date.now())}|${n}`);
+    const now = left();
+    if (now >= cost) return keep(now - cost);
+    try {
+      const held = await takeNeurons(this.env, limit, "search", cost + SEARCH_LOT);
+      if (held.day === utcDay(Date.now())) keep(left() + SEARCH_LOT);
+    } catch {
+      // No room for a whole lot: the last neurons of the day still pay for single searches.
+      await takeNeurons(this.env, limit, "search", cost);
+    }
+  }
+
+  /** Puts a job off until a limit lets it run. No try is used, and what it did so far is kept. */
+  private putOff(seq: number, until: number, reason: string, run?: Run): void {
+    this.sql.exec(
+      "UPDATE jobs SET waiting = 0, not_before = ?, last_error = ?, memo = COALESCE(?, memo), pinned_at = COALESCE(pinned_at, ?) WHERE seq = ?",
+      until, reason, run ? JSON.stringify(run.memo) : null, run ? run.at : null, seq,
+    );
+  }
+
+  /**
+   * Gives the jobs that wait for a limit of the instance's own models to a dreamer that can do
+   * them: its thinking costs the instance nothing. The dreamer's patience counts from here (see
+   * `park`): a conversation that waited longer than that would be taken back from it at once.
+   */
+  private releaseTo(exam: ExamResult): void {
+    const kinds = [
+      ...(exam.classes.extract ? ["extract"] : []),
+      ...(exam.classes.records ? ["type"] : []),
+      ...(exam.classes.reflect && exam.classes.settle && exam.classes.entities ? ["reflect"] : []),
+      ...(exam.classes.dream ? ["dream"] : []),
+    ];
+    this.sql.exec(
+      `UPDATE jobs SET not_before = ?1, last_error = NULL, memo = json_set(COALESCE(memo, '{}'), '$.released', ?1) WHERE waiting = 0 AND not_before > ?1 AND last_error LIKE '${WAITS}%'
+         AND kind IN (SELECT value FROM json_each(?2)) AND json_extract(memo, '$.own') IS NULL`,
+      Date.now(), JSON.stringify(kinds),
+    );
+  }
+
+  /** What waits for a limit of the instance's own models, for stats. Undefined when nothing does. */
+  private limitStats() {
+    if (this.modelsOff) return undefined;
+    const now = Date.now();
+    const jobs = this.sql
+      .exec(
+        `SELECT kind, COUNT(*) AS n, MIN(not_before) AS t, SUM(last_error = ?) AS capped, SUM(kind = 'type' AND ref = ?) AS imports
+         FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before > ? AND last_error LIKE '${WAITS}%' GROUP BY kind`,
+        CAPPED, TYPE_IMPORTS, MAX_JOB_ATTEMPTS, now,
+      )
+      .toArray();
+    const all = this.vectorsWait > now;
+    const wait = all ? this.vectorsWait : this.importsWait;
+    const vectors = wait > now ? Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert'${all ? "" : ` AND created_at = ${OUTBOX_IMPORT}`}`).toArray()[0]?.n ?? 0) : 0;
+    if (!jobs.length && !vectors) return undefined;
+    const conversations = Number(jobs.find((j) => j.kind === "extract")?.n ?? 0);
+    const count = jobs.reduce((n, j) => n + Number(j.n), 0);
+    const sum = (key: string) => jobs.reduce((n, j) => n + Number(j[key]), 0);
+    const imports = (vectors > 0 && !all) || sum("imports") > 0;
+    return {
+      // "volume": today's model volume is used up. "imports": only the share of it that imports may use is.
+      // "conversations": only EXTRACTION_DAILY_LIMIT is.
+      reason: (vectors > 0 && all) || sum("capped") + sum("imports") < count ? ("volume" as const) : imports ? ("imports" as const) : ("conversations" as const),
+      conversations,
+      other: count - conversations,
+      vectors,
+      until: new Date(Math.min(...jobs.map((j) => Number(j.t)), ...(vectors ? [wait] : []))).toISOString(),
+    };
   }
 
   // ---------------------------------------------------------------- writes
 
-  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string }> {
+  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string }> {
     const userId = this.userId(client);
     const text = input.messages?.length ? transcript(input.messages) : (input.text ?? "").trim();
     if (!text) throw new Error("episode is empty");
@@ -1140,7 +1344,9 @@ export class MemoryObject extends DurableObject<Env> {
         id,
         scope: input.scope,
         sessionId: input.sessionId ?? null,
-        client: { id: client.id, agent: client.agent, provider: client.provider },
+        // The connection's name and the handle: what atoms extracted later need and no table keeps.
+        client: { id: client.id, agent: client.agent, provider: client.provider, name: connectionName(client) },
+        conversation: input.track?.conversation ?? null,
         model: input.model ?? null,
         tEvent: new Date(tEvent).toISOString(),
         messages: input.messages ?? null,
@@ -1151,6 +1357,7 @@ export class MemoryObject extends DurableObject<Env> {
     );
     const chunking = input.chunking ?? (this.env.CHUNKING === "rounds" ? "rounds" : "fixed");
     const parts = chunking === "rounds" && input.messages?.length ? roundChunks(input.messages) : chunk(text);
+    let waitsUntil: number | null = null;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         `INSERT INTO episodes (id, scope, session_id, client_id, agent, provider, model, t_event, created_at, r2_key, chars, preview)
@@ -1170,14 +1377,21 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "episode.add", { id, scope: input.scope, chunks: parts.length });
       // A dreamer's compute is the person's own: the daily cap on the instance's model is not touched.
       // The job remembers that, so the cap still counts if the instance's own model ends up doing it.
-      const unpaid = this.dreamersTake("extract");
-      if (this.extractionEnabled && text.length >= 40 && (unpaid || this.takeExtractionBudget())) this.enqueue("extract", id, 2_000, unpaid ? { unpaid: true } : undefined);
+      // Over the cap the job is kept too: it waits for the next day, or for a dreamer (see runJob).
+      const dreamt = this.dreamersTake("extract");
+      if (!this.extractionEnabled || text.length < 40 || (!dreamt && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) return;
+      const paid = !dreamt && this.takeExtractionBudget();
+      this.enqueue("extract", id, 2_000, paid ? undefined : { unpaid: true });
+      if (dreamt) return;
+      const full = dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_chat_wait") ?? 0);
+      if (!paid) waitsUntil = nextMidnight(now);
+      else if (full > now) waitsUntil = full;
     });
     await this.kick();
-    return inside ? { id, chunks: parts.length, scope: inside, wanted } : { id, chunks: parts.length };
+    return { id, chunks: parts.length, ...(inside ? { scope: inside, wanted } : {}), ...(waitsUntil === null ? {} : { waitsUntil: new Date(waitsUntil).toISOString() }) };
   }
 
-  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }> {
+  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[]; ignored?: string[] }> {
     this.userId(client);
     const content = input.content.trim();
     if (!content) throw new Error("note is empty");
@@ -1207,15 +1421,43 @@ export class MemoryObject extends DurableObject<Env> {
       return { id: decision, ...where };
     }
     const given = input.track && input.kind === "decision" && !reasons.length ? this.givenNotes(client, input.track, input.scope, content, now) : [];
+    const registry = this.atomsOn ? await loadRegistry(this.env) : null;
+    let ignored: string[] = [];
     this.ctx.storage.transactionSync(() => {
       this.insertNote(client, id, { ...input, content }, now);
+      if (registry) ignored = this.noteAtom(client, id, { ...input, content }, registry, now);
       if (inside) this.hold(id, inside, target, "remember", now);
       for (const r of reasons) this.link(r, id, "supports", 1, now);
       if (reasons.length) this.askAboutReasons(id, now);
       this.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
     });
     await this.kick();
-    return { id, ...where, ...(given.length ? { given } : {}) };
+    return { id, ...where, ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}) };
+  }
+
+  /**
+   * The atom beside a note that is written directly, with the fields that came along. No model is asked.
+   * Runs in the transaction of the note, but a mistake here does not cost it. Returns the fields left out.
+   */
+  private noteAtom(client: Client, note: string, input: NoteInput, registry: LoadedRegistry, now: number): string[] {
+    // Written by somebody else than the holder of this memory: "the user" of an atom is always the holder.
+    if (input.author && input.author.id !== client.userId) return [];
+    const trust = input.trust ?? "agent_inference";
+    const made = atomOfNote(
+      { content: input.content, kind: input.kind ?? "note", theirs: trust === "user_explicit", at: input.tEvent ?? now, ...(input.scope.startsWith("project:") ? { project: input.scope.slice(8) } : {}) },
+      input.atom ?? {}, registry.registry,
+    );
+    if (!made) return [];
+    made.atom.core.said_by = saidBy({ origin: client.agent === "web" ? "user" : "agent", client_id: client.id });
+    try {
+      this.ctx.storage.transactionSync(() => {
+        this.atoms.write({ client, atoms: [{ atom: made.atom, scope: input.scope, note, trust }], registry, producer: "agent", machine: connectionName(client), session: input.track?.conversation, conversation: input.track?.conversation, model: input.model, now }, () => null);
+        this.queueAtomVectors();
+      });
+    } catch (err) {
+      console.error("atom of a note not written, the note is", String(err));
+    }
+    return made.ignored;
   }
 
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
@@ -1430,20 +1672,27 @@ export class MemoryObject extends DurableObject<Env> {
     client: Client,
     input: { scope: string; name: string; files: { path: string; content: string; modified?: number }[]; change?: number },
   ): Promise<
-    | { change: number | null; added: number; skipped: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }
+    | { change: number | null; added: number; skipped: number; waiting: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }
     | { error: string }
   > {
     this.userId(client);
     if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
     if (input.change !== undefined) {
-      const row = this.sql.exec("SELECT action, scope, undone_at FROM dream_changes WHERE seq = ?", input.change).toArray()[0];
+      const row = this.sql.exec("SELECT action, scope, undone_at, json_extract(detail, '$.import.kept') AS going FROM dream_changes WHERE seq = ?", input.change).toArray()[0];
       if (!row || row.action !== "import" || row.scope !== input.scope) return { error: "this import is not open; start it again" };
-      if (row.undone_at != null) return { error: "this import was taken back" };
+      // `kept` is written with the first notes that are taken back.
+      if (row.undone_at != null || row.going != null) return { error: "this import was taken back" };
     }
     const files = await Promise.all(input.files.map(async (f) => ({ ...f, hash: await sha256Hex(f.content) })));
     const now = Date.now();
-    const trust: Trust = "user_confirmed";
     let change = input.change ?? null;
+    // Files an earlier page of this import began: the messages of a mailbox and the parts of a long document share one path.
+    const known = new Set(
+      this.sql
+        .exec("SELECT DISTINCT path FROM imported_files WHERE change = ? AND path IN (SELECT value FROM json_each(?))", change, JSON.stringify(input.files.map((f) => f.path)))
+        .toArray()
+        .map((r) => String(r.path)),
+    );
     const out: { path: string; added: number; skipped: number; unchanged?: true }[] = [];
     let added = 0;
     let skipped = 0;
@@ -1467,6 +1716,10 @@ export class MemoryObject extends DurableObject<Env> {
         }
         const { date, notes } = parsed[i]!;
         const at = date ?? now;
+        // Mail is mostly somebody else's words, and so are many documents, which can also hold text nobody
+        // sees on the page. Such notes never outrank what the person said, and OWN_WORDS and FOREIGN_IMPORT
+        // keep them out of what agents are told unasked. The person can confirm a note.
+        const trust: Trust = FOREIGN_FILE.test(f.path) ? "tool" : "user_confirmed";
         const ids: string[] = [];
         let same = 0;
         for (const content of notes) {
@@ -1484,7 +1737,7 @@ export class MemoryObject extends DurableObject<Env> {
             importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: at }, now),
             now,
           );
-          this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
+          this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, OUTBOX_IMPORT);
           ids.push(id);
         }
         if (ids.length && change === null) {
@@ -1508,7 +1761,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (change !== null) {
         const row = this.sql.exec("SELECT detail FROM dream_changes WHERE seq = ?", change).toArray()[0]!;
         const sum = (JSON.parse(String(row.detail)) as { import: { name: string; files: number; added: number; skipped: number } }).import;
-        const read = out.filter((f) => !f.unchanged).length;
+        const read = new Set(out.filter((f) => !f.unchanged && !known.has(f.path)).map((f) => f.path)).size;
         this.sql.exec(
           "UPDATE dream_changes SET detail = ? WHERE seq = ?",
           JSON.stringify({ import: { ...sum, files: sum.files + read, added: sum.added + added, skipped: sum.skipped + skipped } }),
@@ -1519,7 +1772,9 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "notes.import", { scope: input.scope, added, skipped, files: files.length, change });
     });
     if (added) await this.kick();
-    return { change, added, skipped, files: out };
+    // Notes of imports that search finds by their words only, until their vectors are made.
+    const waiting = this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
+    return { change, added, skipped, waiting, files: out };
   }
 
   async putBlock(
@@ -1598,7 +1853,8 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The cache-friendly core for a system prompt: blocks of the given scopes plus
-   * the most trusted recent notes. Changes only when memory changes, so agents
+   * the most trusted recent notes, without text of tools and other people (recall finds that
+   * when it is asked for). Changes only when memory changes, so agents
    * keep their prompt cache.
    */
   context(
@@ -1637,7 +1893,7 @@ export class MemoryObject extends DurableObject<Env> {
     const candidates = scopes.length
       ? this.sql
           .exec(
-            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (${marks})
+            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (${marks}) AND ${OWN_WORDS}
              ORDER BY CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END,
                       importance DESC, t_event DESC
              LIMIT 200`,
@@ -1649,7 +1905,9 @@ export class MemoryObject extends DurableObject<Env> {
     // Atoms stand in one order with the notes. What both say in the same words is told once.
     if (scopes.length && this.atomsOn) {
       const said = new Set(candidates.flatMap(tellings));
-      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !tellings(a).some((t) => said.has(t))));
+      const told = new Set(candidates.map((c) => c.id));
+      const twin = (a: MemoryItem) => told.has(this.atoms.noteOf(a.id) ?? "");
+      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !tellings(a).some((t) => said.has(t)) && !twin(a)));
       const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
       candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
     }
@@ -1725,7 +1983,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (parsed) window = { from: parsed.from, to: parsed.to, source: "query", text: parsed.text };
     }
 
-    const queryVectors = this.embed(queries).catch(() => [] as number[][]);
+    const queryVectors = this.embed(queries, "search").catch(() => [] as number[][]);
     const vectorIds = queryVectors.then((vs) =>
       Promise.all(vs.map((v) => this.vectorSearch(userId, v, scopes).catch(() => [] as string[]))),
     );
@@ -1879,8 +2137,8 @@ export class MemoryObject extends DurableObject<Env> {
     const maxRrf = Math.max(...candidates.map((c) => c.score ?? 0), 1e-9);
     if (input.rerank !== false && candidates.length > 1 && !this.modelsOff) {
       try {
-        const res = await runAi<{ response?: { id: number; score: number }[] }>(
-          this.env.AI,
+        const res = await this.callAi<{ response?: { id: number; score: number }[] }>(
+          "search",
           this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL,
           { query: input.query, contexts: candidates.map((c) => ({ text: c.content.slice(0, 2000) })) },
         );
@@ -1925,7 +2183,7 @@ export class MemoryObject extends DurableObject<Env> {
     const cards =
       features.has("turns") && input.cards !== false && input.rerank !== false
         ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, limit).catch((err) => {
-            console.error("turn cards failed, recall hands out plain excerpts", String(err));
+            if (!(err instanceof AiLimit)) console.error("turn cards failed, recall hands out plain excerpts", String(err));
             return null;
           })
         : null;
@@ -1945,8 +2203,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (features.has("evidence")) {
       const shown = new Set(items.map((i) => i.id));
       for (const item of items) {
-        if (item.kind !== "note") continue;
-        const ev = this.bestEvidence(item.id, vecs.get(item.id) ?? null, qvecs, shown, scopes);
+        const note = item.kind === "note" ? item.id : item.kind === "atom" ? this.atoms.noteOf(item.id) : null;
+        if (note === null) continue;
+        const ev = this.bestEvidence(note, vecs.get(note) ?? null, qvecs, shown, scopes);
         if (!ev) continue;
         const cost = estimateTokens(ev.content) + 8;
         if (used + cost > itemBudget) continue;
@@ -1964,7 +2223,8 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec(
         "UPDATE items SET access_count = access_count + 1, last_accessed = ? WHERE id IN (SELECT value FROM json_each(?))",
         now,
-        JSON.stringify([...items.map((i) => i.id), ...recordShown.map((r) => r.id)]),
+        // A note whose atom was handed out was used as well: else it would fade while its atom is read.
+        JSON.stringify([...items.map((i) => (i.kind === "atom" ? (this.atoms.noteOf(i.id) ?? i.id) : i.id)), ...recordShown.map((r) => r.id)]),
       );
       if (atomFilter) this.atomReader.used(items.filter((i) => i.kind === "atom").map((i) => i.id), now);
       logReads(this.sql, client, items, "recall", input.track?.conversation, now);
@@ -1989,7 +2249,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     const lines = items
       .map((i) => {
-        const head = `- [${i.scope} · ${i.kind === "chunk" ? "episode" : i.noteKind} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}] ${i.content}`;
+        const head = `- [${i.scope} · ${i.kind === "chunk" ? "episode" : i.noteKind} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}${i.trust === "tool" ? " · tool" : ""}] ${quoted(i.content, i.trust)}`;
         return i.evidence ? `${head}\n  source (${i.evidence.tEvent.slice(0, 10)}): ${i.evidence.content}` : head;
       })
       .join("\n");
@@ -2033,8 +2293,10 @@ export class MemoryObject extends DurableObject<Env> {
     // extracted from: when the best hits are notes, their turns still compete.
     const lead = new Map<string, (typeof candidates)[number]>();
     const wanted: string[] = [];
-    // Atoms come last here: their conversations only take places that are left.
-    for (const c of [...candidates.filter((x) => x.kind !== "atom"), ...candidates.filter((x) => x.kind === "atom")]) {
+    // Atoms come last here: their conversations only take places that are left. One that took the place
+    // of its note keeps it.
+    const later = (x: MemoryItem) => x.kind === "atom" && this.atoms.noteOf(x.id) === null;
+    for (const c of [...candidates.filter((x) => !later(x)), ...candidates.filter(later)]) {
       if (c.kind === "chunk") {
         if (!c.episodeId || lead.has(c.episodeId)) continue;
         lead.set(c.episodeId, c);
@@ -2097,7 +2359,7 @@ export class MemoryObject extends DurableObject<Env> {
     ];
     if (units.length === 0 || this.modelsOff) return null;
 
-    const res = await runAi<{ response?: { id: number; score: number }[] }>(this.env.AI, this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
+    const res = await this.callAi<{ response?: { id: number; score: number }[] }>("search", this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
       query,
       contexts: units.map((u) => ({ text: u.rank.slice(0, 2000) })),
     });
@@ -2282,6 +2544,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.relocate(plan.notes, plan.rollups, from, "profile", now);
       for (const c of plan.conversations) this.placeEpisode(c.id, shelf, now);
       this.sql.exec("UPDATE atoms SET scope = 'profile' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
+      for (const a of plan.atoms) this.atoms.unrelate(a);
       this.sql.exec("UPDATE deliveries SET scope = 'profile' WHERE item_id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
       // The person decided where a held note or atom goes, so nothing is left to ask.
       const held = this.sql
@@ -2388,6 +2651,7 @@ export class MemoryObject extends DurableObject<Env> {
       const kept = new Set(liveMoves(this.sql, seq).flatMap((m) => m.conversations.map((c) => c.id)));
       this.relocate(notes, rollupsOf(this.sql, notes, "profile"), "profile", move.from, now);
       for (const c of move.conversations) if (!kept.has(c.id) && this.episodeScope(c.id) === shelf) this.placeEpisode(c.id, c.home, now);
+      for (const a of move.atoms) if (this.atoms.scopeOf(a) === "profile") this.atoms.unrelate(a);
       this.sql.exec("UPDATE atoms SET scope = ? WHERE scope = 'profile' AND id IN (SELECT value FROM json_each(?))", move.from, JSON.stringify(move.atoms));
       this.sql.exec("UPDATE deliveries SET scope = ? WHERE scope = 'profile' AND item_id IN (SELECT value FROM json_each(?))", move.from, JSON.stringify(move.atoms));
       this.sql.exec("UPDATE promotions SET state = 'held', decided_at = NULL WHERE seq IN (SELECT value FROM json_each(?))", JSON.stringify(move.held));
@@ -2408,10 +2672,18 @@ export class MemoryObject extends DurableObject<Env> {
    * search: the conversation it came from still holds the text, so its id is returned.
    * `receipt` names the day recovery copies end; the full receipt comes from `receipt()`.
    */
-  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }> {
+  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
-    if (isAtomId(id)) return this.forgetAtom(client, id);
+    if (isAtomId(id)) {
+      // An atom from the extraction and its note are one memory: the note would say it again.
+      const note = this.atoms.noteOf(id);
+      if (note === null) return this.forgetAtom(client, id);
+      // One that was added to an older note goes alone. The note still says it, so the answer names it.
+      if (this.atoms.fromBackfill(id)) return { ...(await this.forgetAtom(client, id)), note };
+      const res = await this.forget(client, note);
+      return { ...res, deleted: res.deleted + (await this.forgetAtom(client, id)).deleted };
+    }
     const episode = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
     const now = Date.now();
     if (episode) {
@@ -2461,6 +2733,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
+      this.atoms.forgetWith([...new Set([id, target])]);
       dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
       const chain = this.chainedForget(() => this.keepWithheld(() => this.dropNote(target, now, dropped)));
       this.audit(client, "forget.item", { id, chain });
@@ -2485,6 +2758,8 @@ export class MemoryObject extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const deleted = this.atoms.forget([id]);
       this.audit(client, "forget.item", { id });
+      // A dreamer may have been asked how it relates to others.
+      this.dropThoughts();
       return { deleted };
     });
   }
@@ -2525,6 +2800,8 @@ export class MemoryObject extends DurableObject<Env> {
         .toArray();
       for (const d of duplicates) if (!doomed.includes(String(d.id))) doomed.push(String(d.id));
     }
+    // Not counted: a note and the atom beside it are one memory.
+    this.atoms.forgetWith(doomed);
     const gone = JSON.stringify(doomed);
     const next =
       row.status === "superseded" && row.superseded_by && this.sql.exec("SELECT 1 FROM items WHERE id = ?", String(row.superseded_by)).toArray().length
@@ -2533,7 +2810,7 @@ export class MemoryObject extends DurableObject<Env> {
     const earlier = this.sql
       .exec(
         `SELECT p.id, p.valid_from, p.valid_to, p.expired_at, s.valid_from AS next_from FROM items p JOIN items s ON s.id = p.superseded_by
-         WHERE p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
+         WHERE p.status = 'superseded' AND p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
         gone, gone,
       )
       .toArray();
@@ -2551,7 +2828,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropDerived(d);
       this.dropJournalOf(d);
     }
-    this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
+    this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE +kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
       const pid = String(p.id);
       if (next) {
@@ -2770,7 +3047,9 @@ export class MemoryObject extends DurableObject<Env> {
       bytes: this.ctx.storage.sql.databaseSize,
       // Also without dreaming: a changed reason is asked about with no model at all.
       questions: this.openQuestions(),
+      ...(this.atomsOn ? { atoms: one("SELECT COUNT(*) AS n FROM atoms WHERE state = 'active'") } : {}),
       ...(this.modelsOff ? { modelsOff: true } : {}),
+      ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
     };
@@ -2952,6 +3231,22 @@ export class MemoryObject extends DurableObject<Env> {
     return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit, ...at }) ?? null;
   }
 
+  /** How many claims stand where, by one field (src/atom-counts.ts). Without a field, one that is in use. */
+  async mapFields(client: Client, scopes: string[], field?: string) {
+    this.userId(client);
+    const readable = this.atomsOn ? scopes.filter((s) => can(client, "read", s)) : [];
+    const { registry } = await loadRegistry(this.env);
+    return new AtomCounts(this.sql, registry).count(readable, field);
+  }
+
+  /** The claims behind one of those numbers. */
+  async mapClaims(client: Client, scope: string, topic: string, field: string, value: string) {
+    this.userId(client);
+    if (!this.atomsOn || !can(client, "read", scope)) return { claims: [], more: false };
+    const { registry } = await loadRegistry(this.env);
+    return new AtomCounts(this.sql, registry).claims(scope, topic, field, value);
+  }
+
   /** Where a note stands on the map: its cells from scope to building. */
   mapLocate(client: Client, scopes: string[], id: string) {
     this.userId(client);
@@ -3001,7 +3296,8 @@ export class MemoryObject extends DurableObject<Env> {
 
     if (isAtomId(id)) {
       const atom = this.atoms.detail(id, (s) => can(client, "read", s));
-      return atom && { type: "atom" as const, atom, ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
+      const note = atom && this.atoms.noteOf(id);
+      return atom && { type: "atom" as const, atom, path: atomPath(this.sql, note ? [id, note] : [id], (s) => can(client, "read", s)), ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
     }
     const item = this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0];
     if (item) {
@@ -3009,7 +3305,7 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
-        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id) } : {}),
+        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id), ...this.notePath(client, id) } : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
@@ -3244,10 +3540,11 @@ export class MemoryObject extends DurableObject<Env> {
     const rows = this.sql
       .exec(
         `SELECT d.item_id, d.last_at, d.scope, COALESCE(i.id, a.id) AS present, COALESCE(i.content, a.claim) AS content, i.updated_at,
-                COALESCE(i.expired_at, a.expired_at) AS expired_at
+                COALESCE(i.expired_at, a.expired_at, (SELECT n.expired_at FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')) AS expired_at
          FROM deliveries d LEFT JOIN items i ON i.id = d.item_id LEFT JOIN atoms a ON a.id = d.item_id
          WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (${marks})
-           AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded')
+           AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded'
+             OR (EXISTS (SELECT 1 FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')))
          ORDER BY d.last_at LIMIT 100`,
         client.id, ...scopes,
       )
@@ -3268,6 +3565,10 @@ export class MemoryObject extends DurableObject<Env> {
       }
       const steps: Step[] = [];
       let current = id;
+      // An atom from the extraction is replaced with its note, so the way on starts there.
+      const note = isAtomId(id) && this.sql.exec("SELECT 1 FROM atoms WHERE id = ? AND state = 'active'", id).toArray().length ? this.atoms.noteOf(id) : null;
+      const start = note ?? id;
+      current = start;
       for (let n = 0; n < 8; n++) {
         const next = this.sql
           .exec(isAtomId(current) ? "SELECT superseded_by FROM atoms WHERE id = ? AND state = 'superseded'" : "SELECT superseded_by FROM items WHERE id = ? AND status = 'superseded'", current)
@@ -3277,8 +3578,8 @@ export class MemoryObject extends DurableObject<Env> {
         steps.push({ merged });
         current = String(next);
       }
-      const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, content FROM items WHERE id = ?", current).toArray()[0];
-      if (current === id) {
+      const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, trust, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, trust, content FROM items WHERE id = ?", current).toArray()[0];
+      if (current === start) {
         // Superseded without a successor: nothing to tell.
         told.push(id);
         continue;
@@ -3290,7 +3591,7 @@ export class MemoryObject extends DurableObject<Env> {
         if (out.replaced.length >= MAX_REPLACED) continue;
         out.replaced.push({
           id, oldText: String(r.content), givenAt: Number(r.last_at),
-          newId: current, newText: String(cur.content), newScope: curScope,
+          newId: current, newText: String(cur.content), newScope: curScope, newTrust: String(cur.trust),
           changedAt: Number(r.expired_at ?? r.updated_at ?? now),
         });
         touched.add(String(r.scope));
@@ -3364,6 +3665,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (decision === "release" && isAtomId(itemId)) this.atoms.move(itemId, scope, now);
       else if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
+        for (const a of this.atoms.ofNotes([itemId])) this.atoms.move(a, scope, now);
         // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
         this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
@@ -3518,11 +3820,11 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((s) => can(client, "read", s));
   }
 
-  /** The latest entries of the log. What guests read is not listed here, only counted per day (shareReads); the audit export has every row. */
+  /** The latest entries of the log. What guests read and mark is not listed here, only counted per day (shareReads); the audit export has every row. */
   activity(client: Client, limit = 50) {
     this.userId(client);
     return this.sql
-      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
+      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' AND action != 'walk.mark' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
   }
@@ -3535,9 +3837,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (client) this.userId(client);
     else if (!this.meta("user_id")) return { scheduled: false };
     if (at !== undefined && !Number.isFinite(at)) throw new Error("reflection time must be epoch milliseconds");
-    const pending = this.sql.exec("SELECT waiting FROM jobs WHERE kind = 'reflect' AND ref != 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
+    const pending = this.sql.exec(`SELECT (waiting = 1 OR (not_before > ? AND COALESCE(last_error, '') LIKE '${WAITS}%')) AS waiting FROM jobs WHERE kind = 'reflect' AND ref != 'tidy' AND attempts < ? LIMIT 1`, Date.now(), MAX_JOB_ATTEMPTS).toArray()[0];
     if (!pending) this.enqueue("reflect", at === undefined ? "all" : `at:${at}`);
-    // A reflection that waits for a dreamer can wait for days, and it did its model-free steps on
+    // A reflection that waits for a dreamer, or for model volume, can wait for days, and it did its model-free steps on
     // its first run. Importance, decay, archiving and the merging of duplicates still run every
     // night, as a job of their own that asks no model and leaves the waiting one as it is.
     else if (Number(pending.waiting) === 1 && !this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'reflect' AND ref = 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0]) {
@@ -3671,18 +3973,21 @@ export class MemoryObject extends DurableObject<Env> {
     const mode = this.dreamers;
     this.tidyThoughts(mode);
 
+    // Conversations that used up tries on MODELS=off, before such jobs waited, get them back.
+    if (!this.modelsOff) this.sql.exec("UPDATE jobs SET attempts = 0, not_before = MIN(not_before, ?), last_error = NULL WHERE kind = 'extract' AND last_error LIKE 'ModelsOffError%'", Date.now());
+
     // A job that waits for a dreamer is not due. With DREAMERS=on its not_before is the end of
     // the dreamer's patience: from then on the instance's own model does it.
     const due = this.sql
       .exec(
-        "SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ? AND not_before <= ? AND (waiting = 0 OR ?) ORDER BY seq LIMIT ?",
+        `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ? AND not_before <= ? AND (waiting = 0 OR ?) AND ${this.jobDoable} ORDER BY seq LIMIT ?`,
         MAX_JOB_ATTEMPTS, Date.now(), mode === "on" ? 1 : 0, JOBS_PER_ALARM,
       )
       .toArray();
     for (const job of due) await this.runJob(job, { own: Number(job.waiting) === 1 });
 
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
-    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge" && j.kind !== "embed")) this.queueRecords();
+    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "backfill" && j.kind !== "purge" && j.kind !== "embed")) this.queueRecords();
 
     const outboxPending = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE attempts < ? AND ${this.outboxDoable}`, OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
@@ -3690,11 +3995,21 @@ export class MemoryObject extends DurableObject<Env> {
       return;
     }
     const wake = this.scheduleIdleDream();
+    let older: number | null = null;
+    try {
+      older = this.scheduleBackfill();
+    } catch (err) {
+      // Older notes must not keep the alarm from being set: saving and search wait for it.
+      console.error("older notes could not be queued", String(err));
+    }
     const next = this.nextJobAt(mode);
     // Rows that were set aside get their next try with the next requeue.
     const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
     const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue);
+    // Vectors that wait for model volume are made as soon as there is some.
+    const held = this.vectorsWait > Date.now() ? this.vectorsWait : this.importsWait;
+    const vectors = held > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? held : Infinity;
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateSafely() ?? Infinity, older ?? Infinity);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
@@ -3711,9 +4026,9 @@ export class MemoryObject extends DurableObject<Env> {
   private async drainOutbox(userId: string): Promise<"ok" | "retry" | "wait"> {
     this.requeueOutbox();
     let batch = this.sql
-      // Rows that keep failing go last and alone. Backfill rows (created_at 0) go after anything written since.
+      // Rows that keep failing go last and alone. Imports and then backfill rows (created_at 0) go after anything written since.
       .exec(
-        `SELECT seq, op, item_id, attempts FROM outbox WHERE attempts < ?1 AND ${this.outboxDoable} ORDER BY (attempts >= ?2), (created_at = 0), seq LIMIT ?3`,
+        `SELECT seq, op, item_id, attempts, created_at FROM outbox WHERE attempts < ?1 AND ${this.outboxDoable} ORDER BY (attempts >= ?2), CASE created_at WHEN 0 THEN 2 WHEN ${OUTBOX_IMPORT} THEN 1 ELSE 0 END, seq LIMIT ?3`,
         OUTBOX_MAX_ATTEMPTS,
         OUTBOX_ALONE_AFTER,
         OUTBOX_BATCH,
@@ -3726,6 +4041,9 @@ export class MemoryObject extends DurableObject<Env> {
       return "wait";
     }
     batch = Number(batch[0]!.attempts) >= OUTBOX_ALONE_AFTER ? [batch[0]!] : batch.filter((r) => Number(r.attempts) < OUTBOX_ALONE_AFTER);
+    // An import pays from its own share, so its rows never share a batch with others.
+    const imports = Number(batch[0]!.created_at) === OUTBOX_IMPORT;
+    batch = batch.filter((r) => (Number(r.created_at) === OUTBOX_IMPORT) === imports);
     const model = this.embeddingModel;
     const upserts = [...new Set(batch.filter((r) => r.op === "upsert").map((r) => String(r.item_id)))];
     const deletes = batch.filter((r) => r.op === "delete").map((r) => String(r.item_id));
@@ -3744,7 +4062,7 @@ export class MemoryObject extends DurableObject<Env> {
         const vectors = new Map<string, number[]>();
         for (const i of items) if (i.vec !== null) vectors.set(String(i.id), Array.from(decodeVector(i.vec as ArrayBuffer)));
         if (missing.length) {
-          const emb = await this.embed(missing.map((i) => String(i.content)));
+          const emb = await this.embed(missing.map((i) => String(i.content)), imports ? "import" : "index");
           const fresh: string[] = [];
           missing.forEach((i, n) => {
             vectors.set(String(i.id), emb[n]!);
@@ -3778,6 +4096,12 @@ export class MemoryObject extends DurableObject<Env> {
       if (retryAt) this.sql.exec("DELETE FROM meta WHERE key IN ('outbox_retry_at', 'outbox_failures')");
       return "ok";
     } catch (err) {
+      if (err instanceof AiLimit) {
+        // No room for embeddings today: the rows stay as they are, and until then only deletes are due (and, when only the imports' share is used up, what others wrote).
+        this.setMeta(imports ? "ai_imports_wait" : "ai_vectors_wait", String(err.until));
+        await this.kick(err.until - Date.now());
+        return "ok";
+      }
       this.sql.exec("UPDATE outbox SET attempts = attempts + 1 WHERE seq IN (SELECT value FROM json_each(?))", seqs);
       const failures = Number(this.meta("outbox_failures") ?? 0) + 1;
       const next = Date.now() + Math.min(2 ** Math.min(failures, 20) * 1000, 300_000);
@@ -3819,12 +4143,12 @@ export class MemoryObject extends DurableObject<Env> {
     return this.env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
   }
 
-  private async embed(texts: string[]): Promise<number[][]> {
+  private async embed(texts: string[], lane: "index" | "import" | "search" = "index"): Promise<number[][]> {
     if (this.modelsOff) throw new ModelsOffError();
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += 50) {
       const part = texts.slice(i, i + 50).map((t) => t.slice(0, 8000));
-      const emb = await runAi<{ data?: number[][] }>(this.env.AI, this.embeddingModel, { text: part });
+      const emb = await this.callAi<{ data?: number[][] }>(lane, this.embeddingModel, { text: part });
       // One vector per text, or nothing: a short answer would file vectors under the wrong texts.
       if (!Array.isArray(emb?.data) || emb.data.length !== part.length || emb.data.some((v) => !v?.length)) {
         throw new Error(`embedding model returned ${Array.isArray(emb?.data) ? emb.data.length : "no"} usable vectors for ${part.length} texts`);
@@ -3844,13 +4168,18 @@ export class MemoryObject extends DurableObject<Env> {
       const thought = await this.think(system, user, maxTokens, { json, thinking: extra?.reasoning_effort !== "none", temperature: 0 });
       if (thought !== null) return thought;
     }
-    const res = await runAi<unknown>(this.env.AI, model, {
+    // Work that can wait has a smaller share of the day.
+    const lane = this.run?.kind === "backfill" ? "backfill" : this.run?.kind === "type" && this.run.ref === TYPE_IMPORTS ? "import" : "chat";
+    const res = await this.callAi<unknown>(lane, model, {
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
       ],
       max_tokens: maxTokens,
       temperature: 0,
+      // Only the AI client of the Node server says so (src/node/ai.ts): JSON answers in JSON mode and without
+      // thinking, which would use up the answer's length. Workers AI is asked as before.
+      ...(json && (this.env.AI as { jsonMode?: unknown }).jsonMode === true ? { response_format: { type: "json_object" }, reasoning_effort: "none" } : {}),
       ...extra,
     });
     const text = aiText(res);
@@ -3869,10 +4198,11 @@ export class MemoryObject extends DurableObject<Env> {
     validate: (raw: unknown) => T,
     maxTokens = 3000,
     extra?: Record<string, unknown>,
+    tries = 2,
   ): Promise<T> {
     let prompt = user;
     let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < tries; attempt++) {
       const text = await this.generate(model, system, prompt, maxTokens, extra, true);
       try {
         return validate(parseJsonObject(text));
@@ -3881,7 +4211,7 @@ export class MemoryObject extends DurableObject<Env> {
         prompt = `${user}\n\nYour previous answer could not be used (${lastError}). Answer again with only the JSON object.`;
       }
     }
-    throw new Error(`model output invalid twice: ${lastError}`);
+    throw new Error(`model output invalid ${tries === 1 ? "once" : "twice"}: ${lastError}`);
   }
 
   // -------------------------------------------------------------- dreamers
@@ -3929,6 +4259,31 @@ export class MemoryObject extends DurableObject<Env> {
     return mode === "only" || (mode === "on" && this.dreamerFor(cls));
   }
 
+  /**
+   * Whether the running extraction asks a dreamer for atoms too: one that can was here lately and has
+   * the room. Once the question is with a dreamer or answered, the job stays with it.
+   */
+  private dreamerTakesAtoms(system: string, user: string): boolean {
+    const pins = this.run?.memo.pins as Record<string, Pin> | undefined;
+    const t = pins?.extract && this.sql.exec("SELECT state, extra FROM thoughts WHERE id = ?", pins.extract.t).toArray()[0];
+    if (t) {
+      if ((JSON.parse(String(t.extra ?? "{}")) as Partial<ThoughtExtra>).atoms !== true) return false;
+      if (t.state !== "pending") return true;
+    }
+    const able = this.atomReaderAround(promptForDreamer(system).length + user.length);
+    // It left before it took the question: the next one is put anew, for facts alone.
+    if (t && !able) delete pins!.extract;
+    return able;
+  }
+
+  /** Whether a dreamer that passed the exam question about atoms and has room for this prompt was here lately. */
+  private atomReaderAround(chars: number): boolean {
+    return this.sql
+      .exec("SELECT model, version, exam, context FROM dreamers WHERE model IS NOT NULL AND last_seen >= ?", Date.now() - EXAM_PRESENT_MS)
+      .toArray()
+      .some((d) => examOf(d).atoms === true && fitsContext(chars, ATOM_EXTRACTION_TOKENS, d.context == null ? null : Number(d.context)));
+  }
+
   /** The same for the job that is running. An exchange never calls the instance's own model. */
   private viaDreamer(cls: WorkClass): boolean {
     const run = this.run;
@@ -3953,6 +4308,7 @@ export class MemoryObject extends DurableObject<Env> {
     // From here on the call is a dreamer's: it carries the prompt a dreamer is given. A null
     // from this function sends the caller to the instance's own model with its own prompt.
     system = promptForDreamer(system);
+    if (asksForAtoms(system)) extra = { ...extra, atoms: true };
     ({ maxTokens, extra } = callForDreamer(system, maxTokens, extra));
     const slot = run.slot++;
     // A try after answers that could not be used asks at a higher temperature: at 0 the same
@@ -4102,7 +4458,7 @@ export class MemoryObject extends DurableObject<Env> {
       // a broken memo starts the job over
     }
     const run: Run = {
-      seq, kind, at: job.pinned_at == null ? Date.now() : Number(job.pinned_at), resumed: job.pinned_at != null, slot: 0, touched: new Set(),
+      seq, kind, ref, at: job.pinned_at == null ? Date.now() : Number(job.pinned_at), resumed: job.pinned_at != null, slot: 0, touched: new Set(),
       own: how.own === true || memo.own === true, exchange: how.exchange === true, want: how.want ?? 0, memo, forgets: this.forgets, moved: false, by: new Set(),
     };
     // The dreamer's answers could not be used and the instance's own model is to try (DREAMERS=on):
@@ -4114,7 +4470,7 @@ export class MemoryObject extends DurableObject<Env> {
         // No budget unit was taken for this episode, because a dreamer was to do it. The instance's
         // own model does it after all, so the daily cap counts now. Spent: it waits for tomorrow.
         if (!this.takeExtractionBudget()) {
-          this.sql.exec("UPDATE jobs SET not_before = ? WHERE seq = ?", (Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS, seq);
+          this.sql.exec("UPDATE jobs SET not_before = ?, last_error = ? WHERE seq = ?", nextMidnight(Date.now()), CAPPED, seq);
           return "waiting";
         }
         delete memo.unpaid;
@@ -4125,7 +4481,9 @@ export class MemoryObject extends DurableObject<Env> {
       if (kind === "extract") await this.extract(ref);
       else if (kind === "reflect") await this.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
       else if (kind === "dream") await this.dream(ref);
-      else if (kind === "type") await this.fileRecords();
+      else if (kind === "relate") await this.relateByDreamer(ref);
+      else if (kind === "backfill") await this.fillAtoms(ref === "own");
+      else if (kind === "type") await this.fileRecords(ref);
       else if (kind === "embed") await this.embedAtoms();
       else if (kind === "purge") await this.env.EPISODES.delete(ref);
       this.sql.exec("DELETE FROM jobs WHERE seq = ?", job.seq);
@@ -4133,6 +4491,10 @@ export class MemoryObject extends DurableObject<Env> {
       return "done";
     } catch (caught) {
       let err = caught;
+      if (err instanceof AiLimit) {
+        this.putOff(seq, err.until, err.message, run);
+        return "waiting";
+      }
       if (err instanceof Waiting) {
         const parked = this.park(run, err);
         if (typeof parked === "string") return parked;
@@ -4213,11 +4575,12 @@ export class MemoryObject extends DurableObject<Env> {
         waiting, notBefore, voided, JSON.stringify(run.memo), run.at, run.seq,
       );
     let voided = run.moved ? 0 : Number(job.voided);
+    const since = Number(run.memo.released ?? run.at);
     // Only to run again (memory was cut under it, or the instance's own model has to do it): due now.
     if (signal.thought === null) {
       if (signal.visit) {
         // Waits for a dreamer to come; with DREAMERS=on no longer than its patience.
-        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : now) + patienceMs(this.env) : Number(job.not_before), voided);
+        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? since : now) + patienceMs(this.env) : Number(job.not_before), voided);
         return "waiting";
       }
       keep(0, now, voided);
@@ -4237,14 +4600,14 @@ export class MemoryObject extends DurableObject<Env> {
     if (voided > MAX_VOIDED) return new Error(`the prompt of model call ${slot} changed ${voided} times in a row while its answer was awaited`);
     // With DREAMERS=on the wait ends when the oldest open thought has used up the dreamer's patience.
     const oldest = this.sql.exec("SELECT MIN(created_at) AS t FROM thoughts WHERE job_seq = ? AND state IN ('pending', 'leased')", run.seq).toArray()[0]?.t;
-    // A conversation's patience counts from its arrival: its thought is only made when a dreamer visits.
-    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
+    // A conversation's patience counts from its arrival, or from when it was released to a dreamer: its thought is only made when a dreamer visits.
+    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? since : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
     return "waiting";
   }
 
   /** When the next job is due. A job that waits for a dreamer is no reason to wake, except for the end of patience (DREAMERS=on). */
   private nextJobAt(mode: DreamersMode): SqlStorageValue | undefined {
-    return this.sql.exec("SELECT MIN(not_before) AS t FROM jobs WHERE attempts < ? AND (waiting = 0 OR ?)", MAX_JOB_ATTEMPTS, mode === "on" ? 1 : 0).toArray()[0]?.t;
+    return this.sql.exec(`SELECT MIN(not_before) AS t FROM jobs WHERE attempts < ? AND (waiting = 0 OR ?) AND ${this.jobDoable}`, MAX_JOB_ATTEMPTS, mode === "on" ? 1 : 0).toArray()[0]?.t;
   }
 
   /**
@@ -4322,6 +4685,17 @@ export class MemoryObject extends DurableObject<Env> {
         me.id, JSON.stringify(req.working), req.want,
       )
       .toArray();
+    // A question about atoms that was put for a dreamer that has left since: nobody else is given it,
+    // and it would hold the later conversations of its scope too.
+    if (req.want > 0) {
+      const open = this.sql
+        .exec(
+          `SELECT j.seq, j.memo, length(t.system) + length(t.user) AS chars FROM jobs j JOIN thoughts t ON t.job_seq = j.seq
+           WHERE j.kind = 'extract' AND j.waiting = 1 AND t.state = 'pending' AND t.dreamer IS NULL AND json_extract(t.extra, '$.atoms') = 1`,
+        )
+        .toArray();
+      back.push(...open.filter((j) => !this.atomReaderAround(Number(j.chars))));
+    }
     for (const j of back) {
       let memo: Record<string, unknown> = {};
       try {
@@ -4577,6 +4951,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     // 3. The exam, 4. the jobs, 5. the next thoughts.
     const exam = this.examine(me, now, req.retakeExam === true);
+    if (!req.leaving && exam.state !== "pending") this.releaseTo(exam);
     const pumped = req.leaving ? true : await this.pump(me, exam, req.want, answered);
     const thoughts = req.leaving ? [] : this.lease(me, exam, req.want);
 
@@ -4742,8 +5117,9 @@ export class MemoryObject extends DurableObject<Env> {
          WHERE state = 'pending' AND class IN (SELECT value FROM json_each(?1)) AND (class != 'exam' OR dreamer = ?2)
            AND (?3 IS NULL OR (length(system) + length(user) + 2) / 3 + max_tokens <= ?3)
            AND (job_seq IS NULL OR job_seq IN (SELECT seq FROM jobs WHERE attempts < ?5))
+           AND (?6 OR class = 'exam' OR json_extract(extra, '$.atoms') IS NULL)
          ORDER BY CASE class ${order} ELSE 9 END, (dreamer IS ?2) DESC, created_at, id LIMIT ?4`,
-        JSON.stringify(classes), me.id, me.context, limit, MAX_JOB_ATTEMPTS,
+        JSON.stringify(classes), me.id, me.context, limit, MAX_JOB_ATTEMPTS, exam.atoms ? 1 : 0,
       )
       .toArray();
   }
@@ -4781,7 +5157,7 @@ export class MemoryObject extends DurableObject<Env> {
       const due = (seq: number | null) => this.dueJob(seq, exam, left, me);
       // The thoughts that go out before those of a job of this kind. While the dreamer can be handed
       // enough of them, the job need not start yet; a job of an earlier kind still does.
-      const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream };
+      const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream, backfill: PRIORITY.dream };
       for (let round = 0; round < 200 && Date.now() < deadline; round++) {
         if ((await this.drainOutbox(userId)) !== "ok") break;
         this.wakeDream();
@@ -4793,11 +5169,11 @@ export class MemoryObject extends DurableObject<Env> {
           // Conversations that this dreamer will read are still waiting for the one before them.
           // A reflection or a dream pass does not start ahead of them: it would write its digests
           // and merges without what they bring. Filing records goes on.
-          if ((!job || job.kind === "reflect" || job.kind === "dream") && exam.classes.extract && this.unasked() > 0) break;
+          if ((!job || job.kind === "reflect" || job.kind === "dream" || job.kind === "backfill") && exam.classes.extract && this.unasked() > 0) break;
         }
         if (!job) {
-          // Nothing else to run: dreaming takes what is left of the dreamer's time.
-          if (!this.startDream(exam)) break;
+          // Nothing else to run: dreaming takes what is left of the dreamer's time, then older notes do.
+          if (!this.startDream(exam) && !this.startRelate(exam) && !this.startBackfill(me, exam)) break;
           continue;
         }
         // "again": the alarm runs it, with the instance's own model if need be.
@@ -4821,7 +5197,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
+        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
       this.nextDreamPass(s);
@@ -4829,6 +5205,172 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
     this.enqueue("dream", "dreamer");
     return true;
+  }
+
+  // ------------------------------------------------------ atoms of older notes (src/atom-backfill.ts)
+
+  /** The pass over notes without atoms. Null when it is off or through. */
+  private backfillState(): BackfillState | null {
+    if (!this.atomsOn || !this.extractionEnabled || backfillDaily(this.env) === null) return null;
+    const kept = this.meta("atom_backfill");
+    const s = kept ? (JSON.parse(kept) as BackfillState) : newBackfill(this.sql);
+    return s.done ? null : s;
+  }
+
+  private saveBackfill(s: BackfillState): void {
+    this.setMeta("atom_backfill", JSON.stringify(s));
+  }
+
+  /** Queues the next group of older notes. False, and the pass is through, when none is left. */
+  private queueBackfill(s: BackfillState, ref: "own" | "dreamer"): boolean {
+    const notes = nextNotes(this.sql, s);
+    if (!notes.length) {
+      this.saveBackfill({ ...s, scopes: {}, done: true });
+      return false;
+    }
+    this.saveBackfill(s);
+    this.enqueue("backfill", ref, 0, { ids: notes.map((n) => n.id), scope: notes[0]!.scope, row: notes.at(-1)!.row, ...(ref === "own" ? { own: true } : {}) });
+    return true;
+  }
+
+  private backfillJob(): string | null {
+    const job = this.sql.exec("SELECT ref FROM jobs WHERE kind = 'backfill' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
+    return job ? String(job.ref) : null;
+  }
+
+  /**
+   * Older notes for the instance's own model: a few groups a day, in quiet times, and only when no dreamer
+   * that can do it came for as long as its patience lasts. Returns when to look again.
+   */
+  private scheduleBackfill(): number | null {
+    const daily = backfillDaily(this.env);
+    if (!daily || this.dreamers === "only") return null;
+    const s = this.backfillState();
+    if (!s || this.backfillJob() !== null) return null;
+    let at = Math.max(s.at, this.lastActivity() + DREAM_IDLE_MS);
+    if (this.dreamers === "on") {
+      for (const d of this.sql.exec("SELECT model, version, exam, context, last_seen FROM dreamers WHERE model IS NOT NULL").toArray()) {
+        const exam = examOf(d);
+        const able = exam.state === "pending" || (exam.atoms === true && exam.classes.dream && fitsContext(BACKFILL_CHARS, BACKFILL_TOKENS, d.context == null ? null : Number(d.context)));
+        if (able) at = Math.max(at, Number(d.last_seen) + patienceMs(this.env));
+      }
+    }
+    if (at > Date.now()) return at;
+    return this.queueBackfill(s, "own") ? Date.now() : null;
+  }
+
+  /** Older notes for a dreamer that has nothing else to do. It takes the place of a group that waits for the instance's own model. */
+  private startBackfill(me: DreamerInfo, exam: ExamResult): boolean {
+    if (!exam.classes.dream || !exam.atoms || !fitsContext(BACKFILL_CHARS, BACKFILL_TOKENS, me.context)) return false;
+    const s = this.backfillState();
+    if (!s || this.backfillJob() === "dreamer") return false;
+    this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
+    return this.queueBackfill(s, "dreamer");
+  }
+
+  /**
+   * One group of older notes gets its atoms. The claim, the trust and whose words it is come from the note,
+   * the model only adds fields. The place in the pass is kept after every group, so it can stop anywhere.
+   */
+  private async fillAtoms(own: boolean): Promise<void> {
+    const run = this.run!;
+    const { ids, scope, row } = run.memo as { ids: string[]; scope: string; row: number };
+    const s = this.backfillState();
+    // The patience for a dreamer is over: scheduleBackfill decides who is asked next.
+    if (!s || (run.own && !own) || (own && this.dreamers === "only")) return;
+    const passed = () => this.saveBackfill({ ...s, scopes: { ...s.scopes, [scope]: row }, tries: 0 });
+    const shown = stillBare(this.sql, ids, scope);
+    if (!shown.length) return passed();
+    const registry = await loadRegistry(this.env);
+    const system = backfillPrompt(registry.registry);
+    const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
+    if (own) {
+      const day = utcDay(Date.now());
+      const [d, n] = s.spent.split("|");
+      const count = d === day ? Number(n) : 0;
+      if (count >= (backfillDaily(this.env) ?? 0)) return this.saveBackfill({ ...s, at: nextMidnight(Date.now()) });
+      Object.assign(s, { spent: `${day}|${count + 1}`, at: Date.now() + BACKFILL_PAUSE_MS });
+      this.saveBackfill(s);
+    }
+    let atoms: ReturnType<typeof backfillAtoms> = null;
+    let full: number | null = null;
+    try {
+      const text = own
+        ? await this.generate(model, system, backfillInput(shown), BACKFILL_TOKENS, { reasoning_effort: "none" }, true)
+        : await this.think(system, backfillInput(shown), BACKFILL_TOKENS, { json: true, thinking: false, temperature: 0 });
+      atoms = text === null ? null : backfillAtoms(parseJsonObject(text), shown, registry.registry);
+    } catch (err) {
+      // The share for work that can wait is used up: the rest is for what happens today.
+      if (err instanceof AiLimit) full = err.until;
+      else if (err instanceof Waiting) throw err;
+      else console.error("older notes got no atoms", String(err));
+    }
+    // Something was forgotten meanwhile, and the answer may repeat it: the group is asked about again.
+    // Or the atoms of older notes were taken back: then the pass is over, and nothing is saved over that.
+    if (run.forgets !== this.forgets) return;
+    if (full !== null) return this.saveBackfill({ ...s, at: full });
+    if (atoms === null) {
+      if (s.tries + 1 >= BACKFILL_TRIES) return passed();
+      return this.saveBackfill({ ...s, tries: s.tries + 1, ...(own ? { at: Date.now() + BACKFILL_RETRY_MS } : {}) });
+    }
+    const prompt = (await sha256Hex(system)).slice(0, 16);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      let written = 0;
+      // Memory went on while the model was working: only a note that still reads the same gets the answer.
+      const same = new Map(shown.map((n) => [n.id, n]));
+      for (const n of stillBare(this.sql, ids, scope)) {
+        const atom = atoms.get(n.id);
+        if (!atom || same.get(n.id)?.content !== n.content || same.get(n.id)?.trust !== n.trust) continue;
+        atom.core.said_by = saidBy({ origin: n.origin, client_id: n.client });
+        const client: Client = { id: n.client, userId: "", name: n.agent, agent: n.agent, provider: n.provider, grants: { read: [], write: [] } };
+        try {
+          this.ctx.storage.transactionSync(() =>
+            this.atoms.write({ client, atoms: [{ atom, scope, note: n.id, trust: n.trust }], registry, producer: "backfill", prompt, machine: connectionName(client), model: this.author(model), now }, () => null),
+          );
+          written++;
+        } catch (err) {
+          console.error("atom of an older note not written", String(err));
+        }
+      }
+      if (written) this.queueAtomVectors();
+      this.sql.exec(
+        "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'atoms.backfill', ?)",
+        now, SYSTEM_EXTRACTION, JSON.stringify({ notes: shown.length, atoms: written, model: this.author(model) }),
+      );
+      passed();
+    });
+  }
+
+  /**
+   * Takes back what the pass over older notes did: its atoms go, the notes stay as they are, and what those
+   * atoms had replaced is current again. The pass is over for good. An atom somebody confirmed, gave a
+   * reason for or linked since is kept and counted.
+   */
+  async removeBackfill(client: Client): Promise<{ removed: number; kept: number }> {
+    this.userId(client);
+    this.ctx.storage.transactionSync(() => {
+      this.saveBackfill({ ...newBackfill(this.sql), done: true });
+      // A question that is under way counts as cut off, so its answer is not written.
+      this.dropThoughts();
+      this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
+    });
+    const all = this.atoms.backfilled().filter((a) => can(client, "write", a.scope));
+    const ids = all.filter((a) => !a.used).map((a) => a.id);
+    let removed = 0;
+    for (let i = 0; i < ids.length; i += BACKFILL_REMOVE) {
+      // Between two steps others get their turn, so what was used meanwhile is looked at again.
+      if (i > 0) await new Promise((next) => setTimeout(next, 0));
+      const step = this.atoms.backfilled(ids.slice(i, i + BACKFILL_REMOVE)).filter((a) => !a.used).map((a) => a.id);
+      this.ctx.storage.transactionSync(() => {
+        removed += this.atoms.forget(step);
+        this.dropThoughts();
+      });
+    }
+    const kept = all.length - removed;
+    this.audit(client, "atoms.backfill.remove", { removed, kept });
+    await this.kick();
+    return { removed, kept };
   }
 
   /** What changed since an audit row, as counts per class of work. Never content. */
@@ -4868,25 +5410,25 @@ export class MemoryObject extends DurableObject<Env> {
    * for related notes belong to the prompt of that try, so its labels are dropped and the
    * facts are compared with memory again.
    */
-  private keptExtraction(key: string): Extraction | null {
+  private keptExtraction(key: string): (Extraction & { prompt?: string }) | null {
     const kept = this.meta(key);
     if (!kept) return null;
     try {
-      const e = JSON.parse(kept) as Extraction;
-      return { facts: e.facts.map((f) => ({ ...f, relation: null, related: null })), entities: e.entities };
+      const e = JSON.parse(kept) as Extraction & { prompt?: string };
+      return { facts: e.facts.map((f) => ({ ...f, relation: null, related: null })), entities: e.entities, ...(e.prompt ? { prompt: e.prompt } : {}) };
     } catch {
       this.sql.exec("DELETE FROM meta WHERE key = ?", key);
       return null;
     }
   }
 
-  /** Notes of the given scopes with their embeddings, for exact similarity. */
-  private candidates(scopes: string[], excludeIds: string[] = []) {
+  /** Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without imported mail and documents. */
+  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true) {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
-           AND i.id NOT IN (SELECT value FROM json_each(?))
+           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN_IMPORT}`}
          ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         JSON.stringify(scopes),
@@ -4939,7 +5481,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (this.run && !this.run.exchange && this.viaDreamer("extract") && !this.pinned("extract")) throw new Waiting(null, 0, true);
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
-    const raw = (await obj.json()) as { messages?: { role: string; content: string }[] | null; text?: string | null };
+    const raw = (await obj.json()) as {
+      messages?: { role: string; content: string }[] | null; text?: string | null; conversation?: string | null; client?: { name?: string }; metadata?: { source?: unknown } | null;
+    };
     const messages = raw.messages?.length ? raw.messages : [{ role: "text", content: String(raw.text ?? "") }];
     const hasUser = messages.some((m) => m.role === "user");
     const tEvent = Number(ep.t_event);
@@ -4972,13 +5516,40 @@ export class MemoryObject extends DurableObject<Env> {
     // The model's answer is kept until its notes are written. A step that fails after the paid
     // call (the embedding of the facts) then repeats without paying for the extraction again.
     const keptKey = `extraction:${episodeId}`;
-    let extraction = this.keptExtraction(keptKey);
+    // The same call also gives the fields of atoms, unless the conversation came with atoms of its own.
+    // A dreamer is asked for them when it passed that question of the exam, else for facts alone.
+    const handles = [ep.session_id, raw.conversation].filter((h): h is string => typeof h === "string" && h !== "");
+    const brought = () => this.atoms.brought({ id: episodeId, client: String(ep.client_id), at: Number(ep.created_at) }, handles);
+    const registry = this.atomsOn && !brought() ? await loadRegistry(this.env) : null;
+    const kept = this.keptExtraction(keptKey);
+    const withAtoms = registry && !kept ? atomExtractionPrompt(registry.registry) : null;
+    const atomPrompt = withAtoms && (!this.viaDreamer("extract") || this.dreamerTakesAtoms(withAtoms, user)) ? withAtoms : null;
+    let extraction: Extraction | null = kept;
+    // A kept answer has atoms if it was asked for them, whoever does the rest of the job now.
+    const prompt = kept?.prompt ?? (atomPrompt && (await sha256Hex(this.viaDreamer("extract") ? promptForDreamer(atomPrompt) : atomPrompt)).slice(0, 16));
+    // Kept while the job was put off, for up to a day: its labels point at the notes shown then, so
+    // its facts are compared with memory as it is now instead.
+    if (extraction && this.run?.resumed) related = [];
     if (!extraction) {
       const refs = pin ? pin.refs : this.dreamers === "off" ? [] : this.pinRefs(related.map((r) => r!.id));
-      extraction = await this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
+      const plain = () => this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
+      // The longer call failed twice (a server that refuses its length, a timeout): facts alone may still work.
+      const failed = Number(this.sql.exec("SELECT MAX(attempts) AS n FROM jobs WHERE kind = 'extract' AND ref = ?", episodeId).toArray()[0]?.n ?? 0) >= 2;
+      if (atomPrompt === null || failed) extraction = await plain();
+      else {
+        try {
+          // Asked once: a cut off answer comes out cut off again, and a long conversation is dear to read twice.
+          extraction = await this.asked("extract", refs, () => this.generateJson<Extraction>(model, atomPrompt, user, validateExtraction, ATOM_EXTRACTION_TOKENS, { reasoning_effort: "none" }, 1));
+        } catch (err) {
+          // Too much for the model: the notes matter more than their fields.
+          if (!/model output invalid|could not be done by the dreamer/.test(String(err))) throw err;
+          console.error("extraction with atoms not usable, asking for facts alone", String(err));
+          extraction = await plain();
+        }
+      }
       // An answer that came through a thought is kept there until the job is done, with the
       // prompt it belongs to, so its labels stay usable. Only a call the instance paid for is kept here.
-      if (!this.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify(extraction));
+      if (!this.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify({ ...extraction, ...(prompt ? { prompt } : {}) }));
     }
     const now = Date.now();
     if (extraction.facts.length === 0 && extraction.entities.length === 0) {
@@ -4998,7 +5569,7 @@ export class MemoryObject extends DurableObject<Env> {
       return { ...f, scope: held ? String(ep.scope) : target, heldFor: held, trust: capTrust(f.trust, hasUser) };
     });
     const vectors = facts.length ? await this.embed(facts.map((f) => f.statement)) : [];
-    const pool = this.candidates([...new Set(facts.map((f) => f.scope))]);
+    const pool = this.candidates([...new Set(facts.map((f) => f.scope))], [], false);
 
     type Plan = { n: number; fact: (typeof facts)[number]; vec: number[]; relation: Relation; target?: (typeof pool)[number]; similarity: number };
     const plans: Plan[] = [];
@@ -5089,6 +5660,8 @@ export class MemoryObject extends DurableObject<Env> {
     const born = new Set<number>();
     const counts: Record<string, number> = { same: 0, update: 0, contradicts: 0, new: 0 };
     let forgotten = false;
+    /** Facts with the note that says them, new or already there. */
+    const noted: { fact: (typeof facts)[number]; note: string; scope: string; known: boolean; valid: { from: number | null; to: number | null } }[] = [];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM meta WHERE key = ?", keptKey);
       // Forgotten while the model was working: nothing taken from it may be written.
@@ -5129,6 +5702,11 @@ export class MemoryObject extends DurableObject<Env> {
             earlier = false;
           }
         }
+        // The person says what a tool or somebody else's text said: their words stand from now on, not the foreign ones with their trust.
+        if (relation === "same" && target?.trust === "tool" && (TRUST_RANK[p.fact.trust] ?? 1) >= TRUST_RANK.user_confirmed!) {
+          relation = "update";
+          earlier = false;
+        }
         counts[relation] = (counts[relation] ?? 0) + 1;
         if (relation === "same" && target) {
           this.sql.exec(
@@ -5143,10 +5721,12 @@ export class MemoryObject extends DurableObject<Env> {
             if (e) this.mention(target.id, e);
           }
           this.rescore(target.id, now);
+          noted.push({ fact: p.fact, note: target.id, scope: target.scope, known: true, valid: { from: validFrom, to: validTo } });
           continue;
         }
         const id = newId();
         created.push(id);
+        noted.push({ fact: p.fact, note: id, scope: p.fact.scope, known: false, valid: { from: validFrom, to: validTo } });
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, updated_at, status, valid_from, valid_to)
@@ -5178,9 +5758,11 @@ export class MemoryObject extends DurableObject<Env> {
         }
       }
       for (const id of created) this.linkSimilar(id, now);
+      // Asked again: an agent may have recorded its atoms while the model was working.
+      const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, noted, { registry, prompt, model: this.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now }) : 0;
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract', ?)",
-        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length }),
+        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length, ...(atoms ? { atoms } : {}) }),
       );
     });
     if (forgotten) return;
@@ -5190,6 +5772,47 @@ export class MemoryObject extends DurableObject<Env> {
     this.storeFactKeys(episodeId, keyed.map((n) => facts[n]!.statement), keyed.map((n) => vectors[n]));
     if (created.length) this.queueRecords();
     if (created.length) await this.kick(100);
+  }
+
+  /**
+   * Writes the atoms of the facts one extraction found, each beside the note that says the same
+   * (src/atom-extract.ts). Runs in the transaction of the notes, but a mistake here costs no note.
+   * Returns how many were written.
+   */
+  private atomsOfFacts(
+    ep: Row,
+    noted: { fact: Omit<ExtractedFact, "scope">; note: string; scope: string; known: boolean; valid: { from: number | null; to: number | null } }[],
+    how: { registry: LoadedRegistry; prompt: string; model: string; name?: string; conversation?: string | null; words: string[]; now: number },
+  ): number {
+    const scope = String(ep.scope);
+    const said: Said = { words: how.words, at: Number(ep.t_event), registry: how.registry.registry, ...(scope.startsWith("project:") ? { project: scope.slice(8) } : {}) };
+    const client: Client = { id: String(ep.client_id), userId: "", name: how.name ?? String(ep.agent), agent: String(ep.agent), provider: String(ep.provider), grants: { read: [], write: [] } };
+    try {
+      return this.ctx.storage.transactionSync(() => {
+        const batch: AtomBatch = {
+          client, atoms: [], registry: how.registry, producer: "extraction", prompt: how.prompt, machine: connectionName(client), model: how.model, read: String(ep.id), now: how.now,
+          ...(ep.session_id === null ? {} : { session: String(ep.session_id) }), ...(how.conversation ? { conversation: how.conversation } : {}),
+        };
+        for (const f of noted) {
+          const atom = atomOf(f.fact, said, f.valid);
+          if (!atom) continue;
+          if (f.known) {
+            if (this.atoms.repeat(f.note, atom, f.fact.trust, batch)) continue;
+            // An older note without atoms gets this one, unless it is trusted more than what was said now.
+            const trust = this.sql.exec("SELECT trust FROM items WHERE id = ?", f.note).toArray()[0]?.trust;
+            if ((TRUST_RANK[f.fact.trust] ?? 1) < (TRUST_RANK[String(trust)] ?? 1)) continue;
+          }
+          batch.atoms.push({ atom, scope: f.scope, note: f.note, trust: f.fact.trust });
+        }
+        if (!batch.atoms.length) return 0;
+        const written = this.atoms.write(batch, () => null).filter((w) => w.outcome !== "same").length;
+        this.queueAtomVectors();
+        return written;
+      });
+    } catch (err) {
+      console.error("atoms of a conversation not written, its notes are", String(err));
+      return 0;
+    }
   }
 
   /** Fact keys for up to 200 episodes that have derived notes but no keys yet. Returns how many got keys. */
@@ -5281,7 +5904,9 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async relatedToEpisode(scope: string, messages: { role: string; content: string }[], body: string) {
     const scopes = [...new Set([scope, "profile"])];
-    const pool = this.candidates(scopes);
+    // An imported mail or document is not shown to the model that reads the conversation: a fact that
+    // repeats a line of it must not give all of it the person's trust, or replace it.
+    const pool = this.candidates(scopes, [], false);
     if (pool.length === 0) return [];
     const said = messages.filter((m) => m.role === "user").map((m) => m.content).join("\n") || body;
     const match = ftsQuery(said.slice(-4000));
@@ -5418,12 +6043,15 @@ export class MemoryObject extends DurableObject<Env> {
     });
   }
 
-  /** Merges `loser` into `survivor`: confirmations add up, the higher trust wins, edges move over. */
+  /** Merges `loser` into `survivor`: confirmations add up, the higher trust wins (between rollups the lower), edges move over. */
   private merge(survivor: string, loser: string, now: number): void {
-    const s = this.sql.exec("SELECT trust, confirmations FROM items WHERE id = ?", survivor).toArray()[0];
-    const l = this.sql.exec("SELECT trust, confirmations FROM items WHERE id = ?", loser).toArray()[0];
+    const s = this.sql.exec("SELECT trust, confirmations, content, origin FROM items WHERE id = ?", survivor).toArray()[0];
+    const l = this.sql.exec("SELECT trust, confirmations, content, origin FROM items WHERE id = ?", loser).toArray()[0];
     if (!s || !l) return;
-    const trust = (TRUST_RANK[String(l.trust)] ?? 0) > (TRUST_RANK[String(s.trust)] ?? 0) ? String(l.trust) : String(s.trust);
+    // Rollups merge when they are close, not equal: the one that stays must not be trusted for words it did not come from.
+    const rollups = s.origin === "reflection" && l.origin === "reflection" && !sameText(String(s.content), String(l.content));
+    const higher = (TRUST_RANK[String(l.trust)] ?? 0) > (TRUST_RANK[String(s.trust)] ?? 0);
+    const trust = String(higher !== rollups ? l.trust : s.trust);
     this.sql.exec(
       "UPDATE items SET trust = ?, confirmations = confirmations + ?, updated_at = ? WHERE id = ?",
       trust, Number(l.confirmations), now, survivor,
@@ -5484,11 +6112,12 @@ export class MemoryObject extends DurableObject<Env> {
    * Files notes without a record (src/records.ts): RECORDS_PARALLEL calls of RECORDS_BATCH
    * notes each, with the categories in use so the model keeps to them. A note whose text
    * changed while the model ran is left for the next run. Queues itself again while notes
-   * are left. The notes of a call that failed twice are marked failed, so one bad batch
+   * are left. With a daily model volume, imported notes have a run of their own (importsApart). The notes of a call that failed twice are marked failed, so one bad batch
    * cannot keep the queue busy, and get another try a day later.
    */
-  private async fileRecords(): Promise<void> {
+  private async fileRecords(ref: string): Promise<void> {
     if (!this.recordsOn) return;
+    const mine = ref === TYPE_IMPORTS ? "i.origin = 'import'" : this.importsApart ? "i.origin != 'import'" : "1";
     // The job's own time: a run that waited for thoughts picks the same notes as its first run.
     const at = this.run?.at ?? Date.now();
     this.sql.exec("DELETE FROM records WHERE model LIKE '%#failed' AND created_at < ?", at - DAY_MS);
@@ -5497,11 +6126,11 @@ export class MemoryObject extends DurableObject<Env> {
     // leave the answers without their prompts. A note that moved since is left for the next run.
     const held = Array.from({ length: Number(this.memo.batches ?? 0) }, (_, n) => this.pinned(`type:${n}`));
     const fixed = held.length > 0 && held.every((p) => p !== null);
-    type Note = { id: string; scope: string; content: string; at: number };
+    type Note = { id: string; scope: string; content: string; at: number; trust?: string };
     const notes: Note[] = fixed ? [] : this.sql
       .exec(
-        `SELECT i.id, i.scope, i.content, COALESCE(i.valid_from, i.t_event) AS at FROM items i
-         WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.created_at <= ?
+        `SELECT i.id, i.scope, i.content, i.trust, COALESCE(i.valid_from, i.t_event) AS at FROM items i
+         WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.created_at <= ? AND ${mine}
            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
          ORDER BY i.created_at, i.rowid LIMIT ?`,
@@ -5509,7 +6138,7 @@ export class MemoryObject extends DurableObject<Env> {
         RECORDS_BATCH * RECORDS_PARALLEL,
       )
       .toArray()
-      .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }));
+      .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at), trust: String(r.trust) }));
     if (!fixed && notes.length === 0) return;
     const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
     // Walls: a batch holds notes of one wall (or none), and the model only sees categories used there.
@@ -5554,10 +6183,16 @@ export class MemoryObject extends DurableObject<Env> {
       if (pinning) this.memo.batches = batches.length;
     }
     const total = batches.reduce((k, b) => k + b.notes.length, 0);
+    let full = null as AiLimit | null;
     const asked = await Promise.all(
       batches.map(({ notes: b, prompt, refs }, n) =>
         this.asked(`type:${n}`, refs, () => this.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
           // A batch that waits for a dreamer: the others still ask for theirs before the job is parked.
+          // One that found no room in today's model volume: what the others answered is paid for, so it is filed first.
+          if (err instanceof AiLimit) {
+            full = err;
+            return "transient" as const;
+          }
           if (err instanceof Waiting) return err;
           console.error("records batch failed", String(err));
           // Output the model got wrong twice is marked failed; a call that did not go through (rate limit, outage) is not.
@@ -5607,20 +6242,21 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM record_labels WHERE label NOT IN (SELECT category FROM records) AND label NOT IN (SELECT label FROM record_tags)");
     this.labelCache = null;
     // Calls that did not go through: the job backs off and the notes are tried again.
+    if (full) throw full;
     if (transient) throw new Error(`records: ${transient} of ${batches.length} batches did not reach the model`);
-    if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.enqueue("type", "all");
+    if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.enqueue("type", ref);
     // Notes that came in while this run waited for a dreamer, or moved under it, were left out of it: they get their own run.
     else if (
       this.run?.resumed &&
       this.sql
         .exec(
-          `SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status IN ${RECALLABLE}
+          `SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND ${mine}
              AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id)
              AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up') LIMIT 1`,
         )
         .toArray().length
     ) {
-      this.enqueue("type", "all");
+      this.enqueue("type", ref);
     }
   }
 
@@ -5690,7 +6326,7 @@ export class MemoryObject extends DurableObject<Env> {
     const total = Number(this.sql.exec(`SELECT COUNT(*) AS n ${where}`, ...args).toArray()[0]?.n ?? 0);
     if (total === 0) return { rows: [], total };
     const rows = this.sql
-      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.status, ${when} AS at ${where} ORDER BY at, i.rowid LIMIT ?`, ...args, opts.limit)
+      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY at, i.rowid LIMIT ?`, ...args, opts.limit)
       .toArray()
       .map((r) => this.recordRow(r));
     return { rows, total };
@@ -5711,6 +6347,7 @@ export class MemoryObject extends DurableObject<Env> {
       unit: r.unit === null || r.unit === undefined ? null : String(r.unit),
       date: iso(Number(r.at)),
       content: String(r.content),
+      trust: String(r.trust),
       status: String(r.status),
       sources,
     };
@@ -5752,7 +6389,7 @@ export class MemoryObject extends DurableObject<Env> {
     const window = input.from !== undefined || input.to !== undefined ? { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER } : undefined;
     let labels: string[] = [];
     if (input.category) labels = [normalizeLabel(input.category)].filter(Boolean);
-    else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query]).catch(() => [] as number[][]));
+    else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query], "search").catch(() => [] as number[][]));
     let rows: RecordRow[] = [];
     let total = 0;
     if (labels.length) {
@@ -5891,6 +6528,7 @@ export class MemoryObject extends DurableObject<Env> {
     // 5. distilled profile and project summaries
     const model = this.env.REFLECTION_MODEL ?? DEFAULT_REFLECTION_MODEL;
     const fallback = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
+    let asks = 0;
     const write = async (scope: string, label: string, prompt: string, description: string, charLimit: number) => {
       // A digest that was asked of a dreamer is the digest of the notes as they were then (see
       // `asked`): notes written since do not make its answer useless, they are in the next one. It
@@ -5907,11 +6545,15 @@ export class MemoryObject extends DurableObject<Env> {
       const notes = held ? [] : this.sql
         .exec(
           `SELECT id, content, note_kind, trust, confirmations, t_event FROM items
-           WHERE kind = 'note' AND status = 'active' AND scope = ? ORDER BY importance DESC LIMIT 200`,
+           WHERE kind = 'note' AND status = 'active' AND scope = ? AND ${OWN_WORDS} ORDER BY importance DESC LIMIT 200`,
           scope,
         )
         .toArray();
-      if (!held && notes.length < 3) return false;
+      if (!held && notes.length < 3) {
+        // A digest from before foreign text was left out may still quote it.
+        if (this.sql.exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND trust = 'tool' LIMIT 1", scope).toArray().length) this.dropDigestsIn([scope]);
+        return false;
+      }
       // A block under this label that a person or an agent wrote is theirs: reflection only
       // replaces what reflection wrote.
       const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
@@ -5925,6 +6567,7 @@ export class MemoryObject extends DurableObject<Env> {
       const ids = held ? held.refs.map(([id]) => id) : notes.map((n) => String(n.id));
       const refs: PinRef[] = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(ids);
       let text = "";
+      asks++;
       for (const m of [model, fallback]) {
         try {
           text = (await this.asked(name, refs, () => this.generate(m, prompt, input, 1500), fingerprint)).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
@@ -5968,6 +6611,31 @@ export class MemoryObject extends DurableObject<Env> {
       if (await write(scope, "summary", PROJECT_PROMPT, "Written by nightly reflection from the project notes.", 1500)) summarised.push(scope);
       looked.push(scope);
     }
+    // Summaries from before foreign text was left out may still quote it, and a project nobody
+    // writes to would keep such a summary. Each is written again once, one a night: what the
+    // models may do in a day is for new notes first, so a used-up day only means a later night.
+    if (!this.meta("summaries_own_since")) this.setMeta("summaries_own_since", String(now));
+    const old = memo.renewed ? [] : this.sql
+      .exec(
+        `SELECT scope FROM blocks b WHERE label = 'summary' AND scope LIKE 'project:%' AND updated_by = ? AND updated_at < ?
+           AND EXISTS (SELECT 1 FROM items i WHERE i.kind = 'note' AND i.scope = b.scope AND i.trust = 'tool') ORDER BY updated_at, scope`,
+        SYSTEM_REFLECTION, Number(this.meta("summaries_own_since")),
+      )
+      .toArray()
+      .map((r) => String(r.scope));
+    for (const scope of old) {
+      if (looked.includes(scope)) continue;
+      const before = asks;
+      try {
+        if (await write(scope, "summary", PROJECT_PROMPT, "Written by nightly reflection from the project notes.", 1500)) summarised.push(scope);
+      } catch (err) {
+        if (!(err instanceof AiLimit)) throw err;
+        break;
+      }
+      looked.push(scope);
+      if (asks > before) break;
+    }
+    memo.renewed = true;
     report.projects = summarised;
 
     this.setMeta("last_reflection_at", String(now));
@@ -6144,7 +6812,7 @@ export class MemoryObject extends DurableObject<Env> {
       } else {
         notes = this.sql
           .exec(
-            `SELECT id, content, t_event, created_at FROM items
+            `SELECT id, content, trust, t_event, created_at FROM items
              WHERE kind = 'note' AND origin != 'extracted' AND status IN ('active', 'disputed')
                AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
              ORDER BY created_at, id LIMIT 20`,
@@ -6155,12 +6823,11 @@ export class MemoryObject extends DurableObject<Env> {
         last = notes.at(-1) ?? undefined;
       }
       if (notes.length === 0) break;
-      const input = held ? held.user : notes.map((n, i) => `${i}. ${String(n!.content).slice(0, 600)}`).join("\n");
+      const input = held ? held.user : foreignNotice(notes.map((n) => ({ trust: String(n!.trust) }))) + notes.map((n, i) => `${i}. ${String(n!.content).replace(/\s+/g, " ").slice(0, 600)}`).join("\n");
       const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(notes.map((n) => String(n!.id)));
       let entities: Extraction["entities"][];
       try {
         // Tagging needs no thinking: with reasoning on, the flash model spends the whole budget before it answers.
-        // Workers AI understands reasoning_effort; the self-hosted AI client only forwards the fields it knows.
         entities = await this.asked(name, refs, () => this.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" }));
       } catch (err) {
         if (err instanceof Waiting) throw err;
@@ -6262,7 +6929,7 @@ export class MemoryObject extends DurableObject<Env> {
     const behind = this.sql
       .exec(
         `SELECT i.id FROM items i, (SELECT json_extract(value, '$.at') AS at, json_extract(value, '$.id') AS cur, value AS st FROM meta WHERE key = 'dream_state') s
-         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection'
+         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND NOT ${FOREIGN_IMPORT}
            AND (i.created_at < s.at OR (i.created_at = s.at AND i.rowid <= COALESCE((SELECT rowid FROM items WHERE id = s.cur), -1)))
            AND i.id NOT IN (SELECT value FROM json_each(s.st, '$.visited'))`,
         JSON.stringify(ids),
@@ -6343,7 +7010,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
+        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
@@ -6504,7 +7171,7 @@ export class MemoryObject extends DurableObject<Env> {
         let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
             `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-             WHERE i.kind = 'note' AND i.status = 'active'
+             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
              ORDER BY i.created_at, i.rowid LIMIT 1`,
@@ -6719,7 +7386,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active'
+         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.embeddingModel,
         id,
@@ -6739,7 +7406,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
-         WHERE i.kind = 'note' AND i.status = 'active' AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
          ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
                   COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
@@ -6756,7 +7423,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? ORDER BY i.importance DESC LIMIT ?`,
+         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN_IMPORT} ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         scope,
         MAX_CANDIDATES,
@@ -6908,13 +7575,18 @@ export class MemoryObject extends DurableObject<Env> {
           const size = Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE src = ? AND kind = 'rolls_up'", r.id).toArray()[0]?.n ?? 0);
           if (Number(r.shared) === size && keepsEntries(String(r.content), u.content)) replaces.add(String(r.id));
         }
+        // The model read the whole neighbourhood, so foreign text in any of it can be in the rollup.
+        const foreign = this.sql
+          .exec("SELECT 1 FROM items WHERE trust = 'tool' AND id IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify([...group, ...u.members, ...members, ...replaces]))
+          .toArray().length;
+        const trust: Trust = foreign ? "tool" : "agent_inference";
         const id = newId();
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, updated_at)
-           VALUES (?, 'note', NULL, ?, ?, 'fact', 'agent_inference', ?, 'rhizome', 'dreaming', ?, ?, ?, 'reflection', ?, ?)`,
-          id, scope, u.content, SYSTEM_DREAMING, model, u.t, Date.now(),
-          importance({ trust: "agent_inference", kind: "note", confirmations: members.length, accessCount: 0, lastTouched: u.t }, now),
+           VALUES (?, 'note', NULL, ?, ?, 'fact', ?, ?, 'rhizome', 'dreaming', ?, ?, ?, 'reflection', ?, ?)`,
+          id, scope, u.content, trust, SYSTEM_DREAMING, model, u.t, Date.now(),
+          importance({ trust, kind: "note", confirmations: members.length, accessCount: 0, lastTouched: u.t }, now),
           now,
         );
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
@@ -7007,6 +7679,173 @@ export class MemoryObject extends DurableObject<Env> {
     plan.rollups = plan.rollups.filter((u) => !lists.some((l) => u.members.filter((id) => l.has(id)).length >= 2) || (said("rollup"), false));
   }
 
+  // ------------------------------------------------------- relations of atoms
+
+  private get relating(): boolean {
+    return this.dreamingOn && this.atomsOn;
+  }
+
+  /** Where the walks over atoms are: `seq` without a model, `asked` and `seen` for dreamers, `since` when the walk last looked back, `again` the groups that got no answer. */
+  private relateState(): RelateState {
+    try {
+      const s = JSON.parse(this.meta("relate_state") ?? "null") as RelateState | null;
+      if (s && typeof s.seq === "number" && typeof s.asked === "number" && Array.isArray(s.seen)) return s;
+    } catch {
+      // a broken state starts over: what is linked already is not proposed again
+    }
+    return { seq: 0, since: Date.now(), asked: 0, seen: [] };
+  }
+
+  /** An atom that cannot be related must not keep the alarm from being set: saving and search wait for it. */
+  private relateSafely(): number | null {
+    try {
+      return this.relateAtoms();
+    } catch (err) {
+      console.error("relating atoms failed", String(err));
+      return null;
+    }
+  }
+
+  /**
+   * Relates the atoms written since the last run (src/atom-relations.ts). No model is asked, so it
+   * takes nothing from the day's volume. Waits until nothing was written or recalled for DREAM_IDLE_MS. Returns when the alarm should look again, null when nothing is left.
+   */
+  private relateAtoms(): number | null {
+    if (!this.relating) return null;
+    const state = this.relateState();
+    const last = Number(this.sql.exec("SELECT MAX(seq) AS n FROM atoms").toArray()[0]?.n ?? 0);
+    if (last <= state.seq) return null;
+    const now = Date.now();
+    const used = this.sql.exec("SELECT MAX(recorded_at) AS w, MAX(last_accessed) AS r FROM atoms").toArray()[0];
+    const idle = Math.max(this.lastActivity(), Number(used?.w ?? 0), Number(used?.r ?? 0)) + DREAM_IDLE_MS;
+    if (idle > now) return idle;
+    // Fields and reasons can reach an atom after it was read. With new work at hand the walk looks back once a week.
+    if (now - state.since > RELATE_LOOK_BACK_MS) {
+      state.seq = Math.max(0, state.seq - RELATE_LOOK_BACK);
+      state.since = now;
+    }
+    const relations = new AtomRelations(this.sql);
+    const step = last > RELATE_LARGE ? RELATE_BATCH_LARGE : RELATE_BATCH;
+    const batch = relations.after(state.seq, step);
+    this.ctx.storage.transactionSync(() => {
+      // One after the other, so each sees the links made before it.
+      for (const claim of batch) this.applyRelations(relations.find(claim), claim.scope, null, now);
+      state.seq = batch.length < step ? last : batch[batch.length - 1]!.seq;
+      this.setMeta("relate_state", JSON.stringify(state));
+    });
+    return state.seq < last ? now + 1_000 : null;
+  }
+
+  /**
+   * Links atoms, with a journal row each that can be undone. What would overrule the person becomes a
+   * question. Only the link is written: no atom, no confirmation and no core changes.
+   */
+  private applyRelations(found: RelationProposal[], scope: string, model: string | null, now: number): { made: number; asked: number } {
+    const relations = new AtomRelations(this.sql);
+    let made = 0;
+    let asked = 0;
+    for (const p of found) {
+      // Forgotten, moved, replaced or linked since it was proposed.
+      if (relations.current([p.from, p.to], scope).length < 2 || !relations.open(p)) continue;
+      if (p.ask) asked += this.askPerson([{ action: "relate", from: p.from, to: p.to, rel: p.rel, why: p.why, blocked: p.ask }], scope, model, now);
+      else {
+        this.relate(p, scope, model, now);
+        made++;
+      }
+    }
+    return { made, asked };
+  }
+
+  private relate(p: { from: string; to: string; rel: string; why: string | null }, scope: string, model: string | null, now: number): number {
+    this.sql.exec("INSERT OR IGNORE INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, 'dreaming', ?)", p.from, p.to, p.rel, now);
+    const change = Number(
+      this.sql
+        .exec(
+          "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, ?, 'relate', ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+          now, this.run?.seq ?? null, p.from, p.to, scope, p.why, model, JSON.stringify({ rel: p.rel }), JSON.stringify([p.from, p.to]),
+        )
+        .toArray()[0]!.seq,
+    );
+    this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.relate', ?)", now, SYSTEM_DREAMING, JSON.stringify({ from: p.from, to: p.to, rel: p.rel, change }));
+    return change;
+  }
+
+  /**
+   * Starts a job that asks a dreamer how a group of close claims relate, when it has nothing else to do.
+   * Only a dreamer is ever asked: the instance's own model volume is for saving and search.
+   */
+  private startRelate(exam: ExamResult): boolean {
+    if (!exam.classes.dream || !this.relating || this.dreamDay().paused) return false;
+    if (this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'relate' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray().length) return false;
+    const relations = new AtomRelations(this.sql);
+    const state = this.relateState();
+    const from = state.asked;
+    for (let i = 0; i < RELATE_SEEDS; i++) {
+      const seed = relations.seed(state.asked, this.embeddingModel, state.seen);
+      if (!seed) break;
+      state.asked = seed.seq;
+      const ids = relations.group(seed, this.embeddingModel);
+      if (ids.length < 2) continue;
+      state.seen = [...state.seen, ...ids].slice(-RELATE_SEEN);
+      this.setMeta("relate_state", JSON.stringify(state));
+      this.enqueue("relate", seed.scope, 0, { ids, tries: 0 });
+      return true;
+    }
+    // Through, for now: the groups that got no answer have their turn.
+    const due = state.asked === from ? state.again?.find((g) => g.at <= Date.now()) : undefined;
+    if (due) {
+      this.setMeta("relate_state", JSON.stringify({ ...state, again: state.again!.filter((g) => g !== due) }));
+      this.enqueue("relate", due.scope, 0, { ids: due.ids, tries: due.tries });
+      return true;
+    }
+    if (state.asked > from) this.setMeta("relate_state", JSON.stringify(state));
+    // Alone so far. The next exchange looks on: comparing vectors is all CPU, and the clock that ends an exchange stands still meanwhile.
+    return false;
+  }
+
+  /** One group of claims, answered by a dreamer. Without an answer the group is asked about again another day, after the others. */
+  private async relateByDreamer(scope: string): Promise<void> {
+    const run = this.run!;
+    const { ids, tries } = run.memo as { ids: string[]; tries: number };
+    let answer: string | null = null;
+    let claims: Claim[] = [];
+    if (this.relating && !run.own) {
+      claims = new AtomRelations(this.sql).current(ids, scope);
+      if (claims.length < 2) return;
+      try {
+        answer = await this.think(RELATE_PROMPT, relateInput(claims), RELATE_TOKENS, { json: true, thinking: false, temperature: 0 });
+      } catch (err) {
+        if (err instanceof Waiting) throw err;
+        console.error("a dreamer could not relate atoms", String(err));
+        return;
+      }
+    }
+    if (answer === null) {
+      const state = this.relateState();
+      if (tries + 1 < RELATE_TRIES) {
+        const again = [...(state.again ?? []), { ids, scope, tries: tries + 1, at: Date.now() + RELATE_AGAIN_MS }].slice(-RELATE_AGAIN);
+        this.setMeta("relate_state", JSON.stringify({ ...state, again }));
+      }
+      return;
+    }
+    let raw: unknown = null;
+    try {
+      raw = parseJsonObject(answer);
+    } catch {
+      // Nothing to use in it. The next group is asked about instead of the same one again.
+    }
+    const plan = planRelations(raw, claims);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      const model = this.author("");
+      const done = this.applyRelations(plan.links, scope, model, now);
+      this.sql.exec(
+        "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.relations', ?)",
+        now, SYSTEM_DREAMING, JSON.stringify({ claims: claims.length, ...done, rejected: plan.rejected, ...(raw === null ? { unusable: true } : {}), model, run: run.seq }),
+      );
+    });
+  }
+
   /** Why a question cannot be answered with yes any more, or null when it can. */
   private askBlocked(c: Record<string, SqlStorageValue>): string | null {
     if (c.action === "reason") return this.reasonOpen(c) ? null : "the notes have changed since the question was asked";
@@ -7021,6 +7860,11 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** What a question depends on in a note: null unless active, else its wording, trust and scope. */
   private noteFace(id: string): string | null {
+    if (isAtomId(id)) {
+      const scope = this.atoms.scopeOf(id);
+      const a = scope === null ? undefined : new AtomRelations(this.sql).current([id], scope)[0];
+      return a ? JSON.stringify([a.claim, a.trust, a.scope]) : null;
+    }
     const r = this.sql.exec("SELECT status, content, trust, scope FROM items WHERE id = ?", id).toArray()[0];
     return r?.status === "active" ? JSON.stringify([r.content, r.trust, r.scope]) : null;
   }
@@ -7030,7 +7874,7 @@ export class MemoryObject extends DurableObject<Env> {
    * state "asked"). Nothing is asked twice, whatever the answer was, nor what the person undid;
    * at most DREAM_ASK_OPEN questions are open at a time. Returns how many were added.
    */
-  private askPerson(asks: DreamAsk[], scope: string, model: string, now: number): number {
+  private askPerson(asks: DreamAsk[], scope: string, model: string | null, now: number): number {
     if (!asks.length) return 0;
     // Questions whose notes moved on are no longer questions.
     for (const c of this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray()) {
@@ -7040,8 +7884,8 @@ export class MemoryObject extends DurableObject<Env> {
     let added = 0;
     for (const a of asks) {
       if (open >= DREAM_ASK_OPEN) break;
-      const note = a.action === "merge" ? a.drop : a.action === "supersede" ? a.old : a.id;
-      const other = a.action === "merge" ? a.keep : a.action === "supersede" ? a.new : null;
+      const note = a.action === "merge" ? a.drop : a.action === "supersede" ? a.old : a.action === "relate" ? a.from : a.id;
+      const other = a.action === "merge" ? a.keep : a.action === "supersede" ? a.new : a.action === "relate" ? a.to : null;
       const before = this.sql
         .exec(
           `SELECT 1 FROM dream_changes WHERE action = ?1 AND (state != 'done' OR undone_at IS NOT NULL) AND state != 'expired'
@@ -7057,7 +7901,7 @@ export class MemoryObject extends DurableObject<Env> {
           .exec(
             "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'asked') RETURNING seq",
             now, this.run?.seq ?? null, a.action, note, other, scope, a.why ?? null, model,
-            JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}) }),
+            JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}), ...(a.action === "relate" ? { rel: a.rel } : {}) }),
             JSON.stringify(other ? [note, other] : [note]),
           )
           .toArray()[0]!.seq,
@@ -7090,7 +7934,10 @@ export class MemoryObject extends DurableObject<Env> {
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
     let change: number | undefined;
-    if (apply) {
+    if (apply && c.action === "relate") {
+      const { rel } = JSON.parse(String(c.detail)) as { rel: FoundRelation };
+      change = this.ctx.storage.transactionSync(() => this.relate({ from: note, to: other, rel, why: c.reason == null ? null : String(c.reason) }, String(c.scope), c.model == null ? null : String(c.model), now));
+    } else if (apply) {
       const d = JSON.parse(String(c.detail)) as { content?: string };
       const reason = c.reason == null ? {} : { why: String(c.reason) };
       const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
@@ -7125,7 +7972,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (ids.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
     const out = new Set<string>();
     for (const given of ids) {
-      let id = given;
+      // Recall hands out the atom in place of the note it speaks for: the reason is that note.
+      let id = isAtomId(given) ? (this.atoms.noteOf(given) ?? given) : given;
       for (const seen = new Set([id]); ; seen.add(id)) {
         const up = this.sql.exec("SELECT i.superseded_by AS id FROM items i JOIN links l ON l.src = i.id AND l.dst = i.superseded_by AND l.kind = 'merged_into' WHERE i.id = ? AND i.status = 'superseded'", id).toArray()[0];
         if (!up || seen.has(String(up.id))) break;
@@ -7154,7 +8002,8 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?1) t
-         JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
+         JOIN items i ON i.id = COALESCE((SELECT n.id FROM atom_links l JOIN items n ON n.id = l.dst AND n.status IN ('active', 'disputed')
+           WHERE l.src = t.item_id AND l.rel = 'source' AND l.set_by = 'server' LIMIT 1), t.item_id) AND i.kind = 'note' AND i.status IN ('active', 'disputed')
          WHERE t.kind = 'read' AND t.client_id = ?2 AND t.at > ?3 AND (?4 IS NULL OR t.session = ?4)
          GROUP BY i.id ORDER BY last DESC`,
         PROPOSE_TOUCHES, client.id, since, session,
@@ -7227,6 +8076,13 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((c) => this.reasonReadable(client, c))
       .map((c) => this.journalRow(client, c));
     return { reasons, questions };
+  }
+
+  /** How the claim of a note came about, by the atom beside it. Reasons the note itself is kept with stand on its card already. */
+  private notePath(client: Client, id: string) {
+    if (!this.atomsOn) return {};
+    const reasons = this.reasonsOf(id).map((r) => r.id);
+    return { path: atomPath(this.sql, [id, ...this.atoms.ofNotes([id])], (s) => can(client, "read", s), [...reasons, ...this.atoms.ofNotes(reasons)]) };
   }
 
   /** What the journal knows about how this note changed: answers to a changed reason, for the old and the new decision, and what dreaming replaced it for. Oldest first. */
@@ -7562,6 +8418,11 @@ export class MemoryObject extends DurableObject<Env> {
     if (c.state !== "done") return "not a change";
     if (c.undone_at != null) return "already undone";
     if (c.action === "import") return null;
+    if (c.action === "relate") {
+      const { rel } = JSON.parse(String(c.detail)) as { rel: string };
+      const link = this.sql.exec("SELECT set_by FROM atom_links WHERE src = ? AND dst = ? AND rel = ?", c.note, c.other, rel).toArray()[0];
+      return !link ? "the link is gone" : link.set_by === "dreaming" ? null : "an agent has recorded the same link since";
+    }
     const item = (id: unknown) => this.sql.exec("SELECT status, superseded_by, note_kind FROM items WHERE id = ?", String(id)).toArray()[0];
     const note = item(c.note);
     if (!note) return "the note is gone";
@@ -7622,11 +8483,11 @@ export class MemoryObject extends DurableObject<Env> {
   /** One journal row as the explorer shows it, with the texts read from the notes. */
   private journalRow(client: Client, c: Record<string, SqlStorageValue>) {
     const text = (id: unknown) => {
-      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
+      const r = id == null ? undefined : this.sql.exec(isAtomId(String(id)) ? "SELECT claim AS content FROM atoms WHERE id = ?" : "SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
       return r ? String(r.content) : null;
     };
     const d = JSON.parse(String(c.detail)) as {
-      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string;
+      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string; rel?: string;
       import?: { name: string; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
     };
     const question = c.state !== "done";
@@ -7651,6 +8512,8 @@ export class MemoryObject extends DurableObject<Env> {
       ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}), ...(d.made ? { made: d.made, revised: text(d.made) } : {}) } : {}),
       ...(d.answered ? { answered_at: iso(d.answered) } : {}),
       ...(d.members ? { members: d.members } : {}),
+      // Two atoms: `note` stands in this relation to `other`.
+      ...(d.rel ? { relation: d.rel } : {}),
       ...(d.import ? { import: d.import } : {}),
       ...(d.move ? { move: { from: d.move.from, conversations: d.move.conversations.length } } : {}),
       undone_at: c.undone_at == null ? null : iso(c.undone_at),
@@ -7663,7 +8526,7 @@ export class MemoryObject extends DurableObject<Env> {
    * does not propose it again (dropUndone). Only while the notes are still as the change left
    * them; otherwise it says what stands in the way.
    */
-  async undoDream(client: Client, seq: number): Promise<{ undone: true } | { undone: false; why: string } | null> {
+  async undoDream(client: Client, seq: number): Promise<{ undone: true } | { undone: false; why: string } | { undone: false; left: number } | null> {
     this.userId(client);
     const c = this.sql.exec("SELECT * FROM dream_changes WHERE seq = ?", seq).toArray()[0];
     if (!c || !can(client, "read", String(c.scope))) return null;
@@ -7675,7 +8538,7 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
-    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string };
+    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string; rel?: string };
     const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
@@ -7721,6 +8584,8 @@ export class MemoryObject extends DurableObject<Env> {
         const reasons: ReasonEffects = { lost: new Map(), changed: new Set() };
         this.dropRollup(note, now, reasons);
         this.settleReasons(reasons, now);
+      } else if (c.action === "relate") {
+        this.sql.exec("DELETE FROM atom_links WHERE src = ? AND dst = ? AND rel = ? AND set_by = 'dreaming'", note, other, d.rel ?? "");
       }
       if (c.action === "merge" || c.action === "supersede") this.reasonsTouched([note, other], now);
       this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
@@ -7737,17 +8602,22 @@ export class MemoryObject extends DurableObject<Env> {
    * forgotten, so the folder can be brought in again. A note that a note of the person or of an
    * agent was merged into stays (deleting it would take theirs too), and so does one the person moved
    * out of the scope since. The journal row counts them.
+   * A mailbox can hold many thousands of notes, so one call deletes TAKE_BACK_BATCH of them, file by
+   * file, and says how many are left. The caller asks again until the import is taken back; one that
+   * stopped halfway goes on from there.
    */
-  private async takeBackImport(client: Client, seq: number, scope: string): Promise<{ undone: true }> {
+  private async takeBackImport(client: Client, seq: number, scope: string): Promise<{ undone: true } | { undone: false; left: number }> {
     const now = Date.now();
-    const ids = [
-      ...new Set(
-        this.sql
-          .exec("SELECT ids FROM imported_files WHERE change = ?", seq)
-          .toArray()
-          .flatMap((r) => JSON.parse(String(r.ids)) as string[]),
-      ),
-    ];
+    const files: number[] = [];
+    const found = new Set<string>();
+    for (const r of this.sql.exec("SELECT rowid AS file, ids FROM imported_files WHERE change = ? ORDER BY rowid LIMIT ?", seq, TAKE_BACK_BATCH).toArray()) {
+      const of = JSON.parse(String(r.ids)) as string[];
+      if (files.length && found.size + of.length > TAKE_BACK_BATCH) break;
+      files.push(Number(r.file));
+      for (const id of of) found.add(id);
+    }
+    const ids = [...found];
+    let left = 0;
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     let kept = 0;
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
@@ -7763,21 +8633,25 @@ export class MemoryObject extends DurableObject<Env> {
         }
         this.dropNote(id, now, dropped);
       }
-      this.sql.exec("DELETE FROM imported_files WHERE change = ?", seq);
+      this.sql.exec("DELETE FROM imported_files WHERE rowid IN (SELECT value FROM json_each(?))", JSON.stringify(files));
+      const rest = this.sql.exec("SELECT COUNT(*) AS files, SUM(json_array_length(ids)) AS notes FROM imported_files WHERE change = ?", seq).toArray()[0]!;
+      left = Number(rest.files) ? Math.max(1, Number(rest.notes)) : 0;
+      // Their place in line for a vector goes too, so that what still waits is counted right.
+      this.sql.exec("DELETE FROM outbox WHERE op = 'upsert' AND item_id IN (SELECT value FROM json_each(?)) AND item_id NOT IN (SELECT id FROM items)", JSON.stringify(ids));
       const row = this.sql.exec("SELECT detail FROM dream_changes WHERE seq = ?", seq).toArray()[0];
       const d = JSON.parse(String(row?.detail ?? "{}")) as { import?: Record<string, unknown> };
       this.sql.exec(
         "UPDATE dream_changes SET undone_at = ?, detail = ? WHERE seq = ?",
-        now, JSON.stringify({ ...d, import: { ...d.import, kept } }), seq,
+        left ? null : now, JSON.stringify({ ...d, import: { ...d.import, kept: Number(d.import?.kept ?? 0) + kept } }), seq,
       );
       this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
       this.dropOrphanEntities();
       this.dropThoughts();
     }));
     this.afterDrop(dropped);
-    this.queueRecords();
+    if (!left) this.queueRecords();
     await this.kick();
-    return { undone: true };
+    return left ? { undone: false, left } : { undone: true };
   }
 
   // ---------------------------------------------------------------- deletion
@@ -7976,7 +8850,7 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * The one way into this memory for somebody else. The gateway has found the share in the control database;
    * here this memory's own entry has to say the same, for this reader, right now. Null for everything else.
-   * Every read of a guest writes one audit row and changes nothing besides. Runs without a pause, so a share
+   * Every read of a guest writes one audit row and changes nothing besides (writing is guestWrite). Runs without a pause, so a share
    * that ends cannot end in the middle of it.
    */
   guestRead(pass: GuestPass, req: GuestRequest): Record<string, unknown> | null {
@@ -8003,9 +8877,37 @@ export class MemoryObject extends DurableObject<Env> {
       const f = guestSearch(this.sql, view, req);
       res = f;
       seen = { n: f.notes.length };
+    } else if (req.kind === "walk") {
+      const w = guestWalk(this.sql, view, e.share, req, pass.reader === pass.holder);
+      res = w;
+      seen = { n: w.stops.length };
     } else return null;
     if (pass.reader !== pass.holder) this.audit({ id: `guest:${e.guest}` }, `guest.${req.kind}`, { share: e.share, ...seen });
     return res;
+  }
+
+  /**
+   * The one way for somebody else to write here, and only the marks of the handover walk (src/walk.ts): the colleague
+   * the share names, while it stands. The holder looking at their own share writes nothing.
+   */
+  guestWrite(pass: GuestPass, req: GuestWrite): Written | null {
+    if (this.flagEnv().SHARING !== "on" || this.wiping || this.meta("user_id") !== pass.holder || pass.reader === pass.holder) return null;
+    const now = Date.now();
+    const e = this.guestEntry(pass.share);
+    if (!e || !isWallableScope(e.scope) || !entryAdmits(e, pass, now)) return null;
+    return this.ctx.storage.transactionSync(() => {
+      const res = writeAsGuest(this.sql, guestView(this.sql, e.scope), e.share, req, now);
+      if (res) this.audit({ id: `guest:${e.guest}` }, "walk.mark", { share: e.share, id: req.id, mark: req.mark });
+      return res;
+    });
+  }
+
+  /** For the holder: how far each running handover is. */
+  walks(client: Client): Record<string, WalkCounts> {
+    this.requirePerson(client);
+    const running = this.sql.exec("SELECT share, scope FROM guests WHERE ended_at IS NULL AND ends_at > ?", Date.now()).toArray();
+    const views = new Map([...new Set(running.map((r) => String(r.scope)))].map((s) => [s, guestView(this.sql, s)] as const));
+    return Object.fromEntries(running.map((r) => [String(r.share), walkCounts(this.sql, views.get(String(r.scope))!, String(r.share))]));
   }
 
   /**

@@ -56,7 +56,7 @@ describe("records helpers", () => {
   });
 
   const row = (id: string, date: string, quantity: number | null, unit: string | null): RecordRow => ({
-    id, scope: "profile", type: "event", category: "bike repair", tags: [], quantity, unit, date, content: `note ${id}`, status: "active", sources: [],
+    id, scope: "profile", type: "event", category: "bike repair", tags: [], quantity, unit, date, content: `note ${id}`, trust: "user_explicit", status: "active", sources: [],
   });
 
   it("counts, sums per unit and names the latest", () => {

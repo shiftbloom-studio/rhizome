@@ -5,7 +5,7 @@
 // Everything here is deterministic and unit tested; the Durable Object wires it
 // to storage and Workers AI.
 
-export const DEFAULT_EXTRACTION_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+export const DEFAULT_EXTRACTION_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 export const DEFAULT_REFLECTION_MODEL = "@cf/zai-org/glm-5.3";
 
 /** Same fact said again: merge into the existing note. */
@@ -140,6 +140,8 @@ export interface ExtractedFact {
   relation: Relation | null;
   /** Index of that related note. */
   related: number | null;
+  /** With atoms on: the fields the model gave for this fact, unchecked, and its place in the answer (src/atom-extract.ts). */
+  atom?: { n: number; raw: Record<string, unknown> };
 }
 
 export interface Extraction {
@@ -255,7 +257,7 @@ export function validateExtraction(raw: unknown): Extraction {
     entities.push({ name, type });
   }
   const facts: ExtractedFact[] = [];
-  for (const f of r.facts.slice(0, 12)) {
+  for (const [n, f] of r.facts.slice(0, 12).entries()) {
     const statement = typeof f?.statement === "string" ? f.statement.trim() : "";
     if (statement.length < 8 || statement.length > 600) continue;
     const validFrom = parseDay(f.valid_from) ?? Number.NaN;
@@ -271,6 +273,7 @@ export function validateExtraction(raw: unknown): Extraction {
       entities: Array.isArray(f.entities)
         ? f.entities.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).map((x: string) => x.trim().slice(0, 80)).slice(0, 8)
         : [],
+      ...(f.atom && typeof f.atom === "object" && !Array.isArray(f.atom) ? { atom: { n, raw: f.atom as Record<string, unknown> } } : {}),
     });
   }
   for (const f of facts) {

@@ -53,8 +53,9 @@ function readFrom(path, state) {
 /**
  * Everything after `state`. `turns` are messages ({role, content, end}) and tool lines
  * ({tool, ok, end}) in order; `end` is the offset behind each, so a run can stop in between.
+ * `start` is where the reading began, `until` an offset to stop at.
  */
-export function readTranscript(path, state = {}) {
+export function readTranscript(path, state = {}, until = Infinity) {
   const { from, buf } = readFrom(path, state);
   const turns = [];
   const calls = new Map();
@@ -62,6 +63,7 @@ export function readTranscript(path, state = {}) {
   let model;
   let end = from;
   for (let start = 0, nl; (nl = buf.indexOf(10, start)) >= 0; start = nl + 1) {
+    if (from + nl + 1 > until) break;
     end = from + nl + 1;
     let entry;
     try {
@@ -79,8 +81,12 @@ export function readTranscript(path, state = {}) {
       // Assistant replies arrive in several entries; merge consecutive ones.
       // Messages of other agents, channels and hooks stand in the session as the user's.
       const typed = entry.type === "assistant" || (entry.origin?.kind ?? "human") === "human";
-      if (last?.role === entry.type && typed === !last.foreign) Object.assign(last, { content: `${last.content}\n\n${text}`, end });
-      else turns.push({ role: entry.type, content: text, at: entry.timestamp, end, ...(typed ? {} : { foreign: true }) });
+      // `claude -p` in a script. An interactive session started from one says "typed" here, the desktop app and editors have another entrypoint.
+      const script = entry.type === "user" && entry.entrypoint === "sdk-cli" && entry.promptSource === "sdk";
+      if (last?.role === entry.type && typed === !last.foreign) {
+        Object.assign(last, { content: `${last.content}\n\n${text}`, end });
+        if (!script) delete last.script;
+      } else turns.push({ role: entry.type, content: text, at: entry.timestamp, end, ...(typed ? {} : { foreign: true }), ...(script ? { script } : {}) });
     }
     for (const b of Array.isArray(msg.content) ? msg.content : []) {
       if (b?.type === "tool_use") {
@@ -95,7 +101,7 @@ export function readTranscript(path, state = {}) {
       }
     }
   }
-  return { turns, toolCalls, model, end };
+  return { turns, toolCalls, model, start: from, end };
 }
 
 /** The messages alone, neighbours of one role merged, as rhizome stores them. */

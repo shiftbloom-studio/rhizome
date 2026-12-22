@@ -5,7 +5,7 @@ import { regionId } from "./canopyData";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { dreamingLine, Journal, touched } from "./Journal";
+import { dreamingLine, Journal, limitedLine, touched } from "./Journal";
 import { cityGraph, isCity, notesIn, unitOf } from "./cityData";
 import { Dial } from "./Dial";
 import { FLOORS, onFloor } from "./look";
@@ -21,8 +21,10 @@ import { Orders } from "./Orders";
 import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
+import { ClaimCounts, type Counted } from "./ClaimCounts";
+import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
-import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
+import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import viewerHtml from "./viewer.html?raw";
 
@@ -96,6 +98,7 @@ export function App() {
    * the map. The lens waits for those notes, so a district opens once, in the shape it keeps.
    */
   const [wanted, setWanted] = useState<string | null>(null);
+  const [counted, setCounted] = useState<Counted | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [district, setDistrict] = useState<District | null>(null);
   /** Notes someone asked for by name (search hits, the open note, the journal's changes), with their place. */
@@ -112,14 +115,9 @@ export function App() {
   const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  // A folder the person dropped or picked, waiting to be brought in (FolderImport).
+  // What the person dropped or picked, waiting to be brought in (FolderImport). Without files: the panel to pick them in.
   const [importing, setImporting] = useState<{ name: string; files: Picked[] } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const folderInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    // React does not know the folder picker's attribute; set it on the element.
-    folderInput.current?.setAttribute("webkitdirectory", "");
-  });
   const [view, setView] = useState<View>(opened.view ?? savedView);
   const [depth, setDepth] = useState(opened.depth ?? 0);
   const [floor, setFloor] = useState<Floor | null>(opened.floor ?? null);
@@ -448,13 +446,15 @@ export function App() {
   };
   const undoDream = async (seq: number) => {
     const action = journal?.changes.find((c) => c.seq === seq)?.action;
+    let left = 0;
     try {
-      await api.undoDream(seq);
-      setNotice(action === "import" ? "Taken back. The notes of this import are deleted; the folder can be brought in again." : action === "move" ? "Taken back. The note is in its project again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
+      // A large import goes in steps; each answer says how many notes are left.
+      while ((left = (await api.undoDream(seq)).left ?? 0)) setNotice(`Taking the import back. ${left.toLocaleString()} ${left === 1 ? "note is" : "notes are"} left.`);
+      setNotice(action === "import" ? "Taken back. The notes of this import are deleted; the files can be brought in again." : action === "move" ? "Taken back. The note is in its project again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
       await Promise.all([openJournal(), load()]);
     } catch (err) {
       // The notes have moved on since: the server says what stands in the way, in a few words.
-      setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
+      setNotice(left ? `Taking the import back stopped with ${left.toLocaleString()} ${left === 1 ? "note" : "notes"} left: ${(err as Error).message}. Choose Take back again to go on.` : `This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
   const toggleChecklist = () => {
@@ -482,7 +482,7 @@ export function App() {
     try {
       openFolder(await fromDrop(e.dataTransfer));
     } catch (err) {
-      setNotice(`The folder could not be read: ${(err as Error).message}`);
+      setNotice(`This could not be read: ${(err as Error).message}`);
     }
   };
   const answerDream = async (seq: number, apply: boolean) => {
@@ -617,7 +617,7 @@ export function App() {
     >
       {dragging && (
         <div className="drop-zone" aria-hidden="true">
-          <p>Drop a folder to bring its Markdown and text files in</p>
+          <p>Drop a folder or files to bring them in: Markdown, text, PDF, Word, mail</p>
         </div>
       )}
       <div className="stage">
@@ -634,6 +634,7 @@ export function App() {
             highlight={hits}
             changed={dreamt}
             walls={walls}
+            counted={counted}
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
@@ -692,17 +693,7 @@ export function App() {
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
-          <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
-          <input
-            ref={folderInput}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files?.length) openFolder(fromInput(e.target.files));
-              e.target.value = "";
-            }}
-          />
+          <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page.">Bring in files</button>
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label" title={me.email}>{me.email}</span>
@@ -753,6 +744,11 @@ export function App() {
               from conversations, records, settling contradictions, dreaming, nightly summaries and meaning-based search.
               {stats.pendingVectors > 0 && ` ${stats.pendingVectors} ${stats.pendingVectors === 1 ? "note waits" : "notes wait"} to be made searchable by meaning once a model is on again.`}
             </p>
+          </section>
+        )}
+        {stats?.limited && (
+          <section>
+            <p className="muted">{limitedLine(stats.limited, stats.compute !== undefined)}</p>
           </section>
         )}
         {stats?.dreaming && (
@@ -812,6 +808,10 @@ export function App() {
           </ul>
           </section>
         )}
+        {/* Claims are counted as they stand today, so not on a past day. */}
+        {!past && Boolean(stats?.atoms) && (
+          <ClaimCounts scopes={scopes} onCount={setCounted} onFocus={(s) => cells?.some((c) => c.scope === s) && setWanted(regionId(s))} onSelect={setSelected} />
+        )}
         {stats && (
           <section>
             <h2 className="label">{past ? "memory today" : "memory"}</h2>
@@ -840,6 +840,7 @@ export function App() {
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
+        <Connections onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
@@ -873,6 +874,7 @@ export function App() {
           key={importing.name + importing.files.length}
           name={importing.name}
           files={importing.files}
+          onPick={openFolder}
           onClose={() => setImporting(null)}
           onDone={(added) => {
             if (added) void load();

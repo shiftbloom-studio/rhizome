@@ -89,6 +89,8 @@ export type DreamAsk = { why?: string; blocked: string } & (
   | { action: "merge"; keep: string; drop: string }
   | { action: "supersede"; old: string; new: string }
   | { action: "rewrite"; id: string; content: string }
+  /** Two atoms (src/atom-relations.ts). */
+  | { action: "relate"; from: string; to: string; rel: string }
 );
 
 const day = (t: number) => new Date(t).toISOString().slice(0, 10);

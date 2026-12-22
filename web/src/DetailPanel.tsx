@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { AtomCard } from "./AtomCard";
+import { ClaimPathView } from "./ClaimPath";
 import { TRUST_COLOR } from "./colors";
 import { DecisionCard } from "./Decision";
 import { ReviseForm } from "./Journal";
@@ -56,12 +57,25 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
   }, [id]);
 
   const forget = async () => {
-    const { receipt } = await api.forget(id);
+    const { receipt, note } = await api.forget(id);
+    if (note) {
+      onChanged("Fields removed. This is the note they were added to.");
+      return onSelect(note);
+    }
     onChanged(detail?.type === "atom" ? "Forgotten, with its fields, links and vectors." : "Forgotten everywhere, including its vectors and the raw conversation.");
     // Without an entry in the write chain there is nothing to give a receipt for.
     if (!receipt) return onClose();
     setDetail(null);
     setGone(receipt);
+  };
+  const removeBackfill = async () => {
+    try {
+      const { removed, kept } = await api.removeBackfill();
+      onChanged(`Removed the added fields from ${removed} older notes. The notes are unchanged.${kept ? ` ${kept} stay, because somebody confirmed them, gave a reason or linked them since.` : ""}`);
+      onClose();
+    } catch (e) {
+      onChanged(`Not finished: ${(e as Error).message}. Try again to remove the rest.`);
+    }
   };
   const saveReceipt = () => api.saveReceipt(id).catch((e) => onChanged(`No receipt: ${String((e as Error).message)}`));
   const confirm = async () => {
@@ -119,6 +133,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
             </p>
           )}
           {isDecision && <DecisionCard detail={detail} onSelect={onSelect} onReload={reload} onAnswer={(seq, content) => void answer(seq, content)} onError={(m) => failed(new Error(m))} />}
+          {detail.type === "note" && detail.path && <ClaimPathView path={detail.path} onSelect={onSelect} />}
           <dl className="facts">
             <dt>source</dt>
             <dd><i className="dot" style={{ background: TRUST_COLOR[detail.item.trust] }} />{TRUST_LABEL[detail.item.trust] ?? detail.item.trust}</dd>
@@ -149,8 +164,12 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
       )}
       {detail && detail.type === "atom" && (
         <>
-          <AtomCard atom={detail.atom} trust={TRUST_LABEL[detail.atom.trust] ?? detail.atom.trust} givenTo={[...new Set((detail.deliveredTo ?? []).map((d) => d.agent))]} onSelect={onSelect} />
-          <div className="actions"><ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} /></div>
+          <AtomCard atom={detail.atom} path={detail.path} trust={TRUST_LABEL[detail.atom.trust] ?? detail.atom.trust} givenTo={[...new Set((detail.deliveredTo ?? []).map((d) => d.agent))]} onSelect={onSelect} />
+          {detail.atom.producer === "backfill" && <p className="muted small">These fields were added to an older note. Forgetting them keeps the note.</p>}
+          <div className="actions">
+            <ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} />
+            {detail.atom.producer === "backfill" && <RemoveAdded remove={removeBackfill} />}
+          </div>
         </>
       )}
       {detail && detail.type === "episode" && (
@@ -219,6 +238,16 @@ function MoveButton({ id, onSelect, onMoved }: { id: string; onSelect: (id: stri
       )}
       <button className="btn" onClick={() => run(api.moveToProfile(id).then(onMoved))}>Move it</button>
     </div>
+  );
+}
+
+function RemoveAdded({ remove }: { remove: () => Promise<void> }) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return armed ? (
+    <button className="btn danger" disabled={busy} onClick={() => { setBusy(true); void remove().finally(() => setBusy(false)); }}>{busy ? "Removing" : "Remove from all older notes"}</button>
+  ) : (
+    <button className="btn ghost" onClick={() => setArmed(true)} title="Removes the added fields from every older note and stops adding them. The notes stay.">Remove all added fields</button>
   );
 }
 

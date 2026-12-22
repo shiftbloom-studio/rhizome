@@ -47,6 +47,15 @@ export function parseGrants(json: string): Grants {
   }
 }
 
+/** What is wrong with the grants an admin sent, or null. Read as they are, they would give a key without access. */
+export function grantsProblem(g: unknown): string | null {
+  const shape = 'grants must look like {"read":["profile","project:*"],"write":["profile"]}, or {"compute":true} for a dreamer';
+  if (typeof g !== "object" || g === null || Array.isArray(g)) return shape;
+  const entries = Object.entries(g);
+  const ok = entries.every(([k, v]) => (k === "read" || k === "write" ? Array.isArray(v) && v.every((p) => typeof p === "string") : k === "compute" && typeof v === "boolean"));
+  return ok && entries.length > 0 ? null : shape;
+}
+
 export function validGrantPattern(p: string): boolean {
   return p === "agent:self" || p === "project:*" || p === "agent:*" || isValidScope(p);
 }

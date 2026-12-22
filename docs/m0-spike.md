@@ -20,6 +20,8 @@ Test set: 12 real episodes from one person's agent sessions (German and English,
 
 Models with a p50 above 10 seconds were not graded in detail; they spend most of their tokens reasoning.
 
+The default for extraction and dreaming is now the next release of the same model, `@cf/deepseek-ai/deepseek-v4.1-flash-1214`, at the same price. [From 2026-12-28 Workers AI answers requests for `-1017` with `-1214`](https://developers.cloudflare.com/changelog/post/2026-12-14-deepseek-v4.1-flash-1214-workers-ai/), so an `EXTRACTION_MODEL` or `DREAM_MODEL` that names `-1017` keeps working.
+
 **Decision**
 
 * **Extraction and update resolver (M4): DeepSeek V4.1 Flash.** Best result on every check, fastest, and its cached-input price ($0.006 per M) makes the fixed system prompt almost free. About $0.0006 per short episode in this test.

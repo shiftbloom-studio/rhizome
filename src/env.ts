@@ -20,6 +20,12 @@ export interface Env {
    */
   MODELS?: string;
   /**
+   * The most rhizome may use of Workers AI per UTC day, in neurons, over all people (src/ai-limit.ts).
+   * Checked before every call. Cloudflare gives an account 10,000 a day for free, shared by all its
+   * Workers. Default: 8000. "off": no limit. On Node with an OpenAI-compatible server there is none.
+   */
+  AI_DAILY_NEURONS?: string;
+  /**
    * Days your backups of the database reach back, for deletion receipts (src/receipts.ts). On
    * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
    */
@@ -95,7 +101,7 @@ export interface Env {
    */
   RECORDS?: string;
   /**
-   * "on": a person can open one project of their memory to one named colleague until a date, read-only
+   * "on": a person can open one project of their memory to one named colleague until a date, to read and to mark what they read
    * (src/shares.ts, docs/sharing.md). Default: on (unset follows the flag in stem, src/flags.ts); "off"
    * closes every share and hides the feature.
    */
@@ -111,6 +117,12 @@ export interface Env {
    * flag in stem, src/flags.ts); "off" turns both off and keeps what is stored.
    */
   ATOMS?: string;
+  /**
+   * Notes from before there were atoms get theirs in the background (src/atom-backfill.ts): how many
+   * questions, of up to 10 notes each, the instance's own model gets per person and UTC day.
+   * Default: 4 (about 1,000 neurons). "0": only a dreamer does it. "off": nobody does.
+   */
+  ATOM_BACKFILL_DAILY?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
   RECORDS_MODEL?: string;
   /**
@@ -126,7 +138,7 @@ export interface Env {
   RECALL_FEATURES?: string;
   /** How conversations are cut for search: "fixed" (1,200 characters, default) or "rounds" (one question and its answers). */
   CHUNKING?: string;
-  /** Maximum episodes per person and UTC day that go through fact extraction. Default: 200. */
+  /** Episodes per person and UTC day that the instance's own model reads. The rest wait for the next day or a dreamer. Default: 200. "0": none are read. */
   EXTRACTION_DAILY_LIMIT?: string;
 
   /** Static files of the memory explorer. */

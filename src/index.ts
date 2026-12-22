@@ -4,7 +4,7 @@
 // MemoryObject. All memory logic lives in the Durable Object.
 
 import { Hono, type Context } from "hono";
-import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
+import { authenticate, createClient, createKey, createUser, grantsProblem, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
@@ -32,10 +32,9 @@ import { FlagCache } from "./flags";
 import { compute } from "./compute";
 import { oneLine } from "./logline";
 import { memoryOpens } from "./health";
+import { version as VERSION } from "../package.json";
 
 export { MemoryObject } from "./memory-object";
-
-const VERSION = "0.3.0";
 
 type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; auditTarget: string } };
 const app = new Hono<App>();
@@ -266,6 +265,10 @@ admin.post("/users", async (c) => {
 admin.post("/clients", async (c) => {
   const b = await body<{ userId?: string; name?: string; agent?: string; provider?: string; grants?: Grants; label?: string; expiresAt?: number | string }>(c);
   if (!b.userId || !b.agent || !b.provider) throw new HttpError(400, "userId, agent and provider are required");
+  if (b.grants != null) {
+    const problem = grantsProblem(b.grants);
+    if (problem) throw new HttpError(400, problem);
+  }
   const grants = b.grants ? parseGrants(JSON.stringify(b.grants)) : undefined;
   if (grants) for (const p of [...grants.read, ...grants.write]) if (!validGrantPattern(p)) throw new HttpError(400, `invalid grant pattern: ${p}`);
   const created = await createClient(c.env, {
@@ -467,7 +470,7 @@ mem.post("/episodes", async (c) => {
 
 mem.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown }>(c);
+  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown; atom?: unknown }>(c);
   const scope = writableScope(client, b.scope);
   const content = str(b.content, "content", 8000)?.trim();
   if (!content) throw new HttpError(400, "content is required");
@@ -482,6 +485,7 @@ mem.post("/notes", async (c) => {
     model: str(b.model, "model", 200),
     tEvent: parseTime(b.tEvent),
     reasons: b.reasons as string[] | undefined,
+    ...(b.atom && typeof b.atom === "object" && !Array.isArray(b.atom) ? { atom: b.atom as Record<string, unknown> } : {}),
   });
   return c.json(res, 201);
 });

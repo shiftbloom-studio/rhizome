@@ -65,7 +65,9 @@ The daily caps (`EXTRACTION_DAILY_LIMIT`, `DREAM_DAILY_LIMIT`) limit what the
 instance's own model costs. A dreamer's thinking does not count against them. In
 `on` mode, an extraction that falls back to the instance after patience counts
 against the cap at that moment; if the cap is spent it waits for the next day or
-for a dreamer, whichever comes first.
+for a dreamer, whichever comes first. `AI_DAILY_NEURONS` caps Workers AI for the
+whole instance; work that meets it is handed to a dreamer that can do it with the
+dreamer's next exchange.
 
 ## How a job waits
 
@@ -163,6 +165,13 @@ nothing else is left, rhizome starts a dream pass for it right away instead of
 waiting for ten quiet minutes, unless the pass is finished and no note has
 arrived since.
 
+### Links between atoms
+
+After the dream pass, a dreamer that passed the exam question about dreaming is asked how
+small groups of [atoms](atoms.md#relations-found-by-dreaming) relate (class `dream`). Only
+a dreamer is asked: when it stays away until its patience ends, the question is dropped and
+put again on a later visit.
+
 ### A dream pass uses the slots a dreamer has
 
 The instance's own model reads one neighbourhood of a dream pass after the
@@ -205,6 +214,13 @@ small local model otherwise reads such things as one-off details and returns
 nothing for the first conversation about them. The instance's own model keeps
 its prompt unchanged in every mode, also when it takes a conversation over
 after the patience with `on`.
+
+With atoms on, a dreamer that passed the exam question about them gets the
+longer prompt that also asks for the fields of each fact, with room for 6,000
+tokens. So it does the whole extraction of a conversation, notes and
+[atoms](atoms.md), in one thought. A dreamer that did not pass it, or has too
+small a context window, is asked for facts alone. If its answer to the long
+prompt cannot be used, the conversation is put again for facts alone.
 
 ### What a dreamer is asked without thinking
 
@@ -314,12 +330,15 @@ dreamer in the `compute` block of stats.
 ## The exam
 
 A dreamer that shows up with a model or a version this memory has not seen from
-it sits a short exam first (nine thoughts at present). They use the real system prompts with made-up
+it sits a short exam first (ten thoughts at present). They use the real system prompts with made-up
 input, so no personal data is in them. rhizome grades the answers with the
 validators the jobs use, plus a few expectations: two notes that repeat each
 other must be merged, a statement and its negation must not be, small talk must
 produce no facts, an expense and a dated event must be kept with amount and
-date, a digest must keep the rules it was given.
+date, a digest must keep the rules it was given. One question asks for the
+fields of atoms: the dreamer has to quote what the person decided and must not
+give them the assistant's idea. It decides `atoms` in the result alone; a
+dreamer that fails it still reads conversations, without atoms.
 
 The result is kept per dreamer, model and version of the dreamer program
 (`dreamer.version`). A dreamer gets only thoughts of the classes it passed, and
@@ -494,6 +513,7 @@ Response 200:
   "exam": {
     "state": "partial",
     "classes": { "extract": true, "records": true, "reflect": false, "settle": true, "entities": true, "dream": true },
+    "atoms": true,
     "note": "reflect: digest left out 2 of 5 required facts"
   },
   "poll_seconds": 5,
@@ -522,6 +542,7 @@ Response 200:
 - `exam.state`: `pending`, `passed` (every class), `partial` or `failed` (none).
   `pending` with a `note` means the exam has not started because the exchange
   named no model.
+- `exam.atoms`: whether this dreamer is asked for the fields of atoms too.
 - `poll_seconds`: call again after this long if no result is ready sooner. 5
   while there is work, 60 when idle.
 - `done: true`: nothing is left for this dreamer right now.

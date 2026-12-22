@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// Shares: a person opens one project of their memory to one named colleague until a date, read-only
-// (docs/sharing.md). This is the control-database half. The holder's memory keeps a guest list of its
+// Shares: a person opens one project of their memory to one named colleague until a date, to read and, in the
+// handover walk, to mark notes as read or skipped (src/walk.ts, docs/sharing.md). This is the control-database half. The holder's memory keeps a guest list of its
 // own (MemoryObject.openShare), and a read needs both: a row written straight into this database opens
 // nothing, and neither does an entry left behind in a memory. The earlier of the two end dates counts.
 //
@@ -13,6 +13,7 @@ import { applyFlags } from "./flags";
 import type { GuestPass, GuestRequest } from "./guest";
 import { newId } from "./ids";
 import type { Client } from "./scopes";
+import type { GuestWrite, WalkCounts, Written } from "./walk";
 import { isWallableScope } from "./walls";
 
 /** A share ends at most this far ahead, also when it is extended. */
@@ -42,6 +43,8 @@ interface ShareMemory {
   changeShare(client: Client, share: string, endsAt: number): Promise<boolean>;
   endShare(holder: string, share: string, by: string): Promise<boolean>;
   guestRead(pass: GuestPass, req: GuestRequest): Promise<Record<string, unknown> | null>;
+  guestWrite(pass: GuestPass, req: GuestWrite): Promise<Written | null>;
+  walks(client: Client): Promise<Record<string, WalkCounts>>;
   sharePreview(client: Client, scope: string, cursor?: string): Promise<Record<string, unknown> | null>;
   shareActivity(client: Client, share: string): Promise<Record<string, unknown>[]>;
   shareReads(client: Client, shares: string[]): Promise<Record<string, { day: string; reads: number; last: string }[]>>;
@@ -76,7 +79,7 @@ const dates = (s: ShareRow) => ({ from: iso(s.starts_at), until: iso(s.ends_at) 
 
 /** A point in time: milliseconds, or ISO 8601 with a time and a zone. A bare date would end a day early or late somewhere. */
 export function parseMoment(v: unknown, field: string): number {
-  const t = typeof v === "number" ? v : typeof v === "string" && /T.*(Z|[+-]\d\d:?\d\d)$/i.test(v) ? Date.parse(v) : NaN;
+  const t = typeof v === "number" ? v : typeof v === "string" && /T[^T\n\r\u2028\u2029]*(?:Z|[+-]\d\d:?\d\d)$/i.test(v) ? Date.parse(v) : Number.NaN;
   if (!Number.isSafeInteger(t)) throw new ShareError(400, `${field} must be a time with its time zone, e.g. 2027-01-14T18:00:00+01:00`);
   return t;
 }
@@ -205,24 +208,35 @@ export async function listShares(env: Env, client: Client) {
   };
 }
 
-/**
- * One read of a shared project, by the colleague or by the holder as a preview. Null for everything that is
- * not there, so a share that ended, one of somebody else and one that never existed look the same.
- */
-export async function readShare(env: Env, reader: string, id: string, req: GuestRequest): Promise<Record<string, unknown> | null> {
-  const now = Date.now();
-  const s = await env.CONTROL_DB
+/** The share as it stands right now for this person, or null: ended, somebody else's and never there look the same. */
+function standing(env: Env, reader: string, id: string): Promise<ShareRow | null> {
+  return env.CONTROL_DB
     .prepare(
       `${SELECT} WHERE s.id = ?1 AND s.ended_at IS NULL AND s.ends_at > ?2 AND ${STANDING}
          AND (s.holder_id = ?3 OR (s.guest_id = ?3 AND s.starts_at <= ?2 AND g.suspended_at IS NULL))`,
     )
-    .bind(id, now, reader)
+    .bind(id, Date.now(), reader)
     .first<ShareRow>();
+}
+
+/** One read of a shared project, by the colleague or by the holder as a preview. Null for everything that is not there. */
+export async function readShare(env: Env, reader: string, id: string, req: GuestRequest): Promise<Record<string, unknown> | null> {
+  const s = await standing(env, reader, id);
   if (!s) return null;
   const res = await memory(env, s.holder_id).guestRead({ share: s.id, holder: s.holder_id, reader, scope: s.scope }, req);
   if (!res || req.kind !== "overview") return res;
   return { ...res, id: s.id, holder: { name: s.holder_name }, purpose: s.purpose, ...dates(s) };
 }
+
+/** A mark of the handover walk, from the colleague the share names and nobody else. The memory checks it all again. */
+export async function writeToShare(env: Env, writer: string, id: string, req: GuestWrite): Promise<Written | null> {
+  const s = await standing(env, writer, id);
+  if (!s || s.guest_id !== writer) return null;
+  return memory(env, s.holder_id).guestWrite({ share: s.id, holder: s.holder_id, reader: writer, scope: s.scope }, req);
+}
+
+/** For the holder: how far each running handover is. */
+export const listWalks = async (env: Env, client: Client) => ({ counts: await memory(env, client.userId).walks(client) });
 
 /** For admins: who shares which project with whom, why and until when. No counts of what was read. */
 export async function listSharesForAdmin(env: Env, opts: { limit?: number; before?: string; user?: string } = {}) {

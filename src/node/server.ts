@@ -52,11 +52,15 @@ function fail(message: string): never {
 const noModels = (vars.MODELS ?? "").trim().toLowerCase() === "off";
 const provider = (vars.AI_PROVIDER ?? "openai").toLowerCase();
 if (provider !== "openai" && provider !== "cloudflare") fail(`AI_PROVIDER must be "openai" or "cloudflare", not "${provider}"`);
+const aiSeconds = Number(vars.AI_TIMEOUT_SECONDS || 180);
+if (!(aiSeconds >= 1 && aiSeconds <= 86_400)) fail("AI_TIMEOUT_SECONDS must be a number of seconds from 1 to 86400");
 const ai: AiConfig =
   provider === "cloudflare"
-    ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN }
-    : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL };
+    ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN, timeoutMs: aiSeconds * 1000 }
+    : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL, timeoutMs: aiSeconds * 1000 };
 if (provider === "cloudflare" && !noModels && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
+// The daily limit counts Workers AI's neurons (src/ai-limit.ts). Your own server has none.
+if (provider === "openai") vars.AI_DAILY_NEURONS = "off";
 // DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
 const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
 if (provider === "openai" && !noModels) {
@@ -70,6 +74,9 @@ if (provider === "openai" && !noModels) {
   if (vars.EXTRACTION !== "off" && !vars.EXTRACTION_MODEL) fail("set EXTRACTION_MODEL to a chat model (e.g. qwen3:8b on Ollama), or EXTRACTION=off, or DREAMERS=only");
   if (!vars.RERANK_MODEL) vars.RERANK_MODEL = "reranker";
   if (!vars.REFLECTION_MODEL && vars.EXTRACTION_MODEL) vars.REFLECTION_MODEL = vars.EXTRACTION_MODEL;
+  // Without a chat model or a dreamer no record can be filed: off, instead of asking the server for a Workers AI model.
+  if (!vars.RECORDS_MODEL && vars.EXTRACTION_MODEL) vars.RECORDS_MODEL = vars.EXTRACTION_MODEL;
+  if (!vars.RECORDS_MODEL && vars.DREAMERS !== "on") vars.RECORDS = "off";
   if (!vars.REFLECTION_MODEL) console.warn("rhizome: no REFLECTION_MODEL or EXTRACTION_MODEL, nightly profile summaries will fail");
 }
 
@@ -134,12 +141,17 @@ function incoming(req: Request, remote: string | undefined): Request {
   const forwarded = headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
   if (publicUrl) {
     url.protocol = publicUrl.protocol;
+    // Setting a host without a port keeps the old one: nginx, for one, sends the inner address as Host.
+    url.port = "";
     url.host = publicUrl.host;
   } else if (trustProxy) {
     const proto = headers.get("x-forwarded-proto");
     const fwdHost = headers.get("x-forwarded-host");
     if (proto === "https" || proto === "http") url.protocol = `${proto}:`;
-    if (fwdHost) url.host = fwdHost;
+    if (fwdHost) {
+      url.port = "";
+      url.host = fwdHost;
+    }
   }
   // The Worker reads the client address from cf-connecting-ip. Never take it from the client.
   headers.set("cf-connecting-ip", (trustProxy && forwarded) || remote || "unknown");

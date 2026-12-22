@@ -113,9 +113,13 @@ export interface Stats {
   pendingJobs: number;
   failedJobs: number;
   lastReflection: string | null;
+  /** Current claims with typed fields. Absent while atoms are off. */
+  atoms?: number;
   bytes: number;
   /** MODELS=off on this instance: no model is called. */
   modelsOff?: boolean;
+  /** Only while work waits for a daily limit of the instance's own models. */
+  limited?: { reason: "volume" | "imports" | "conversations"; conversations: number; other: number; vectors: number; until: string };
   /** Only with dreamers on: background work that waits for the person's own machine. */
   compute?: {
     mode: "on" | "only";
@@ -223,6 +227,40 @@ export interface Reason {
   earlier: boolean;
 }
 
+/** One claim on the way to another one, or on the way from it (src/atom-path.ts). */
+export interface PathStep {
+  id: string;
+  rel: string;
+  /** The claim it belongs to. */
+  from: string;
+  depth: number;
+  label: string;
+  status: string;
+  at: string;
+  setBy: string;
+}
+
+/** How a claim came about and what came of it, each step right behind the one it belongs to. */
+export interface ClaimPath {
+  causes: PathStep[];
+  results: PathStep[];
+  more: boolean;
+}
+
+/** How many claims stand where, by one of their fields (src/atom-counts.ts). */
+export interface FieldCounts {
+  fields: { key: string; description: string }[];
+  field: string | null;
+  values: { value: string; label: string; claims: number }[];
+  others: number;
+  places: { cell: string; scope: string; topic: string; label: string; counts: Record<string, number> }[];
+}
+
+export interface ClaimPage {
+  claims: { id: string; claim: string; mode: string; at: string }[];
+  more: boolean;
+}
+
 /** One claim with typed fields (docs/atoms.md). */
 export interface Atom {
   id: string;
@@ -241,6 +279,8 @@ export interface Atom {
   validTo: string | null;
   agent: string;
   provider: string;
+  /** What wrote it: an agent, the extraction, or "backfill" for fields added to an older note. */
+  producer: string;
   confirmations: number;
   accessCount: number;
   /** Every other field, each with its values. */
@@ -249,8 +289,8 @@ export interface Atom {
 }
 
 export type Detail =
-  | { type: "atom"; atom: Atom; deliveredTo?: Delivery[] }
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[] }
+  | { type: "atom"; atom: Atom; path: ClaimPath; deliveredTo?: Delivery[] }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[]; path?: ClaimPath }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };
@@ -332,7 +372,7 @@ export interface DreamChange {
   /** "import" is no dreaming: a folder the person brought in, listed so it can be taken back. */
   /** "move" is no dreaming either: a note the person moved out of a project to the profile. */
   /** "reason" is a question about a decision: one of its reasons was replaced or forgotten. */
-  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
+  action: "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "relate";
   /** The note that changed: the dropped, replaced, reworded or re-filed note, or the new summary. */
   note: string;
   /** The note that was kept or took its place, or the earlier wording. */
@@ -344,6 +384,8 @@ export interface DreamChange {
   before: string | null;
   after: string | null;
   members?: string[];
+  /** Links between memories only: how `note` relates to `other`. */
+  relation?: string;
   /** Imports only: the folder, how many of its files were read, the notes they added and the ones already here. `kept`: notes a take-back left (other notes were merged into them). */
   import?: { name: string; files: number; added: number; skipped: number; kept?: number };
   /** Moves only: the project the note was in, and how many conversations left it too. */

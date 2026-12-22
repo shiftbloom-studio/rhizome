@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSy
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { answerSchema, askClaude, checkAtoms, tie } from "./atoms.mjs";
+import { answerSchema, askClaude, checkAtoms, tie, typed } from "./atoms.mjs";
 import { knownSecrets, redact } from "./redact.mjs";
 import { messagesOf, readTranscript, split } from "./transcript.mjs";
 
@@ -22,7 +22,8 @@ const MAX_CHARS = 150_000; // one request, and one reading for the model
 const MAX_MODEL_CALLS = 4; // per run; the rest of a very long stretch is saved without atoms
 const TOOL_CALLS = 20; // work since the last save after which Stop records atoms
 const TOOL_CHARS = 210; // of a command or path, shown to the model
-const SHORT_CHARS = 600; // below this and without a tool call, a stretch is not worth a model call
+const SHORT_CHARS = 600; // below this and without a tool call, a stretch waits for more, or for the end of the session
+const MAX_SOURCES = 10; // conversations that atoms name when they come from messages saved before
 const MAX_CLAIMS = 40; // of a session, shown to the model again
 const TIMEOUT_MS = 15_000;
 const ASK_AGAIN_MS = 3_600_000; // how long "this server has no atoms" is believed
@@ -218,8 +219,13 @@ async function work(job, cfg) {
 async function run(job, cfg) {
   const path = statePath(job.session, "json");
   const state = readJson(path, null) ?? { offset: 0, sent: 0 };
-  const { turns, toolCalls, model, end } = readTranscript(job.transcript, state);
-  const count = messagesOf(turns).length;
+  const ending = job.event === "SessionEnd";
+  const { turns: fresh, toolCalls, model, start, end } = readTranscript(job.transcript, state);
+  // Saved by an earlier run, but too short to have been read for atoms.
+  const waiting = state.unread === undefined ? [] : readTranscript(job.transcript, { offset: state.unread }, state.offset).turns;
+  if (!fresh.length && !ending) return;
+  const turns = [...waiting.map((t) => ({ ...t, saved: true })), ...fresh];
+  const count = messagesOf(fresh).length;
   // The minimum applies to the whole session, so short follow-ups after a save still go out.
   if (!turns.some((t) => t.role === "user") || state.sent + count < cfg.minMessages) return;
   // Stop waits for enough work, also after a try that failed.
@@ -246,13 +252,20 @@ async function run(job, cfg) {
   const parts = split(masked, MAX_MESSAGES, MAX_CHARS);
   // What earlier runs of this session recorded, so the model does not write it again in other words.
   let claims = state.claims ?? [];
+  let saved = 0;
   let stored = 0;
   let usd = 0;
+  let from = state.unread ?? start;
   for (const [i, part] of parts.entries()) {
-    const messages = messagesOf(part);
+    const unsaved = part.filter((t) => !t.saved);
+    const messages = messagesOf(unsaved);
     const at = part.find((t) => t.at)?.at;
     let atoms = [];
-    if (takesAtoms && i < MAX_MODEL_CALLS && worthReading(part)) {
+    const read = takesAtoms && i < MAX_MODEL_CALLS && worthReading(part, ending);
+    // "No, we stay on JavaScript" is short and still a decision: it is read together with what follows.
+    const wait = takesAtoms && !read && !ending && i === parts.length - 1 && i < MAX_MODEL_CALLS;
+    if (wait && !job.save) break;
+    if (read) {
       if (!cfg.debug) writeJson(path, { ...state, tried: toolCalls });
       try {
         const about = `A Claude Code session in the folder "${folder}"${repo ? `, repository ${repo}` : ""}. This part began ${at ?? "today"}.${claims.length ? `\n\nRecorded earlier in this session, do not repeat:\n${claims.map((c) => `- ${c}`).join("\n")}` : ""}`;
@@ -267,26 +280,31 @@ async function run(job, cfg) {
         if (!job.save) return;
       }
     }
-    const sent = atoms.length ? await sendAtoms(cfg, { scope, session, context, messages, atoms }) : [];
+    const sent = atoms.length ? await sendAtoms(cfg, { scope, session, context, messages, atoms, sources: state.sources }) : [];
     stored += sent.length;
     claims = [...claims, ...sent.map((a) => a.claim)].slice(-MAX_CLAIMS);
     if (!sent.length && messages.length) {
       const metadata = { source: "claude-code-hook", event: job.event, project: folder, part: i + 1, parts: parts.length, title: `Claude Code session in ${folder} (${job.event})` };
-      await post(cfg, "/v1/memory/episodes", { scope, sessionId: session.id, model, tEvent: at, messages, metadata });
+      const { id } = await post(cfg, "/v1/memory/episodes", { scope, sessionId: session.id, model, tEvent: unsaved.find((t) => t.at)?.at, messages, metadata });
+      if (wait && id) state.sources = [...(state.sources ?? []), id].slice(-MAX_SOURCES);
     }
     if (cfg.debug) continue;
     state.sent += messages.length;
-    state.offset = i === parts.length - 1 ? end : part.at(-1).end;
-    writeJson(path, { offset: state.offset, sent: state.sent, ...(claims.length ? { claims } : {}), at: new Date().toISOString() });
+    state.offset = i === parts.length - 1 ? end : Math.max(state.offset, part.at(-1).end); // Never back before what is saved.
+    if (!wait) delete state.sources;
+    writeJson(path, { offset: state.offset, sent: state.sent, ...(wait ? { unread: from, sources: state.sources } : {}), ...(claims.length ? { claims } : {}), at: new Date().toISOString() });
+    saved += messages.length;
+    from = state.offset;
   }
-  if (cfg.debug) return;
+  if (cfg.debug || (!saved && !stored)) return;
   const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-  return `${plural(count, "message")}${takesAtoms ? ` and ${plural(stored, "atom")}` : ""} to ${scope}${usd ? ` (about $${usd.toFixed(2)} of Claude)` : ""}`;
+  return `${plural(saved, "message")}${takesAtoms ? ` and ${plural(stored, "atom")}` : ""} to ${scope}${usd ? ` (about $${usd.toFixed(2)} of Claude)` : ""}`;
 }
 
-/** Whether a stretch is long enough for a model call. */
-function worthReading(turns) {
-  return turns.some((t) => t.role) && (turns.some((t) => t.tool) || turns.reduce((n, t) => n + t.content.length, 0) >= SHORT_CHARS);
+/** Whether a stretch is long enough for a model call. The last one of a session is when the person typed something in it. */
+function worthReading(turns, ending) {
+  if (!turns.some((t) => t.role)) return false;
+  return turns.some((t) => t.tool) || turns.reduce((n, t) => n + t.content.length, 0) >= SHORT_CHARS || (ending && turns.some((t) => t.role === "user" && !t.foreign && !t.script && typed(t.content).trim()));
 }
 
 async function post(cfg, path, body) {
@@ -298,13 +316,15 @@ async function post(cfg, path, body) {
 /**
  * Sends atoms with their conversation and answers the ones that were stored. The server takes all or
  * none and names what is wrong, so the wrong ones are left out and the rest is sent again.
+ * Without new messages they name the conversations they come from, saved before, in `sources`.
  * None when none is left, or atoms were switched off meanwhile: then the conversation is not stored either.
  */
-async function sendAtoms(cfg, { scope, session, context, messages, atoms }) {
+async function sendAtoms(cfg, { scope, session, context, messages, atoms, sources = [] }) {
   const target = scope.startsWith("project:") ? { project: scope.slice(8) } : { scope };
   for (let left = atoms, tries = 0; left.length && tries < 3; tries++) {
     try {
-      await post(cfg, "/v1/memory/atoms", { ...target, session, context, transcript: { messages }, atoms: left });
+      const body = messages.length ? { transcript: { messages }, atoms: left } : { atoms: left.map((a) => ({ ...a, links: [...(a.links ?? []).slice(0, MAX_SOURCES), ...sources.map((to) => ({ to, rel: "source" }))] })) };
+      await post(cfg, "/v1/memory/atoms", { ...target, session, context, ...body });
       return left;
     } catch (e) {
       if (e.status !== 400 && e.status !== 404) throw e;

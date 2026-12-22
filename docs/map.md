@@ -31,7 +31,7 @@ A floor says how condensed a note is (`src/floors.ts`):
 
 Nothing about floors is stored. A building's cell carries `floors: { summary?, statement? }`, each with notes, states,
 sources, ages and time range. These notes are part of the building's own counts, so the ground floor is the rest.
-Migration 28 only adds the index `items_rollups`, which holds the summaries, so that a map answer does not read every note.
+Migration 29 only adds the index `items_rollups`, which holds the summaries, so that a map answer does not read every note.
 
 ## Lines below ground
 
@@ -51,6 +51,8 @@ the counts come from an even sample, scaled up, and the answer says `about: true
 | `GET /ui/api/map/district?scope=&limit=` | a scope's own notes as a graph with their links: contradicting notes first, then the newest of every topic in proportion to its size (default 1,200, max 2,000) |
 | `GET /ui/api/map/nodes?ids=a,b` | single notes (max 100) with the topic they stand on, to show a search hit that is not loaded |
 | `POST /ui/api/map/sites` `{ sites }` | keeps where the explorer drew each scope; the first place of a scope wins |
+| `GET /ui/api/map/fields?scopes=a,b&field=` | how many claims stand where, by one field of the atoms ([atoms.md](atoms.md#counts-by-field)): the fields in use, up to 12 values with their totals, and per topic the number for each. Without `field` it counts `outcome`, or the first field in use |
+| `GET /ui/api/map/claims?scope=&topic=&field=&value=` | the claims behind one of those numbers, the newest 50, and `more` |
 | `GET /ui/api/map/locate?id=` | the note's path of cells, scope first |
 
 ## The explorer

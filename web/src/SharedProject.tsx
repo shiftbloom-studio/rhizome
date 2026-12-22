@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// Sharing, the colleague's side (docs/sharing.md): one project of somebody else's memory, read-only, on the
-// map, with the author on every note. Everything here comes from the /shared routes; nothing of the reader's
+// Sharing, the colleague's side (docs/sharing.md): one project of somebody else's memory on the map, with the
+// author on every note, and the walk through it (Walk.tsx). Everything here comes from the /shared routes; nothing of the reader's
 // own memory is on this page. When the share is over, what was shown is taken off the page.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -9,8 +9,9 @@ import { scopeLabel } from "./canopyData";
 import { CanopyView } from "./CanopyView";
 import { cityGraph } from "./cityData";
 import { readCity } from "./readings";
-import { isGone, left, longDay, type Overview, type SharedDetail, type SharedNote, sharing, shortDay, toCells, writtenBy } from "./sharing";
+import { isGone, left, longDay, type Overview, type SharedDetail, type SharedNote, sharing, shortDay, toCells, type Walk, writtenBy } from "./sharing";
 import type { GraphNode } from "./types";
+import { loadWalk, WalkPage, WalkSum } from "./Walk";
 import "./sharing.css";
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -57,6 +58,8 @@ export function SharedProject({ id }: { id: string }) {
   const [focus, setFocus] = useState<string | null>(null);
   const [depth, setDepth] = useState(0);
   const [tab, setTab] = useState<"map" | "notes">("map");
+  const [walk, setWalk] = useState<Walk | null>(null);
+  const [walking, setWalking] = useState(false);
   const [now] = useState(() => Date.now());
   const opener = useRef<HTMLElement | null>(null);
   const noteHead = useRef<HTMLParagraphElement>(null);
@@ -67,6 +70,7 @@ export function SharedProject({ id }: { id: string }) {
     setNotes(null);
     setDetail(null);
     setFound(null);
+    setWalk(null);
   }, []);
   /** Whether the share still stands. The list is asked, not the project: looking is not a read. */
   const check = useCallback(async () => {
@@ -87,7 +91,7 @@ export function SharedProject({ id }: { id: string }) {
   }, [id, finish]);
   const failed = useCallback(
     (e: unknown, what: string) => {
-      setProblem(isGone(e) ? `${what} It may have been moved or forgotten.` : `${what} ${(e as Error).message}.`);
+      setProblem(isGone(e) ? `${what} The note may have been moved or forgotten.` : `${what} ${(e as Error).message}.`);
       if (isGone(e)) void check();
     },
     [check],
@@ -111,6 +115,9 @@ export function SharedProject({ id }: { id: string }) {
           } while (next && list.length < FIRST_NOTES && live);
         }
         if (live) setNotes({ list, next });
+        // The walk is an extra on this page: without it the project shows as before.
+        const w = await loadWalk(id).catch(() => null);
+        if (live) setWalk(w);
       } catch (e) {
         if (!live) return;
         if (isGone(e)) finish();
@@ -213,6 +220,22 @@ export function SharedProject({ id }: { id: string }) {
     }
   };
 
+  const topics = useMemo(() => new Map(map?.cells.flatMap((c) => (c.level === "topic" ? [[c.topic!, c.label] as const] : []))), [map]);
+  // "~" holds the notes without a topic (src/map.ts). When there is nothing else, a heading would say nothing.
+  const topicName = (t: string) => (t === "~" ? (topics.size > 1 ? "Everything else" : "") : (topics.get(t) ?? "Unnamed topic"));
+  const walkOn = () => {
+    choose(null);
+    setTab("map");
+    setWalking(true);
+    // New notes may have come since the page was opened.
+    loadWalk(id).then(setWalk, (e) => failed(e, "The walk did not load."));
+  };
+
+  const onStop = useCallback(() => {
+    setProblem(null);
+    setTab("map");
+  }, []);
+
   const home = () => {
     // The own memory starts afresh, without anything of this page left in it.
     window.location.assign(window.location.pathname);
@@ -253,11 +276,24 @@ export function SharedProject({ id }: { id: string }) {
         <button className="btn" onClick={home}>Back to my memory</button>
       </header>
       <div className="shared-tabs" role="group" aria-label="Show">
-        <button aria-pressed={tab === "map"} onClick={() => setTab("map")}>Map</button>
-        <button aria-pressed={tab === "notes"} onClick={() => setTab("notes")}>Notes</button>
+        <button aria-pressed={tab === "map"} onClick={() => setTab("map")}>{walking ? "This note" : "Map"}</button>
+        <button aria-pressed={tab === "notes"} onClick={() => setTab("notes")}>{walking ? "All stops" : "Notes"}</button>
       </div>
+      {walking && walk && (
+        <WalkPage
+          id={id} as={as} walk={walk} onWalk={setWalk} topic={topicName} problem={problem} onFailed={failed} onStop={onStop} onLeave={() => setWalking(false)}
+          show={(d, head) => <Note d={d} holder={holder} head={head} onSelect={null} />}
+        />
+      )}
 
-      <section className="shared-list" aria-label={`Notes of ${name}`}>
+      {!walking && <section className="shared-list" aria-label={`Notes of ${name}`}>
+        {walk && walk.counts.handedOver > 0 && !found && (
+          <div className="walk-start">
+            <WalkSum counts={walk.counts} reader={as} />
+            {!as && <p className="muted">{holder} sees how far you are and which notes you open. The activity log also records which notes you mark.</p>}
+            <button className="btn" onClick={walkOn}>{as ? "See the walk" : walk.stops.every((s) => s.state === "open") ? "Walk through the notes" : "Go on with the walk"}</button>
+          </div>
+        )}
         <form onSubmit={(e) => void search(e)} role="search">
           <input type="search" value={query} onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setFound(null); }} aria-label={`Search in ${name}`} placeholder={`Search in ${name}`} />
           <button type="submit" className="btn ghost">Search</button>
@@ -276,9 +312,9 @@ export function SharedProject({ id }: { id: string }) {
         {!found && project.notes === 0 && <p>There is nothing to read in this project yet. Notes {holder} adds before the last day show up here.</p>}
         <ul className="shared-notes">{list.map(row)}</ul>
         {!found && notes?.next && <button className="btn ghost" onClick={() => void more()}>Show earlier notes</button>}
-      </section>
+      </section>}
 
-      <section className="shared-map" aria-label={`Map of ${name}`}>
+      {!walking && <section className="shared-map" aria-label={`Map of ${name}`}>
         {map && project.notes > 0 && (
           <CanopyView
             graph={map.graph}
@@ -314,9 +350,9 @@ export function SharedProject({ id }: { id: string }) {
           <ul className="shared-legend" aria-label="Colours">{map.reading.swatches.map((s) => <li key={s.key}><i style={{ background: s.color }} />{s.label}</li>)}</ul>
         )}
         {project.notes === 0 && <p className="muted shared-blank">Nothing on the map yet.</p>}
-      </section>
+      </section>}
 
-      {selected && (
+      {selected && !walking && (
         <aside className="shared-note" aria-label="Note">
           <button className="close" onClick={() => choose(null)} aria-label="Close the note">×</button>
           {!detail && <p className="muted" role="status">Opening the note.</p>}
@@ -327,20 +363,20 @@ export function SharedProject({ id }: { id: string }) {
   );
 }
 
-function Note({ d, holder, head, onSelect }: { d: SharedDetail; holder: string; head: React.RefObject<HTMLParagraphElement | null>; onSelect: (id: string) => void }) {
+function Note({ d, holder, head, onSelect }: { d: SharedDetail; holder: string; head: React.RefObject<HTMLParagraphElement | null>; /** Null in the walk, which has an order of its own. */ onSelect: ((id: string) => void) | null }) {
   return (
     <>
       <p className="shared-by" ref={head} tabIndex={-1}>Written by <strong>{writtenBy({ author: d.author?.name || null, agent: d.agent, provider: d.provider }, holder)}</strong>{d.t && `, ${longDay(d.t)}`}</p>
       <p className="content">{d.content}</p>
       {d.status === "disputed" && <p className="shared-state">This contradicts another note in {holder}'s memory. Ask {holder} which one is right.</p>}
       {d.status === "superseded" && (
-        <p className="shared-state">Replaced by a newer note. {d.supersededBy && <button className="link" onClick={() => onSelect(d.supersededBy!)}>Read the newer one</button>}</p>
+        <p className="shared-state">Replaced by a newer note. {d.supersededBy && onSelect && <button className="link" onClick={() => onSelect(d.supersededBy!)}>Read the newer one</button>}</p>
       )}
       <p className="muted">
         {d.kind.charAt(0).toUpperCase() + d.kind.slice(1)}. {(TRUST[d.trust] ?? (() => d.trust))(holder)}.
         {d.fromConversation && ` The conversation it comes from stays private.`}
       </p>
-      {d.links.length > 0 && (
+      {onSelect && d.links.length > 0 && (
         <>
           <h2>Connected</h2>
           <ul className="shared-notes">

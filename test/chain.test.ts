@@ -18,7 +18,7 @@ afterAll(() => vi.restoreAllMocks());
 
 function setup() {
   const { db, state } = fakeState();
-  const mo = new MemoryObject(state as never, fakeEnv(() => "{}").env as never);
+  const mo = new MemoryObject(state as never, { ...fakeEnv(() => "{}").env, ATOMS: "off" } as never);
   return { db, mo };
 }
 

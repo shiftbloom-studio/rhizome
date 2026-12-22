@@ -12,8 +12,8 @@ The work comes in waves. This page lists the state of each piece.
 | Piece | State |
 | --- | --- |
 | A folder of Markdown and text files comes in as dated notes, with one journal entry per import and "Take back" | PR #136 (in review) |
-| PDF and DOCX text, on the Worker and on Node | next. It reuses `importFiles` and `parseFolderFile` |
-| Mail exports (mbox, eml), one note per message with its date | next, same path |
+| PDF and DOCX text, on the Worker and on Node | built. The browser reads the files (`web/src/documents.ts`), then `importFiles` takes the text |
+| Mail exports (mbox, eml), one note per message with its date | built, same path |
 | `MODELS=off` runs rhizome without any model | merged (#137) |
 | Touch log: the order notes are read and written in | merged (#135) |
 | Export sections: links, the dream journal, the ledger | merged (#134) |

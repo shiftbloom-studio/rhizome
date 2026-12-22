@@ -12,7 +12,7 @@
 //   and "likes coffee" can both hold); the core only notes that it changed.
 
 import { createHash } from "node:crypto";
-import { fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
+import { REASONS, fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { newId } from "./ids";
 import { closeValidity, importance, TRUST_RANK } from "./intel";
 import type { Client } from "./scopes";
@@ -37,6 +37,35 @@ export function isAtomId(id: string): boolean {
   return id.startsWith(ATOM_PREFIX);
 }
 
+/**
+ * SQL condition: `t` (atoms) speaks for a note. The extraction and `remember` write a note and its atom
+ * together, linked with a `source` the server set; a `source` an agent names is not that.
+ */
+const forNote = (t: string): string =>
+  `EXISTS (SELECT 1 FROM atom_links bl JOIN items bn ON bn.id = bl.dst WHERE bl.src = ${t}.id AND bl.rel = 'source' AND bl.set_by = 'server')`;
+
+/** SQL condition: `t` (atoms) tells something. One beside a note without a field of its own only repeats the note, so the note is told. */
+export const telling = (t: string): string =>
+  `(EXISTS (SELECT 1 FROM atom_values tv WHERE tv.atom_id = ${t}.id AND tv.field NOT IN ('holder', 'machine', 'agent', 'project')) OR NOT ${forNote(t)})`;
+
+/**
+ * SQL condition: `t` (atoms) still holds as far as its note goes: not once the note it speaks for is
+ * replaced, merged, archived or reworded. A conversation an agent recorded it from makes it stand alone.
+ * With `asOf` there is one parameter, the time.
+ */
+export const stands = (t: string, asOf = false): string =>
+  `(NOT EXISTS (SELECT 1 FROM atom_links bl WHERE bl.src = ${t}.id AND bl.rel = 'source' AND bl.set_by = 'server') OR EXISTS (
+     SELECT 1 FROM atom_links sl LEFT JOIN items sn ON sn.id = sl.dst WHERE sl.src = ${t}.id AND sl.rel = 'source' AND sl.set_by = 'server' AND (sn.id IS NULL OR (
+       (sn.known_from IS NULL OR sn.known_from <= ${t}.recorded_at) AND ${
+         asOf
+           ? "(sn.status IN ('active', 'disputed') OR (sn.status = 'superseded' AND sn.valid_to IS NOT NULL)) AND (sn.valid_to IS NULL OR sn.valid_to > ?)"
+           : "sn.status IN ('active', 'disputed')"
+       }))))`;
+
+/** Fields that say what a claim is about. */
+const FRAME = new Set(["subject", "predicate", "object"]);
+type FieldRow = { field: string; pos: number; vocab: number | null; num: number | null; text: string | null };
+
 export type AtomOutcome = "new" | "same" | "update" | "contradiction" | "past";
 
 export interface WrittenAtom {
@@ -50,14 +79,18 @@ export interface WrittenAtom {
 
 export interface AtomBatch {
   client: Client;
-  /** Each atom with the scope it goes to. */
-  atoms: { atom: NormalAtom; scope: string }[];
+  /** Each atom with the scope it goes to. Written beside a note: also that note, and its trust. */
+  atoms: { atom: NormalAtom; scope: string; note?: string; trust?: string }[];
   registry: LoadedRegistry;
-  producer: "agent";
+  producer: "agent" | "extraction" | "backfill";
+  /** Version of the prompt it was extracted with. */
+  prompt?: string;
   machine: string;
   session?: string;
   model?: string;
   episode?: string;
+  /** Extraction: the conversation that was read. Its atoms keep it as `episode_id`, their source is the note. */
+  read?: string;
   /** The conversation it is written from, when the caller has a handle for it. */
   conversation?: string;
   now: number;
@@ -66,7 +99,20 @@ export interface AtomBatch {
 type Row = Record<string, SqlStorageValue>;
 
 /** Modes that say how things stand, so a later one can replace an earlier one. The others happened, or are open. */
-const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
+export const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
+const REASON_LIST = JSON.stringify(REASONS);
+/** Where an agent's reasons go when the person gives their own: `agent_rationale` and so on. */
+const AGENT = "agent_";
+/** Where the person's reasons go when they give a newer one: `earlier_rationale` and so on, oldest first. */
+const EARLIER = "earlier_";
+/** Set by the server once the person gave a reason after the claim was written: every reason of theirs, as a `Said` in JSON, with the time in `num`. */
+const REASONS_SAID = "reasons_said";
+/** An older form of that: only the conversation of an added reason, as "<field> <episode>". */
+const REASONS_FROM = "reasons_from";
+/** A reason the person gave: when, and in which conversation, if one is stored. */
+type Said = { field: string; from: string | null; at: number; rows: Omit<FieldRow, "field">[] };
+/** Set by the server, on an atom the person confirmed that has reasons (rationale, alternatives, blocked_by, root_cause) of an agent. */
+export const REASONS_BY = "reasons_by";
 const DAY = 86_400_000;
 const SALIENCE_LIFT: Record<string, number> = { low: -0.1, high: 0.1 };
 
@@ -117,8 +163,11 @@ export class AtomStore {
     const { registry, version } = batch.registry;
     this.sql.exec("INSERT OR IGNORE INTO atom_registry (version, json, created_at) VALUES (?, ?, ?)", version, registryJson(registry), batch.now);
     const ids = new Map<string, string>();
-    const out = batch.atoms.map(({ atom, scope }) => {
-      const written = this.writeOne(batch, atom, scope);
+    const out = batch.atoms.map(({ atom, scope, note, trust }) => {
+      const written = this.writeOne(batch, atom, scope, trust);
+      // Atoms that were there before the pass over older notes stay as they are, so taking its atoms back leaves no trace on them.
+      const beside = batch.producer === "backfill" ? this.fromBackfill(written.id) : this.speaksForNote(written.id);
+      if (note !== undefined && (written.outcome !== "same" || beside)) this.link(written.id, note, "source", "server", batch.now);
       if (atom.ref !== undefined) ids.set(atom.ref, written.id);
       return written;
     });
@@ -131,34 +180,30 @@ export class AtomStore {
     return out;
   }
 
-  private writeOne(b: AtomBatch, a: NormalAtom, scope: string): WrittenAtom {
+  private writeOne(b: AtomBatch, a: NormalAtom, scope: string, known?: string): WrittenAtom {
     const { client, now } = b;
     const c = a.core;
     const holder = this.name("person", c.holder, now);
     const machine = this.name("machine", c.machine ?? b.machine, now);
     const agent = this.name("agent", c.agent ?? client.agent, now);
-    const trust = a.saidByUser ? "user_explicit" : c.source_kind === "read" ? "tool" : "agent_inference";
+    const trust = known ?? (a.saidByUser ? "user_explicit" : c.source_kind === "read" ? "tool" : "agent_inference");
     const occurredAt = c.occurred_at ?? now;
     const ref = a.ref !== undefined ? { ref: a.ref } : {};
 
     const repeat = this.sameClaim(scope, c.claim, c.mode, holder.text, occurredAt);
     if (repeat) {
-      this.confirm(repeat, trust, b);
+      if (b.producer !== "backfill") this.confirm(repeat, trust, b, a);
       return { ...ref, id: String(repeat.id), scope, outcome: "same" };
     }
 
     const id = ATOM_PREFIX + newId();
-    const values: { field: string; pos: number; vocab: number | null; num: number | null; text: string | null }[] = [
+    const values: FieldRow[] = [
       { field: "holder", pos: 0, vocab: holder.id, num: null, text: null },
       { field: "machine", pos: 0, vocab: machine.id, num: null, text: null },
       { field: "agent", pos: 0, vocab: agent.id, num: null, text: null },
     ];
     const names: Record<string, string> = { machine: machine.text, agent: agent.text };
-    for (const v of a.values) {
-      const name = v.kind === "name" ? this.name(v.vocab, v.text, now) : v.kind === "text" && v.type !== undefined ? this.name(v.vocab!, v.type, now) : null;
-      if (v.kind === "name" && v.pos === 0) names[v.field] = name!.text;
-      values.push({ field: v.field, pos: v.pos, vocab: name?.id ?? null, num: v.kind === "number" ? v.num : null, text: v.kind === "text" ? v.text : null });
-    }
+    values.push(...this.fieldRows(a.values, names, now));
     const vocabOf = (field: string) => values.find((v) => v.field === field)?.vocab ?? null;
     const subject = vocabOf("subject");
     const predicate = vocabOf("predicate");
@@ -170,11 +215,11 @@ export class AtomStore {
     const weight = importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: occurredAt }, now) + lift;
     this.sql.exec(
       `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, machine, occurred_at, precision, valid_from, valid_to,
-                          recorded_at, episode_id, session, client_id, agent, provider, producer, model, registry, context_id, core_id, pole, importance)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          recorded_at, episode_id, session, client_id, agent, provider, producer, model, prompt, registry, context_id, core_id, pole, importance)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, scope, c.claim, claimKey(c.claim), c.mode, holder.text, c.said_by, c.source_kind, trust, c.sensitivity, c.sphere, machine.text, occurredAt, c.precision ?? "minute", c.valid_from, c.valid_to,
-      now, b.episode ?? null, b.session ?? null, client.id, agent.text, client.provider, b.producer, b.model ?? null, b.registry.version,
-      this.context(b.registry.registry, { ...names, sphere: c.sphere, client: client.id, ...(b.model ? { model: b.model } : {}) }, now), core, stand.pole,
+      now, b.episode ?? b.read ?? null, b.session ?? null, client.id, agent.text, client.provider, b.producer, b.model ?? null, b.prompt ?? null, b.registry.version,
+      this.context(b.registry.registry, { ...names, sphere: c.sphere, client: client.id, ...(b.model ? { model: b.model } : {}), ...(b.prompt ? { prompt: b.prompt } : {}) }, now), core, stand.pole,
       Math.round(Math.min(1, Math.max(0, weight)) * 1000) / 1000,
     );
     for (const v of values) {
@@ -182,10 +227,19 @@ export class AtomStore {
     }
     if (core === null) return { ...ref, id, scope, outcome: "new" };
     // The writer had been given atoms about the same thing: what it says now is not independent of them.
-    for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
+    if (b.producer !== "backfill") for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
     const settled = this.settle(stand, core, scope, now);
     this.foldCore(core, stand);
     return { ...ref, id, scope, ...settled };
+  }
+
+  /** The rows of an atom's fields. `names` takes the first name of each, for the context tuple. */
+  private fieldRows(values: NormalAtom["values"], names: Record<string, string>, now: number): FieldRow[] {
+    return values.map((v) => {
+      const name = v.kind === "name" ? this.name(v.vocab, v.text, now) : v.kind === "text" && v.type !== undefined ? this.name(v.vocab!, v.type, now) : null;
+      if (v.kind === "name" && v.pos === 0) names[v.field] = name!.text;
+      return { field: v.field, pos: v.pos, vocab: name?.id ?? null, num: v.kind === "number" ? v.num : null, text: v.kind === "text" ? v.text : null };
+    });
   }
 
   /**
@@ -193,11 +247,14 @@ export class AtomStore {
    * conversation: a hook sends one at compaction and again at its end. The atom keeps its first session;
    * later ones are known by the transcripts it names as sources.
    */
-  private confirm(r: Row, trust: string, b: AtomBatch): void {
+  private confirm(r: Row, trust: string, b: AtomBatch, a: NormalAtom): void {
     // Neither does an agent that was given the claim and only hands it back.
-    const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
+    const again = (b.conversation !== undefined && r.session === b.conversation) || (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session, b.read) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
     const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
+    // The person said the claim, not the reasons an agent gave for it: the atom rises and says whose they are.
+    if (best === "user_explicit" && r.trust !== best) this.markReasons(String(r.id));
+    if (trust === "user_explicit") this.addReasons(String(r.id), a, b);
     this.sql.exec(
       "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
       confirmations, best, importance({ trust: best, kind: "note", confirmations, accessCount: Number(r.access_count), lastTouched: b.now }, b.now), String(r.id),
@@ -206,9 +263,236 @@ export class AtomStore {
     if (b.episode !== undefined) this.link(String(r.id), b.episode, "source", "server", b.now);
   }
 
-  /** Whether a transcript of this session is already a source of the atom. */
-  private sourceSession(id: string, session: string): boolean {
-    return this.rows("SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ? AND l.rel = 'source' AND e.session_id = ? LIMIT 1", id, session).length > 0;
+  /** Says that the reasons in an atom of the person are an agent's, if it has any. */
+  private markReasons(id: string): void {
+    this.sql.exec(
+      `INSERT OR IGNORE INTO atom_values (atom_id, field, pos, text)
+       SELECT ?1, '${REASONS_BY}', 0, 'agent' WHERE EXISTS (SELECT 1 FROM atom_values WHERE atom_id = ?1 AND field IN (SELECT value FROM json_each(?2)))`,
+      id, REASON_LIST,
+    );
+  }
+
+  /**
+   * The person said a known claim and gave reasons: the newest by when it was said is told, earlier ones
+   * stay beside it. An agent's reasons step aside for them, into fields of their own (`agent_...`).
+   */
+  private addReasons(id: string, a: NormalAtom, b: AtomBatch): void {
+    // An agent that was told its reason in recall may hand it back as the person's. Only a quote the server found proves whose it is.
+    const told = new Set(b.producer === "extraction" ? [] : this.rows(
+      `SELECT field, text FROM atom_values WHERE atom_id = ?1 AND (substr(field, 1, ${AGENT.length}) = '${AGENT}' OR EXISTS (SELECT 1 FROM atom_values m WHERE m.atom_id = ?1 AND m.field = '${REASONS_BY}'))`, id,
+    ).map((v) => `${String(v.field).replace(AGENT, "")} ${fold(String(v.text ?? ""))}`));
+    const given = a.values.filter((v) => REASONS.includes(v.field) && !(v.kind === "text" && told.has(`${v.field} ${fold(v.text)}`)));
+    if (!given.length) return;
+    const said = this.said(id);
+    const [from, at] = [b.episode ?? b.read ?? null, Math.min(a.core.occurred_at ?? b.now, b.now)];
+    const rows = this.fieldRows(given, {}, b.now);
+    let changed = false;
+    for (const field of new Set(given.map((v) => v.field))) {
+      const now: Said = { field, from, at, rows: rows.filter((v) => v.field === field).map(({ field: _, ...v }) => v) };
+      // Without a stored conversation it may be a reason handed back from recall: it stays with the conversation it is known from.
+      const same = said.findLast((x) => x.field === field && (from === null || x.from === from) && JSON.stringify(x.rows) === JSON.stringify(now.rows));
+      if (same) now.from = same.from;
+      if (same && same.at >= at) continue;
+      if (same) said.splice(said.indexOf(same), 1);
+      said.push(now);
+      changed = true;
+    }
+    if (!changed) return;
+    if (this.sql.exec(`DELETE FROM atom_values WHERE atom_id = ? AND field = '${REASONS_BY}' RETURNING pos`, id).toArray().length) {
+      this.sql.exec(`UPDATE atom_values SET field = '${AGENT}' || field WHERE atom_id = ? AND field IN (SELECT value FROM json_each(?))`, id, REASON_LIST);
+    }
+    this.tellReasons(id, said);
+  }
+
+  /** Every reason the person gave for an atom. One it was written with has the time and the conversation of the atom. */
+  private said(id: string): Said[] {
+    const rows = this.rows("SELECT field, pos, vocab_id AS vocab, num, text FROM atom_values WHERE atom_id = ? ORDER BY field, pos", id) as unknown as FieldRow[];
+    const said = rows.filter((v) => v.field === REASONS_SAID).map((v) => ({ ...(JSON.parse(v.text!) as Omit<Said, "at">), at: v.num! }));
+    const atom = this.rows("SELECT trust, occurred_at, episode_id FROM atoms WHERE id = ?", id)[0]!;
+    if (atom.trust !== "user_explicit" || rows.some((v) => v.field === REASONS_BY)) return said;
+    const added = new Map(rows.filter((v) => v.field === REASONS_FROM).map((v) => v.text!.split(" ") as [string, string]));
+    const logged = new Set(said.map((x) => x.field));
+    for (const field of REASONS) {
+      const own = rows.filter((v) => v.field === field).map(({ field: _, ...v }) => v);
+      if (!own.length || logged.has(field)) continue;
+      said.push({ field, from: added.get(field) ?? (atom.episode_id as string | null), at: Number(atom.occurred_at), rows: own });
+    }
+    return said;
+  }
+
+  /** Writes the person's reasons into the atom, the newest of each field as the one that is told. Without any, an agent's take their place again. */
+  private tellReasons(id: string, said: Said[]): void {
+    this.sql.exec(
+      `DELETE FROM atom_values WHERE atom_id = ?1 AND (field IN ('${REASONS_SAID}', '${REASONS_FROM}') OR field IN (SELECT value FROM json_each(?2)) OR field IN (SELECT '${EARLIER}' || value FROM json_each(?2)))`,
+      id, REASON_LIST,
+    );
+    const put = (field: string, pos: number, v: Omit<FieldRow, "field" | "pos">) =>
+      this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, field, pos, v.vocab, v.num, v.text);
+    for (const field of REASONS) {
+      // Of two said at the same time the one that came in later counts: the sort keeps their order.
+      const own = said.filter((x) => x.field === field).sort((x, y) => x.at - y.at);
+      const newest = own.at(-1);
+      if (!newest) continue;
+      for (const v of newest.rows) put(field, v.pos, v);
+      const shown = new Set([JSON.stringify(newest.rows)]);
+      let pos = 0;
+      for (const x of own) {
+        const key = JSON.stringify(x.rows);
+        if (shown.has(key)) continue;
+        shown.add(key);
+        for (const v of x.rows) put(`${EARLIER}${field}`, pos++, v);
+      }
+    }
+    said.forEach(({ at, ...x }, i) => put(REASONS_SAID, i, { vocab: null, num: at, text: JSON.stringify(x) }));
+    if (!said.length) {
+      this.sql.exec(`UPDATE atom_values SET field = substr(field, ${AGENT.length + 1}) WHERE atom_id = ? AND field IN (SELECT '${AGENT}' || value FROM json_each(?))`, id, REASON_LIST);
+      this.markReasons(id);
+    }
+    // It may have only repeated its note until now.
+    this.sql.exec("UPDATE atoms SET embedded = 0 WHERE id = ? AND embedded = 2", id);
+    this.rechain(id);
+  }
+
+  /** Takes out the reasons that came from forgotten conversations. */
+  private dropReasonsFrom(sources: string[]): void {
+    const gone = new Set(sources);
+    for (const r of this.rows(
+      `SELECT a.id, a.episode_id AS episode FROM atoms a WHERE EXISTS (SELECT 1 FROM atom_values v WHERE v.atom_id = a.id AND v.field IN (SELECT value FROM json_each(?2)))
+         AND (a.episode_id IN (SELECT value FROM json_each(?1)) OR EXISTS (SELECT 1 FROM atom_values v WHERE v.atom_id = a.id AND (
+           (v.field = '${REASONS_SAID}' AND json_extract(v.text, '$.from') IN (SELECT value FROM json_each(?1)))
+           OR (v.field = '${REASONS_FROM}' AND substr(v.text, instr(v.text, ' ') + 1) IN (SELECT value FROM json_each(?1))))))`,
+      JSON.stringify(sources), REASON_LIST,
+    )) {
+      const id = String(r.id);
+      const said = this.said(id).filter((x) => x.from === null || !gone.has(x.from));
+      // An agent's reasons came with the first conversation. Another one keeps the claim, not them.
+      if (gone.has(String(r.episode))) {
+        this.sql.exec(`DELETE FROM atom_values WHERE atom_id = ?1 AND (field = '${REASONS_BY}' OR field IN (SELECT '${AGENT}' || value FROM json_each(?2)))`, id, REASON_LIST);
+      }
+      this.tellReasons(id, said);
+    }
+  }
+
+  /** The write chain covers the fields too, but only a change of the atom's own row is noticed by itself. */
+  private rechain(id: string): void {
+    this.sql.exec("INSERT INTO chain_pending (key) VALUES ('atom:' || ?)", id);
+  }
+
+  /** Whether a transcript of this session, other than the one being `read`, is already a source of the atom or of its note. */
+  private sourceSession(id: string, session: string, read?: string): boolean {
+    return this.rows(
+      `SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst OR e.id IN (SELECT dst FROM links WHERE src = l.dst AND kind = 'derived_from')
+       WHERE l.src = ? AND l.rel = 'source' AND e.session_id = ? AND e.id IS NOT ? LIMIT 1`,
+      id, session, read ?? null,
+    ).length > 0;
+  }
+
+  // -------------------------------------------------------------- atoms of a note
+
+  private speaksForNote(id: string): boolean {
+    return this.rows(`SELECT 1 AS x FROM atoms a WHERE a.id = ? AND ${forNote("a")}`, id).length > 0;
+  }
+
+  /** Whether the pass over older notes made this atom (src/atom-backfill.ts). Its note is older and stands by itself. */
+  fromBackfill(id: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atoms WHERE id = ? AND producer = 'backfill'", id).length > 0;
+  }
+
+  /** The atoms that pass made. `used`: since then somebody confirmed the claim, gave a reason for it or linked something to it, so it holds more than the note. */
+  backfilled(ids?: string[]): { id: string; scope: string; used: boolean }[] {
+    return this.rows(
+      `SELECT a.id, a.scope, a.trust, a.confirmations, EXISTS (SELECT 1 FROM atom_values v WHERE v.atom_id = a.id AND v.field = '${REASONS_SAID}') AS reasons,
+         EXISTS (SELECT 1 FROM atom_links g WHERE g.set_by = 'agent' AND (g.src = a.id OR g.dst = a.id)) AS linked,
+         (SELECT json_group_array(i.trust) FROM atom_links l JOIN items i ON i.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server') AS notes
+       FROM atoms a WHERE a.producer = 'backfill' ${ids ? "AND a.id IN (SELECT value FROM json_each(?))" : ""} ORDER BY a.seq`,
+      ...(ids ? [JSON.stringify(ids)] : []),
+    ).map((r) => {
+      const notes = (JSON.parse(String(r.notes)) as string[]).map((t) => TRUST_RANK[t] ?? 0);
+      const raised = notes.length > 0 && (TRUST_RANK[String(r.trust)] ?? 0) > Math.max(...notes);
+      return { id: String(r.id), scope: String(r.scope), used: Number(r.confirmations) > 1 || Number(r.reasons) === 1 || Number(r.linked) === 1 || raised };
+    });
+  }
+
+  /** Atoms that were written beside these notes. */
+  ofNotes(notes: string[]): string[] {
+    return this.rows(
+      `SELECT DISTINCT l.src AS id FROM atom_links l JOIN items i ON i.id = l.dst
+       WHERE l.dst IN (SELECT value FROM json_each(?)) AND l.rel = 'source' AND l.set_by = 'server'`,
+      JSON.stringify(notes),
+    ).map((r) => String(r.id));
+  }
+
+  /** The note an atom speaks for. Null for an atom of its own, also when an agent recorded it from a conversation too. */
+  noteOf(id: string): string | null {
+    const sources = this.rows(
+      `SELECT i.id AS note FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' LEFT JOIN items i ON i.id = l.dst
+       WHERE a.id = ? ORDER BY i.status IN ('active', 'disputed') DESC, l.created_at DESC`,
+      id,
+    );
+    return sources.length && sources.every((r) => r.note !== null) ? String(sources[0]!.note) : null;
+  }
+
+  /**
+   * The extraction met a note again: its atoms are confirmed instead of written twice. One that
+   * `remember` wrote gets the fields it lacks. False when no atom of the note stands.
+   */
+  repeat(note: string, atom: NormalAtom, trust: string, b: AtomBatch): boolean {
+    const known = this.rows(
+      `SELECT a.id, a.scope, a.mode, a.holder, a.trust, a.session, a.client_id, a.confirmations, a.access_count, a.core_id, a.prompt, COALESCE(a.valid_from, a.occurred_at) AS at FROM atoms a
+       WHERE a.id IN (SELECT value FROM json_each(?)) AND a.state = 'active' AND ${stands("a")}`,
+      JSON.stringify(this.ofNotes([note])),
+    );
+    for (const r of known) {
+      this.confirm(r, trust, b, atom);
+      // What is trusted less than the atom adds nothing to it: an agent's reason would read as the person's.
+      if (r.prompt === null && (TRUST_RANK[trust] ?? 0) >= (TRUST_RANK[String(r.trust)] ?? 0)) this.fill(r, atom, b);
+    }
+    return known.length > 0;
+  }
+
+  /** Adds the fields an atom does not have yet. Its claim, mode and holder stay. From here on it holds words of the conversation that was read. */
+  private fill(r: Row, a: NormalAtom, b: AtomBatch): void {
+    const id = String(r.id);
+    const has = new Set(this.rows("SELECT DISTINCT field FROM atom_values WHERE atom_id = ?", id).map((v) => String(v.field)));
+    // The frame is one thing: half of an older one and half of this would say something nobody said.
+    const framed = [...has].some((f) => FRAME.has(f));
+    const values = a.values.filter((v) => !has.has(v.field) && !(framed && FRAME.has(v.field)));
+    if (!values.length) return;
+    for (const v of this.fieldRows(values, {}, b.now)) {
+      this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, v.field, v.pos, v.vocab, v.num, v.text);
+    }
+    this.sql.exec("UPDATE atoms SET episode_id = COALESCE(episode_id, ?), prompt = ? WHERE id = ?", b.read ?? null, b.prompt ?? null, id);
+    this.sql.exec("UPDATE atoms SET embedded = 0 WHERE id = ?", id);
+    const vocab = (field: string) => this.rows("SELECT vocab_id AS v FROM atom_values WHERE atom_id = ? AND field = ? AND pos = 0", id, field)[0]?.v ?? null;
+    const [subject, predicate, object] = [vocab("subject"), vocab("predicate"), vocab("object")].map((v) => (v === null ? null : Number(v)));
+    if (framed || subject == null || predicate == null) return;
+    const mode = String(r.mode);
+    const core = this.core(String(r.holder), subject, predicate, mode, b.now);
+    const stand: Stand = { id, mode, pole: poleOf(mode, a.values), object: object ?? null, at: Number(r.at), rank: TRUST_RANK[String(r.trust)] ?? 1 };
+    this.sql.exec("UPDATE atoms SET core_id = ?, pole = ? WHERE id = ?", core, stand.pole, id);
+    this.settle(stand, core, String(r.scope), b.now);
+    this.foldCore(core, stand);
+  }
+
+  /** Forgets the atoms that were written for these notes, before the notes go. */
+  forgetWith(notes: string[]): number {
+    const own = this.ofNotes(notes);
+    if (!own.length) return 0;
+    this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))", JSON.stringify(own), JSON.stringify(notes));
+    return this.forget(own.filter((id) => !this.sourced(id)));
+  }
+
+  /**
+   * Whether an agent wrote atoms from this conversation: with its transcript, or in the same session. A
+   * conversation without a handle counts what its connection wrote within WINDOW_MS of it, as with walls.
+   * The atom of a single `remember` is no set.
+   */
+  brought(episode: { id: string; client: string; at: number }, handles: string[]): boolean {
+    return this.rows(
+      `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent' AND NOT ${forNote("a")} AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
+         OR (a.client_id = ?2 AND (a.session IN (SELECT value FROM json_each(?3)) OR (a.recorded_at BETWEEN ?4 AND ?5 AND (a.session IS NULL OR ?3 = '[]'))))) LIMIT 1`,
+      episode.id, episode.client, JSON.stringify(handles), episode.at - WINDOW_MS, episode.at + WINDOW_MS,
+    ).length > 0;
   }
 
   /** Holds a stance against the ones with the opposite sign on the same frame, scope and mode. */
@@ -217,7 +501,7 @@ export class AtomStore {
     const opposite = this.rows(
       `SELECT a.id, a.trust, a.valid_from, a.valid_to, COALESCE(a.valid_from, a.occurred_at) AS at FROM atoms a
        LEFT JOIN atom_values v ON v.atom_id = a.id AND v.field = 'object' AND v.pos = 0
-       WHERE a.core_id = ? AND a.scope = ? AND a.mode = ? AND a.state = 'active' AND a.pole IS NOT NULL AND a.pole != ? AND a.id != ? AND v.vocab_id IS ?
+       WHERE a.core_id = ? AND a.scope = ? AND a.mode = ? AND a.state = 'active' AND a.pole IS NOT NULL AND a.pole != ? AND a.id != ? AND v.vocab_id IS ? AND ${stands("a")}
        ORDER BY at, a.seq`,
       core, scope, a.mode, a.pole, a.id, a.object,
     );
@@ -262,7 +546,22 @@ export class AtomStore {
   }
 
   private link(src: string, dst: string, rel: Relation | "depends_on", by: "agent" | "server", now: number): void {
-    this.sql.exec("INSERT OR IGNORE INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, ?, ?)", src, dst, rel, by, now);
+    // What an agent or the server says itself is no longer Dreaming's to take back.
+    this.sql.exec(
+      "INSERT INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (src, dst, rel) DO UPDATE SET set_by = excluded.set_by WHERE set_by = 'dreaming'",
+      src, dst, rel, by, now,
+    );
+  }
+
+  /** An atom leaves its scope: Dreaming only relates atoms of one scope, and its journal row would show the one in the other. */
+  unrelate(id: string): void {
+    this.sql.exec("DELETE FROM atom_links WHERE set_by = 'dreaming' AND (src = ?1 OR dst = ?1)", id);
+    this.dropJournal(id);
+  }
+
+  /** Takes an atom out of the dream journal: the rows quote it, or show it beside an atom of the scope it leaves. */
+  private dropJournal(id: string): void {
+    this.sql.exec("DELETE FROM dream_changes WHERE action = 'relate' AND (note = ?1 OR other = ?1)", id);
   }
 
   /** A name's entry in the vocabulary, or the entry it was folded into. */
@@ -272,11 +571,11 @@ export class AtomStore {
     return { id: Number(row.id), text: String(row.text) };
   }
 
-  /** The context tuple: the registry's slots plus the connection and the model that wrote. */
+  /** The context tuple: the registry's slots plus the connection, the model that wrote and, for the extraction, its prompt. */
   private context(registry: Registry, names: Record<string, string>, now: number): number {
     const pick = (keys: string[]) => JSON.stringify(Object.fromEntries(keys.sort().filter((k) => names[k] !== undefined).map((k) => [k, names[k]])));
     const slots = registry.fields.filter((f) => f.slot);
-    const all = pick([...slots.map((f) => f.key), "client", "model"]);
+    const all = pick([...slots.map((f) => f.key), "client", "model", "prompt"]);
     const found = this.rows("SELECT id FROM contexts WHERE slots = ?", all)[0];
     const row = found ?? this.rows("INSERT INTO contexts (slots, coarse, created_at) VALUES (?, ?, ?) RETURNING id", all, pick(slots.filter((f) => f.slot === "coarse").map((f) => f.key)), now)[0]!;
     return Number(row.id);
@@ -291,6 +590,7 @@ export class AtomStore {
     if (!a) return;
     const twin = a.state === "active" ? this.sameClaim(scope, String(a.claim), String(a.mode), String(a.holder), Number(a.occurred_at)) : undefined;
     this.sql.exec("UPDATE atoms SET scope = ? WHERE id = ?", scope, id);
+    this.unrelate(id);
     if (twin) {
       this.sql.exec("UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?", String(twin.id), now, id);
       return;
@@ -311,7 +611,8 @@ export class AtomStore {
   /** The current atom of a scope that says the same. What happened on another day is another event, however it is worded. */
   private sameClaim(scope: string, claim: string, mode: string, holder: string, occurredAt: number): Row | undefined {
     return this.rows(
-      "SELECT id, claim, trust, session, client_id, occurred_at, confirmations, access_count FROM atoms WHERE scope = ? AND claim_key = ? AND mode = ? AND holder = ? AND state = 'active' ORDER BY seq",
+      `SELECT a.id, a.claim, a.trust, a.session, a.client_id, a.occurred_at, a.confirmations, a.access_count FROM atoms a
+       WHERE a.scope = ? AND a.claim_key = ? AND a.mode = ? AND a.holder = ? AND a.state = 'active' AND ${stands("a")} ORDER BY a.seq`,
       scope, claimKey(claim), mode, holder,
     ).find((r) => claimForm(String(r.claim)) === claimForm(claim) && (STANCES.has(mode) || Math.floor(Number(r.occurred_at) / DAY) === Math.floor(occurredAt / DAY)));
   }
@@ -389,24 +690,39 @@ export class AtomStore {
   /**
    * Takes these conversations and notes away as sources, before they are deleted. Returns the atoms
    * that have no other source left, which have to go too. A `source` link to an atom is no source here.
+   * What the extraction read (it has a `prompt`) in a forgotten conversation goes unless an agent recorded it from another
+   * one: its fields hold words of that conversation, also where the note stays.
    */
   takeFrom(sources: string[]): string[] {
+    this.dropReasonsFrom(sources);
     const gone = JSON.stringify(sources);
     const ids = this.rows(
       `SELECT id FROM atoms WHERE episode_id IN (SELECT value FROM json_each(?1))
        UNION SELECT src FROM atom_links WHERE dst IN (SELECT value FROM json_each(?1)) AND rel = 'source'`,
       gone,
     ).map((r) => String(r.id));
+    const read = new Set(
+      this.rows("SELECT id FROM atoms WHERE prompt IS NOT NULL AND episode_id IN (SELECT value FROM json_each(?))", gone).map((r) => String(r.id)),
+    );
     this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND dst IN (SELECT value FROM json_each(?))", gone);
     this.sql.exec("UPDATE atoms SET episode_id = NULL WHERE episode_id IN (SELECT value FROM json_each(?))", gone);
-    return ids.filter(
-      (id) =>
-        !this.rows(
-          `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND (a.episode_id IS NOT NULL
-             OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = ?1 AND l.rel = 'source' AND substr(l.dst, 1, ?2) != ?3))`,
-          id, ATOM_PREFIX.length, ATOM_PREFIX,
-        ).length,
-    );
+    // Without its note an atom that stays speaks for itself, so it needs its vectors now.
+    this.sql.exec("UPDATE atoms SET embedded = 0 WHERE embedded = 2 AND id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+    return ids.filter((id) => (read.has(id) ? !this.fromConversation(id) : !this.sourced(id)));
+  }
+
+  /** Whether anything the atom was taken from is left. For one from the extraction the conversation it read does not count: its note does. */
+  private sourced(id: string): boolean {
+    return this.rows(
+      `SELECT 1 AS x FROM atoms a WHERE a.id = ?1 AND ((a.episode_id IS NOT NULL AND a.prompt IS NULL)
+         OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = ?1 AND l.rel = 'source' AND substr(l.dst, 1, ?2) != ?3))`,
+      id, ATOM_PREFIX.length, ATOM_PREFIX,
+    ).length > 0;
+  }
+
+  /** Whether an agent recorded the atom with a conversation that is still there. */
+  private fromConversation(id: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ? AND l.rel = 'source' LIMIT 1", id).length > 0;
   }
 
   /**
@@ -437,6 +753,7 @@ export class AtomStore {
         this.sql.exec("UPDATE atoms SET state = 'active', superseded_by = NULL, expired_at = NULL, valid_to = CASE WHEN valid_to = ? THEN NULL ELSE valid_to END WHERE id = ?", closed, String(p.id));
       }
       this.sql.exec("DELETE FROM atoms WHERE id = ?", id);
+      this.dropJournal(id);
       deleted++;
     }
     for (const core of cores) {
@@ -494,7 +811,7 @@ export class AtomStore {
     const fields = new Map<string, Record<string, unknown[]>>();
     for (const v of this.rows(
       `SELECT x.atom_id, x.field, x.num, x.text, v.text AS name FROM atom_values x LEFT JOIN vocab v ON v.id = x.vocab_id
-       WHERE x.atom_id IN (SELECT value FROM json_each(?)) AND x.field NOT IN ('holder', 'machine', 'agent') ORDER BY x.atom_id, x.field, x.pos`,
+       WHERE x.atom_id IN (SELECT value FROM json_each(?)) AND x.field NOT IN ('holder', 'machine', 'agent', '${REASONS_SAID}', '${REASONS_FROM}') ORDER BY x.atom_id, x.field, x.pos`,
       ids,
     )) {
       const own = fields.get(String(v.atom_id)) ?? {};
@@ -541,8 +858,9 @@ export class AtomStore {
 
   // -------------------------------------------------------------- vectors
 
-  /** Atoms without vectors yet, with the two texts that get one. */
+  /** Atoms without vectors yet, with the two texts that get one. One that recall never tells gets none: 2 sets it aside. */
   unembedded(limit: number): { id: string; claim: string; frame: string | null }[] {
+    this.sql.exec(`UPDATE atoms AS a SET embedded = 2 WHERE a.embedded = 0 AND NOT ${telling("a")}`);
     return this.rows("SELECT id, claim FROM atoms WHERE embedded = 0 ORDER BY seq LIMIT ?", limit).map((a) => {
       const parts = this.rows(
         `SELECT v.text FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = ? AND x.field IN ('subject', 'predicate', 'object')

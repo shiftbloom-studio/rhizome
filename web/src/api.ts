@@ -2,7 +2,7 @@
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
-import type { Block, ChecklistPage, Detail, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MapLines, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import type { Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MapLines, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 /** One request to the explorer's API. An error carries the HTTP status. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -71,6 +71,9 @@ export const api = {
   district: (scope: string, time: Asked) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope, ...timeQuery(time) })}`),
   /** Named notes and conversations with their place on the map; on a past day only those that stood on it. */
   nodes: (ids: string[], time: Asked) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(","), ...timeQuery(time) })}`),
+  /** How many claims stand where on the map, by one field; without a field, one that is in use. */
+  fieldCounts: (scopes: string[] | undefined, field?: string) => call<FieldCounts>("GET", `/map/fields?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...(field ? { field } : {}) })}`),
+  fieldClaims: (scope: string, topic: string, field: string, value: string) => call<ClaimPage>("GET", `/map/claims?${new URLSearchParams({ scope, topic, field, value })}`),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),
@@ -78,7 +81,8 @@ export const api = {
   revise: (id: string, content: string) => call<{ note: string }>("POST", `/items/${encodeURIComponent(id)}/revise`, { content }),
   /** The whole list of notes a decision rests on. */
   setReasons: (id: string, reasons: string[]) => call<{ id: string; reasons: string[] }>("PUT", `/items/${encodeURIComponent(id)}/reasons`, { reasons }),
-  forget: (id: string) => call<{ deleted: number; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  removeBackfill: () => call<{ removed: number; kept: number }>("DELETE", "/atoms/backfill"),
+  forget: (id: string) => call<{ deleted: number; note?: string; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
   previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
   moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string, reasons?: string[]) => call<{ id: string }>("POST", "/notes", { content, scope, kind, reasons }),
@@ -89,8 +93,8 @@ export const api = {
   dreams: (before?: number) => call<{ changes: DreamChange[] }>("GET", `/dreams?limit=${DREAMS_PAGE}${before === undefined ? "" : `&before=${before}`}`),
   /** One page of a folder import; pass the `change` of the first page that added notes with every later page. */
   importFiles: (body: { scope: string; name: string; files: { path: string; content: string; modified?: number }[]; change?: number }) =>
-    call<{ scope: string; change: number | null; added: number; skipped: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }>("POST", "/imports", body),
-  undoDream: (seq: number) => call<{ undone: boolean }>("POST", `/dreams/${seq}/undo`),
+    call<{ scope: string; change: number | null; added: number; skipped: number; waiting: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }>("POST", "/imports", body),
+  undoDream: (seq: number) => call<{ undone: boolean; left?: number }>("POST", `/dreams/${seq}/undo`),
   answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
   /** A reason of a decision changed: keep the decision, or replace it with new words. */
   answerReason: (seq: number, content?: string) =>

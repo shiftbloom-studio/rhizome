@@ -4,6 +4,7 @@
 // read and checks them on the atom itself. Cores are never read: they span scopes.
 
 import { fold } from "./atoms";
+import { REASONS_BY, stands, telling } from "./atom-store";
 import { cosine } from "./intel";
 import { SIMILARITY_FLOOR } from "./recall";
 import { ftsQuery } from "./text";
@@ -46,6 +47,8 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
     parts.push(`COALESCE(${t}.valid_from, ${t}.occurred_at) <= ? AND (${t}.valid_to IS NULL OR ${t}.valid_to > ?)`);
     args.push(f.asOf, f.asOf);
   }
+  parts.push(telling(t), stands(t, f.asOf !== undefined));
+  if (f.asOf !== undefined) args.push(f.asOf);
   if (f.window) {
     parts.push(`${t}.occurred_at >= ? AND ${t}.occurred_at < ?`);
     args.push(f.window.from, f.window.to);
@@ -55,7 +58,7 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
 
 /** The runs of one to three words in a query, in the comparison form of names, also without a plural s. */
 export function namesIn(query: string): string[] {
-  const words = fold(query).split(" ").map((w) => w.replace(/^[^\p{L}\p{N}@]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean).slice(0, 40);
+  const words = fold(query).split(" ").map((w) => /^.*[\p{L}\p{N}]/su.exec(w.replace(/^[^\p{L}\p{N}@]+/u, ""))?.[0] ?? "").filter(Boolean).slice(0, 40);
   const out = new Set<string>();
   for (let i = 0; i < words.length; i++) {
     for (let n = 1; n <= MAX_NAME_WORDS && i + n <= words.length; n++) {
@@ -142,16 +145,31 @@ export class AtomReader {
     )) values.set(String(v.atom_id), [...(values.get(String(v.atom_id)) ?? []), v]);
     // Disputed as far as this call may see: the other side has to be readable and to hold as well.
     const other = condition(filter, "o");
+    // Text a tool returned puts nothing in dispute that a person or an agent said: a web page could take a claim out of get_context.
+    const counts = "(o.trust != 'tool' OR s.trust = 'tool')";
     const disputed = new Set(
       this.rows(
-        `SELECT l.src AS id FROM atom_links l JOIN atoms o ON o.id = l.dst WHERE l.rel = 'contradicts' AND l.src IN (SELECT value FROM json_each(?)) AND ${other.sql}
-         UNION SELECT l.dst FROM atom_links l JOIN atoms o ON o.id = l.src WHERE l.rel = 'contradicts' AND l.dst IN (SELECT value FROM json_each(?)) AND ${other.sql}`,
+        `SELECT l.src AS id FROM atom_links l JOIN atoms o ON o.id = l.dst JOIN atoms s ON s.id = l.src WHERE l.rel = 'contradicts' AND l.src IN (SELECT value FROM json_each(?)) AND ${counts} AND ${other.sql}
+         UNION SELECT l.dst FROM atom_links l JOIN atoms o ON o.id = l.src JOIN atoms s ON s.id = l.dst WHERE l.rel = 'contradicts' AND l.dst IN (SELECT value FROM json_each(?)) AND ${counts} AND ${other.sql}`,
         list, ...other.args, list, ...other.args,
       ).map((r) => String(r.id)),
     );
+    // An atom that speaks for a note is as disputed, or as replaced, as that note.
+    const notes = new Map(
+      this.rows(
+        `SELECT a.id, i.status, i.superseded_by, i.valid_to, i.expired_at FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' JOIN items i ON i.id = l.dst
+         WHERE a.id IN (SELECT value FROM json_each(?))
+           AND NOT EXISTS (SELECT 1 FROM atom_links o JOIN episodes e ON e.id = o.dst WHERE o.src = a.id AND o.rel = 'source' AND o.set_by = 'server')
+         ORDER BY i.status = 'active', i.status = 'disputed'`,
+        list,
+      ).map((r) => [String(r.id), r] as const),
+    );
+    for (const [id, n] of notes) if (n.status === "disputed") disputed.add(id);
     const asked = new Set(namesIn(query));
-    return new Map(rows.map((a) => {
-      const id = String(a.id);
+    return new Map(rows.map((row) => {
+      const id = String(row.id);
+      const note = notes.get(id);
+      const a = row.state === "active" && note?.status === "superseded" ? { ...row, state: "superseded", superseded_by: note.superseded_by!, valid_to: note.valid_to!, expired_at: note.expired_at! } : row;
       const said = details(a, values.get(id) ?? [], filter.asOf ?? now, asked);
       const item: MemoryItem = {
         id, kind: "atom", scope: String(a.scope), content: said.length ? `${String(a.claim)} (${said.join("; ")})` : String(a.claim), claim: String(a.claim), noteKind: String(a.mode), trust: String(a.trust),
@@ -164,11 +182,11 @@ export class AtomReader {
     }));
   }
 
-  /** What get_context hands out unasked, best first: nothing that is over, disputed or marked confidential. */
+  /** What get_context hands out unasked, best first: nothing that is over, disputed, marked confidential or said by a tool. */
   standing(scopes: string[], now: number, limit: number): MemoryItem[] {
     const cond = condition({ scopes, asOf: now });
     const ids = this.rows(
-      `SELECT a.id FROM atoms a WHERE ${cond.sql} AND a.state = 'active' AND a.mode IN (SELECT value FROM json_each(?)) AND a.sensitivity IN ('public', 'general')
+      `SELECT a.id FROM atoms a WHERE ${cond.sql} AND a.state = 'active' AND a.mode IN (SELECT value FROM json_each(?)) AND a.sensitivity IN ('public', 'general') AND a.trust != 'tool'
          AND NOT EXISTS (SELECT 1 FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = a.id AND x.field = 'status' AND v.key IN (SELECT value FROM json_each(?)))
        ORDER BY CASE a.trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END, a.importance DESC, a.occurred_at DESC LIMIT ?`,
       ...cond.args, JSON.stringify(STANDING), JSON.stringify(OVER), limit,
@@ -181,7 +199,9 @@ export class AtomReader {
   conversations(id: string, limit: number): string[] {
     return this.rows(
       `SELECT episode_id AS ep, 0 AS at FROM atoms WHERE id = ?1 AND episode_id IS NOT NULL
-       UNION SELECT l.dst, l.created_at FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ?1 AND l.rel = 'source' ORDER BY at LIMIT ?2`,
+       UNION SELECT l.dst, l.created_at FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ?1 AND l.rel = 'source'
+       UNION SELECT d.dst, d.created_at FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server'
+         JOIN links d ON d.src = l.dst AND d.kind = 'derived_from' WHERE a.id = ?1 ORDER BY at LIMIT ?2`,
       id, limit,
     ).map((r) => String(r.ep));
   }
@@ -195,7 +215,7 @@ export class AtomReader {
     const out = new Map<string, string[]>();
     for (const r of this.rows(
       `SELECT l.dst AS note, a.id FROM atom_links l JOIN atoms a ON a.id = l.src
-       WHERE l.rel = 'source' AND l.set_by = 'server' AND a.producer = 'backfill' AND l.dst IN (SELECT value FROM json_each(?)) AND ${cond.sql} ORDER BY a.seq`,
+       WHERE l.rel = 'source' AND l.set_by = 'server' AND l.dst IN (SELECT value FROM json_each(?)) AND ${cond.sql} ORDER BY a.seq`,
       JSON.stringify(ids), ...cond.args,
     )) out.set(String(r.note), [...(out.get(String(r.note)) ?? []), String(r.id)]);
     return out;
@@ -224,8 +244,9 @@ function details(a: Row, values: Row[], at: number, asked: ReadonlySet<string>):
   if (due) out.push(`due ${day(Number(due.num))}`);
   add("owed by ", named("owed_by")[0]);
   add("owed to ", named("owed_to")[0]);
-  add("why: ", named("rationale")[0]);
-  add("blocked by: ", named("blocked_by")[0]);
+  const whose = named(REASONS_BY).length ? ", says an agent" : "";
+  add(`why${whose}: `, named("rationale")[0]);
+  add(`blocked by${whose}: `, named("blocked_by")[0]);
   for (const field of ["project", "repo", "tool", "machine", "place", "people", "org"]) {
     for (const name of named(field)) if (asked.has(fold(name))) add(`${field}: `, name);
   }

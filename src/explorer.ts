@@ -12,10 +12,12 @@ import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type 
 import { MAX_NODES } from "./map";
 import { FINDINGS, isFindingKind } from "./checklist";
 import { isValidScope, type Client } from "./scopes";
+import { disconnect, listConnections } from "./oauth";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
-import { changeShare, endShare, findColleague, listShares, openShare, previewShare, readShare, shareActivity, sharingEnabled } from "./shares";
+import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
+import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
 
@@ -162,6 +164,21 @@ explorer.get("/map/nodes", async (c) => {
   return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids, at));
 });
 
+// How many claims (docs/atoms.md) stand where on the map, by one of their fields, and the claims behind a number.
+explorer.get("/map/fields", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).mapFields(client, requested(c.req.query("scopes"), await allScopes(c.env, client)), c.req.query("field")));
+});
+
+explorer.get("/map/claims", async (c) => {
+  const client = c.get("client");
+  const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
+  const { topic = "", field = "", value = "" } = c.req.query();
+  if (!scope) return json(c, 404, "no such scope");
+  if (!topic || !field || !value || topic.length + field.length + value.length > 1000) return json(c, 400, "topic, field and value are required");
+  return c.json(await memory(c.env, client).mapClaims(client, scope, topic, field, value));
+});
+
 explorer.get("/map/locate", async (c) => {
   const client = c.get("client");
   const id = c.req.query("id") ?? "";
@@ -238,6 +255,12 @@ explorer.delete("/items/:id", async (c) => {
   const client = c.get("client");
   const res = await memory(c.env, client).forget(client, c.req.param("id"));
   return res.deleted ? c.json(res) : json(c, 404, "not found");
+});
+
+// Takes back the atoms that were added to older notes. The notes stay.
+explorer.delete("/atoms/backfill", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).removeBackfill(client));
 });
 
 // The receipt as one file: the checker page with the receipt inside. It prints, and it checks
@@ -359,10 +382,11 @@ explorer.post("/dreams/:seq/undo", async (c) => {
   if (!Number.isInteger(seq)) return json(c, 404, "not found");
   const res = await memory(c.env, client).undoDream(client, seq);
   if (!res) return json(c, 404, "not found");
-  return res.undone ? c.json(res) : json(c, 409, res.why);
+  // An import with many notes is taken back in steps: `left` says how many are still there, and the same call goes on.
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
 });
 
-// A folder the person brings in: one page of its Markdown and text files per call. The first page
+// A folder the person brings in: one page of its files per call, as text. The first page
 // that adds a note opens a row in the dream journal; later pages name it in `change`.
 explorer.post("/imports", async (c) => {
   const client = c.get("client");
@@ -386,7 +410,7 @@ explorer.post("/imports", async (c) => {
   for (const f of b.files as { path?: unknown; content?: unknown; modified?: unknown }[]) {
     const path = typeof f?.path === "string" ? cleanPath(f.path) : "";
     if (!path || typeof f.content !== "string") return json(c, 400, "every file needs a path and its text as content");
-    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown and text files can be brought in`);
+    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown, text, PDF, Word (.docx) and mail (.eml, .mbox) files can be brought in`);
     chars += f.content.length;
     files.push({ path, content: f.content.slice(0, MAX_IMPORT_CHARS), ...(typeof f.modified === "number" && Number.isFinite(f.modified) ? { modified: f.modified } : {}) });
   }
@@ -529,7 +553,7 @@ explorer.delete("/orders/:id", async (c) => {
   return res.deleted ? c.json(res) : json(c, 404, "not found");
 });
 
-// Sharing (src/shares.ts, docs/sharing.md): one project, one named colleague, read-only, until a date. Only here,
+// Sharing (src/shares.ts, docs/sharing.md): one project, one named colleague, until a date. Only here,
 // for signed-in people: no API key and no MCP tool opens or reads a share.
 for (const path of ["/shares", "/shares/*", "/shared/*"]) {
   explorer.use(path, async (c, next) => {
@@ -556,6 +580,9 @@ explorer.post("/shares/person", async (c) => {
 
 explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.get("client"), c.req.query("scope") ?? "", c.req.query("cursor"))));
 
+// The handover walk for the holder: how far each colleague is (src/walk.ts).
+explorer.get("/shares/walks", async (c) => c.json(await listWalks(c.env, c.get("client"))));
+
 explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
 
 explorer.post("/shares", async (c) => {
@@ -574,10 +601,11 @@ explorer.delete("/shares/:id", async (c) => {
   return c.json({ ended: true });
 });
 
+const guestCalls = async (c: Context<Explorer>) => !c.env.RATE_LIMITER || (await c.env.RATE_LIMITER.limit({ key: `guest:${c.get("client").userId}` })).success;
+
 async function shared(c: Context<Explorer>, req: GuestRequest): Promise<Response> {
-  const reader = c.get("client").userId;
-  if (c.env.RATE_LIMITER && !(await c.env.RATE_LIMITER.limit({ key: `guest:${reader}` })).success) return json(c, 429, "too many requests; wait a minute");
-  const res = await readShare(c.env, reader, c.req.param("id") ?? "", req);
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await readShare(c.env, c.get("client").userId, c.req.param("id") ?? "", req);
   return res ? c.json(res) : json(c, 404, "not found");
 }
 
@@ -601,3 +629,24 @@ explorer.post("/shared/:id/search", async (c) => {
   if (!query) return json(c, 400, "query is required");
   return shared(c, { kind: "search", query, limit: typeof b?.limit === "number" ? b.limit : undefined });
 });
+
+explorer.get("/shared/:id/walk", (c) => shared(c, { kind: "walk", cursor: c.req.query("cursor") }));
+
+/** The one thing a colleague can write: a mark on a note of the walk. */
+explorer.put("/shared/:id/walk/mark", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { id?: unknown; mark?: unknown } | null;
+  const id = typeof b?.id === "string" ? b.id : "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
+  const mark = b?.mark === null ? null : MARKS.find((m) => m === b?.mark);
+  if (mark === undefined) return json(c, 400, `mark must be one of ${MARKS.join(", ")}, or null to take it off`);
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await writeToShare(c.env, c.get("client").userId, c.req.param("id"), { id, mark });
+  return res ? c.json(res) : json(c, 404, "not found");
+});
+
+// The agents this person allowed on the consent page. They can disconnect their own; nobody else's exists here.
+explorer.get("/connections", async (c) => c.json({ connections: await listConnections(c.env, c.get("client").userId) }));
+
+explorer.delete("/connections/:id", async (c) =>
+  (await disconnect(c.env, c.get("client").userId, c.req.param("id"))) ? c.json({ disconnected: true }) : json(c, 404, "no such connection"),
+);

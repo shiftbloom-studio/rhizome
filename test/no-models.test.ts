@@ -48,6 +48,22 @@ describe("MODELS=off", () => {
     expect(applyFlags({ RECORDS: "on" }, null).RECORDS).toBe("on");
   });
 
+  it("leaves a conversation that waits to be read alone, and gives back tries it lost to MODELS=off", async () => {
+    delete (fake.env as { MODELS?: string }).MODELS;
+    Object.assign(fake.env, { DREAMERS: "off", DREAMING: "off", RECORDS: "off" });
+    await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "the quarterly report waits for the auditor in Vienna" }] });
+    Object.assign(fake.env, { MODELS: "off" });
+    await run();
+    const job = () => db.prepare("SELECT attempts, last_error FROM jobs WHERE kind = 'extract'").all();
+    expect(job()).toEqual([{ attempts: 0, last_error: null }]);
+    db.prepare("UPDATE jobs SET attempts = 16, last_error = 'ModelsOffError: models are off' WHERE kind = 'extract'").run();
+    delete (fake.env as { MODELS?: string }).MODELS;
+    now += 1_000;
+    await mo.alarm();
+    expect(fake.calls.length).toBeGreaterThan(0);
+    expect(job().every((j) => Number(j.attempts) < 2)).toBe(true);
+  });
+
   it("keeps notes, conversations and keyword recall working without calling a model", async () => {
     const id = (await mo.addNote(claude, { scope: "profile", content: "Invoices go out on the first Monday of the month.", kind: "fact" })).id;
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "the quarterly report waits for the auditor" }] });
