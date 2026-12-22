@@ -74,7 +74,7 @@ function loadConfig() {
     atoms: [opt("ATOMS"), env.RHIZOME_ATOMS, file.atoms].every((v) => (v ?? "") === "" || on(v)),
     atomsModel: opt("ATOMS_MODEL") || env.RHIZOME_ATOMS_MODEL || file.atomsModel || "sonnet",
     machine: env.RHIZOME_MACHINE || file.machine || "",
-    claude: env.RHIZOME_CLAUDE || file.claude || env.CLAUDE_CODE_EXECPATH || "claude",
+    claude: env.RHIZOME_CLAUDE || file.claude || env.CLAUDE_CODE_EXECPATH || "",
     debug: env.RHIZOME_HOOK_DEBUG === "1",
   };
 }
@@ -256,7 +256,7 @@ async function run(job, cfg) {
       if (!cfg.debug) writeJson(path, { ...state, tried: toolCalls });
       try {
         const about = `A Claude Code session in the folder "${folder}"${repo ? `, repository ${repo}` : ""}. This part began ${at ?? "today"}.${claims.length ? `\n\nRecorded earlier in this session, do not repeat:\n${claims.map((c) => `- ${c}`).join("\n")}` : ""}`;
-        const answer = await askClaude(part, schema, { claude: cfg.claude, model: cfg.atomsModel, about });
+        const answer = await askClaude(part, schema, { claude: cfg.claude, model: cfg.atomsModel, about, redact: mask });
         usd += answer.usd ?? 0;
         const checked = checkAtoms(answer.atoms, part, { redact: mask, profile: me.grants?.write?.includes("profile"), at });
         checked.notes.forEach(log);

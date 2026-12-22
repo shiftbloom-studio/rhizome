@@ -26,6 +26,7 @@ Before anything is sent:
 
 - An atom that holds something like a credential is dropped.
 - An atom that claims to be your words must quote them, and the quote has to be in a message you typed; what you pasted, and messages from other agents or channels, do not count. Otherwise it is dropped. This proves that you wrote the quote, not that the claim says the same.
+- Such an atom keeps a reason, a rejected alternative or an obstacle only if it stands in that quote. Claude's reasons are left out of it, or come as an atom of their own that counts as reported by the agent.
 - If the server finds fault with single atoms, those are left out and the rest is sent.
 
 A model writes these claims, so some will be trivial, half right or soon out of date. They are filed as reported by an agent, never as typed by you.
@@ -70,7 +71,7 @@ By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.js
 | | `RHIZOME_SCOPE` | `scope` | overrides the project. Atoms need a project or the agent's own scope |
 | | `RHIZOME_MACHINE` | `machine` | the name of the API key |
 | | `RHIZOME_MIN_MESSAGES` | `minMessages` | 2 |
-| | `RHIZOME_CLAUDE` | `claude` | the `claude` that runs the session |
+| | `RHIZOME_CLAUDE` | `claude` | the `claude` that runs the session, else the one in `PATH`; on Windows the program behind a package manager's launcher |
 
 `RHIZOME_HOOK_DEBUG=1` prints what would be sent instead of sending it. It still asks the server and the model.
 

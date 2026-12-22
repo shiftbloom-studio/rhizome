@@ -2,11 +2,11 @@
 // The Claude Code hook runs on other people's machines after every session: what it masks, whose
 // words it lets an atom claim, and that it neither waits nor fails when rhizome is not there.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkAtoms } from "../hooks/claude-code/scripts/atoms.mjs";
+import { askClaude, checkAtoms, findClaude } from "../hooks/claude-code/scripts/atoms.mjs";
 import { knownSecrets, redact } from "../hooks/claude-code/scripts/redact.mjs";
 import { messagesOf, readTranscript } from "../hooks/claude-code/scripts/transcript.mjs";
 
@@ -68,6 +68,15 @@ describe("checkAtoms", () => {
     expect(from({ content: `<pasted_content id="ab12">x</pasted_content id="ab12"> ${words}` })).toHaveLength(1);
   });
 
+  it("keeps a reason under the person's name only when the person gave it", () => {
+    const said = [{ role: "user", content: "Leave it out for good, it is too heavy for the kiosk." }];
+    const atom = { claim: "The user decided against the library.", mode: "decision", said_by_user: true, user_quote: said[0].content };
+    const reasons = (more) => checkAtoms([{ ...atom, ...more }], said, { redact, profile: true }).atoms[0];
+    expect(reasons({ rationale: "It pulls in 40 dependencies.", alternatives: ["date-fns"] })).toEqual({ claim: atom.claim, mode: "decision", said_by_user: true });
+    expect(reasons({ rationale: "it is too heavy for the kiosk" }).rationale).toBe("it is too heavy for the kiosk");
+    expect(checkAtoms([{ claim: "It pulls in 40 dependencies.", mode: "decision", rationale: "Size." }], said, { redact }).atoms[0].rationale).toBe("Size.");
+  });
+
   it("drops an atom with a credential, and the links to it", () => {
     const atoms = check([
       { ref: "a", claim: `The key is ${key("sk-")}.`, mode: "fact" },
@@ -103,4 +112,33 @@ it("lets Claude Code go on at once when rhizome does not answer", () => {
     expect(out).toBe("");
   }
   expect(Date.now() - started).toBeLessThan(5000);
+});
+
+describe("starting Claude Code", () => {
+  it("finds the program behind a launcher on Windows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hook-"));
+    const bin = join(dir, "global", "claude-code", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(dir, "claude.exe"), "launcher");
+    writeFileSync(join(dir, "claude.cmd"), '@"%~dp0\\global\\claude-code\\bin\\claude.exe"   %*\r\n');
+    writeFileSync(join(bin, "claude.exe"), "");
+    truncateSync(join(bin, "claude.exe"), 30_000_000);
+    expect(findClaude({ PATH: dir })).toBe(join(bin, "claude.exe"));
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the command line short and says why a call failed, without secrets", async () => {
+    const claude = join(mkdtempSync(join(tmpdir(), "hook-")), "claude");
+    const ask = (script) => {
+      writeFileSync(claude, `#!${process.execPath}\n${script}`, { mode: 0o755 });
+      return askClaude([{ role: "user", content: "x".repeat(50_000) }], { properties: "y".repeat(50_000) }, { claude, model: "sonnet", about: "", redact });
+    };
+    const answer = await ask(`const { readFileSync } = require("fs"), args = process.argv.slice(2);
+      const n = [args.join(" "), readFileSync(args[args.indexOf("--system-prompt-file") + 1], "utf8"), readFileSync(0, "utf8")].map((s) => s.length);
+      console.log(JSON.stringify({ structured_output: { atoms: n } }));`);
+    expect(answer.atoms[0]).toBeLessThan(1000);
+    expect(Math.min(...answer.atoms.slice(1))).toBeGreaterThan(50_000);
+    const failed = await ask(`console.error("Sign in first, token=hunter22"); process.exitCode = 1;`).catch((e) => e.message);
+    expect(failed).toContain("exited with 1: Sign in first");
+    expect(failed).not.toContain("hunter22");
+  });
 });
