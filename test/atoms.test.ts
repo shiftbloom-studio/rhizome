@@ -142,7 +142,7 @@ describe("atom store migration", () => {
     db.exec("INSERT INTO items (id, kind, scope, content, trust, client_id, agent, provider, t_event, created_at) VALUES ('n1', 'note', 'profile', 'Likes tea.', 'user_explicit', 'c1', 'a', 'p', 1, 1)");
     const before = db.prepare("SELECT * FROM items").all();
 
-    const mo = new MemoryObject(state as never, fakeEnv(() => "").env as never);
+    const mo = new MemoryObject(state as never, { ...fakeEnv(() => "").env, ATOMS: "off" } as never);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
     // Later migrations may add columns; what the note held stays as it was.
     expect(db.prepare("SELECT * FROM items").all()).toEqual(before.map((r) => expect.objectContaining(r)));

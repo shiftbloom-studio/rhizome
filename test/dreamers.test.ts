@@ -737,7 +737,7 @@ describe("the exam", () => {
 
     const { res, classes } = await sit(w);
     expect(classes.every((c) => c === "exam")).toBe(true);
-    expect(res.exam).toEqual({ state: "passed", classes: { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true } });
+    expect(res.exam).toEqual({ state: "passed", classes: { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true }, atoms: true });
     expect(res.thoughts.map((t) => t.class)).toEqual(["extract"]);
     expect(rows(w, "SELECT 1 FROM thoughts WHERE class = 'exam'")).toEqual([]);
     expect(w.mo.stats(agent).compute!.dreamers).toMatchObject([{ name: "box", exam: "passed" }]);
@@ -749,6 +749,7 @@ describe("the exam", () => {
     expect(res.exam).toEqual({
       state: "partial",
       classes: { extract: false, records: true, reflect: false, settle: true, entities: true, dream: true },
+      atoms: false,
       note: "extract: made 1 facts out of small talk; reflect: digest left out 4 of 5 required facts",
     });
     // An extraction waits, and this dreamer is not given it.

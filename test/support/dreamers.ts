@@ -51,11 +51,11 @@ export function world(script: Script, env: Record<string, string> = {}): World {
 export const DREAMER = { id: "dr_test0001", name: "box", version: "0.1.0", model: "test.gguf", context: 32_768, capacity: 1, tokensPerSecond: 40 };
 
 /** A dreamer that already passed its exam for its model, so tests of the jobs need not sit it. */
-export function examined(db: DatabaseSync, dreamer: { id: string; name: string; model: string | null; version?: string | null } = DREAMER, classes: Record<string, boolean> = {}): void {
+export function examined(db: DatabaseSync, dreamer: { id: string; name: string; model: string | null; version?: string | null } = DREAMER, classes: Record<string, boolean> = {}, atoms = false): void {
   const all = { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true, ...classes };
   const passed = Object.values(all).filter(Boolean).length;
   // Results are kept per model and version of the dreamer.
-  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all, asked: examAsked() } };
+  const exam = { [dreamerMark(dreamer.model, dreamer.version)]: { state: passed === 6 ? "passed" : passed ? "partial" : "failed", classes: all, atoms, asked: examAsked() } };
   db.prepare(
     `INSERT INTO dreamers (id, client_id, name, model, version, context, exam, exam_model, first_seen, last_seen) VALUES (?, 'c9', ?, ?, ?, 32768, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET exam = excluded.exam, exam_model = excluded.exam_model, version = excluded.version, last_seen = excluded.last_seen`,
@@ -66,7 +66,7 @@ export function examined(db: DatabaseSync, dreamer: { id: string; name: string; 
 export const byText = (a: unknown, b: unknown): number => String(a ?? "").localeCompare(String(b ?? ""));
 
 /** True for the extraction prompt, the instance's own or the one a dreamer is given (it carries one more rule). */
-export const isExtraction = (system: string): boolean => system.startsWith(EXTRACTION_PROMPT) || system === DREAMER_EXTRACTION_PROMPT;
+export const isExtraction = (system: string): boolean => system.startsWith(EXTRACTION_PROMPT) || system.startsWith(DREAMER_EXTRACTION_PROMPT);
 
 export const ask = (over: Partial<ExchangeRequest> = {}, dreamer = DREAMER): ExchangeRequest => ({ dreamer, results: [], working: [], want: 1, leaving: false, ...over });
 
@@ -86,6 +86,13 @@ export const EXAM_ANSWERS: Record<string, string> = {
       { statement: "The user handed in chapter 3 of the thesis on 2026-03-16.", kind: "fact", scope: "profile", trust: "user_explicit", valid_from: "2026-03-16", valid_to: null, relation: "new", related: null, entities: [] },
     ],
     entities: [],
+  }),
+  "extract.atoms": JSON.stringify({
+    facts: [
+      { statement: "The user chose Postgres for the booking app because they know it well.", kind: "decision", scope: "project", trust: "user_explicit", valid_from: null, valid_to: null, relation: "new", related: null, entities: ["Postgres"],
+        atom: { user_quote: "Let's use Postgres for the booking app, I know it well", mode: "decision", frame: { subject: "booking app", predicate: "uses", object: "Postgres" } } },
+    ],
+    entities: [{ name: "Postgres", type: "tool" }],
   }),
   "extract.resolve": JSON.stringify({ results: [{ pair: 0, relation: "update" }, { pair: 1, relation: "same" }, { pair: 2, relation: "new" }] }),
   records: JSON.stringify({ r: [[0, "event", "wedding", ["celebration"], null, null, "2025-06-14"], [1, "event", "bike repair", ["expense"], 120, "EUR", null], [2, "preference", "drink", [], null, null, null]] }),

@@ -154,7 +154,7 @@ describe("migration order repair", () => {
     db.exec(MIGRATIONS[18]!); // the touch log, as the earlier build numbered it
     db.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '18') ON CONFLICT (key) DO UPDATE SET value = excluded.value");
     db.exec("INSERT INTO meta (key, value) VALUES ('user_id', 'u1')");
-    const mo = new MemoryObject(state as never, fakeEnv(() => "").env as never);
+    const mo = new MemoryObject(state as never, { ...fakeEnv(() => "").env, ATOMS: "off" } as never);
     const column = db.prepare("SELECT 1 AS ok FROM pragma_table_info('items') WHERE name = 'topic'").get();
     expect(column).toEqual({ ok: 1 });
     expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });

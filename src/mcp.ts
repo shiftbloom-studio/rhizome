@@ -36,7 +36,7 @@ export interface MemoryApi {
     budgetTokens?: number,
     opts?: { track?: Tracked },
   ): Promise<{ text: string; notices?: string[]; conversation?: string; corrections?: string[] }> | { text: string; notices?: string[]; conversation?: string; corrections?: string[] };
-  addNote(client: Client, input: { scope: string; content: string; kind?: NoteKind; trust?: Trust; track?: Tracked; reasons?: string[] }): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[] }>;
+  addNote(client: Client, input: { scope: string; content: string; kind?: NoteKind; trust?: Trust; track?: Tracked; reasons?: string[]; atom?: Record<string, unknown> }): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[]; ignored?: string[] }>;
   addEpisode(
     client: Client,
     input: { scope: string; sessionId?: string; model?: string; messages?: { role: string; content: string }[]; text?: string; track?: Tracked },
@@ -439,6 +439,19 @@ export function recordTool(registry: Registry) {
   };
 }
 
+/** `remember` with atoms on: the fields go along with the sentence, so no model has to work them out. */
+const withFields = <T extends { inputSchema: { properties?: object } }>(tool: T) => ({
+  ...tool,
+  inputSchema: {
+    ...tool.inputSchema,
+    properties: {
+      ...tool.inputSchema.properties,
+      atom: { type: "object", description: "What the note is about, as the fields of an atom in the tool record: mode, frame, status, outcome, rationale, topics and so on. Send what you know. With said_by_user, only what the person said." },
+    },
+  },
+});
+const isFields = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 /** What is wrong with a list of atoms, one line per problem. */
 export function atomErrorText(errors: AtomError[]): string {
   const where = (e: AtomError) => [...(e.atom >= 0 ? [`atom ${e.atom + 1}${e.ref ? ` (${e.ref})` : ""}`] : []), ...(e.field ? [e.field] : [])].join(", ");
@@ -589,9 +602,9 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (!NOTE_KINDS.includes(kind as NoteKind)) throw new ToolError(`kind must be one of ${NOTE_KINDS.join(", ")}`);
       const scope = writeScope(client, args.scope, project(args.project));
       const trust: Trust = args.said_by_user === true ? "user_explicit" : "agent_inference";
-      const res = await memory.addNote(client, { scope, content, kind: kind as NoteKind, trust, track: track(args), ...(reasons.length ? { reasons: reasons as string[] } : {}) });
+      const res = await memory.addNote(client, { scope, content, kind: kind as NoteKind, trust, track: track(args), ...(reasons.length ? { reasons: reasons as string[] } : {}), ...(opts.atoms && isFields(args.atom) ? { atom: args.atom } : {}) });
       const more = res.given?.length ? { possible_reasons: res.given } : {};
-      const ask = res.given?.length ? `\n${reasonsAsk(res.given)}` : "";
+      const ask = (res.ignored?.length ? ` Left out, not valid here: ${res.ignored.join(", ")}.` : "") + (res.given?.length ? `\n${reasonsAsk(res.given)}` : "");
       if (res.heldFor && res.scope) {
         return text(`Kept in ${res.scope} (id ${res.id}): this conversation was given memory from behind a wall. It moves to ${res.heldFor} once the person releases it.${ask}`, { id: res.id, scope: res.scope, heldFor: res.heldFor, ...more });
       }
@@ -850,7 +863,7 @@ async function handle(memory: MemoryApi, client: Client, req: JsonRpcRequest, ve
     case "ping":
       return {};
     case "tools/list": {
-      const tools = [...TOOLS, ...(opts.loops ? LOOP_TOOLS : []), ...(opts.orders ? ORDER_TOOLS : []), ...(opts.records && memory.queryRecords ? RECORD_TOOLS : []), ...(opts.atoms && memory.recordAtoms ? [recordTool(opts.atoms)] : [])];
+      const tools = [...(opts.atoms && memory.recordAtoms ? TOOLS.map((t) => (t.name === "remember" ? withFields(t) : t)) : TOOLS), ...(opts.loops ? LOOP_TOOLS : []), ...(opts.orders ? ORDER_TOOLS : []), ...(opts.records && memory.queryRecords ? RECORD_TOOLS : []), ...(opts.atoms && memory.recordAtoms ? [recordTool(opts.atoms)] : [])];
       if (!opts.intent) return { tools };
       return {
         tools: tools.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties, intent: intentProp } } })),

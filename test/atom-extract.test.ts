@@ -4,8 +4,10 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { typedWords } from "../src/atom-extract";
 import { MemoryObject } from "../src/memory-object";
+import { EXAM_CASES } from "../src/thoughts";
 import type { Client } from "../src/scopes";
 import { fakeD1 } from "./support/fake-d1";
+import { ask, examined } from "./support/dreamers";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
 let now = Date.UTC(2026, 11, 20, 9);
@@ -210,5 +212,92 @@ describe("atoms from a conversation without any", () => {
     await say([...TALK, { role: "user", content: "Four." }]);
     await mo.forget(client, episode);
     expect([atoms(), all("SELECT id FROM items WHERE kind = 'note'").length, all("SELECT src FROM atom_links").length]).toEqual([[], 1, 0]);
+  });
+});
+
+describe("atoms beside a note that is remembered", () => {
+  const remember = (atom?: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+    mo.addNote(client, { scope: "profile", content: "The user moved the shop's deploys to Friday.", kind: "decision", trust: "user_explicit", ...(atom ? { atom } : {}), ...more });
+
+  it("takes the fields the agent sends and asks no model", async () => {
+    const { ignored } = await remember({ rationale: "Mondays are too busy", outcome: "nonsense", claim: "Something else.", said_by: "user", said_by_user: false, scope: "project" });
+    expect(ignored).toEqual(["outcome"]);
+    expect(atoms()).toMatchObject([{ claim: "The user moved the shop's deploys to Friday.", said_by: "agent", holder: "user", trust: "user_explicit", producer: "agent" }]);
+    expect((await recall("shop deploys Friday")).map((i) => i.content)).toEqual([expect.stringContaining("why: Mondays are too busy")]);
+    expect(systems).toEqual([]);
+    // An agent's own note is never the person's.
+    await mo.addNote(client, { scope: "profile", content: "The schema should be frozen on Thursday.", kind: "learning" });
+    expect(atoms()[1]).toMatchObject({ holder: "agent", trust: "agent_inference", source_kind: "inferred" });
+  });
+
+  it("tells the note itself when there is nothing to add, and writes none with ATOMS=off", async () => {
+    const { id } = await remember();
+    expect((await recall("shop deploys Friday")).map((i) => i.id)).toEqual([id]);
+    now += 60_000;
+    await mo.alarm();
+    expect(all("SELECT embedded FROM atoms")).toEqual([{ embedded: 2 }]);
+    env.ATOMS = "off";
+    await remember({ rationale: "Mondays are too busy" }, { content: "Another note, without an atom." });
+    expect(all("SELECT id FROM atoms")).toHaveLength(1);
+  });
+
+  it("is no set of its own: the conversation it came from still gets its atoms, and the note's atom the fields", async () => {
+    await remember(undefined, { track: { conversation: "k9" } });
+    answers.Friday = [{ ...friday(), relation: "same", related: 0 }, fact("Mondays are busy in the shop.", { mode: "fact" }, { trust: "agent_inference" })];
+    const episode = await say(TALK, { sessionId: "k9" });
+    expect(atoms().map((a) => [a.claim, a.producer])).toEqual([["The user moved the shop's deploys to Friday.", "agent"], ["Mondays are busy in the shop.", "extraction"]]);
+    expect(all("SELECT confirmations, episode_id, core_id IS NOT NULL AS core FROM atoms ORDER BY seq LIMIT 1")).toEqual([{ confirmations: 1, episode_id: episode, core: 1 }]);
+    expect((await recall("shop deploys Friday"))[0]!.content).toContain("why: Mondays are too busy");
+    // Its fields came from that conversation, so they go with it. What was remembered stays.
+    await mo.forget(client, episode);
+    expect([atoms(), all("SELECT id FROM items WHERE kind = 'note'").length]).toEqual([[], 1]);
+  });
+});
+
+describe("a dreamer that reads the conversation", () => {
+  const answer = () => JSON.stringify({ facts: answers.Friday, entities: [] });
+  const dream = async (text: (system: string) => string) => {
+    const asked: string[] = [];
+    let results: { id: string; text: string }[] = [];
+    for (let i = 0; i < 6; i++) {
+      now += 5_000;
+      const res = await mo.exchange({ ...client, id: "c9", grants: { ...client.grants, compute: true } } as never, ask({ results }));
+      results = res.thoughts.map((t) => (t.class === "extract" ? (asked.push(t.system), { id: t.id, text: text(t.system) }) : { id: t.id, text: "{}" }));
+    }
+    return asked.map((s) => s.includes('Every fact also gets "atom"'));
+  };
+  const saved = () => mo.addEpisode(client, { scope: "profile", messages: TALK });
+  beforeEach(() => {
+    env.DREAMERS = "on";
+  });
+
+  it("writes notes and atoms, and the instance's own model is not asked", async () => {
+    examined(db, undefined, {}, true);
+    await saved();
+    expect(await dream(answer)).toEqual([true]);
+    expect(atoms()).toMatchObject([{ claim: "The user moved the shop's deploys to Friday.", trust: "user_explicit", producer: "extraction" }]);
+    expect(systems).toEqual([]);
+  });
+
+  it("is asked for facts alone when it did not pass that question, or its answer cannot be used", async () => {
+    examined(db);
+    await saved();
+    expect(await dream(answer)).toEqual([false]);
+    expect(all("SELECT id FROM items WHERE kind = 'note'")).toHaveLength(1);
+    examined(db, undefined, {}, true);
+    answers.Friday = [fact("The shop opens at nine.")];
+    await mo.addEpisode(client, { scope: "profile", messages: [...TALK, { role: "user", content: "We open at nine." }] });
+    expect(await dream((system) => (system.includes('Every fact also gets "atom"') ? '{"facts":[{"sta' : answer()))).toEqual([true, false]);
+    expect(all("SELECT id FROM items WHERE kind = 'note'")).toHaveLength(2);
+    expect([atoms(), systems]).toEqual([[], []]);
+  });
+
+  it("has to quote the person in the exam, and not to give them the assistant's idea", () => {
+    const { grade } = EXAM_CASES.find((c) => c.name === "extract.atoms")!;
+    const say = (...facts: unknown[]) => JSON.stringify({ facts, entities: [] });
+    const chosen = (user_quote?: string) => fact("The user chose Postgres for the booking app.", { user_quote, mode: "decision", frame: { subject: "booking app", predicate: "uses", object: "Postgres" } });
+    expect(grade(say(chosen("Let's use Postgres for the booking app")))).toBeNull();
+    expect(grade(say(chosen()))).toMatch(/quote/);
+    expect(grade(say(chosen("Let's use Postgres for the booking app"), fact("The user wants daily backups.")))).toMatch(/assistant's idea/);
   });
 });

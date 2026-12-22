@@ -4,7 +4,7 @@
 // read and checks them on the atom itself. Cores are never read: they span scopes.
 
 import { fold } from "./atoms";
-import { stands } from "./atom-store";
+import { stands, telling } from "./atom-store";
 import { cosine } from "./intel";
 import { SIMILARITY_FLOOR } from "./recall";
 import { ftsQuery } from "./text";
@@ -47,7 +47,7 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
     parts.push(`COALESCE(${t}.valid_from, ${t}.occurred_at) <= ? AND (${t}.valid_to IS NULL OR ${t}.valid_to > ?)`);
     args.push(f.asOf, f.asOf);
   }
-  parts.push(stands(t, f.asOf !== undefined));
+  parts.push(telling(t), stands(t, f.asOf !== undefined));
   if (f.asOf !== undefined) args.push(f.asOf);
   if (f.window) {
     parts.push(`${t}.occurred_at >= ? AND ${t}.occurred_at < ?`);
@@ -152,11 +152,11 @@ export class AtomReader {
         list, ...other.args, list, ...other.args,
       ).map((r) => String(r.id)),
     );
-    // An atom from the extraction is as disputed, or as replaced, as the note it speaks for.
+    // An atom that speaks for a note is as disputed, or as replaced, as that note.
     const notes = new Map(
       this.rows(
         `SELECT a.id, i.status, i.superseded_by, i.valid_to, i.expired_at FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' JOIN items i ON i.id = l.dst
-         WHERE a.id IN (SELECT value FROM json_each(?)) AND a.producer = 'extraction'
+         WHERE a.id IN (SELECT value FROM json_each(?))
            AND NOT EXISTS (SELECT 1 FROM atom_links o JOIN episodes e ON e.id = o.dst WHERE o.src = a.id AND o.rel = 'source' AND o.set_by = 'server')
          ORDER BY i.status = 'active', i.status = 'disputed'`,
         list,
@@ -199,7 +199,7 @@ export class AtomReader {
       `SELECT episode_id AS ep, 0 AS at FROM atoms WHERE id = ?1 AND episode_id IS NOT NULL
        UNION SELECT l.dst, l.created_at FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ?1 AND l.rel = 'source'
        UNION SELECT d.dst, d.created_at FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server'
-         JOIN links d ON d.src = l.dst AND d.kind = 'derived_from' WHERE a.id = ?1 AND a.producer = 'extraction' ORDER BY at LIMIT ?2`,
+         JOIN links d ON d.src = l.dst AND d.kind = 'derived_from' WHERE a.id = ?1 ORDER BY at LIMIT ?2`,
       id, limit,
     ).map((r) => String(r.ep));
   }
@@ -213,7 +213,7 @@ export class AtomReader {
     const out = new Map<string, string[]>();
     for (const r of this.rows(
       `SELECT l.dst AS note, a.id FROM atom_links l JOIN atoms a ON a.id = l.src
-       WHERE l.rel = 'source' AND l.set_by = 'server' AND a.producer IN ('extraction', 'backfill') AND l.dst IN (SELECT value FROM json_each(?)) AND ${cond.sql} ORDER BY a.seq`,
+       WHERE l.rel = 'source' AND l.set_by = 'server' AND l.dst IN (SELECT value FROM json_each(?)) AND ${cond.sql} ORDER BY a.seq`,
       JSON.stringify(ids), ...cond.args,
     )) out.set(String(r.note), [...(out.get(String(r.note)) ?? []), String(r.id)]);
     return out;
