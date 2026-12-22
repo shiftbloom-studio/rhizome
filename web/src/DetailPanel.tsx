@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { AtomCard } from "./AtomCard";
+import { ClaimPathView } from "./ClaimPath";
 import { TRUST_COLOR } from "./colors";
 import { DecisionCard } from "./Decision";
 import { ReviseForm } from "./Journal";
@@ -136,6 +137,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
             </p>
           )}
           {isDecision && <DecisionCard detail={detail} onSelect={onSelect} onReload={reload} onAnswer={(seq, content) => void answer(seq, content)} onError={(m) => failed(new Error(m))} />}
+          {detail.type === "note" && detail.path && <ClaimPathView path={detail.path} onSelect={onSelect} />}
           <dl className="facts">
             <dt>source</dt>
             <dd><i className="dot" style={{ background: TRUST_COLOR[detail.item.trust] }} />{TRUST_LABEL[detail.item.trust] ?? detail.item.trust}</dd>
@@ -166,7 +168,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
       )}
       {detail && detail.type === "atom" && (
         <>
-          <AtomCard atom={detail.atom} trust={TRUST_LABEL[detail.atom.trust] ?? detail.atom.trust} givenTo={[...new Set((detail.deliveredTo ?? []).map((d) => d.agent))]} onSelect={onSelect} />
+          <AtomCard atom={detail.atom} path={detail.path} trust={TRUST_LABEL[detail.atom.trust] ?? detail.atom.trust} givenTo={[...new Set((detail.deliveredTo ?? []).map((d) => d.agent))]} onSelect={onSelect} />
           {detail.atom.producer === "backfill" && <p className="muted small">These fields were added to an older note. Forgetting them keeps the note.</p>}
           <div className="actions">
             <ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} />

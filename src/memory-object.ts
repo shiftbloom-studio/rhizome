@@ -27,11 +27,13 @@ import {
 } from "./atom-backfill";
 import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
+import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { leftovers, wordedOnlyIn, type Leftovers, type MergeRow, type Split } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
+import { guestWalk, walkCounts, writeAsGuest, type GuestWrite, type WalkCounts, type Written } from "./walk";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -3379,7 +3381,8 @@ export class MemoryObject extends DurableObject<Env> {
 
     if (isAtomId(id)) {
       const atom = this.atoms.detail(id, (s) => can(client, "read", s));
-      return atom && { type: "atom" as const, atom, ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
+      const note = atom && this.atoms.noteOf(id);
+      return atom && { type: "atom" as const, atom, path: atomPath(this.sql, note ? [id, note] : [id], (s) => can(client, "read", s)), ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
     }
     const item = this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0];
     if (item) {
@@ -3387,7 +3390,7 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
-        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id) } : {}),
+        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id), ...this.notePath(client, id) } : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
@@ -3902,11 +3905,11 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((s) => can(client, "read", s));
   }
 
-  /** The latest entries of the log. What guests read is not listed here, only counted per day (shareReads); the audit export has every row. */
+  /** The latest entries of the log. What guests read and mark is not listed here, only counted per day (shareReads); the audit export has every row. */
   activity(client: Client, limit = 50) {
     this.userId(client);
     return this.sql
-      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
+      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' AND action != 'walk.mark' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
   }
@@ -8159,6 +8162,13 @@ export class MemoryObject extends DurableObject<Env> {
     return { reasons, questions };
   }
 
+  /** How the claim of a note came about, by the atom beside it. Reasons the note itself is kept with stand on its card already. */
+  private notePath(client: Client, id: string) {
+    if (!this.atomsOn) return {};
+    const reasons = this.reasonsOf(id).map((r) => r.id);
+    return { path: atomPath(this.sql, [id, ...this.atoms.ofNotes([id])], (s) => can(client, "read", s), [...reasons, ...this.atoms.ofNotes(reasons)]) };
+  }
+
   /** What the journal knows about how this note changed: answers to a changed reason, for the old and the new decision, and what dreaming replaced it for. Oldest first. */
   private trail(client: Client, id: string) {
     return this.sql
@@ -8914,7 +8924,7 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * The one way into this memory for somebody else. The gateway has found the share in the control database;
    * here this memory's own entry has to say the same, for this reader, right now. Null for everything else.
-   * Every read of a guest writes one audit row and changes nothing besides. Runs without a pause, so a share
+   * Every read of a guest writes one audit row and changes nothing besides (writing is guestWrite). Runs without a pause, so a share
    * that ends cannot end in the middle of it.
    */
   guestRead(pass: GuestPass, req: GuestRequest): Record<string, unknown> | null {
@@ -8941,9 +8951,37 @@ export class MemoryObject extends DurableObject<Env> {
       const f = guestSearch(this.sql, view, req);
       res = f;
       seen = { n: f.notes.length };
+    } else if (req.kind === "walk") {
+      const w = guestWalk(this.sql, view, e.share, req, pass.reader === pass.holder);
+      res = w;
+      seen = { n: w.stops.length };
     } else return null;
     if (pass.reader !== pass.holder) this.audit({ id: `guest:${e.guest}` }, `guest.${req.kind}`, { share: e.share, ...seen });
     return res;
+  }
+
+  /**
+   * The one way for somebody else to write here, and only the marks of the handover walk (src/walk.ts): the colleague
+   * the share names, while it stands. The holder looking at their own share writes nothing.
+   */
+  guestWrite(pass: GuestPass, req: GuestWrite): Written | null {
+    if (this.flagEnv().SHARING !== "on" || this.wiping || this.meta("user_id") !== pass.holder || pass.reader === pass.holder) return null;
+    const now = Date.now();
+    const e = this.guestEntry(pass.share);
+    if (!e || !isWallableScope(e.scope) || !entryAdmits(e, pass, now)) return null;
+    return this.ctx.storage.transactionSync(() => {
+      const res = writeAsGuest(this.sql, guestView(this.sql, e.scope), e.share, req, now);
+      if (res) this.audit({ id: `guest:${e.guest}` }, "walk.mark", { share: e.share, id: req.id, mark: req.mark });
+      return res;
+    });
+  }
+
+  /** For the holder: how far each running handover is. */
+  walks(client: Client): Record<string, WalkCounts> {
+    this.requirePerson(client);
+    const running = this.sql.exec("SELECT share, scope FROM guests WHERE ended_at IS NULL AND ends_at > ?", Date.now()).toArray();
+    const views = new Map([...new Set(running.map((r) => String(r.scope)))].map((s) => [s, guestView(this.sql, s)] as const));
+    return Object.fromEntries(running.map((r) => [String(r.share), walkCounts(this.sql, views.get(String(r.scope))!, String(r.share))]));
   }
 
   /**

@@ -148,6 +148,12 @@ When an agent records a claim after it was given another atom on the same matter
 
 Whoever a project is shared with ([sharing.md](sharing.md)) reads its notes only, never its atoms.
 
+## How it came about
+
+The card of an atom in the explorer, and of a note with an atom beside it, shows why the claim is there and what followed from it (`src/atom-path.ts`). It follows the links `because`, `led_to`, `supports` and `blocked_by` in both directions over up to five steps, nearest first and at most 20 claims each way; when there is more, it says so and any step can be opened. A link Dreaming found is marked as such. A claim appears once, and what the reader may not see is left out together with everything that is only reached through it. The reasons a decision note was kept with stay in their own list on its card.
+
+It is worked out when the card is opened, without a model, and nothing is stored: about 8 ms with 20,000 atoms and 100,000 links.
+
 ## Counts by field
 
 "Claims by field" in the explorer's side panel counts current claims by one field: where deploys failed, which tools a project uses, who said what. Pick a value and its number stands on every district of the map, with the topics listed below; a topic opens the claims behind its number.
@@ -155,7 +161,7 @@ Whoever a project is shared with ([sharing.md](sharing.md)) reads its notes only
 - Every field with countable values can be picked, also one you added to the registry: `enum`, `entity` and `scale`. A claim with several values counts once under each.
 - A claim beside a note stands on the note's topic. One without a note stands on the largest topic of its scope that its fields name; `project`, `holder`, `machine` and `agent` do not count as naming one. If there is none, only the scope is given.
 - Up to 12 values are listed, the most frequent ones; a scale runs from low to high.
-- Counting happens when somebody opens it, in the scopes picked there. It asks no model and stores nothing. With 20,000 atoms it takes about 0.1 seconds.
+- Counting happens when somebody opens it, in the scopes picked there. It asks no model and stores nothing. With 20,000 atoms it takes 0.1 to 0.3 seconds, depending on how many scopes and topics there are.
 - The panel is not there on narrow screens, for a past day, or in a shared project.
 
 Endpoints: [map.md](map.md#endpoints-explorer-signed-in).

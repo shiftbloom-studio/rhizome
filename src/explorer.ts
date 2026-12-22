@@ -15,8 +15,9 @@ import { isValidScope, type Client } from "./scopes";
 import { disconnect, listConnections } from "./oauth";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
-import { changeShare, endShare, findColleague, listShares, openShare, previewShare, readShare, shareActivity, sharingEnabled } from "./shares";
+import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
+import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
 
@@ -535,7 +536,7 @@ explorer.delete("/orders/:id", async (c) => {
   return res.deleted ? c.json(res) : json(c, 404, "not found");
 });
 
-// Sharing (src/shares.ts, docs/sharing.md): one project, one named colleague, read-only, until a date. Only here,
+// Sharing (src/shares.ts, docs/sharing.md): one project, one named colleague, until a date. Only here,
 // for signed-in people: no API key and no MCP tool opens or reads a share.
 for (const path of ["/shares", "/shares/*", "/shared/*"]) {
   explorer.use(path, async (c, next) => {
@@ -562,6 +563,9 @@ explorer.post("/shares/person", async (c) => {
 
 explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.get("client"), c.req.query("scope") ?? "", c.req.query("cursor"))));
 
+// The handover walk for the holder: how far each colleague is (src/walk.ts).
+explorer.get("/shares/walks", async (c) => c.json(await listWalks(c.env, c.get("client"))));
+
 explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
 
 explorer.post("/shares", async (c) => {
@@ -580,10 +584,11 @@ explorer.delete("/shares/:id", async (c) => {
   return c.json({ ended: true });
 });
 
+const guestCalls = async (c: Context<Explorer>) => !c.env.RATE_LIMITER || (await c.env.RATE_LIMITER.limit({ key: `guest:${c.get("client").userId}` })).success;
+
 async function shared(c: Context<Explorer>, req: GuestRequest): Promise<Response> {
-  const reader = c.get("client").userId;
-  if (c.env.RATE_LIMITER && !(await c.env.RATE_LIMITER.limit({ key: `guest:${reader}` })).success) return json(c, 429, "too many requests; wait a minute");
-  const res = await readShare(c.env, reader, c.req.param("id") ?? "", req);
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await readShare(c.env, c.get("client").userId, c.req.param("id") ?? "", req);
   return res ? c.json(res) : json(c, 404, "not found");
 }
 
@@ -606,6 +611,20 @@ explorer.post("/shared/:id/search", async (c) => {
   const query = typeof b?.query === "string" ? b.query.trim() : "";
   if (!query) return json(c, 400, "query is required");
   return shared(c, { kind: "search", query, limit: typeof b?.limit === "number" ? b.limit : undefined });
+});
+
+explorer.get("/shared/:id/walk", (c) => shared(c, { kind: "walk", cursor: c.req.query("cursor") }));
+
+/** The one thing a colleague can write: a mark on a note of the walk. */
+explorer.put("/shared/:id/walk/mark", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { id?: unknown; mark?: unknown } | null;
+  const id = typeof b?.id === "string" ? b.id : "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
+  const mark = b?.mark === null ? null : MARKS.find((m) => m === b?.mark);
+  if (mark === undefined) return json(c, 400, `mark must be one of ${MARKS.join(", ")}, or null to take it off`);
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await writeToShare(c.env, c.get("client").userId, c.req.param("id"), { id, mark });
+  return res ? c.json(res) : json(c, 404, "not found");
 });
 
 // The agents this person allowed on the consent page. They can disconnect their own; nobody else's exists here.
