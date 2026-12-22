@@ -2827,7 +2827,30 @@ export class MemoryObject extends DurableObject<Env> {
     this.rescore(s.child, now);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", s.child, now);
     out.revived.push(s.child);
+    for (const from of s.gone) this.replacedInstead(from, s.child);
     return true;
+  }
+
+  /** What `from` had replaced is replaced by `to` from now on, which says the same. Merged notes and earlier wordings go with `from`. */
+  private replacedInstead(from: string, to: string): void {
+    const start = (id: string) => {
+      const at = this.sql.exec("SELECT valid_from FROM items WHERE id = ?", id).toArray()[0]?.valid_from;
+      return at == null ? null : Number(at);
+    };
+    for (const p of this.sql
+      .exec(
+        `SELECT id, valid_from, valid_to, expired_at, updated_at FROM items p WHERE superseded_by = ?1 AND status = 'superseded'
+           AND NOT EXISTS (SELECT 1 FROM links l WHERE (l.src = p.id AND l.dst = ?1 AND l.kind = 'merged_into') OR (l.src = ?1 AND l.dst = p.id AND l.kind = 'reworded_from'))`,
+        from,
+      )
+      .toArray()) {
+      const begun = p.valid_from == null ? null : Number(p.valid_from);
+      const ended = Number(p.expired_at ?? p.updated_at);
+      // An end the replacement gave the fact moves along; an end date it had on its own stays.
+      const given = p.valid_to != null && Number(p.valid_to) === closeValidity(begun, start(from), ended);
+      this.sql.exec("UPDATE items SET superseded_by = ?, valid_to = ? WHERE id = ?", to, given ? closeValidity(begun, start(to), ended) : p.valid_to!, p.id!);
+      this.link(to, String(p.id), "supersedes", 1, ended);
+    }
   }
 
   /** Gives a merged note back what the merge moved, from `top`, the note that holds it now. Its status is left to the caller. */
@@ -2838,6 +2861,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", note, other);
     const { confirmations } = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
     // The trust the merge gave the kept note goes back, unless it was raised again since. The same for the notes that one was merged into.
+    type Moved = { id: string; seq: number; trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[] };
+    const chain: Moved[] = [];
     let trust = d.trust;
     for (let at: string | null = other; at !== null; ) {
       this.sql.exec(
@@ -2846,14 +2871,30 @@ export class MemoryObject extends DurableObject<Env> {
       );
       this.rescore(at, now);
       if (at === top) break;
-      const up: MergeRow | undefined = this.sql.exec("SELECT i.trust, i.superseded_by, (SELECT c.detail FROM dream_changes c WHERE c.note = i.id AND c.other = i.superseded_by AND c.action = 'merge' AND c.state = 'done' AND c.undone_at IS NULL ORDER BY c.seq DESC LIMIT 1) AS detail FROM items i WHERE i.id = ?", at).toArray()[0];
-      const was: [string, string] | undefined = up?.detail == null ? undefined : (JSON.parse(String(up.detail)) as { trust?: [string, string] }).trust;
+      const up: MergeRow | undefined = this.sql.exec("SELECT i.trust, i.superseded_by, c.seq, c.detail FROM items i LEFT JOIN dream_changes c ON c.note = i.id AND c.other = i.superseded_by AND c.action = 'merge' AND c.state = 'done' AND c.undone_at IS NULL WHERE i.id = ? ORDER BY c.seq DESC LIMIT 1", at).toArray()[0];
+      // A merge nobody journalled lists nothing: then everything counts as moved on.
+      const moved = up?.detail == null ? null : (JSON.parse(String(up.detail)) as Omit<Moved, "id" | "seq">);
+      if (moved) chain.push({ ...moved, id: at, seq: Number(up!.seq) });
+      const was = moved?.trust;
       trust = was && [(TRUST_RANK[was[0]] ?? 0) >= (TRUST_RANK[String(up!.trust)] ?? 0) ? was[0] : String(up!.trust), was[1]];
       at = up?.superseded_by == null ? null : String(up.superseded_by);
     }
-    for (const e of d.mentions ?? []) this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ? AND entity_id = ?", note, top, e);
-    for (const [dst, kind] of d.links ?? []) this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND dst = ? AND kind = ?", note, top, dst, kind);
-    for (const r of d.reasons ?? []) this.sql.exec("UPDATE OR IGNORE links SET dst = ? WHERE dst = ? AND src = ? AND kind = 'supports'", note, top, r);
+    // A later merge moved on only what its kept note did not have yet. The rest stayed where it was, and what the kept note has is its own.
+    const take = <K extends "mentions" | "links" | "reasons">(kind: K, one: NonNullable<Moved[K]>[number]): string => {
+      const key = JSON.stringify(one);
+      for (const m of chain) {
+        const list = (m[kind] ?? []) as unknown[];
+        const at = list.findIndex((x) => JSON.stringify(x) === key);
+        if (at < 0) return m.id;
+        // That merge does not hold it any more, so neither a later forget nor an undo counts it there.
+        list.splice(at, 1);
+      }
+      return top;
+    };
+    for (const e of d.mentions ?? []) this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ? AND entity_id = ?", note, take("mentions", e), e);
+    for (const l of d.links ?? []) this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND dst = ? AND kind = ?", note, take("links", l), l[0], l[1]);
+    for (const r of d.reasons ?? []) this.sql.exec("UPDATE OR IGNORE links SET dst = ? WHERE dst = ? AND src = ? AND kind = 'supports'", note, take("reasons", r), r);
+    for (const { id: _, seq, ...detail } of chain) this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify(detail), seq);
   }
 
   /**

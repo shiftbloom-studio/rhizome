@@ -120,6 +120,60 @@ describe("notes dreaming merged", () => {
     expect(status(a.note)).toBe("active");
   });
 
+  it("take the place of the note that goes, for what that one had replaced", async () => {
+    const old = await talk("OMEGA", "The user lives in Linz.");
+    const a = await talk("ALPHA", "The user lives in Graz near the river.");
+    const b = await talk("BETA", "The user lives in Graz close to the Mur.");
+    (mo as unknown as { supersede(...x: unknown[]): void }).supersede(old.note, a.note, now);
+    merge(a.note, b.note);
+    await mo.forget(client, a.episode);
+    expect(status(b.note)).toBe("active");
+    expect(all("SELECT status, superseded_by FROM items WHERE id = ?", old.note)).toEqual([{ status: "superseded", superseded_by: b.note }]);
+  });
+
+  // Fixed seeds: conversations that share facts, merges over merges, replacements and undos in any order.
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])("stay exactly as long as a conversation says them, in any order (%i)", async (seed) => {
+    let state = seed * 7919;
+    const random = () => (state = (Math.imul(state, 1103515245) + 12345) >>> 0) / 2 ** 32;
+    const pick = <T>(from: T[]): T => from[Math.floor(random() * from.length)]!;
+    const said = new Map<string, string[]>();
+    const steps: string[] = [];
+    let n = 0;
+    const say = async (names: string[]) => {
+      const word = `W${++n}W`;
+      facts = Object.fromEntries(names.map((name, i) => [word + i, `The user keeps ${name} in the garage.`]));
+      const { id } = await mo.addEpisode(client, { scope: "profile", messages: [{ role: "user", content: `${Object.keys(facts).join(" ")}, and that is all there is to say about it today.` }] });
+      said.set(id, names);
+      steps.push(`say ${names}`);
+    };
+    for (let i = 0; i < 24; i++) {
+      const op = i < 4 ? "say" : i > 16 ? "forget" : pick(["say", "again", "merge", "merge", "merge", "merge", "replace", "undo", "forget"]);
+      const active = all("SELECT id, content FROM items WHERE kind = 'note' AND status = 'active'");
+      const [one, other] = active.length ? [pick(active), pick(active)] : [];
+      now += 60_000;
+      if (op === "say") await say([`thing-${i}-a`, `thing-${i}-b`]);
+      else if (op === "again" && said.size) await say([pick([...said.values()].flat())]);
+      else if (op === "undo") {
+        const open = mo.dreams(client).filter((c) => c.can_undo);
+        if (open.length) steps.push(`undo ${JSON.stringify(await mo.undoDream(client, pick(open).seq))}`);
+      } else if (op === "forget" && said.size) {
+        const [id, names] = pick([...said]);
+        await mo.forget(client, id);
+        said.delete(id);
+        steps.push(`forget ${names}`);
+      } else if ((op === "merge" || op === "replace") && one && one.id !== other!.id) {
+        if (op === "merge") merge(String(one.id), String(other!.id));
+        else (mo as unknown as { supersede(...x: unknown[]): void }).supersede(String(one.id), String(other!.id), now);
+        steps.push(`${op} ${one.content} ${other!.content}`);
+      }
+      await background();
+      const stored = JSON.stringify([all("SELECT content FROM items WHERE kind = 'note'"), all("SELECT * FROM dream_changes")]);
+      expect([...new Set(stored.match(/thing-\d+-[ab]/g))].sort(), steps.join(" > ")).toEqual([...new Set([...said.values()].flat())].sort());
+      expect(all("SELECT id FROM items WHERE status = 'superseded' AND superseded_by NOT IN (SELECT id FROM items)"), steps.join(" > ")).toEqual([]);
+    }
+    expect(await mo.chainVerify(client)).toMatchObject({ ok: true });
+  });
+
   it("do not come back as current when what they were merged into was replaced since", async () => {
     const a = await talk("ALPHA", "The user lives in Graz near the river.");
     const b = await talk("BETA", "The user lives in Graz close to the Mur.");
@@ -152,13 +206,13 @@ describe("notes dreaming merged", () => {
 
 describe("the same words as a note and an atom", () => {
   const claim = "The shop closes on Mondays.";
-  const record = async (transcript = true) => {
-    const res = await mo.recordAtoms(code, { scope: "profile", sessionId: "s9", atoms: [{ claim, mode: "fact" }], ...(transcript ? { transcript: { text: "user: ok" } } : {}) } as never);
+  const record = async (transcript = true, by = code) => {
+    const res = await mo.recordAtoms(by, { scope: "profile", sessionId: "s9", atoms: [{ claim, mode: "fact" }], ...(transcript ? { transcript: { text: "user: ok" } } : {}) } as never);
     await background();
     return (res as unknown as { atoms: { id: string }[] }).atoms[0]!.id;
   };
   const remember = async () => {
-    const { id } = await mo.addNote(client, { scope: "profile", content: claim });
+    const { id } = await mo.addNote(client, { scope: "profile", content: claim, track: { conversation: "another one" } } as never);
     await background();
     return id;
   };
@@ -176,8 +230,15 @@ describe("the same words as a note and an atom", () => {
     expect(await mo.forget({ ...client, grants: { ...everything, read: ["project:*"] } }, again.note)).not.toHaveProperty("still");
   });
 
-  it("are one memory when the claim was recorded first and remembered after", async () => {
+  it("stay when another agent recorded them on its own, also without a transcript", async () => {
     const atom = await record(false);
+    const note = await remember();
+    expect((await mo.forget(client, note)).still).toEqual([atom]);
+    expect(await recall("When does the shop close?")).toContain(claim);
+  });
+
+  it("are one memory when an agent recorded them first and remembered them after", async () => {
+    const atom = await record(false, client);
     const note = await remember();
     expect(all("SELECT dst FROM atom_links WHERE src = ? AND rel = 'source'", atom)).toEqual([{ dst: note }]);
     expect(await mo.forget(client, note)).not.toHaveProperty("still");
@@ -185,7 +246,7 @@ describe("the same words as a note and an atom", () => {
   });
 
   it("keep the conversation the claim was recorded from as a source of its own", async () => {
-    const atom = await record();
+    const atom = await record(true, client);
     const note = await remember();
     expect((await mo.forget(client, note)).still).toEqual([atom]);
     expect(await recall("When does the shop close?")).toContain(claim);

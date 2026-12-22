@@ -32,6 +32,8 @@ export interface Split {
   top: string;
   /** The merged note is the one that stays. */
   stays: boolean;
+  /** Then the notes above it, when all of them go: what they had replaced stays replaced by this one. */
+  gone: string[];
 }
 
 const rows = (sql: SqlStorage, query: string, ...args: SqlStorageValue[]) => sql.exec(query, ...args).toArray() as Row[];
@@ -106,7 +108,11 @@ export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope:
     // From the top down, so that a note takes what was merged into it along.
     for (const n of tree.toReversed()) if (goes.has(n)) notes.push(n.id);
     for (const n of tree) {
-      if (n.row && goes.has(n) !== goes.has(n.parent!)) splits.push({ row: n.row, child: n.id, top, stays: !goes.has(n) });
+      if (!n.row || goes.has(n) === goes.has(n.parent!)) continue;
+      const above: Merged[] = [];
+      for (let p = n.parent; p; p = p.parent) above.push(p);
+      const stays = !goes.has(n);
+      splits.push({ row: n.row, child: n.id, top, stays, gone: stays && above.every((p) => goes.has(p)) ? above.map((p) => p.id) : [] });
     }
   }
   return { notes, splits };

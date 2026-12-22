@@ -163,13 +163,16 @@ export class AtomStore {
     const { registry, version } = batch.registry;
     this.sql.exec("INSERT OR IGNORE INTO atom_registry (version, json, created_at) VALUES (?, ?, ?)", version, registryJson(registry), batch.now);
     const ids = new Map<string, string>();
+    /** Atoms this connection had recorded before, and nobody else had said since. */
+    const alone = new Set<string>();
     const out = batch.atoms.map(({ atom, scope, note, trust }) => {
-      const written = this.writeOne(batch, atom, scope, trust);
+      const written = this.writeOne(batch, atom, scope, alone, trust);
       // Atoms that were there before the pass over older notes stay as they are, so taking its atoms back leaves no trace on them.
       const beside = batch.producer === "backfill" ? this.fromBackfill(written.id) : this.speaksForNote(written.id);
-      // The same words recorded before `remember` wrote the note: from here on they are one memory.
-      if (note !== undefined && written.outcome === "same" && !beside && batch.producer === "agent") this.keepOwnSource(written.id, batch.now);
-      if (note !== undefined && (written.outcome !== "same" || beside || batch.producer === "agent")) this.link(written.id, note, "source", "server", batch.now);
+      // The same agent recorded these words before it wrote the note: from here on they are one memory. What another one recorded is a source of its own.
+      const mine = !beside && batch.producer === "agent" && alone.has(written.id);
+      if (note !== undefined && mine) this.keepOwnSource(written.id, batch.now);
+      if (note !== undefined && (written.outcome !== "same" || beside || mine)) this.link(written.id, note, "source", "server", batch.now);
       if (atom.ref !== undefined) ids.set(atom.ref, written.id);
       return written;
     });
@@ -182,7 +185,7 @@ export class AtomStore {
     return out;
   }
 
-  private writeOne(b: AtomBatch, a: NormalAtom, scope: string, known?: string): WrittenAtom {
+  private writeOne(b: AtomBatch, a: NormalAtom, scope: string, alone: Set<string>, known?: string): WrittenAtom {
     const { client, now } = b;
     const c = a.core;
     const holder = this.name("person", c.holder, now);
@@ -194,6 +197,7 @@ export class AtomStore {
 
     const repeat = this.sameClaim(scope, c.claim, c.mode, holder.text, occurredAt);
     if (repeat) {
+      if (repeat.client_id === client.id && Number(repeat.confirmations) === 1) alone.add(String(repeat.id));
       if (b.producer !== "backfill") this.confirm(repeat, trust, b, a);
       return { ...ref, id: String(repeat.id), scope, outcome: "same" };
     }
