@@ -16,6 +16,7 @@ vi.spyOn(Date, "now").mockImplementation(() => now);
 afterAll(() => vi.restoreAllMocks());
 
 const client: Client = { id: "c1", userId: "u1", name: "Claude Code (via OAuth)", agent: "claude-code", provider: "anthropic", grants: DEFAULT_GRANTS };
+const web: Client = { ...client, id: "web:u1", agent: "web", grants: { read: ["profile", "project:*", "agent:*"], write: ["profile", "project:*", "agent:*"] } };
 const on: McpOptions = { atoms: DEFAULT_REGISTRY };
 
 type Structured = { atoms: { ref?: string; id: string; scope: string; outcome: string; others?: string[] }[]; walled?: string[] };
@@ -137,6 +138,50 @@ describe("record", () => {
     // The project can also stand in the atom alone.
     const named = await record({ atoms: [{ claim: "The deadline is in May.", mode: "fact", context: { project: "Acme" } }] });
     expect(named.atoms[0]!.scope).toBe("project:acme");
+  });
+
+  it("lets the person release what a wall kept, and settles it where it goes", async () => {
+    mo.setWall(client, "acme", ["project:acme"]);
+    const away = (claim: string, extra = {}) => ({ claim, mode: "preference", said_by_user: true, scope: "profile", ...extra });
+    const frame = { subject: "user", predicate: "likes", object: "tabs" };
+    const [known] = (await record({ atoms: [likes(1, { claim: "The user likes tabs." }), away("The user likes tea.")] })).atoms;
+    now += 86_400_000;
+    const kept = (await record({ project: "acme", atoms: [away("The user has had enough of tabs.", { frame, valence: -1 }), away("The user likes tea."), away("Not for others.")] })).atoms;
+    const held = mo.listHeld(web);
+    expect(held.map((h) => [h.itemId, h.from, h.to, h.kind])).toEqual(kept.map((k) => [k.id, "project:acme", "profile", "preference"]));
+
+    await mo.decideHeld(web, held[0]!.id, "release");
+    await mo.decideHeld(web, held[1]!.id, "release");
+    await mo.decideHeld(web, held[2]!.id, "dismiss");
+    const row = (id: string) => ({ ...all(`SELECT scope, state, superseded_by FROM atoms WHERE id = '${id}'`)[0] });
+    expect(row(kept[0]!.id)).toEqual({ scope: "profile", state: "active", superseded_by: null });
+    expect(row(known!.id)).toMatchObject({ state: "superseded", superseded_by: kept[0]!.id });
+    // The profile already said so: one of the two stands.
+    expect(row(kept[1]!.id)).toMatchObject({ scope: "profile", state: "superseded" });
+    expect(row(kept[2]!.id)).toMatchObject({ scope: "project:acme", state: "active" });
+    expect(mo.listHeld(web)).toEqual([]);
+  });
+
+  it("logs, chains and exports atoms like notes", async () => {
+    const [a] = (await record({ conversation: "s1", atoms: [likes(1, { quantity: 0.1, artefacts: [{ type: "pr", id: "#7" }] })] })).atoms;
+    now += 86_400_000;
+    const [b] = (await record({ atoms: [likes(-1, { links: [{ to: a!.id, rel: "refines" }] }), { claim: "Scratch.", mode: "thought", scope: "private" }] })).atoms;
+    const touches = (id: string) => all(`SELECT kind, session, via FROM touches WHERE item_id = '${id}' ORDER BY seq`).map((t) => ({ ...t }));
+    expect(touches(a!.id)).toEqual([{ kind: "write", session: "s1", via: "agent" }, { kind: "update", session: null, via: "superseded" }]);
+    expect(await mo.chainVerify(web)).toMatchObject({ ok: true, rows: 3, pending: 0 });
+    db.exec("UPDATE atom_values SET num = 0.2 WHERE field = 'quantity'");
+    expect((await mo.chainVerify(web)).problems).toEqual([`atom:${a!.id}: the row was changed outside the chain`]);
+
+    const other: Client = { ...client, id: "c2", agent: "cursor" };
+    const page = (await mo.exportSection(other, "atoms")) as unknown as { atoms: { id: string; links: unknown[] }[]; registries: unknown[] };
+    expect(page.atoms.map((x) => x.id)).toEqual([a!.id, b!.id]);
+    expect(page.atoms[0]).toMatchObject({ state: "superseded", fields: { object: ["tabs"], quantity: [0.2], artefacts: [{ type: "pr", id: "#7" }] } });
+    expect(page.atoms[1]!.links).toEqual([{ to: a!.id, rel: "refines", setBy: "agent" }]);
+    expect(page.registries).toHaveLength(1);
+
+    await mo.forget(client, a!.id);
+    expect(touches(a!.id)).toEqual([]);
+    expect(all(`SELECT op FROM chain WHERE ref = 'atom:${a!.id}' ORDER BY seq`).map((r) => r.op)).toEqual(["add", "change", "delete"]);
   });
 
   it("forgets atoms with the note or conversation they came from, unless another one says so too", async () => {

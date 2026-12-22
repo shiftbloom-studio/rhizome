@@ -45,7 +45,7 @@ async function seen(): Promise<string> {
     out.push(map);
     for (const c of map.cells) out.push(mo.mapNotes(colleague, [SHOP], c.id, undefined, 100, at));
   }
-  for (const section of ["conversations", "links", "dreams", "ledger"] as const) out.push(await mo.exportSection(colleague, section));
+  for (const section of ["conversations", "atoms", "links", "dreams", "ledger"] as const) out.push(await mo.exportSection(colleague, section));
   // And what is stored under the project, for readers that come later.
   for (const t of ["items", "episodes", "blocks", "block_versions", "dream_changes", "atoms", "loops"]) out.push(db.prepare(`SELECT * FROM ${t} WHERE scope = ?`).all(SHOP));
   return JSON.stringify(out);

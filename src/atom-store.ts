@@ -128,10 +128,7 @@ export class AtomStore {
     const occurredAt = c.occurred_at ?? now;
     const ref = a.ref !== undefined ? { ref: a.ref } : {};
 
-    const key = claimKey(c.claim);
-    const repeat = this.rows("SELECT id, claim, trust, session, client_id, occurred_at, confirmations, access_count FROM atoms WHERE scope = ? AND claim_key = ? AND mode = ? AND holder = ? AND state = 'active' ORDER BY seq", scope, key, c.mode, holder.text)
-      // What happened on another day is another event, however it is worded.
-      .find((r) => claimForm(String(r.claim)) === claimForm(c.claim) && (STANCES.has(c.mode) || Math.floor(Number(r.occurred_at) / DAY) === Math.floor(occurredAt / DAY)));
+    const repeat = this.sameClaim(scope, c.claim, c.mode, holder.text, occurredAt);
     if (repeat) {
       this.confirm(repeat, trust, b);
       return { ...ref, id: String(repeat.id), scope, outcome: "same" };
@@ -162,7 +159,7 @@ export class AtomStore {
       `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, machine, occurred_at, precision, valid_from, valid_to,
                           recorded_at, episode_id, session, client_id, agent, provider, producer, model, registry, context_id, core_id, pole, importance)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, scope, c.claim, key, c.mode, holder.text, c.said_by, c.source_kind, trust, c.sensitivity, c.sphere, machine.text, occurredAt, c.precision ?? "minute", c.valid_from, c.valid_to,
+      id, scope, c.claim, claimKey(c.claim), c.mode, holder.text, c.said_by, c.source_kind, trust, c.sensitivity, c.sphere, machine.text, occurredAt, c.precision ?? "minute", c.valid_from, c.valid_to,
       now, b.episode ?? null, b.session ?? null, client.id, agent.text, client.provider, b.producer, b.model ?? null, b.registry.version,
       this.context(b.registry.registry, { ...names, sphere: c.sphere, client: client.id, ...(b.model ? { model: b.model } : {}) }, now), core, stand.pole,
       Math.round(Math.min(1, Math.max(0, weight)) * 1000) / 1000,
@@ -254,6 +251,35 @@ export class AtomStore {
     const found = this.rows("SELECT id FROM contexts WHERE slots = ?", all)[0];
     const row = found ?? this.rows("INSERT INTO contexts (slots, coarse, created_at) VALUES (?, ?, ?) RETURNING id", all, pick(slots.filter((f) => f.slot === "coarse").map((f) => f.key)), now)[0]!;
     return Number(row.id);
+  }
+
+  /**
+   * Moves an atom to another scope (the person released it from a wall) and settles it there: next to the
+   * same claim it steps back, against the opposite one the usual rules decide.
+   */
+  move(id: string, scope: string, now: number): void {
+    const a = this.rows("SELECT claim, claim_key, mode, holder, trust, state, pole, core_id, occurred_at, COALESCE(valid_from, occurred_at) AS at FROM atoms WHERE id = ?", id)[0];
+    if (!a) return;
+    const twin = a.state === "active" ? this.sameClaim(scope, String(a.claim), String(a.mode), String(a.holder), Number(a.occurred_at)) : undefined;
+    this.sql.exec("UPDATE atoms SET scope = ? WHERE id = ?", scope, id);
+    if (twin) {
+      this.sql.exec("UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?", String(twin.id), now, id);
+      return;
+    }
+    if (a.state !== "active" || a.core_id === null) return;
+    const object = this.rows("SELECT vocab_id FROM atom_values WHERE atom_id = ? AND field = 'object' AND pos = 0", id)[0];
+    this.settle(
+      { id, mode: String(a.mode), pole: a.pole === null ? null : String(a.pole), object: num(object?.vocab_id), at: Number(a.at), rank: TRUST_RANK[String(a.trust)] ?? 0 },
+      String(a.core_id), scope, now,
+    );
+  }
+
+  /** The current atom of a scope that says the same. What happened on another day is another event, however it is worded. */
+  private sameClaim(scope: string, claim: string, mode: string, holder: string, occurredAt: number): Row | undefined {
+    return this.rows(
+      "SELECT id, claim, trust, session, client_id, occurred_at, confirmations, access_count FROM atoms WHERE scope = ? AND claim_key = ? AND mode = ? AND holder = ? AND state = 'active' ORDER BY seq",
+      scope, claimKey(claim), mode, holder,
+    ).find((r) => claimForm(String(r.claim)) === claimForm(claim) && (STANCES.has(mode) || Math.floor(Number(r.occurred_at) / DAY) === Math.floor(occurredAt / DAY)));
   }
 
   // -------------------------------------------------------------- cores
@@ -386,6 +412,64 @@ export class AtomStore {
       if (!used) this.sql.exec("DELETE FROM vocab WHERE id = ?1 OR canonical = ?1", n);
     }
     return deleted;
+  }
+
+  // -------------------------------------------------------------- export
+
+  /** One page of atoms with their fields and links, for the export. `mayRead` decides on scopes, also for the far end of a link. */
+  page(after: number, limit: number, mayRead: (scope: string) => boolean) {
+    const rows = this.rows("SELECT * FROM atoms WHERE seq > ? ORDER BY seq LIMIT ?", after, limit);
+    const readable = rows.filter((a) => mayRead(String(a.scope)));
+    const ids = JSON.stringify(readable.map((a) => String(a.id)));
+    const fields = new Map<string, Record<string, unknown[]>>();
+    for (const v of this.rows(
+      `SELECT x.atom_id, x.field, x.num, x.text, v.text AS name FROM atom_values x LEFT JOIN vocab v ON v.id = x.vocab_id
+       WHERE x.atom_id IN (SELECT value FROM json_each(?)) AND x.field NOT IN ('holder', 'machine', 'agent') ORDER BY x.atom_id, x.field, x.pos`,
+      ids,
+    )) {
+      const own = fields.get(String(v.atom_id)) ?? {};
+      fields.set(String(v.atom_id), own);
+      // A reference has a type and an id, everything else is one value.
+      (own[String(v.field)] ??= []).push(v.text !== null && v.name !== null ? { type: v.name, id: v.text } : (v.name ?? v.text ?? v.num));
+    }
+    const links = new Map<string, { to: string; rel: string; setBy: string }[]>();
+    for (const l of this.rows(
+      `SELECT l.src, l.dst, l.rel, l.set_by, COALESCE(a.scope, i.scope, e.scope) AS scope FROM atom_links l
+       LEFT JOIN atoms a ON a.id = l.dst LEFT JOIN items i ON i.id = l.dst LEFT JOIN episodes e ON e.id = l.dst
+       WHERE l.src IN (SELECT value FROM json_each(?)) ORDER BY l.src, l.created_at, l.dst`,
+      ids,
+    )) {
+      if (l.scope === null || !mayRead(String(l.scope))) continue;
+      links.set(String(l.src), [...(links.get(String(l.src)) ?? []), { to: String(l.dst), rel: String(l.rel), setBy: String(l.set_by) }]);
+    }
+    const when = (v: SqlStorageValue | undefined) => (v === null || v === undefined ? null : new Date(Number(v)).toISOString());
+    const text = (v: SqlStorageValue | undefined) => (v === null || v === undefined ? null : String(v));
+    return {
+      atoms: readable.map((a) => ({
+        id: String(a.id), scope: String(a.scope), claim: String(a.claim), mode: String(a.mode), holder: String(a.holder), saidBy: String(a.said_by), sourceKind: String(a.source_kind),
+        trust: String(a.trust), sensitivity: String(a.sensitivity), sphere: String(a.sphere), machine: text(a.machine), state: String(a.state), supersededBy: text(a.superseded_by),
+        occurredAt: when(a.occurred_at), precision: String(a.precision), validFrom: when(a.valid_from), validTo: when(a.valid_to), recordedAt: when(a.recorded_at), expiredAt: when(a.expired_at),
+        episode: text(a.episode_id), session: text(a.session), client: String(a.client_id), agent: String(a.agent), provider: String(a.provider), producer: String(a.producer), model: text(a.model),
+        confirmations: Number(a.confirmations), registry: String(a.registry), fields: fields.get(String(a.id)) ?? {}, links: links.get(String(a.id)) ?? [],
+      })),
+      next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
+    };
+  }
+
+  /**
+   * What the write chain covers of an atom (CHAIN_FIELDS). The names are the entries it was written with,
+   * so folding spellings together later changes no leaf.
+   */
+  chained(id: string): Row | null {
+    const row = this.rows("SELECT * FROM atoms WHERE id = ?", id)[0];
+    if (!row) return null;
+    const values = this.rows("SELECT x.field, x.pos, v.text AS name, x.num, x.text FROM atom_values x LEFT JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = ? ORDER BY x.field, x.pos", id);
+    return { ...row, fields: JSON.stringify(values.map((v) => [v.field, v.pos, v.name, v.num, v.text])) };
+  }
+
+  /** The registries atoms were written under. */
+  registries(): { version: string; registry: unknown }[] {
+    return this.rows("SELECT version, json FROM atom_registry ORDER BY created_at, version").map((r) => ({ version: String(r.version), registry: JSON.parse(String(r.json)) as unknown }));
   }
 
   // -------------------------------------------------------------- vectors
