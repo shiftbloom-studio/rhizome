@@ -74,7 +74,8 @@ export const api = {
   revise: (id: string, content: string) => call<{ note: string }>("POST", `/items/${encodeURIComponent(id)}/revise`, { content }),
   /** The whole list of notes a decision rests on. */
   setReasons: (id: string, reasons: string[]) => call<{ id: string; reasons: string[] }>("PUT", `/items/${encodeURIComponent(id)}/reasons`, { reasons }),
-  forget: (id: string) => call<{ deleted: number; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  removeBackfill: () => call<{ removed: number; kept: number }>("DELETE", "/atoms/backfill"),
+  forget: (id: string) => call<{ deleted: number; note?: string; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
   previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
   moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string, reasons?: string[]) => call<{ id: string }>("POST", "/notes", { content, scope, kind, reasons }),

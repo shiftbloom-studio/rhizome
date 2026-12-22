@@ -72,6 +72,16 @@ describe("atoms in recall", () => {
     expect(mo.context(client, ["profile"], 2000).notes.map((n) => n.id)).toContain(short.id);
   });
 
+  it("does not let a tool's text put what an agent said in dispute", async () => {
+    const says = (claim: string, valence: number, more = {}) => record({ claim, mode: "preference", holder: "agent", frame: { subject: "shop", predicate: "prefers", object: "tabs" }, valence, ...more });
+    const own = await says("The shop prefers tabs.", 1);
+    const page = await says("The shop avoids tabs.", -1, { source_kind: "read" });
+    const status = new Map((await recall("shop tabs")).items.map((i) => [i.id, i.status]));
+    expect([status.get(own.id), status.get(page.id)]).toEqual(["active", "disputed"]);
+    const agents = await says("The shop dislikes tabs.", -1);
+    expect(agents.outcome).toBe("update");
+  });
+
   it("answers for a past day with what held then", async () => {
     const old = await record(tabs(1));
     now += 10 * DAY;

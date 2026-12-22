@@ -10,6 +10,7 @@
 // exchange and the exam a new dreamer sits. src/memory-object.ts stores thoughts
 // and runs the jobs that wait for them; src/compute.ts is the HTTP side.
 
+import { BACKFILL_HEAD } from "./atom-backfill";
 import { RELATE_PROMPT } from "./atom-relations";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, typedWords } from "./atom-extract";
 import { DEFAULT_REGISTRY, effectiveRegistry } from "./atoms";
@@ -147,9 +148,9 @@ export function promptForDreamer(system: string): string {
   return system.startsWith(EXTRACTION_PROMPT) ? DREAMER_EXTRACTION_PROMPT + system.slice(EXTRACTION_PROMPT.length) : system;
 }
 
-/** Whether the call asks for facts with the fields of atoms (src/atom-extract.ts). Only a dreamer that passed that question of the exam is given it. */
+/** Whether the call asks for the fields of atoms, with facts (src/atom-extract.ts) or for older notes (src/atom-backfill.ts). Only a dreamer that passed that question of the exam is given it. */
 export function asksForAtoms(system: string): boolean {
-  return [EXTRACTION_PROMPT, DREAMER_EXTRACTION_PROMPT].some((p) => system.length > p.length && system.startsWith(p));
+  return [EXTRACTION_PROMPT, DREAMER_EXTRACTION_PROMPT, BACKFILL_HEAD].some((p) => system.length > p.length && system.startsWith(p));
 }
 
 const CLASS_OF_PROMPT = new Map<string, WorkClass>([
@@ -167,7 +168,7 @@ const CLASS_OF_PROMPT = new Map<string, WorkClass>([
 
 /** The class of a model call, from its system prompt. Null for a prompt no dreamer is asked. */
 export function classOfPrompt(system: string): WorkClass | null {
-  return CLASS_OF_PROMPT.get(system) ?? (asksForAtoms(system) ? "extract" : null);
+  return CLASS_OF_PROMPT.get(system) ?? (system.startsWith(BACKFILL_HEAD) ? "dream" : asksForAtoms(system) ? "extract" : null);
 }
 
 /** How the answer is wanted: a JSON object as the whole answer, with or without reasoning. */
@@ -175,7 +176,7 @@ export interface ThoughtExtra {
   json: boolean;
   thinking: boolean;
   temperature: number;
-  /** Set for an extraction that also asks for atoms (`asksForAtoms`). */
+  /** Set for a call that asks for the fields of atoms (`asksForAtoms`). */
   atoms?: true;
 }
 
