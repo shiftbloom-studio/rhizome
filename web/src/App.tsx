@@ -14,6 +14,7 @@ import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere 
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
 import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, MemoryItem, SearchResult, Wall } from "./types";
+import { Activity } from "./Activity";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
@@ -23,8 +24,10 @@ import { Sharing } from "./Sharing";
 import { ClaimCounts, type Counted } from "./ClaimCounts";
 import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
+import { FirstVisit, isBlank } from "./FirstVisit";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
+import { vaultZip } from "./vault";
 import viewerHtml from "./viewer.html?raw";
 
 const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -115,6 +118,8 @@ export function App() {
   const [depth, setDepth] = useState(opened.depth ?? 0);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** An empty memory shows the first steps (FirstVisit.tsx) until the person asks for the map. */
+  const [skipped, setSkipped] = useState(false);
   /** The questions that wait for the person, while their panel is open. */
   const [asking, setAsking] = useState<DreamChange[] | null>(null);
   /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
@@ -592,6 +597,17 @@ export function App() {
           <p>Drop a folder or files to bring them in: Markdown, text, PDF, Word, mail</p>
         </div>
       )}
+      {isBlank(me) && !skipped && !moment && (
+        <FirstVisit
+          mark={<Wordmark />}
+          sharing={me.sharing && <Sharing scopes={[]} onOpenNote={setSelected} />}
+          foot={<Footer signOut={me.signOut} account={me.account} />}
+          onFiles={() => openFolder({ name: "", files: [] })}
+          onFilled={(says) => { if (says) setNotice(says); void load(); }}
+          onSkip={() => setSkipped(true)}
+          reducedMotion={reducedMotion}
+        />
+      )}
       <div className="stage">
         {cells && visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
@@ -632,8 +648,8 @@ export function App() {
         )}
         {empty && !past && (
           <div className="empty">
-            <p className="label">nothing remembered yet</p>
-            <p>Give an agent an API key and let it write its first episode, or note something about yourself on the left.</p>
+            <p>{isBlank(me) ? "Your map grows with your first note." : "There is no note in the scopes you picked."}</p>
+            {isBlank(me) && <button className="btn" onClick={() => setSkipped(false)}>Show the first steps</button>}
           </div>
         )}
       </div>
@@ -658,6 +674,7 @@ export function App() {
             </button>
           )}
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
+          <Activity onOpenNote={(id) => { setResult(null); setSelected(id); }} />
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page.">Bring in files</button>
@@ -909,19 +926,21 @@ function Wordmark() {
 function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
   const [exporting, setExporting] = useState(false);
   // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
-  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone.
-  const exportMemory = async (as: "file" | "json") => {
+  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone;
+  // "vault": a zip of Markdown files with links, for Obsidian (vault.ts).
+  const exportMemory = async (as: "file" | "json" | "vault") => {
     setExporting(true);
     try {
       const data = await api.exportAll();
       const day = new Date().toISOString().slice(0, 10);
       const blob = as === "file"
         ? new Blob([offlineFile(viewerHtml, data)], { type: "text/html" })
+        : as === "vault" ? new Blob([await vaultZip(data)], { type: "application/zip" })
         : new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = as === "file" ? `rhizome-memory-${day}.html` : `rhizome-export-${day}.json`;
+      a.download = as === "file" ? `rhizome-memory-${day}.html` : as === "vault" ? `rhizome-memory-${day}.zip` : `rhizome-export-${day}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -949,6 +968,8 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
         <>
           {" · "}
           <button type="button" className="link" onClick={() => void exportMemory("file")} disabled={exporting} title="Download everything in your memory as one file that opens offline in any browser">{exporting ? "Exporting" : "Export my memory"}</button>
+          {", as "}
+          <button type="button" className="link" onClick={() => void exportMemory("vault")} disabled={exporting} title="A zip of Markdown files, one per note, with the links between them. Unpack it and open the folder in Obsidian or any editor.">Markdown for Obsidian</button>
           {" or as "}
           <button type="button" className="link" onClick={() => void exportMemory("json")} disabled={exporting} title="The same export as plain JSON, for scripts and imports">JSON</button>
           {" · audit trail as "}

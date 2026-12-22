@@ -22,6 +22,8 @@ import type { GuestRequest } from "./guest";
 import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
+import { type Entry, refOf } from "../web/src/activityLog";
+import { listClients } from "./auth";
 
 type Explorer = { Bindings: Env; Variables: { client: Client; email: string } };
 export const explorer = new Hono<Explorer>();
@@ -308,7 +310,18 @@ explorer.get("/blocks", async (c) => {
 
 explorer.get("/activity", async (c) => {
   const client = c.get("client");
-  return c.json({ activity: await memory(c.env, client).activity(client, Number(c.req.query("limit") ?? 50)) });
+  const mo = memory(c.env, client);
+  const activity: Entry[] = await mo.activity(client, Number(c.req.query("limit") ?? 50));
+  const seen = new Set(activity.map((r) => r.client));
+  const agents = (await listClients(c.env, client.userId)).filter((a) => seen.has(a.id)).map((a) => ({ id: a.id, name: a.name, connectedAt: a.created_at }));
+  // The log holds no text. The words of a note are read from the memory now, so a forgotten one has none.
+  const ids = [...new Set(activity.map(refOf))].filter((id): id is string => id !== null);
+  const scopes = ids.length ? await allScopes(c.env, client) : [];
+  const texts: Record<string, string> = {};
+  for (let i = 0; i < ids.length; i += MAX_NODES) {
+    for (const n of (await mo.mapNodes(client, scopes, ids.slice(i, i + MAX_NODES))).nodes) if (n.type !== "entity") texts[n.id] = n.label;
+  }
+  return c.json({ activity, agents, texts });
 });
 
 /** One page of the person's own export (README, "Export"). The explorer pages through all three sections and saves one file. */

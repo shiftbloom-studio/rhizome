@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: MIT */
+/* "What your agents did": one record in rows, in the colours of styles.css. */
+.activity { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: 0 clamp(16px, 4vw, 56px) 48px; background: #fbf8f6; color: var(--ink); overflow-y: auto; overscroll-behavior: contain; }
+.activity > * { max-width: 1080px; margin-inline: auto; }
+.activity > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; padding: 28px 0 18px; background: #fbf8f6; }
+.activity h2 { margin: 0; font: 600 clamp(26px, 3.4vw, 40px)/1.1 var(--display); letter-spacing: -0.02em; color: var(--ink); }
+.activity button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.activity :is(button, a):focus-visible { outline: 2px solid var(--bloom); outline-offset: 3px; border-radius: 3px; }
+.activity a, .activity .again { color: var(--root); text-decoration: underline; }
+.activity .shut { padding: 10px 0; color: var(--root); text-decoration: underline; text-underline-offset: 3px; }
+.activity p { margin: 0; }
+.activity .quiet { padding: 20px 0; color: var(--ink60); max-width: 60ch; }
+
+.activity-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px 56px; align-items: start; }
+.activity nav { position: sticky; top: 104px; }
+.activity ul, .activity ol { list-style: none; margin: 0; padding: 0; }
+.activity nav button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 9px 0; color: var(--ink60); overflow-wrap: anywhere; }
+.activity nav .one { padding-left: 14px; }
+.activity nav .n { font-variant-numeric: tabular-nums; }
+.activity :is(nav, .kinds) button:hover { color: var(--ink); }
+.activity nav [aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+.activity nav [aria-pressed="true"] span:first-child, .kinds [aria-pressed="true"] { text-decoration: underline; text-decoration-color: var(--root); text-decoration-thickness: 2px; text-underline-offset: 7px; }
+.kinds { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.activity .kinds button { padding: 9px 0; color: var(--ink60); }
+.activity .kinds [aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+
+.record h3 { margin: 30px 0 6px; font: 600 17px/1.3 var(--sans); color: var(--ink); }
+.record li { display: grid; grid-template-columns: 122px minmax(0, 1fr); gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.record time { color: var(--ink60); font-variant-numeric: tabular-nums; }
+.record li p { overflow-wrap: anywhere; }
+.record strong { font-weight: 600; color: var(--ink); }
+.record li.deleted p:first-child { color: var(--root); }
+.record li.deleted strong { color: inherit; }
+.activity .words { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 4px; max-width: 68ch; color: var(--ink60); overflow-wrap: anywhere; }
+.activity .words:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.record .gone { margin-top: 4px; color: var(--ink60); }
+.record footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 10px; font-size: 14px; color: var(--ink60); max-width: 68ch; }
+
+@media (max-width: 760px) {
+  .activity > header { position: static; padding-top: 20px; }
+  .activity-body { grid-template-columns: minmax(0, 1fr); }
+  .activity nav { position: static; }
+  .record li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .record time { font-size: 14px; }
+}
+
+/* Between the phone layout and a wide window the header's buttons take two rows of the same height as one. */
+@media (min-width: 901px) and (max-width: 1360px) {
+  .app .bar { padding-block: 5px; }
+  .app .who { flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; }
+  .app .who > .btn { padding: 5px 12px; line-height: 1.3; }
+  .app .who > .label { display: none; }
+}
