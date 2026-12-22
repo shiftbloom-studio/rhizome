@@ -5,9 +5,9 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 const MODEL_TIMEOUT_MS = 240_000;
 const MAX_ATOMS = 20;
@@ -56,18 +56,29 @@ const line = (t) => (t.role ? `${t.foreign ? "other" : t.role === "user" ? "pers
 /**
  * Claude Code itself on Windows, where PATH often only has a launcher. A launcher can go through
  * cmd.exe, which cuts the command line short, and Node does not start a .cmd at all.
+ * Always a full path or nothing: Windows looks for a bare name in the working folder first, and a
+ * relative entry of PATH points into the project.
  */
 export function findClaude(env = process.env) {
   const local = env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
   const inPackage = ["node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"];
-  const dirs = (env.PATH ?? env.Path ?? "").split(";").filter(Boolean);
+  const dirs = (env.PATH ?? env.Path ?? "").split(";").filter((dir) => isAbsolute(dir));
   const places = [
-    ...dirs.flatMap((dir) => [join(dir, "claude.exe"), join(dir, ...inPackage), ...launched(dir)]),
+    ...dirs.flatMap((dir) => [join(dir, "claude.exe"), ...launched(dir)]),
     join(homedir(), ".local", "bin", "claude.exe"),
     join(env.VOLTA_HOME || join(local, "Volta"), "tools", "image", "packages", "@anthropic-ai", "claude-code", ...inPackage),
     ...(env.APPDATA ? [join(env.APPDATA, "npm", ...inPackage)] : []),
   ];
-  return places.find((path) => (statSync(path, { throwIfNoEntry: false })?.size ?? 0) > PROGRAM_BYTES) ?? "claude";
+  return places.find((path) => size(path) > PROGRAM_BYTES) ?? places.find((path) => size(path) > 0) ?? "";
+}
+
+/** 0 for what is not there or cannot be read, like the app aliases of Windows. */
+function size(path) {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
 }
 
 /** What the claude.cmd of a package manager in this folder starts. */
@@ -92,6 +103,7 @@ export async function askClaude(turns, schema, { claude, model, about, redact })
   // Away from the project, so nothing in its folder is picked up.
   const cwd = tmpdir();
   const program = claude || (process.platform === "win32" ? findClaude() : "claude");
+  if (!program) throw new Error("claude not found, set RHIZOME_CLAUDE to the path of Claude Code");
   const prompt = `rhizome-hook-${randomUUID()}.txt`;
   const args = [
     "-p", "--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--output-format", "json",
@@ -126,7 +138,10 @@ export async function askClaude(turns, schema, { claude, model, about, redact })
       child.stdin.end(`${about}\n\n<record>\n${turns.map(line).join("\n\n").replace(/<(?=\/?record\b)/gi, "< ")}\n</record>\n\nWrite the atoms of this record.`);
     });
   } finally {
-    unlinkSync(join(cwd, prompt));
+    // It holds no part of the session. A file that Windows still locks must not cost the answer.
+    try {
+      rmSync(join(cwd, prompt), { force: true, maxRetries: 3 });
+    } catch {}
   }
 }
 
@@ -169,6 +184,8 @@ export function checkAtoms(atoms, turns, { redact, profile, at }) {
       }
     }
     if (atom.scope !== undefined && !(atom.scope === "profile" && atom.said_by_user && profile)) delete atom.scope;
+    // The command line asks for atoms of any shape, so what the hook sets itself is taken out here.
+    if (atom.context && typeof atom.context === "object") atom.context = Object.fromEntries(Object.entries(atom.context).filter(([key]) => !OWN_CONTEXT.includes(key)));
     if (at && !atom.time?.occurred_at) atom.time = { ...atom.time, occurred_at: at };
     kept.push(atom);
   }

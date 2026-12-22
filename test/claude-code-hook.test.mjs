@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { askClaude, checkAtoms, findClaude } from "../hooks/claude-code/scripts/atoms.mjs";
 import { knownSecrets, redact } from "../hooks/claude-code/scripts/redact.mjs";
@@ -124,6 +124,26 @@ describe("starting Claude Code", () => {
     writeFileSync(join(bin, "claude.exe"), "");
     truncateSync(join(bin, "claude.exe"), 30_000_000);
     expect(findClaude({ PATH: dir })).toBe(join(bin, "claude.exe"));
+    const alone = mkdtempSync(join(tmpdir(), "hook-"));
+    writeFileSync(join(alone, "claude.exe"), "launcher");
+    expect(findClaude({ PATH: alone, LOCALAPPDATA: alone })).toBe(join(alone, "claude.exe"));
+  });
+
+  it("starts nothing from the project or the temporary folder on Windows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hook-"));
+    mkdirSync(join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin"), { recursive: true });
+    for (const path of [join(dir, "claude.exe"), join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")]) {
+      writeFileSync(path, "");
+      truncateSync(path, 30_000_000);
+    }
+    const env = { LOCALAPPDATA: join(dir, "none"), APPDATA: join(dir, "none") };
+    expect(findClaude({ ...env, PATH: relative(process.cwd(), dir) })).not.toContain(basename(dir));
+    expect(findClaude({ ...env, PATH: join(dir, "node_modules", "..", "empty") })).not.toContain(basename(dir));
+  });
+
+  it("takes out the context that only the hook knows", () => {
+    const { atoms } = checkAtoms([{ claim: "A.", context: { project: "other", machine: "other", tool: ["git"] } }], [], { redact: (s) => s });
+    expect(atoms[0].context).toEqual({ tool: ["git"] });
   });
 
   it.skipIf(process.platform === "win32")("keeps the command line short and says why a call failed, without secrets", async () => {
