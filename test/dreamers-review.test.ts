@@ -181,7 +181,7 @@ describe("the extraction prompt", () => {
     const { w, own } = watched({});
     await tea(w);
     await settle(w, 3);
-    expect(own).toEqual([EXTRACTION_PROMPT]);
+    expect(own.map((s) => s.slice(0, EXTRACTION_PROMPT.length))).toEqual([EXTRACTION_PROMPT]);
     expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
   });
 
@@ -204,7 +204,7 @@ describe("the extraction prompt", () => {
     expect(t.system).toBe(DREAMER_EXTRACTION_PROMPT);
     now += 2 * HOUR + MINUTE;
     await settle(w, 3);
-    expect(own).toEqual([EXTRACTION_PROMPT]);
+    expect(own.map((s) => s.slice(0, EXTRACTION_PROMPT.length))).toEqual([EXTRACTION_PROMPT]);
     expect(rows(w, "SELECT 1 FROM items WHERE kind = 'note'")).toHaveLength(1);
   });
 
@@ -216,7 +216,7 @@ describe("the extraction prompt", () => {
     const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
     await w.mo.exchange(thinker, ask({ results: [{ id: t.id, error: "cannot do this", retry: false }], want: 0 }));
     await settle(w, 3);
-    expect(own).toEqual([EXTRACTION_PROMPT]);
+    expect(own.map((s) => s.slice(0, EXTRACTION_PROMPT.length))).toEqual([EXTRACTION_PROMPT]);
   });
 });
 

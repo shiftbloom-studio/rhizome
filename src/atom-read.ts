@@ -4,7 +4,7 @@
 // read and checks them on the atom itself. Cores are never read: they span scopes.
 
 import { fold } from "./atoms";
-import { REASONS_BY } from "./atom-store";
+import { REASONS_BY, stands } from "./atom-store";
 import { cosine } from "./intel";
 import { SIMILARITY_FLOOR } from "./recall";
 import { ftsQuery } from "./text";
@@ -47,6 +47,8 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
     parts.push(`COALESCE(${t}.valid_from, ${t}.occurred_at) <= ? AND (${t}.valid_to IS NULL OR ${t}.valid_to > ?)`);
     args.push(f.asOf, f.asOf);
   }
+  parts.push(stands(t, f.asOf !== undefined));
+  if (f.asOf !== undefined) args.push(f.asOf);
   if (f.window) {
     parts.push(`${t}.occurred_at >= ? AND ${t}.occurred_at < ?`);
     args.push(f.window.from, f.window.to);
@@ -150,9 +152,22 @@ export class AtomReader {
         list, ...other.args, list, ...other.args,
       ).map((r) => String(r.id)),
     );
+    // An atom from the extraction is as disputed, or as replaced, as the note it speaks for.
+    const notes = new Map(
+      this.rows(
+        `SELECT a.id, i.status, i.superseded_by, i.valid_to, i.expired_at FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' JOIN items i ON i.id = l.dst
+         WHERE a.id IN (SELECT value FROM json_each(?)) AND a.producer = 'extraction'
+           AND NOT EXISTS (SELECT 1 FROM atom_links o JOIN episodes e ON e.id = o.dst WHERE o.src = a.id AND o.rel = 'source' AND o.set_by = 'server')
+         ORDER BY i.status = 'active', i.status = 'disputed'`,
+        list,
+      ).map((r) => [String(r.id), r] as const),
+    );
+    for (const [id, n] of notes) if (n.status === "disputed") disputed.add(id);
     const asked = new Set(namesIn(query));
-    return new Map(rows.map((a) => {
-      const id = String(a.id);
+    return new Map(rows.map((row) => {
+      const id = String(row.id);
+      const note = notes.get(id);
+      const a = row.state === "active" && note?.status === "superseded" ? { ...row, state: "superseded", superseded_by: note.superseded_by!, valid_to: note.valid_to!, expired_at: note.expired_at! } : row;
       const said = details(a, values.get(id) ?? [], filter.asOf ?? now, asked);
       const item: MemoryItem = {
         id, kind: "atom", scope: String(a.scope), content: said.length ? `${String(a.claim)} (${said.join("; ")})` : String(a.claim), claim: String(a.claim), noteKind: String(a.mode), trust: String(a.trust),
@@ -182,7 +197,9 @@ export class AtomReader {
   conversations(id: string, limit: number): string[] {
     return this.rows(
       `SELECT episode_id AS ep, 0 AS at FROM atoms WHERE id = ?1 AND episode_id IS NOT NULL
-       UNION SELECT l.dst, l.created_at FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ?1 AND l.rel = 'source' ORDER BY at LIMIT ?2`,
+       UNION SELECT l.dst, l.created_at FROM atom_links l JOIN episodes e ON e.id = l.dst WHERE l.src = ?1 AND l.rel = 'source'
+       UNION SELECT d.dst, d.created_at FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' AND l.set_by = 'server'
+         JOIN links d ON d.src = l.dst AND d.kind = 'derived_from' WHERE a.id = ?1 AND a.producer = 'extraction' ORDER BY at LIMIT ?2`,
       id, limit,
     ).map((r) => String(r.ep));
   }
@@ -196,7 +213,7 @@ export class AtomReader {
     const out = new Map<string, string[]>();
     for (const r of this.rows(
       `SELECT l.dst AS note, a.id FROM atom_links l JOIN atoms a ON a.id = l.src
-       WHERE l.rel = 'source' AND l.set_by = 'server' AND a.producer = 'backfill' AND l.dst IN (SELECT value FROM json_each(?)) AND ${cond.sql} ORDER BY a.seq`,
+       WHERE l.rel = 'source' AND l.set_by = 'server' AND a.producer IN ('extraction', 'backfill') AND l.dst IN (SELECT value FROM json_each(?)) AND ${cond.sql} ORDER BY a.seq`,
       JSON.stringify(ids), ...cond.args,
     )) out.set(String(r.note), [...(out.get(String(r.note)) ?? []), String(r.id)]);
     return out;

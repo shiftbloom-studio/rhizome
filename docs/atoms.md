@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: on by default. Agents can write atoms, and recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. `ATOMS=off` turns it off: `record` and `POST /v1/memory/atoms` are gone, and recall and `get_context` read notes only. Atoms that exist stay stored, exported and in the write chain, and are read again once it is back on. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
+State: on by default. Agents can write atoms, conversations saved without any get them from the extraction, and recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. `ATOMS=off` turns it off: `record` and `POST /v1/memory/atoms` are gone, the extraction writes notes only, and recall and `get_context` read notes only. Atoms that exist stay stored, exported and in the write chain, and are read again once it is back on. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
 
 ## Fields
 
@@ -100,6 +100,16 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 | `new` | Everything else, also a frame with another `object` |
 
 `DELETE /v1/memory/items/:id` and the MCP tool `forget` take atom ids. What a forgotten atom had replaced becomes current again. Vectors are made in the background; with `MODELS=off` there are none, and everything else works.
+
+## From conversations
+
+A conversation that comes without atoms, saved by an agent without the plugin or imported, gets them from the extraction (`src/atom-extract.ts`). It is the same single model call that takes the notes out of a conversation: with atoms on, each fact in the answer also carries fields. The prompt is about 1,300 tokens longer and the answer about twice as long. If the answer cannot be used, or the longer call failed twice, the model is asked for facts alone, so no note is lost.
+
+- **One set per conversation.** Where an agent recorded atoms with the transcript, under the same session or conversation handle, or without a handle through the same connection within 30 minutes, the extraction writes notes only. An agent that records later than that adds a second set.
+- **Whose words.** `said_by` is `agent`. A claim counts as the person's only when the model quotes them and the server finds that quote in a message they typed, without pasted text. If it does not, there is no atom, only the note. Reasons, alternatives and obstacles that are not in the quote are dropped. The server checks the quote, not whether the claim says more than it. The Claude Code plugin files messages of other agents under the person too, so for its conversations nothing counts as quoted.
+- **Beside the note.** `producer` is `extraction`, `prompt` the version of the prompt, `episode_id` the conversation that was read, and a `source` link names the note that says the same. The atom holds as long as that note does: when the note is replaced, reworded, merged or archived, recall stops showing the atom, and a disputed note makes it disputed. The atom takes the note's place in recall, and use of it counts for the note.
+- **Forgetting.** The note and its atom go together, whichever is forgotten. Forgetting the conversation takes the atom along, also when another conversation keeps the note.
+- A dreamer is asked for facts alone, so conversations it reads get no atoms. With `MODELS=off` or `EXTRACTION=off` nothing is extracted. Conversations read before this existed are not read again.
 
 ## Reading
 

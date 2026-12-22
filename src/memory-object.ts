@@ -8,8 +8,9 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
-import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
-import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type WrittenAtom } from "./atom-store";
+import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
+import { atomExtractionPrompt, atomOf, typedWords, type Said } from "./atom-extract";
+import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
@@ -155,6 +156,7 @@ import {
   validateRelations,
   validateVerdicts,
   type DisputeVerdict,
+  type ExtractedFact,
   type Extraction,
   type Relation,
 } from "./intel";
@@ -418,6 +420,10 @@ const MAX_DISPUTES = 20;
 const DAY_MS = 86_400_000;
 const RECALLABLE = "('active', 'disputed')";
 const SYSTEM_EXTRACTION = "system:extraction";
+/** Room for 12 facts with the fields of their atoms, about twice what facts alone take. */
+const ATOM_EXTRACTION_TOKENS = 6000;
+/** Whether role "user" means the person typed it. The Claude Code hook also files messages of other agents under it. */
+const whoTyped = (metadata: { source?: unknown } | null | undefined) => metadata?.source !== "claude-code-hook";
 
 /**
  * SQL condition on table alias `t` for what recall may return, with its
@@ -1253,7 +1259,9 @@ export class MemoryObject extends DurableObject<Env> {
         id,
         scope: input.scope,
         sessionId: input.sessionId ?? null,
-        client: { id: client.id, agent: client.agent, provider: client.provider },
+        // The connection's name and the handle: what atoms extracted later need and no table keeps.
+        client: { id: client.id, agent: client.agent, provider: client.provider, name: connectionName(client) },
+        conversation: input.track?.conversation ?? null,
         model: input.model ?? null,
         tEvent: new Date(tEvent).toISOString(),
         messages: input.messages ?? null,
@@ -1770,7 +1778,9 @@ export class MemoryObject extends DurableObject<Env> {
     // Atoms stand in one order with the notes. What both say in the same words is told once.
     if (scopes.length && this.atomsOn) {
       const said = new Set(candidates.flatMap(tellings));
-      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !tellings(a).some((t) => said.has(t))));
+      const told = new Set(candidates.map((c) => c.id));
+      const twin = (a: MemoryItem) => a.origin === "extraction" && told.has(this.atoms.noteOf(a.id) ?? "");
+      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !tellings(a).some((t) => said.has(t)) && !twin(a)));
       const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
       candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
     }
@@ -2066,8 +2076,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (features.has("evidence")) {
       const shown = new Set(items.map((i) => i.id));
       for (const item of items) {
-        if (item.kind !== "note") continue;
-        const ev = this.bestEvidence(item.id, vecs.get(item.id) ?? null, qvecs, shown, scopes);
+        const note = item.kind === "note" ? item.id : item.kind === "atom" ? this.atoms.noteOf(item.id) : null;
+        if (note === null) continue;
+        const ev = this.bestEvidence(note, vecs.get(note) ?? null, qvecs, shown, scopes);
         if (!ev) continue;
         const cost = estimateTokens(ev.content) + 8;
         if (used + cost > itemBudget) continue;
@@ -2085,7 +2096,8 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec(
         "UPDATE items SET access_count = access_count + 1, last_accessed = ? WHERE id IN (SELECT value FROM json_each(?))",
         now,
-        JSON.stringify([...items.map((i) => i.id), ...recordShown.map((r) => r.id)]),
+        // A note whose atom was handed out was used as well: else it would fade while its atom is read.
+        JSON.stringify([...items.map((i) => (i.kind === "atom" ? (this.atoms.noteOf(i.id) ?? i.id) : i.id)), ...recordShown.map((r) => r.id)]),
       );
       if (atomFilter) this.atomReader.used(items.filter((i) => i.kind === "atom").map((i) => i.id), now);
       logReads(this.sql, client, items, "recall", input.track?.conversation, now);
@@ -2154,8 +2166,10 @@ export class MemoryObject extends DurableObject<Env> {
     // extracted from: when the best hits are notes, their turns still compete.
     const lead = new Map<string, (typeof candidates)[number]>();
     const wanted: string[] = [];
-    // Atoms come last here: their conversations only take places that are left.
-    for (const c of [...candidates.filter((x) => x.kind !== "atom"), ...candidates.filter((x) => x.kind === "atom")]) {
+    // Atoms come last here: their conversations only take places that are left. One that took the place
+    // of its note keeps it.
+    const later = (x: MemoryItem) => x.kind === "atom" && x.origin !== "extraction";
+    for (const c of [...candidates.filter((x) => !later(x)), ...candidates.filter(later)]) {
       if (c.kind === "chunk") {
         if (!c.episodeId || lead.has(c.episodeId)) continue;
         lead.set(c.episodeId, c);
@@ -2532,7 +2546,13 @@ export class MemoryObject extends DurableObject<Env> {
   async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
-    if (isAtomId(id)) return this.forgetAtom(client, id);
+    if (isAtomId(id)) {
+      // An atom from the extraction and its note are one memory: the note would say it again.
+      const note = this.atoms.noteOf(id);
+      if (note === null) return this.forgetAtom(client, id);
+      const res = await this.forget(client, note);
+      return { ...res, deleted: res.deleted + (await this.forgetAtom(client, id)).deleted };
+    }
     const episode = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
     const now = Date.now();
     if (episode) {
@@ -2646,6 +2666,7 @@ export class MemoryObject extends DurableObject<Env> {
         .toArray();
       for (const d of duplicates) if (!doomed.includes(String(d.id))) doomed.push(String(d.id));
     }
+    out.deleted += this.atoms.forgetWith(doomed);
     const gone = JSON.stringify(doomed);
     const next =
       row.status === "superseded" && row.superseded_by && this.sql.exec("SELECT 1 FROM items WHERE id = ?", String(row.superseded_by)).toArray().length
@@ -3329,10 +3350,11 @@ export class MemoryObject extends DurableObject<Env> {
     const rows = this.sql
       .exec(
         `SELECT d.item_id, d.last_at, d.scope, COALESCE(i.id, a.id) AS present, COALESCE(i.content, a.claim) AS content, i.updated_at,
-                COALESCE(i.expired_at, a.expired_at) AS expired_at
+                COALESCE(i.expired_at, a.expired_at, (SELECT n.expired_at FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')) AS expired_at
          FROM deliveries d LEFT JOIN items i ON i.id = d.item_id LEFT JOIN atoms a ON a.id = d.item_id
          WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (${marks})
-           AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded')
+           AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded'
+             OR (a.producer = 'extraction' AND EXISTS (SELECT 1 FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')))
          ORDER BY d.last_at LIMIT 100`,
         client.id, ...scopes,
       )
@@ -3353,6 +3375,10 @@ export class MemoryObject extends DurableObject<Env> {
       }
       const steps: Step[] = [];
       let current = id;
+      // An atom from the extraction is replaced with its note, so the way on starts there.
+      const note = isAtomId(id) && this.sql.exec("SELECT 1 FROM atoms WHERE id = ? AND state = 'active'", id).toArray().length ? this.atoms.noteOf(id) : null;
+      const start = note ?? id;
+      current = start;
       for (let n = 0; n < 8; n++) {
         const next = this.sql
           .exec(isAtomId(current) ? "SELECT superseded_by FROM atoms WHERE id = ? AND state = 'superseded'" : "SELECT superseded_by FROM items WHERE id = ? AND status = 'superseded'", current)
@@ -3363,7 +3389,7 @@ export class MemoryObject extends DurableObject<Env> {
         current = String(next);
       }
       const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, content FROM items WHERE id = ?", current).toArray()[0];
-      if (current === id) {
+      if (current === start) {
         // Superseded without a successor: nothing to tell.
         told.push(id);
         continue;
@@ -3449,6 +3475,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (decision === "release" && isAtomId(itemId)) this.atoms.move(itemId, scope, now);
       else if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
+        for (const a of this.atoms.ofNotes([itemId])) this.atoms.move(a, scope, now);
         // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
         this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
@@ -3968,10 +3995,11 @@ export class MemoryObject extends DurableObject<Env> {
     validate: (raw: unknown) => T,
     maxTokens = 3000,
     extra?: Record<string, unknown>,
+    tries = 2,
   ): Promise<T> {
     let prompt = user;
     let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < tries; attempt++) {
       const text = await this.generate(model, system, prompt, maxTokens, extra, true);
       try {
         return validate(parseJsonObject(text));
@@ -3980,7 +4008,7 @@ export class MemoryObject extends DurableObject<Env> {
         prompt = `${user}\n\nYour previous answer could not be used (${lastError}). Answer again with only the JSON object.`;
       }
     }
-    throw new Error(`model output invalid twice: ${lastError}`);
+    throw new Error(`model output invalid ${tries === 1 ? "once" : "twice"}: ${lastError}`);
   }
 
   // -------------------------------------------------------------- dreamers
@@ -4973,12 +5001,12 @@ export class MemoryObject extends DurableObject<Env> {
    * for related notes belong to the prompt of that try, so its labels are dropped and the
    * facts are compared with memory again.
    */
-  private keptExtraction(key: string): Extraction | null {
+  private keptExtraction(key: string): (Extraction & { prompt?: string }) | null {
     const kept = this.meta(key);
     if (!kept) return null;
     try {
-      const e = JSON.parse(kept) as Extraction;
-      return { facts: e.facts.map((f) => ({ ...f, relation: null, related: null })), entities: e.entities };
+      const e = JSON.parse(kept) as Extraction & { prompt?: string };
+      return { facts: e.facts.map((f) => ({ ...f, relation: null, related: null })), entities: e.entities, ...(e.prompt ? { prompt: e.prompt } : {}) };
     } catch {
       this.sql.exec("DELETE FROM meta WHERE key = ?", key);
       return null;
@@ -5044,7 +5072,9 @@ export class MemoryObject extends DurableObject<Env> {
     if (this.run && !this.run.exchange && this.viaDreamer("extract") && !this.pinned("extract")) throw new Waiting(null, 0, true);
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
-    const raw = (await obj.json()) as { messages?: { role: string; content: string }[] | null; text?: string | null };
+    const raw = (await obj.json()) as {
+      messages?: { role: string; content: string }[] | null; text?: string | null; conversation?: string | null; client?: { name?: string }; metadata?: { source?: unknown } | null;
+    };
     const messages = raw.messages?.length ? raw.messages : [{ role: "text", content: String(raw.text ?? "") }];
     const hasUser = messages.some((m) => m.role === "user");
     const tEvent = Number(ep.t_event);
@@ -5077,16 +5107,39 @@ export class MemoryObject extends DurableObject<Env> {
     // The model's answer is kept until its notes are written. A step that fails after the paid
     // call (the embedding of the facts) then repeats without paying for the extraction again.
     const keptKey = `extraction:${episodeId}`;
-    let extraction = this.keptExtraction(keptKey);
+    // The same call also gives the fields of atoms, unless the conversation came with atoms of its own.
+    // A dreamer is asked for facts alone: its exam does not cover the fields.
+    const handles = [ep.session_id, raw.conversation].filter((h): h is string => typeof h === "string" && h !== "");
+    const brought = () => this.atoms.brought({ id: episodeId, client: String(ep.client_id), at: Number(ep.created_at) }, handles);
+    const registry = this.atomsOn && !brought() ? await loadRegistry(this.env) : null;
+    const atomPrompt = registry && !this.viaDreamer("extract") ? atomExtractionPrompt(registry.registry) : null;
+    const kept = this.keptExtraction(keptKey);
+    let extraction: Extraction | null = kept;
+    // A kept answer has atoms if it was asked for them, whoever does the rest of the job now.
+    const prompt = kept?.prompt ?? (atomPrompt && (await sha256Hex(atomPrompt)).slice(0, 16));
     // Kept while the job was put off, for up to a day: its labels point at the notes shown then, so
     // its facts are compared with memory as it is now instead.
     if (extraction && this.run?.resumed) related = [];
     if (!extraction) {
       const refs = pin ? pin.refs : this.dreamers === "off" ? [] : this.pinRefs(related.map((r) => r!.id));
-      extraction = await this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
+      const plain = () => this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
+      // The longer call failed twice (a server that refuses its length, a timeout): facts alone may still work.
+      const failed = Number(this.sql.exec("SELECT MAX(attempts) AS n FROM jobs WHERE kind = 'extract' AND ref = ?", episodeId).toArray()[0]?.n ?? 0) >= 2;
+      if (atomPrompt === null || failed) extraction = await plain();
+      else {
+        try {
+          // Asked once: a cut off answer comes out cut off again, and a long conversation is dear to read twice.
+          extraction = await this.generateJson<Extraction>(model, atomPrompt, user, validateExtraction, ATOM_EXTRACTION_TOKENS, { reasoning_effort: "none" }, 1);
+        } catch (err) {
+          // Too much for the model: the notes matter more than their fields.
+          if (!String(err).includes("model output invalid")) throw err;
+          console.error("extraction with atoms not usable, asking for facts alone", String(err));
+          extraction = await plain();
+        }
+      }
       // An answer that came through a thought is kept there until the job is done, with the
       // prompt it belongs to, so its labels stay usable. Only a call the instance paid for is kept here.
-      if (!this.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify(extraction));
+      if (!this.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify({ ...extraction, ...(prompt ? { prompt } : {}) }));
     }
     const now = Date.now();
     if (extraction.facts.length === 0 && extraction.entities.length === 0) {
@@ -5197,6 +5250,8 @@ export class MemoryObject extends DurableObject<Env> {
     const born = new Set<number>();
     const counts: Record<string, number> = { same: 0, update: 0, contradicts: 0, new: 0 };
     let forgotten = false;
+    /** Facts with the note that says them, new or already there. */
+    const noted: { fact: (typeof facts)[number]; note: string; scope: string; known: boolean; valid: { from: number | null; to: number | null } }[] = [];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM meta WHERE key = ?", keptKey);
       // Forgotten while the model was working: nothing taken from it may be written.
@@ -5251,10 +5306,12 @@ export class MemoryObject extends DurableObject<Env> {
             if (e) this.mention(target.id, e);
           }
           this.rescore(target.id, now);
+          noted.push({ fact: p.fact, note: target.id, scope: target.scope, known: true, valid: { from: validFrom, to: validTo } });
           continue;
         }
         const id = newId();
         created.push(id);
+        noted.push({ fact: p.fact, note: id, scope: p.fact.scope, known: false, valid: { from: validFrom, to: validTo } });
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, updated_at, status, valid_from, valid_to)
@@ -5286,9 +5343,11 @@ export class MemoryObject extends DurableObject<Env> {
         }
       }
       for (const id of created) this.linkSimilar(id, now);
+      // Asked again: an agent may have recorded its atoms while the model was working.
+      const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, noted, { registry, prompt, model: this.author(model), name: raw.client?.name, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now }) : 0;
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract', ?)",
-        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length }),
+        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length, ...(atoms ? { atoms } : {}) }),
       );
     });
     if (forgotten) return;
@@ -5298,6 +5357,47 @@ export class MemoryObject extends DurableObject<Env> {
     this.storeFactKeys(episodeId, keyed.map((n) => facts[n]!.statement), keyed.map((n) => vectors[n]));
     if (created.length) this.queueRecords();
     if (created.length) await this.kick(100);
+  }
+
+  /**
+   * Writes the atoms of the facts one extraction found, each beside the note that says the same
+   * (src/atom-extract.ts). Runs in the transaction of the notes, but a mistake here costs no note.
+   * Returns how many were written.
+   */
+  private atomsOfFacts(
+    ep: Row,
+    noted: { fact: Omit<ExtractedFact, "scope">; note: string; scope: string; known: boolean; valid: { from: number | null; to: number | null } }[],
+    how: { registry: LoadedRegistry; prompt: string; model: string; name?: string; words: string[]; now: number },
+  ): number {
+    const scope = String(ep.scope);
+    const said: Said = { words: how.words, at: Number(ep.t_event), registry: how.registry.registry, ...(scope.startsWith("project:") ? { project: scope.slice(8) } : {}) };
+    const client: Client = { id: String(ep.client_id), userId: "", name: how.name ?? String(ep.agent), agent: String(ep.agent), provider: String(ep.provider), grants: { read: [], write: [] } };
+    try {
+      return this.ctx.storage.transactionSync(() => {
+        const batch: AtomBatch = {
+          client, atoms: [], registry: how.registry, producer: "extraction", prompt: how.prompt, machine: connectionName(client), model: how.model, read: String(ep.id), now: how.now,
+          ...(ep.session_id === null ? {} : { session: String(ep.session_id) }),
+        };
+        for (const f of noted) {
+          const atom = atomOf(f.fact, said, f.valid);
+          if (!atom) continue;
+          if (f.known) {
+            if (this.atoms.repeat(f.note, f.fact.trust, batch)) continue;
+            // An older note without atoms gets this one, unless it is trusted more than what was said now.
+            const trust = this.sql.exec("SELECT trust FROM items WHERE id = ?", f.note).toArray()[0]?.trust;
+            if ((TRUST_RANK[f.fact.trust] ?? 1) < (TRUST_RANK[String(trust)] ?? 1)) continue;
+          }
+          batch.atoms.push({ atom, scope: f.scope, note: f.note, trust: f.fact.trust });
+        }
+        if (!batch.atoms.length) return 0;
+        const written = this.atoms.write(batch, () => null).filter((w) => w.outcome !== "same").length;
+        this.queueAtomVectors();
+        return written;
+      });
+    } catch (err) {
+      console.error("atoms of a conversation not written, its notes are", String(err));
+      return 0;
+    }
   }
 
   /** Fact keys for up to 200 episodes that have derived notes but no keys yet. Returns how many got keys. */
@@ -7238,7 +7338,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (ids.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
     const out = new Set<string>();
     for (const given of ids) {
-      let id = given;
+      // Recall hands out the atom in place of the note it speaks for: the reason is that note.
+      let id = isAtomId(given) ? (this.atoms.noteOf(given) ?? given) : given;
       for (const seen = new Set([id]); ; seen.add(id)) {
         const up = this.sql.exec("SELECT i.superseded_by AS id FROM items i JOIN links l ON l.src = i.id AND l.dst = i.superseded_by AND l.kind = 'merged_into' WHERE i.id = ? AND i.status = 'superseded'", id).toArray()[0];
         if (!up || seen.has(String(up.id))) break;
@@ -7267,7 +7368,8 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?1) t
-         JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
+         JOIN items i ON i.id = COALESCE((SELECT n.id FROM atom_links l JOIN items n ON n.id = l.dst AND n.status IN ('active', 'disputed')
+           WHERE l.src = t.item_id AND l.rel = 'source' AND l.set_by = 'server' LIMIT 1), t.item_id) AND i.kind = 'note' AND i.status IN ('active', 'disputed')
          WHERE t.kind = 'read' AND t.client_id = ?2 AND t.at > ?3 AND (?4 IS NULL OR t.session = ?4)
          GROUP BY i.id ORDER BY last DESC`,
         PROPOSE_TOUCHES, client.id, since, session,

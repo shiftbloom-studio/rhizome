@@ -6,6 +6,7 @@ import { AiLimit, costAtMost, dailyNeurons, settleNeurons, takeNeurons } from ".
 import { MemoryObject } from "../src/memory-object";
 import { LocalD1 } from "../src/node/d1";
 import type { Client } from "../src/scopes";
+import { ask, examined } from "./support/dreamers";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
 const grants = { read: ["profile", "project:*"], write: ["profile", "project:*"] };
@@ -120,6 +121,31 @@ describe("a memory at the limit", () => {
     expect(db.prepare("SELECT 1 FROM outbox").all()).toEqual([]);
     expect(mo.stats(claude)).not.toHaveProperty("limited");
     expect(id).toBeTruthy();
+  });
+
+  it.each([false, true])("writes the atoms of a conversation it had read before the limit, from what it was told then (dreamer: %s)", async (dreamer) => {
+    let asked = 0;
+    const read = fakeEnv((_model, system) => {
+      if (!system.startsWith("You extract long-term memory")) return "{}";
+      asked++;
+      use(8000); // Nothing is left for the vectors of its facts.
+      const fact = { statement: "The auditor sits in Vienna.", kind: "fact", scope: "profile", trust: "user_explicit", entities: [], relation: "same", related: 0 };
+      return JSON.stringify({ facts: [{ ...fact, atom: { user_quote: "the auditor in Vienna", mode: "fact" } }], entities: [] });
+    });
+    Object.assign(fake.env, { AI: read.env.AI, DREAMERS: dreamer ? "on" : "off" });
+    await say("the quarterly report waits for the auditor in Vienna");
+    await run();
+    expect(jobs()).toEqual([{ attempts: 0, waiting: 0, not_before: MIDNIGHT }]);
+    now = MIDNIGHT;
+    if (dreamer) {
+      examined(db);
+      const thinker = { ...claude, id: "c9", grants: { ...grants, compute: true } };
+      for (let i = 0; i < 3; i++) await mo.exchange(thinker as never, ask({}));
+    }
+    await run();
+    expect(jobs()).toEqual([]);
+    expect(asked).toBe(1);
+    expect(db.prepare("SELECT claim, trust, prompt IS NOT NULL AS prompt FROM atoms").all()).toEqual([{ claim: "The auditor sits in Vienna.", trust: "user_explicit", prompt: 1 }]);
   });
 
   it("still embeds and searches by meaning when only the chat models are at their limit", async () => {

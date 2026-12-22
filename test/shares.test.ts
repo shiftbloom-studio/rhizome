@@ -82,10 +82,14 @@ beforeEach(async () => {
     double: await note("project:billing", "SECRET-double: doctor, invoices, Ana."),
     rollup: await note("project:billing", "SECRET-rollup: invoices, dunning, the doctor."),
   };
-  // An atom of the project, linked to the shared note: the colleague reads notes only.
-  const recorded = await mo().recordAtoms(agent, { atoms: [{ claim: "SECRET-atom: Ana wants invoices reviewed.", mode: "preference", links: [{ to: ids.invoice!, rel: "because" }] }], scope: "project:billing" });
+  // Atoms of the project, linked to the shared note: the colleague reads notes only.
+  const recorded = await mo().recordAtoms(agent, { atoms: [{ claim: "SECRET-atom: Ana wants invoices reviewed.", mode: "preference", links: [{ to: ids.invoice!, rel: "because" }] }, { claim: "Invoices go out early.", mode: "fact", rationale: "SECRET-reason: the doctor." }], scope: "project:billing" });
   if (!recorded.ok) throw new Error(JSON.stringify(recorded.errors));
   ids.atom = recorded.atoms[0]!.id;
+  // One the extraction wrote beside that note, with fields the note does not tell.
+  ids.extracted = recorded.atoms[1]!.id;
+  db().prepare("UPDATE atoms SET producer = 'extraction' WHERE id = ?").run(ids.extracted);
+  db().prepare("INSERT INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, 'source', 'server', 1)").run(ids.extracted, ids.invoice!);
   const conversation = await mo().addEpisode(agent, { scope: "project:billing", text: "SECRET-conversation: we talked about invoices for a long while today." });
   ids.conversation = conversation.id;
   const d = db();

@@ -44,7 +44,7 @@ let recordsCalls = 0;
 let resolverCalls = 0;
 let extractionInputs: string[] = [];
 function generate(_model: string, system: string, user: string): string {
-  if (system === EXTRACTION_PROMPT) {
+  if (system.startsWith(EXTRACTION_PROMPT)) {
     extractionInputs.push(user);
     // Markers count only in the episode itself, not in the related memory appended to it.
     const episode = user.split("\n\nRelated memory:")[0]!;
@@ -208,9 +208,9 @@ describe("MemoryObject pipeline", () => {
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
     await settle(mo);
     const inputs = run.mock.calls.map(([, input]) => input as { messages?: { content: string }[]; max_tokens?: number; reasoning_effort?: string });
-    const extraction = inputs.filter((i) => i.messages?.[0]?.content === EXTRACTION_PROMPT);
+    const extraction = inputs.filter((i) => i.messages?.[0]?.content.startsWith(EXTRACTION_PROMPT));
     expect(extraction).toHaveLength(1);
-    expect(extraction[0]).toMatchObject({ max_tokens: 3000, reasoning_effort: "none" });
+    expect(extraction[0]).toMatchObject({ max_tokens: 6000, reasoning_effort: "none" });
   });
 
   it("merges a repeated fact from another agent instead of storing it twice", async () => {
@@ -433,7 +433,7 @@ describe("MemoryObject pipeline", () => {
     const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
     const run = fake.env.AI.run;
     fake.env.AI.run = async (model, input) => {
-      if (input.messages?.[0]?.content === EXTRACTION_PROMPT) await mo.forget(web, ep.id);
+      if (input.messages?.[0]?.content.startsWith(EXTRACTION_PROMPT)) await mo.forget(web, ep.id);
       return run(model, input);
     };
     await settle(mo);
