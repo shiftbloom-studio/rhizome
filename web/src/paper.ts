@@ -3,7 +3,7 @@
 // One project of the memory, sorted for reading from top to bottom (ProjectPaper.tsx): what was decided and why, what
 // is open, what contradicts each other, what else is noted, and what no longer holds. Built from the export, no model.
 
-import type { DreamChange } from "./types";
+import type { DreamChange, Wall } from "./types";
 
 /** A note as the export holds it (toItem in src/memory-object.ts). */
 export interface PaperNote {
@@ -19,6 +19,7 @@ export interface PaperNote {
   author: { name: string } | null;
   saidBy: "user" | "file" | "agent" | null;
   supersededBy: string | null;
+  validFrom: string | null;
   validTo: string | null;
 }
 interface PaperLink { src: string; dst: string; kind: string; at: string }
@@ -29,10 +30,13 @@ export interface PaperData {
   links: PaperLink[];
   loops: PaperLoop[];
   questions: DreamChange[];
+  walls: Wall[];
 }
 
 export interface Reason {
   note: PaperNote;
+  /** Whether it still holds: it was not replaced and has not run out. */
+  holds: boolean;
   /** The note that took its place since, when the decision does not rest on that one yet. */
   now: PaperNote | null;
 }
@@ -65,7 +69,7 @@ export interface Paper {
   wordings: number;
   /** Notes of the project that hold today. */
   current: number;
-  /** Notes from other parts of the memory that this project's notes point to. */
+  /** Notes from other parts of the memory that this project's notes point to and that may be added. */
   outside: number;
 }
 
@@ -73,15 +77,18 @@ const newestFirst = (a: PaperNote, b: PaperNote) => b.tEvent.localeCompare(a.tEv
 /** The order the kinds are read in; any other kind follows. */
 const KINDS = ["fact", "preference", "learning"];
 
-/** `outside`: whether notes of other scopes are shown where this project's notes point to them. */
+/** `outside`: whether notes of other scopes are shown where this project's notes point to them. What stands behind another wall never is. */
 export function paperOf(data: PaperData, scope: string, outside: boolean, today: number): Paper {
   const byId = new Map(data.items.filter((i) => i.kind === "note").map((i) => [i.id, i]));
   const own = [...byId.values()].filter((n) => n.scope === scope).sort(newestFirst);
   const replaced = (n: PaperNote) => n.status === "superseded";
   const holds = (n: PaperNote) => !replaced(n) && !(n.validTo && Date.parse(n.validTo) <= today);
+  const wallOf = (s: string) => data.walls.find((w) => w.scopes.includes(s))?.name;
   const foreign = new Set<string>();
   const shown = (n: PaperNote) => {
     if (n.scope === scope) return true;
+    const wall = wallOf(n.scope);
+    if (wall !== undefined && wall !== wallOf(scope)) return false;
     foreign.add(n.id);
     return outside;
   };
@@ -110,7 +117,7 @@ export function paperOf(data: PaperData, scope: string, outside: boolean, today:
       note,
       reasons: kept.map((r) => {
         const now = latest(r);
-        return { note: r, now: now !== r && holds(now) && shown(now) ? now : null };
+        return { note: r, holds: holds(r), now: now !== r && holds(now) && shown(now) ? now : null };
       }),
       leftOut: reasons.length - kept.length,
       asked: waiting.has(note.id),

@@ -20,8 +20,9 @@ export function ProjectPaper({ scope }: { scope: string }) {
   const [me, setMe] = useState<Me | null>(null);
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** Notes of other scopes, such as the profile, come on the page only when the person adds them: it is made to be passed on. */
-  const [outside, setOutside] = useState(false);
+  /** Notes of other scopes, such as the profile, come on the page only when the person adds them: it is made to be passed on. The project they were added to: another one starts without them. */
+  const [addedTo, setAddedTo] = useState<string | null>(null);
+  const outside = addedTo === scope;
   const title = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
@@ -31,8 +32,8 @@ export function ProjectPaper({ scope }: { scope: string }) {
       setMe(who);
       if (!who.linked) return;
       const [memory, asked] = await Promise.all([api.exportAll(["memory", "links"]), api.questions()]);
-      const { items = [], links = [], loops = [] } = memory as unknown as Partial<PaperData>;
-      setData({ items, links, loops, questions: asked.changes, at: Date.now() });
+      const { items = [], links = [], loops = [], walls = [] } = memory as unknown as Partial<PaperData>;
+      setData({ items, links, loops, walls, questions: asked.changes, at: Date.now() });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -93,11 +94,12 @@ export function ProjectPaper({ scope }: { scope: string }) {
 
   const owner = me.email.split("@")[0] || me.email;
   const place = (n: PaperNote) => (n.scope === scope ? "" : n.scope === "profile" ? `from ${owner}'s profile` : `from ${n.scope.replace(":", " ")}`);
+  const starts = (n: PaperNote) => (n.validFrom && Date.parse(n.validFrom) > data.at ? `holds from ${day(n.validFrom)}` : "");
   /** A note with its date and who said it in the margin. */
   const entry = (n: PaperNote, more?: ReactNode, until: string | null = null) => (
     <li key={n.id}>
       <p className="says" dir="auto">{n.content}</p>
-      <Margin when={day(n.tEvent)} who={whoSaid(n, owner)} place={place(n)} state={until ? `until ${day(until)}` : n.status === "archived" ? "not used for a year" : ""} />
+      <Margin when={day(n.tEvent)} who={whoSaid(n, owner)} place={place(n)} state={until ? `until ${day(until)}` : starts(n) || (n.status === "archived" ? "not used for a year" : "")} />
       {more && <div className="more">{more}</div>}
     </li>
   );
@@ -113,7 +115,7 @@ export function ProjectPaper({ scope }: { scope: string }) {
         <button className="btn" onClick={() => window.print()}>Print or save as PDF</button>
         {paper.outside > 0 && (
           <label className="outside">
-            <input type="checkbox" checked={outside} onChange={(e) => setOutside(e.target.checked)} />
+            <input type="checkbox" checked={outside} onChange={(e) => setAddedTo(e.target.checked ? scope : null)} />
             Add {count(paper.outside, "note")} from outside this project
           </label>
         )}
@@ -132,24 +134,24 @@ export function ProjectPaper({ scope }: { scope: string }) {
           <ul className="decided">
             {decisions.map((d) => entry(d.note, (
               <>
-                {d.note.status === "disputed" && <p>Another note contradicts this. Both are under “Disputed”.</p>}
+                {d.note.status === "disputed" && <p>Another note contradicts this, see “Disputed”.</p>}
                 {d.asked && <p>A reason for this changed. Whether the decision still stands is open.</p>}
                 {d.reasons.length + d.leftOut > 0 && (
                   <>
                     <p className="because">Because</p>
                     <ul>
-                      {d.reasons.map(({ note, now }) => (
+                      {d.reasons.map(({ note, holds, now }) => (
                         <li key={note.id}>
-                          <p className={note.status === "superseded" ? "says was" : "says"} dir="auto">{note.content}</p>
-                          <Margin when={day(note.tEvent)} who={whoSaid(note, owner)} place={place(note)} state={note.status === "disputed" ? "disputed" : ""} />
-                          {note.status === "superseded" && <p className="more">{now ? <>This no longer holds. Now: <span dir="auto">{now.content}</span></> : "This no longer holds."}</p>}
+                          <p className={holds ? "says" : "says was"} dir="auto">{note.content}</p>
+                          <Margin when={day(note.tEvent)} who={whoSaid(note, owner)} place={place(note)} state={note.status === "disputed" ? "disputed" : starts(note)} />
+                          {!holds && <p className="more">{now ? <>This no longer holds. Now: <span dir="auto">{now.content}</span></> : "This no longer holds."}</p>}
                         </li>
                       ))}
                       {d.leftOut > 0 && <li className="left"><p>{d.leftOut === 1 ? "A reason" : `${d.leftOut} reasons`} from outside this project {d.leftOut === 1 ? "is" : "are"} left out.</p></li>}
                     </ul>
                   </>
                 )}
-                {d.reasons.length + d.leftOut === 0 && <p>No reason was noted.</p>}
+                {d.reasons.length + d.leftOut === 0 && !d.asked && <p>No reason was noted.</p>}
               </>
             )))}
           </ul>

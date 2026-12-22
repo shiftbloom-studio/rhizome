@@ -70,7 +70,7 @@ body:has(.paper) { overflow: auto; background: #fbf8f6; }
   .paper .margin span { display: block; }
   .paper .margin span + span::before { content: none; }
   .paper .margin, .paper footer { font-size: 8.5pt; color: #4a4245; }
-  .paper .more { font-size: 9.5pt; }
+  .paper .more { font-size: 9.5pt; break-before: avoid; }
   .paper .was, .paper .past > li > .says { color: #4a4245; }
   .paper .decided > li { padding: 10pt 0 8pt; }
   .paper .decided > li > .says { font-size: 13pt; }
