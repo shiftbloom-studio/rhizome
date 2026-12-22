@@ -107,7 +107,8 @@ export interface Env {
   ATOM_FIELDS?: string;
   /**
    * "on": agents can write atoms (src/atoms.ts), with the MCP tool `record` and POST /v1/memory/atoms.
-   * Default: off, because recall does not read atoms yet.
+   * Recall and get_context then read them beside the notes. Default: on (unset follows the
+   * flag in stem, src/flags.ts); "off" turns both off and keeps what is stored.
    */
   ATOMS?: string;
   /** Model that files notes into records. Default: Llama 4 Scout on Workers AI. */
