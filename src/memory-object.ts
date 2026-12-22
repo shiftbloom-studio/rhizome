@@ -34,7 +34,7 @@ import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHa
 import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
-import { guestWalk, walkCounts, writeAsGuest, type GuestWrite, type WalkCounts, type Written } from "./walk";
+import { guestWalk, walkCounts, walkRecord, writeAsGuest, type GuestWrite, type WalkCounts, type WalkRecord, type Written } from "./walk";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -47,7 +47,7 @@ import { agentScope, can, type Client, isOwner, readsEverything, readsProjects }
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { FOREIGN_FILE, parseFolderFile } from "./importers";
-import { logReads, pruneTouches } from "./touches";
+import { givenAt, logReads, pruneTouches, starts } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -4383,6 +4383,18 @@ export class MemoryObject extends DurableObject<Env> {
       .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' AND action != 'walk.mark' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
+  }
+
+  /** The get_context calls since a time (src/touches.ts). They are not in the log above. */
+  starts(client: Client, from: number) {
+    this.userId(client);
+    return starts(this.sql, from);
+  }
+
+  /** The notes one of them was given, by the connector's id and the time of the call. */
+  givenAt(client: Client, by: string, at: number) {
+    this.userId(client);
+    return givenAt(this.sql, by, at, (s) => can(client, "read", s));
   }
 
   /**
@@ -9596,6 +9608,16 @@ export class MemoryObject extends DurableObject<Env> {
     const running = this.sql.exec("SELECT share, scope FROM guests WHERE ended_at IS NULL AND ends_at > ?", Date.now()).toArray();
     const views = new Map([...new Set(running.map((r) => String(r.scope)))].map((s) => [s, guestView(this.sql, s)] as const));
     return Object.fromEntries(running.map((r) => [String(r.share), walkCounts(this.sql, views.get(String(r.scope))!, String(r.share))]));
+  }
+
+  /** For the holder: what became of a handover that is over, as of its end. `ended` is the end in the control database; the earlier one counts. */
+  shareRecord(client: Client, share: string, ended: number, cursor?: string): WalkRecord | null {
+    this.requirePerson(client);
+    const e = this.guestEntry(share);
+    if (!e) return null;
+    const end = Math.min(ended, e.endsAt, e.endedAt ?? ended);
+    if (end <= e.startsAt || end > Date.now()) return null;
+    return walkRecord(this.sql, guestView(this.sql, e.scope, end), share, end, cursor);
   }
 
   /**

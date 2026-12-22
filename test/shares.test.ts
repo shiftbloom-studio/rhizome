@@ -476,6 +476,68 @@ describe("the handover walk", () => {
     await is(2, 0);
   });
 
+  it("keeps a record for the holder as of the end, which nothing written later changes", async () => {
+    type Rec = { counts: Record<string, number>; notes: { id: string; text: string }[]; closedAt: string; holder: { name: string }; next: string | null };
+    const record = (id: string, who = "ana") => as(who, `/shares/${id}/record`);
+    const pause = () => new Promise((r) => setTimeout(r, 5));
+    const add = async (content: string) => (await mo().addNote(web, { scope: "project:billing", content, kind: "fact" })).id;
+    const bank = await add("The bank is closed on Fridays.");
+    const vat = await add("VAT is filed every quarter.");
+    const byHand = await share();
+    const byDate = await share({ email: "cem@example.com" });
+    for (const [who, id] of [["ben", byHand], ["cem", byDate]] as const) {
+      await mark(who, id, ids.invoice!);
+      await mark(who, id, ids.dunning!);
+      await mark(who, id, bank, "skipped");
+    }
+    await pause();
+    await as("ana", `/items/${ids.dunning}/revise`, "POST", { content: "Dunning letters follow after 21 days." });
+    expect((await record(byHand)).status).toBe(404);
+    await pause();
+    // The same moment, once as a date that passes and once by hand.
+    db().prepare("UPDATE guests SET ends_at = ? WHERE share = ?").run(Date.now(), byDate);
+    await control.prepare("UPDATE shares SET ends_at = ? WHERE id = ?").bind(Date.now(), byDate).run();
+    expect((await as("ana", `/shares/${byHand}`, "DELETE")).status).toBe(200);
+    await pause();
+
+    const first = await json<Rec>(record(byHand));
+    expect(first.counts).toEqual({ handedOver: 4, takenIn: 1, open: 3, skipped: 1, changed: 1 });
+    expect(first.notes.map((n) => n.text).sort()).toEqual(["Dunning letters follow after 21 days.", "Invoices go out on the first of the month.", "The bank is closed on Fridays.", "VAT is filed every quarter."]);
+    const same = async () => {
+      for (const id of [byHand, byDate]) {
+        const { counts: c, notes } = await json<Rec>(record(id));
+        expect({ counts: c, notes }).toEqual({ counts: first.counts, notes: first.notes });
+      }
+    };
+    await same();
+
+    // Written, replaced, reworded, archived and decided after the end.
+    await add("Written after the end.");
+    await as("ana", `/items/${ids.invoice}/revise`, "POST", { content: "Invoices go out on the fifth." });
+    const d = db();
+    d.prepare(`INSERT INTO items (id, kind, scope, content, note_kind, trust, client_id, agent, provider, t_event, created_at, origin, updated_at, status, superseded_by, expired_at)
+      SELECT 'before', kind, scope, content, note_kind, trust, client_id, agent, provider, t_event, created_at, origin, ?, 'superseded', id, ? FROM items WHERE id = ?`).run(Date.now(), Date.now(), bank);
+    d.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES (?, 'before', 'reworded_from', 1, ?)").run(bank, Date.now());
+    d.prepare("UPDATE items SET content = 'Reworded after the end.', updated_at = ?1, known_from = ?1 WHERE id = ?2").run(Date.now(), bank);
+    d.prepare("UPDATE items SET status = 'archived' WHERE id = ?").run(vat);
+    d.prepare("UPDATE promotions SET state = 'dismissed', decided_at = ?").run(Date.now());
+    d.prepare("UPDATE items SET scope = 'project:billing', updated_at = ? WHERE id = ?").run(Date.now(), ids.other!);
+    await same();
+
+    // Nothing that was closed to the colleague is in it, and nobody but the holder gets it.
+    const text = await (await record(byHand)).text();
+    expect(text).not.toMatch(/SECRET|after the end/);
+    for (const [who, id] of [["ben", byHand], ["cem", byDate], ["cem", byHand]] as const) {
+      expect((await record(id, who)).status).toBe(404);
+      expect((await as(who, `/shared/${id}/walk`)).status).toBe(404);
+    }
+    // A forgotten note leaves the record too.
+    await as("ana", `/items/${vat}`, "DELETE");
+    expect((await json<Rec>(record(byHand))).counts).toEqual({ handedOver: 3, takenIn: 1, open: 2, skipped: 1, changed: 1 });
+    env.SHARING = "off";
+    expect((await record(byHand)).status).toBe(404);
+  });
+
   it("takes nothing any more once the share is over, on both sides", async () => {
     const id = await share();
     const shut = async () => {
