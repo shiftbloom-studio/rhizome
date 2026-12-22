@@ -289,10 +289,11 @@ export function App() {
 
   // What was opened from the menu is what the person wants to see next.
   useEffect(() => setMenu(null), [selected, result, journal, asking, checking, importing, ruling]);
-  // A window made wide shows the panel anyway, and the map behind it has to answer again.
+  // A window made wide shows the panel anyway, and the map behind it has to answer again. Made narrow, an open dialog
+  // stays in sight only in the open menu: hidden with its button it would still block the page.
   useEffect(() => {
     const small = window.matchMedia("(max-width: 900px)");
-    const onChange = () => setMenu(null);
+    const onChange = () => setMenu(small.matches && document.querySelector(".who dialog[open]") ? "all" : null);
     small.addEventListener("change", onChange);
     return () => small.removeEventListener("change", onChange);
   }, []);
