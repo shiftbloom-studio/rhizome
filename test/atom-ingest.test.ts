@@ -160,6 +160,29 @@ describe("record", () => {
     expect((await mo.chainVerify(web)).problems).toEqual([]);
   });
 
+  it("tells the person's newest reason by when it was said, and the one before it once that is forgotten", async () => {
+    const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user", said_by_user: true };
+    const saved = async (rationale: string, occurred_at: string, sessionId: string) =>
+      ((await mo.recordAtoms(client, { atoms: [{ ...claim, rationale, time: { occurred_at } }], scope: "profile", sessionId, transcript: { text: `user: ${rationale}` } })) as { episode: string }).episode;
+    const reasons = () => all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' ORDER BY field, pos").map((v) => `${v.field}: ${v.text}`);
+    const first = await saved("Mondays are too busy", "2026-03-01", "s1");
+    const newer = await saved("The team is complete", "2026-05-01", "s2");
+    // Read late, said before the newest.
+    await saved("Customers are quiet", "2026-04-01", "s3");
+    expect(reasons()).toEqual(["earlier_rationale: Mondays are too busy", "earlier_rationale: Customers are quiet", "rationale: The team is complete"]);
+    // The same reason from a second conversation survives the first one.
+    const again = await saved("The team is complete", "2026-05-02", "s4");
+    await mo.forget(client, first);
+    await mo.forget(client, newer);
+    expect(reasons()).toEqual(["earlier_rationale: Customers are quiet", "rationale: The team is complete"]);
+    // Handed back without a conversation it is no source of its own.
+    await record({ atoms: [{ ...claim, rationale: "The team is complete" }] });
+    await mo.forget(client, again);
+    expect(reasons()).toEqual(["rationale: Customers are quiet"]);
+    expect((await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] })).items.map((i) => i.content).join()).toContain("why: Customers are quiet");
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+  });
+
   it("writes only where the connection may, and links only to what it may read", async () => {
     const other: Client = { ...client, id: "c2", agent: "other", name: "Other", grants: { read: ["profile"], write: ["profile"] } };
     const [hidden] = (await record({ project: "site", atoms: [{ claim: "Internal.", mode: "fact" }] })).atoms;

@@ -103,8 +103,14 @@ const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
 const REASON_LIST = JSON.stringify(REASONS);
 /** Where an agent's reasons go when the person gives their own: `agent_rationale` and so on. */
 const AGENT = "agent_";
-/** Set by the server: which conversation a reason came from that the person added later, as "<field> <episode>". */
+/** Where the person's reasons go when they give a newer one: `earlier_rationale` and so on, oldest first. */
+const EARLIER = "earlier_";
+/** Set by the server once the person gave a reason after the claim was written: every reason of theirs, as a `Said` in JSON, with the time in `num`. */
+const REASONS_SAID = "reasons_said";
+/** An older form of that: only the conversation of an added reason, as "<field> <episode>". */
 const REASONS_FROM = "reasons_from";
+/** A reason the person gave: when, and in which conversation, if one is stored. */
+type Said = { field: string; from: string | null; at: number; rows: Omit<FieldRow, "field">[] };
 /** Set by the server, on an atom the person confirmed that has reasons (rationale, alternatives, blocked_by, root_cause) of an agent. */
 export const REASONS_BY = "reasons_by";
 const DAY = 86_400_000;
@@ -265,8 +271,8 @@ export class AtomStore {
   }
 
   /**
-   * The person said a known claim and gave reasons: they go into the atom. An agent's reasons step aside
-   * for them, into fields of their own (`agent_...`). A reason the person gave before stays.
+   * The person said a known claim and gave reasons: the newest by when it was said is told, earlier ones
+   * stay beside it. An agent's reasons step aside for them, into fields of their own (`agent_...`).
    */
   private addReasons(id: string, a: NormalAtom, b: AtomBatch): void {
     // An agent that was told its reason in recall may hand it back as the person's. Only a quote the server found proves whose it is.
@@ -275,50 +281,93 @@ export class AtomStore {
     ).map((v) => `${String(v.field).replace(AGENT, "")} ${fold(String(v.text ?? ""))}`));
     const given = a.values.filter((v) => REASONS.includes(v.field) && !(v.kind === "text" && told.has(`${v.field} ${fold(v.text)}`)));
     if (!given.length) return;
-    const has = new Set(this.rows("SELECT DISTINCT field FROM atom_values WHERE atom_id = ?", id).map((v) => String(v.field)));
-    if (has.has(REASONS_BY)) {
+    const said = this.said(id);
+    const [from, at] = [b.episode ?? b.read ?? null, Math.min(a.core.occurred_at ?? b.now, b.now)];
+    const rows = this.fieldRows(given, {}, b.now);
+    let changed = false;
+    for (const field of new Set(given.map((v) => v.field))) {
+      const now: Said = { field, from, at, rows: rows.filter((v) => v.field === field).map(({ field: _, ...v }) => v) };
+      // Without a stored conversation it may be a reason handed back from recall: it stays with the conversation it is known from.
+      const same = said.findLast((x) => x.field === field && (from === null || x.from === from) && JSON.stringify(x.rows) === JSON.stringify(now.rows));
+      if (same) now.from = same.from;
+      if (same && same.at >= at) continue;
+      if (same) said.splice(said.indexOf(same), 1);
+      said.push(now);
+      changed = true;
+    }
+    if (!changed) return;
+    if (this.sql.exec(`DELETE FROM atom_values WHERE atom_id = ? AND field = '${REASONS_BY}' RETURNING pos`, id).toArray().length) {
       this.sql.exec(`UPDATE atom_values SET field = '${AGENT}' || field WHERE atom_id = ? AND field IN (SELECT value FROM json_each(?))`, id, REASON_LIST);
-      this.sql.exec(`DELETE FROM atom_values WHERE atom_id = ? AND field = '${REASONS_BY}'`, id);
-      for (const f of REASONS) has.delete(f);
     }
-    const added = given.filter((v) => !has.has(v.field));
-    if (!added.length) return;
-    for (const v of this.fieldRows(added, {}, b.now)) {
-      this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, v.field, v.pos, v.vocab, v.num, v.text);
+    this.tellReasons(id, said);
+  }
+
+  /** Every reason the person gave for an atom. One it was written with has the time and the conversation of the atom. */
+  private said(id: string): Said[] {
+    const rows = this.rows("SELECT field, pos, vocab_id AS vocab, num, text FROM atom_values WHERE atom_id = ? ORDER BY field, pos", id) as unknown as FieldRow[];
+    const said = rows.filter((v) => v.field === REASONS_SAID).map((v) => ({ ...(JSON.parse(v.text!) as Omit<Said, "at">), at: v.num! }));
+    const atom = this.rows("SELECT trust, occurred_at, episode_id FROM atoms WHERE id = ?", id)[0]!;
+    if (atom.trust !== "user_explicit" || rows.some((v) => v.field === REASONS_BY)) return said;
+    const added = new Map(rows.filter((v) => v.field === REASONS_FROM).map((v) => v.text!.split(" ") as [string, string]));
+    const logged = new Set(said.map((x) => x.field));
+    for (const field of REASONS) {
+      const own = rows.filter((v) => v.field === field).map(({ field: _, ...v }) => v);
+      if (!own.length || logged.has(field)) continue;
+      said.push({ field, from: added.get(field) ?? (atom.episode_id as string | null), at: Number(atom.occurred_at), rows: own });
     }
-    const from = b.episode ?? b.read;
-    if (from !== undefined) {
-      let pos = Number(this.rows(`SELECT COALESCE(MAX(pos), -1) + 1 AS n FROM atom_values WHERE atom_id = ? AND field = '${REASONS_FROM}'`, id)[0]!.n);
-      for (const f of new Set(added.map((v) => v.field))) this.sql.exec(`INSERT INTO atom_values (atom_id, field, pos, text) VALUES (?, '${REASONS_FROM}', ?, ?)`, id, pos++, `${f} ${from}`);
+    return said;
+  }
+
+  /** Writes the person's reasons into the atom, the newest of each field as the one that is told. Without any, an agent's take their place again. */
+  private tellReasons(id: string, said: Said[]): void {
+    this.sql.exec(
+      `DELETE FROM atom_values WHERE atom_id = ?1 AND (field IN ('${REASONS_SAID}', '${REASONS_FROM}') OR field IN (SELECT value FROM json_each(?2)) OR field IN (SELECT '${EARLIER}' || value FROM json_each(?2)))`,
+      id, REASON_LIST,
+    );
+    const put = (field: string, pos: number, v: Omit<FieldRow, "field" | "pos">) =>
+      this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, field, pos, v.vocab, v.num, v.text);
+    for (const field of REASONS) {
+      // Of two said at the same time the one that came in later counts: the sort keeps their order.
+      const own = said.filter((x) => x.field === field).sort((x, y) => x.at - y.at);
+      const newest = own.at(-1);
+      if (!newest) continue;
+      for (const v of newest.rows) put(field, v.pos, v);
+      const shown = new Set([JSON.stringify(newest.rows)]);
+      let pos = 0;
+      for (const x of own) {
+        const key = JSON.stringify(x.rows);
+        if (shown.has(key)) continue;
+        shown.add(key);
+        for (const v of x.rows) put(`${EARLIER}${field}`, pos++, v);
+      }
+    }
+    said.forEach(({ at, ...x }, i) => put(REASONS_SAID, i, { vocab: null, num: at, text: JSON.stringify(x) }));
+    if (!said.length) {
+      this.sql.exec(`UPDATE atom_values SET field = substr(field, ${AGENT.length + 1}) WHERE atom_id = ? AND field IN (SELECT '${AGENT}' || value FROM json_each(?))`, id, REASON_LIST);
+      this.markReasons(id);
     }
     // It may have only repeated its note until now.
     this.sql.exec("UPDATE atoms SET embedded = 0 WHERE id = ? AND embedded = 2", id);
     this.rechain(id);
   }
 
-  /** Takes out the reasons that came from forgotten conversations. An agent's reasons take their place again. */
+  /** Takes out the reasons that came from forgotten conversations. */
   private dropReasonsFrom(sources: string[]): void {
-    // What an atom was written with came from its first conversation. Another one keeps the claim, not these reasons.
-    for (const r of this.rows("SELECT id FROM atoms WHERE episode_id IN (SELECT value FROM json_each(?))", JSON.stringify(sources))) {
-      const id = String(r.id);
-      const gone = this.rows(
-        `DELETE FROM atom_values WHERE atom_id = ?1 AND (field = '${REASONS_BY}' OR field IN (SELECT '${AGENT}' || value FROM json_each(?2)) OR (field IN (SELECT value FROM json_each(?2))
-           AND NOT EXISTS (SELECT 1 FROM atom_values f WHERE f.atom_id = ?1 AND f.field = '${REASONS_FROM}' AND substr(f.text, 1, instr(f.text, ' ') - 1) = atom_values.field))) RETURNING field`,
-        id, REASON_LIST,
-      );
-      if (gone.length) this.rechain(id);
-    }
+    const gone = new Set(sources);
     for (const r of this.rows(
-      `SELECT atom_id AS id, pos, text FROM atom_values WHERE field = '${REASONS_FROM}' AND substr(text, instr(text, ' ') + 1) IN (SELECT value FROM json_each(?))`,
-      JSON.stringify(sources),
+      `SELECT a.id, a.episode_id AS episode FROM atoms a WHERE EXISTS (SELECT 1 FROM atom_values v WHERE v.atom_id = a.id AND v.field IN (SELECT value FROM json_each(?2)))
+         AND (a.episode_id IN (SELECT value FROM json_each(?1)) OR EXISTS (SELECT 1 FROM atom_values v WHERE v.atom_id = a.id AND (
+           (v.field = '${REASONS_SAID}' AND json_extract(v.text, '$.from') IN (SELECT value FROM json_each(?1)))
+           OR (v.field = '${REASONS_FROM}' AND substr(v.text, instr(v.text, ' ') + 1) IN (SELECT value FROM json_each(?1))))))`,
+      JSON.stringify(sources), REASON_LIST,
     )) {
       const id = String(r.id);
-      this.sql.exec("DELETE FROM atom_values WHERE atom_id = ?1 AND (field = ?2 OR (field = ?3 AND pos = ?4))", id, String(r.text).split(" ")[0]!, REASONS_FROM, Number(r.pos));
-      if (!this.rows("SELECT 1 AS x FROM atom_values WHERE atom_id = ? AND field IN (SELECT value FROM json_each(?))", id, REASON_LIST).length) {
-        this.sql.exec(`UPDATE atom_values SET field = substr(field, ${AGENT.length + 1}) WHERE atom_id = ? AND field IN (SELECT '${AGENT}' || value FROM json_each(?))`, id, REASON_LIST);
-        this.markReasons(id);
+      const said = this.said(id).filter((x) => x.from === null || !gone.has(x.from));
+      // An agent's reasons came with the first conversation. Another one keeps the claim, not them.
+      if (gone.has(String(r.episode))) {
+        this.sql.exec(`DELETE FROM atom_values WHERE atom_id = ?1 AND (field = '${REASONS_BY}' OR field IN (SELECT '${AGENT}' || value FROM json_each(?2)))`, id, REASON_LIST);
       }
-      this.rechain(id);
+      this.tellReasons(id, said);
     }
   }
 
@@ -723,7 +772,7 @@ export class AtomStore {
     const fields = new Map<string, Record<string, unknown[]>>();
     for (const v of this.rows(
       `SELECT x.atom_id, x.field, x.num, x.text, v.text AS name FROM atom_values x LEFT JOIN vocab v ON v.id = x.vocab_id
-       WHERE x.atom_id IN (SELECT value FROM json_each(?)) AND x.field NOT IN ('holder', 'machine', 'agent', '${REASONS_FROM}') ORDER BY x.atom_id, x.field, x.pos`,
+       WHERE x.atom_id IN (SELECT value FROM json_each(?)) AND x.field NOT IN ('holder', 'machine', 'agent', '${REASONS_SAID}', '${REASONS_FROM}') ORDER BY x.atom_id, x.field, x.pos`,
       ids,
     )) {
       const own = fields.get(String(v.atom_id)) ?? {};
