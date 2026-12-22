@@ -136,8 +136,8 @@ export const MAX_FOLDER_PAGE_CHARS = 1_000_000;
 const MAX_PATH_CHARS = 300;
 
 const FRONT_MATTER = /^---\n([\s\S]*?)\n(?:---|\.\.\.)\n?/;
-/** Takes the whole line: a pattern that also cut quotes and spaces off took half a minute for 4,000 spaces. */
-const FRONT_DATE = /^(?:date|created|updated):\s*(\S[^\n]*)$/im;
+/** Takes the whole value, quotes and trailing spaces included: a pattern that also cut quotes and spaces off took half a minute for 4,000 spaces. */
+const FRONT_DATE = /^(?:date|created|updated):\s*(?=\S)(["']?[^"'\n]+(?:["'][^\S\n]*)?)$/im;
 const NAME_DATE = /(?:^|[^0-9])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![0-9])/;
 
 /** A file path as the person sees it: forward slashes, no leading "./" or "/", no control characters. */
