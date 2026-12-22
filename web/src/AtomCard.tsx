@@ -2,7 +2,7 @@
 import { TRUST_COLOR } from "./colors";
 import type { Atom } from "./types";
 
-const RELATION: Record<string, { out: string; in: string }> = {
+export const RELATION: Record<string, { out: string; in: string }> = {
   because: { out: "because of", in: "the cause of" },
   supports: { out: "a reason for", in: "rests on" },
   led_to: { out: "led to", in: "came from" },
