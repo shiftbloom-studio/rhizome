@@ -1,0 +1,48 @@
+{
+  "name": "rhizome-memory",
+  "version": "0.3.1",
+  "description": "Saves your Claude Code sessions to rhizome, your long-term memory, and the claims worth keeping as atoms.",
+  "author": {
+    "name": "shiftbloom studio",
+    "email": "hi@shiftbloom.studio"
+  },
+  "license": "MIT",
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "rhizome URL",
+      "description": "Base URL of your rhizome, without /mcp.",
+      "default": ""
+    },
+    "api_key": {
+      "type": "string",
+      "title": "rhizome API key",
+      "description": "Client API key with write access to its agent scope. Stored in the system credential store.",
+      "sensitive": true
+    },
+    "project": {
+      "type": "string",
+      "title": "Project slug (optional)",
+      "description": "Write to project:<slug> instead of the agent's own scope. Leave empty for the default.",
+      "default": ""
+    },
+    "save_every_turn": {
+      "type": "boolean",
+      "title": "Save after every turn",
+      "description": "Also save after each reply, not only when the session ends. Uses more of the daily extraction limit, and with atoms a model call per turn.",
+      "default": false
+    },
+    "atoms": {
+      "type": "boolean",
+      "title": "Record atoms",
+      "description": "When your rhizome takes atoms, have Claude write them in the background. Most saves then cost a model call on your own Claude plan or API key. Off: sessions are saved without atoms.",
+      "default": true
+    },
+    "atoms_model": {
+      "type": "string",
+      "title": "Model for atoms",
+      "description": "The Claude model that writes the atoms. Empty for sonnet.",
+      "default": ""
+    }
+  }
+}

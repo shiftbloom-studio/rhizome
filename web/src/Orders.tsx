@@ -1,69 +1,28 @@
 // SPDX-License-Identifier: MIT
-// Standing orders: rules the person gave once, checked before an agent's tool call
-// where a hook asks rhizome. Hidden while STANDING_ORDERS is off.
-import { useCallback, useEffect, useState } from "react";
+// Standing orders in the side panel: how many rules are on, what an agent proposed, and the way to the
+// panel where the person writes them (Rules.tsx). Hidden while STANDING_ORDERS is off.
+import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { StandingOrder } from "./types";
 
-export function Orders({ onNotice }: { onNotice: (msg: string) => void }) {
+export function Orders({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const [orders, setOrders] = useState<StandingOrder[] | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setOrders((await api.orders()).orders);
-    } catch {
-      setOrders(null); // off on this server
-    }
-  }, []);
-
+  // Read again when the panel closes: the rules may have changed in it.
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!open) api.orders().then((r) => setOrders(r.orders), () => setOrders(null));
+  }, [open]);
 
-  if (!orders) return null;
-
-  const run = async (what: Promise<unknown>, done: string) => {
-    try {
-      await what;
-      onNotice(done);
-      await load();
-    } catch (err) {
-      onNotice(String((err as Error).message));
-    }
-  };
-  const proposed = orders.filter((o) => o.state === "proposed").length;
-
+  const on = orders?.filter((o) => o.state === "active").length ?? 0;
+  const proposed = orders?.filter((o) => o.state === "proposed").length ?? 0;
   return (
     <section>
-      <h2 className="label">standing orders</h2>
-      <p className="muted small">Your rules for every agent. Where an agent's hook asks rhizome, a call that breaks one is stopped before it runs.</p>
-      {proposed > 0 && <p className="label red">{proposed} proposed by an agent · not checked yet</p>}
-      {orders.length === 0 ? (
-        <p className="muted small">None yet. Tell an agent a rule and ask it to keep it as a standing order.</p>
-      ) : (
-        <ul className="walls">
-          {orders.map((o) => (
-            <li key={o.id}>
-              <div className="order-says">{o.says}</div>
-              <div className="wall-head">
-                <span className="label">
-                  {o.action} · {o.scope} · {o.state}
-                  {o.strikes ? ` · stopped ${o.strikes}` : ""}
-                </span>
-                <span>
-                  {o.state === "active" ? (
-                    <button type="button" className="link" onClick={() => void run(api.setOrderState(o.id, "disabled"), "Order disabled.")}>Disable</button>
-                  ) : (
-                    <button type="button" className="link" onClick={() => void run(api.setOrderState(o.id, "active"), "Order active.")}>Activate</button>
-                  )}
-                  {" · "}
-                  <button type="button" className="link" onClick={() => void run(api.deleteOrder(o.id), "Order deleted.")}>Delete</button>
-                </span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
+      <h2 className="label">your rules for agents</h2>
+      <p className="muted small">
+        Say what no agent may do. Where an agent's hook asks rhizome, a call that breaks a rule is stopped before it runs.
+        {on > 0 && ` ${on} ${on === 1 ? "rule is" : "rules are"} on.`}
+      </p>
+      {proposed > 0 && <p className="label red">{proposed} proposed by an agent · not on yet</p>}
+      <button type="button" className="btn ghost" aria-pressed={open} onClick={onToggle}>{open ? "Close the rules" : orders?.length ? "Open your rules" : "Write a rule"}</button>
     </section>
   );
 }

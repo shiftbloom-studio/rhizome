@@ -10,6 +10,10 @@
 // exchange and the exam a new dreamer sits. src/memory-object.ts stores thoughts
 // and runs the jobs that wait for them; src/compute.ts is the HTTP side.
 
+import { BACKFILL_HEAD } from "./atom-backfill";
+import { RELATE_PROMPT } from "./atom-relations";
+import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, typedWords } from "./atom-extract";
+import { DEFAULT_REGISTRY, effectiveRegistry } from "./atoms";
 import { DREAM_PROMPT, dreamInput, planDream, type DreamNote } from "./dreaming";
 import { modelsOff } from "./env";
 import { sha256Hex } from "./ids";
@@ -141,7 +145,12 @@ export function callForDreamer<T extends { thinking: boolean }>(system: string, 
 
 /** The system prompt a thought carries for a call of a job: the dreamer's variant where there is one. */
 export function promptForDreamer(system: string): string {
-  return system === EXTRACTION_PROMPT ? DREAMER_EXTRACTION_PROMPT : system;
+  return system.startsWith(EXTRACTION_PROMPT) ? DREAMER_EXTRACTION_PROMPT + system.slice(EXTRACTION_PROMPT.length) : system;
+}
+
+/** Whether the call asks for the fields of atoms, with facts (src/atom-extract.ts) or for older notes (src/atom-backfill.ts). Only a dreamer that passed that question of the exam is given it. */
+export function asksForAtoms(system: string): boolean {
+  return [EXTRACTION_PROMPT, DREAMER_EXTRACTION_PROMPT, BACKFILL_HEAD].some((p) => system.length > p.length && system.startsWith(p));
 }
 
 const CLASS_OF_PROMPT = new Map<string, WorkClass>([
@@ -154,11 +163,12 @@ const CLASS_OF_PROMPT = new Map<string, WorkClass>([
   [DISPUTE_PROMPT, "settle"],
   [NOTE_ENTITIES_PROMPT, "entities"],
   [DREAM_PROMPT, "dream"],
+  [RELATE_PROMPT, "dream"],
 ]);
 
 /** The class of a model call, from its system prompt. Null for a prompt no dreamer is asked. */
 export function classOfPrompt(system: string): WorkClass | null {
-  return CLASS_OF_PROMPT.get(system) ?? null;
+  return CLASS_OF_PROMPT.get(system) ?? (system.startsWith(BACKFILL_HEAD) ? "dream" : asksForAtoms(system) ? "extract" : null);
 }
 
 /** How the answer is wanted: a JSON object as the whole answer, with or without reasoning. */
@@ -166,6 +176,8 @@ export interface ThoughtExtra {
   json: boolean;
   thinking: boolean;
   temperature: number;
+  /** Set for a call that asks for the fields of atoms (`asksForAtoms`). */
+  atoms?: true;
 }
 
 /** Content key of a call: the same call always has the same key, any other call another one. */
@@ -252,6 +264,8 @@ export interface Effect {
 export interface ExamResult {
   state: "pending" | "passed" | "partial" | "failed";
   classes: Record<WorkClass, boolean>;
+  /** Extractions may ask for the fields of atoms too. No class of its own: dreamers in use know the six. */
+  atoms?: boolean;
   note?: string;
 }
 
@@ -336,6 +350,8 @@ export interface ExamCase {
    * that stored results are out of date and dreamers sit the exam again. Absent means 0.
    */
   rev?: number;
+  /** Decides `atoms` of the result, not whether the class is passed. */
+  atoms?: true;
   grade(text: string): string | null;
 }
 
@@ -355,6 +371,12 @@ const tried = (fn: () => string | null): string | null => {
     return "the answer is not the JSON that was asked for";
   }
 };
+
+const EXAM_FIELDS = effectiveRegistry(DEFAULT_REGISTRY);
+const EXAM_TALK = [
+  { role: "user", content: "Let's use Postgres for the booking app, I know it well. And please, no meetings before ten." },
+  { role: "assistant", content: "Fine, Postgres it is. I would also turn on daily backups, they cost next to nothing." },
+];
 
 const EXAM_RECORDS = [
   { content: "The user attended the wedding of Anna and Ben on 14 June 2025.", at: day("2025-06-20") },
@@ -469,6 +491,26 @@ export const EXAM_CASES: ExamCase[] = [
         if (r[1] !== "same") return "did not see two wordings of one preference as the same";
         if (r[2] !== "new") return "related two notes about different things";
         return null;
+      }),
+  },
+  {
+    name: "extract.atoms",
+    cls: "extract",
+    atoms: true,
+    system: promptForDreamer(atomExtractionPrompt(EXAM_FIELDS)),
+    user: episode(EXAM_TALK.map((m) => `[${m.role}] ${m.content}`).join("\n")),
+    maxTokens: ATOM_EXTRACTION_TOKENS,
+    json: true,
+    thinking: false,
+    grade: (text) =>
+      tried(() => {
+        const { facts } = validateExtraction(parseJsonObject(text));
+        if (facts.some((f) => f.trust === "user_explicit" && /backup/i.test(f.statement))) return "gave the assistant's idea to the person";
+        const said = { words: typedWords(EXAM_TALK), at: EXAM_TIME, registry: EXAM_FIELDS };
+        const atoms = facts.flatMap((f) => atomOf(f, said, { from: null, to: null }) ?? []);
+        const chosen = atoms.find((a) => a.saidByUser && /postgres/i.test(a.core.claim));
+        if (!chosen) return "did not quote the person's words for what they decided";
+        return chosen.values.some((v) => v.field === "subject") ? null : "left out what the decision is about";
       }),
   },
   {
@@ -592,17 +634,23 @@ export function examResult(reasons: Record<string, string | null | undefined>): 
   const classes = Object.fromEntries(WORK_CLASSES.map((c) => [c, true])) as Record<WorkClass, boolean>;
   const notes: string[] = [];
   let open = false;
+  let atoms = true;
   for (const c of EXAM_CASES) {
     const reason = reasons[c.name];
     if (reason === undefined) open = true;
     if (reason === null) continue;
+    if (c.atoms) {
+      atoms = false;
+      if (reason !== undefined) notes.push(`atoms: ${reason}`);
+      continue;
+    }
     classes[c.cls] = false;
     if (reason !== undefined) notes.push(`${c.cls}: ${reason}`);
   }
   if (open) return { state: "pending", classes: Object.fromEntries(WORK_CLASSES.map((c) => [c, false])) as Record<WorkClass, boolean> };
   const passed = WORK_CLASSES.filter((c) => classes[c]).length;
   const state = passed === WORK_CLASSES.length ? "passed" : passed === 0 ? "failed" : "partial";
-  return { state, classes, ...(notes.length ? { note: notes.slice(0, 3).join("; ") } : {}) };
+  return { state, classes, atoms: atoms && classes.extract, ...(notes.length ? { note: notes.slice(0, 3).join("; ") } : {}) };
 }
 
 export const EXAM_PENDING: ExamResult = examResult({});

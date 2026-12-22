@@ -127,8 +127,14 @@ function headingText(raw: string): string {
 // A folder of Markdown and text files, brought in by a person (explorer). Every entry of a file
 // becomes a note that names the file it came from and carries the file's date.
 
-/** File types a folder import reads. Everything else in the folder is left out. */
-export const FOLDER_FILE = /\.(md|markdown|mdx|txt|text)$/i;
+/**
+ * File types a folder import takes. Everything else in the folder is left out. PDF, Word and mail
+ * files arrive as the text the browser read out of them (web/src/documents.ts), a long document in
+ * several parts and a mailbox message by message, all under the path of their file.
+ */
+export const FOLDER_FILE = /\.(md|markdown|mdx|txt|text|pdf|docx|eml|mbox)$/i;
+/** Files that hold mail. */
+export const FOREIGN_FILE = /\.(pdf|docx|eml|mbox)$/i;
 /** Files per page of a folder import: a larger folder arrives in several pages. */
 export const MAX_FOLDER_FILES = 50;
 /** Characters per page of a folder import, all files together. */
@@ -136,7 +142,8 @@ export const MAX_FOLDER_PAGE_CHARS = 1_000_000;
 const MAX_PATH_CHARS = 300;
 
 const FRONT_MATTER = /^---\n([\s\S]*?)\n(?:---|\.\.\.)\n?/;
-const FRONT_DATE = /^(?:date|created|updated):\s*["']?([^"'\n]+?)["']?\s*$/im;
+/** Takes the whole value, quotes and trailing spaces included: a pattern that also cut quotes and spaces off took half a minute for 4,000 spaces. */
+const FRONT_DATE = /^(?:date|created|updated):\s*(?=\S)(["']?[^"'\n]+(?:["'][^\S\n]*)?)$/im;
 const NAME_DATE = /(?:^|[^0-9])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![0-9])/;
 
 /** A file path as the person sees it: forward slashes, no leading "./" or "/", no control characters. */
@@ -159,7 +166,7 @@ export function parseFolderFile(path: string, content: string, modified?: number
   if (front) {
     text = text.slice(front[0].length);
     const d = FRONT_DATE.exec(front[1]!);
-    if (d) date = plausible(Date.parse(d[1]!), now);
+    if (d) date = plausible(Date.parse(d[1]!.trim().replace(/^["']|["']$/g, "").trim()), now);
   }
   if (date === null) {
     const n = NAME_DATE.exec(path.split("/").pop() ?? "");

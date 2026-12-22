@@ -2,7 +2,7 @@
 //
 // The write chain: a hash chain over every write to a memory, and a seal per UTC day.
 //
-// Every row that holds memory (a note or excerpt, a summary block, a conversation's
+// Every row that holds memory (a note or excerpt, an atom, a summary block, a conversation's
 // metadata) gets a random salt the first time it is chained. Its leaf is SHA-256 over that
 // salt and the row's fields. The chain itself holds only refs, times, operations and hashes,
 // never memory text. Forgetting a row deletes its salt with it: what is left in the chain
@@ -15,7 +15,7 @@ import { createHash, randomBytes } from "node:crypto";
 /** The `prev` of the first entry and of the first seal. */
 export const ZERO_HASH = "0".repeat(64);
 
-export type ChainKind = "item" | "block" | "episode";
+export type ChainKind = "item" | "block" | "episode" | "atom";
 export type ChainOp = "start" | "present" | "add" | "change" | "delete";
 
 export const CHAIN_OPS: readonly ChainOp[] = ["start", "present", "add", "change", "delete"];
@@ -32,6 +32,11 @@ export const CHAIN_FIELDS: Record<ChainKind, readonly string[]> = {
   ],
   block: ["scope", "label", "value", "description", "char_limit"],
   episode: ["scope", "session_id", "client_id", "agent", "provider", "model", "t_event", "r2_key", "chars"],
+  // `fields` is every value outside the columns, as JSON [field, place, name, number, text] in order (AtomStore.chained).
+  atom: [
+    "scope", "claim", "mode", "holder", "said_by", "source_kind", "trust", "sensitivity", "sphere", "machine", "occurred_at", "precision",
+    "valid_from", "valid_to", "expired_at", "state", "superseded_by", "episode_id", "session", "client_id", "agent", "provider", "producer", "model", "fields",
+  ],
 };
 
 export interface ChainEntry {
@@ -63,15 +68,19 @@ export function newSalt(): string {
 }
 
 /** Fields as they go into a leaf: numbers stay numbers, NULL stays null, everything else is text. */
-function canonical(value: unknown): string | number | null {
+export function canonical(value: unknown): string | number | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" || typeof value === "bigint") return Number(value);
   return String(value);
 }
 
-/** leaf = SHA-256("rhizome.leaf.v1\n" + salt + "\n" + JSON([kind, ...fields])) */
+/**
+ * leaf = SHA-256("rhizome.leaf.v1\n" + salt + "\n" + JSON([kind, ...fields]))
+ * A note somebody else than the holder wrote: SHA-256("rhizome.leaf.v2\n" + salt + "\n" + JSON([kind, ...fields, author])).
+ */
 export function leafHash(salt: string, kind: ChainKind, row: Record<string, unknown>): string {
   const fields = CHAIN_FIELDS[kind].map((f) => canonical(row[f]));
+  if (kind === "item" && row.author != null) return sha256(`rhizome.leaf.v2\n${salt}\n${JSON.stringify([kind, ...fields, String(row.author)])}`);
   return sha256(`rhizome.leaf.v1\n${salt}\n${JSON.stringify([kind, ...fields])}`);
 }
 

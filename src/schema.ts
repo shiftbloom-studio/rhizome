@@ -3,6 +3,57 @@
 // SQLite schema of one person's memory (inside their Durable Object).
 // Migrations run in order and are recorded in `meta.schema_version`.
 
+/**
+ * One clock of the map's spans (migration 23): where a note's time on that clock starts and ends, and
+ * whether it counts there at all. `r` is the row's prefix ("new.", "old." or ""). The same rules in
+ * src/as-of.ts pick the notes themselves.
+ */
+const CLOCKS = {
+  known: {
+    counts: (r: string) => `${r}status != 'archived' AND (${r}status != 'superseded' OR ${r}expired_at IS NOT NULL)`,
+    start: (r: string) => `COALESCE(${r}known_from, ${r}created_at)`,
+    seen: (r: string) => `COALESCE(${r}known_from, ${r}created_at)`,
+    end: (r: string) => `CASE WHEN ${r}status = 'superseded' THEN ${r}expired_at END`,
+    of: ["created_at", "known_from", "expired_at"],
+  },
+  true: {
+    counts: (r: string) => `${r}status != 'archived' AND (${r}status != 'superseded' OR ${r}valid_to IS NOT NULL)`,
+    // No start but an end ("until March") means the start is unknown: before every other time.
+    start: (r: string) => `COALESCE(${r}valid_from, CASE WHEN ${r}valid_to IS NULL THEN ${r}t_event ELSE -9000000000000000 END)`,
+    seen: (r: string) => `COALESCE(${r}valid_from, ${r}t_event)`,
+    end: (r: string) => `${r}valid_to`,
+    of: ["valid_from", "valid_to", "t_event"],
+  },
+};
+function spanTriggers(clock: keyof typeof CLOCKS): string {
+  const c = CLOCKS[clock];
+  // One bucket is 2^31 ms (24.9 days), so the bucket of a time is a shift; 1 << 30 stands for "no end".
+  const cols = (r: string) => `'${clock}', ${r}scope, ${r}topic, COALESCE(${r}note_kind, 'note'), ${r}trust, ${c.start(r)} >> 31, COALESCE(MAX(${c.start(r)}, ${c.end(r)}) >> 31, 1 << 30)`;
+  const add = `INSERT INTO map_spans (clock, scope, topic, kind, source, b_from, b_to, n, t_min, t_max)
+      SELECT ${cols("new.")}, 1, ${c.seen("new.")}, ${c.seen("new.")} WHERE ${c.counts("new.")}
+      ON CONFLICT DO UPDATE SET n = n + 1, t_min = MIN(t_min, excluded.t_min), t_max = MAX(t_max, excluded.t_max);`;
+  const key = `(clock, scope, topic, kind, source, b_from, b_to) = (${cols("old.")})`;
+  const drop = `UPDATE map_spans SET n = n - 1 WHERE ${key} AND ${c.counts("old.")};
+    DELETE FROM map_spans WHERE ${key} AND n <= 0;`;
+  const of = ["scope", "topic", "note_kind", "trust", "status", ...c.of];
+  return `
+  INSERT INTO map_spans (clock, scope, topic, kind, source, b_from, b_to, n, t_min, t_max)
+    SELECT ${cols("")}, COUNT(*), MIN(${c.seen("")}), MAX(${c.seen("")})
+    FROM items WHERE kind = 'note' AND ${c.counts("")} GROUP BY 1, 2, 3, 4, 5, 6, 7;
+  CREATE TRIGGER map_${clock}_ai AFTER INSERT ON items WHEN new.kind = 'note' BEGIN
+    ${add}
+  END;
+  CREATE TRIGGER map_${clock}_ad AFTER DELETE ON items WHEN old.kind = 'note' BEGIN
+    ${drop}
+  END;
+  CREATE TRIGGER map_${clock}_au AFTER UPDATE OF ${of.join(", ")} ON items
+  WHEN new.kind = 'note' AND (${of.slice(0, 4).map((k) => `old.${k} IS NOT new.${k}`).join(" OR ")}
+    OR (${c.counts("old.")}) IS NOT (${c.counts("new.")}) OR ${c.start("old.")} IS NOT ${c.start("new.")} OR ${c.end("old.")} IS NOT ${c.end("new.")}) BEGIN
+    ${drop}
+    ${add}
+  END;`;
+}
+
 export const MIGRATIONS: string[] = [
   // 1: episodes, searchable items, blocks, vector outbox, audit log
   `
@@ -702,6 +753,300 @@ export const MIGRATIONS: string[] = [
   END;
   CREATE TRIGGER chain_episodes_ad AFTER DELETE ON episodes BEGIN
     INSERT INTO chain_pending (key) VALUES ('episode:' || old.id);
+  END;
+  `,
+  // 22: the atom store (src/atoms.ts, docs/atoms.md). Atoms are single claims with typed fields, in
+  // tables of their own beside notes. Core fields are columns; every other field of the registry is
+  // a row in atom_values, so a new field needs no migration. Deleting an atom takes its values, links,
+  // vectors and flips along. Nothing existing changes and nothing is copied.
+  `
+  -- Every registry an atom was written under.
+  CREATE TABLE atom_registry (
+    version    TEXT PRIMARY KEY,
+    json       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  -- Names once: entities, predicates, topics and enum values. A spelling that means the same
+  -- points at the one that is used.
+  CREATE TABLE vocab (
+    id         INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    key        TEXT NOT NULL,             -- comparison form of the name
+    text       TEXT NOT NULL,
+    canonical  INTEGER,                   -- NULL: this one is used itself
+    model      TEXT,
+    vec        BLOB,                      -- int8
+    created_at INTEGER NOT NULL,
+    UNIQUE (kind, key)
+  );
+  CREATE INDEX vocab_canonical ON vocab (canonical) WHERE canonical IS NOT NULL;
+
+  -- The context atoms were observed in, once per combination of the registry's context slots.
+  CREATE TABLE contexts (
+    id         INTEGER PRIMARY KEY,
+    slots      TEXT NOT NULL UNIQUE,      -- JSON, keys sorted
+    coarse     TEXT NOT NULL,             -- JSON of the coarse slots only
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX contexts_coarse ON contexts (coarse);
+
+  CREATE TABLE atoms (
+    seq           INTEGER PRIMARY KEY,
+    id            TEXT NOT NULL UNIQUE,   -- atom_...
+    scope         TEXT NOT NULL,
+    claim         TEXT NOT NULL,
+    claim_key     TEXT NOT NULL,          -- hash of the claim's comparison form, to find repeats
+    mode          TEXT NOT NULL,
+    holder        TEXT NOT NULL,          -- user, agent or a name
+    said_by       TEXT NOT NULL,
+    source_kind   TEXT NOT NULL,
+    trust         TEXT NOT NULL,
+    sensitivity   TEXT NOT NULL,
+    sphere        TEXT NOT NULL,
+    machine       TEXT,
+    occurred_at   INTEGER NOT NULL,
+    precision     TEXT NOT NULL,
+    valid_from    INTEGER,
+    valid_to      INTEGER,
+    recorded_at   INTEGER NOT NULL,
+    expired_at    INTEGER,                -- when memory stopped treating it as current
+    state         TEXT NOT NULL DEFAULT 'active', -- active | superseded | archived
+    superseded_by TEXT,
+    episode_id    TEXT,
+    session       TEXT,
+    client_id     TEXT NOT NULL,
+    agent         TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    producer      TEXT NOT NULL,          -- agent | extraction | backfill | dreaming
+    model         TEXT,
+    prompt        TEXT,                   -- version of the prompt that produced it
+    registry      TEXT NOT NULL,          -- atom_registry.version
+    context_id    INTEGER,
+    core_id       TEXT,
+    pole          TEXT,                   -- + | -, NULL: takes no side
+    embedded      INTEGER NOT NULL DEFAULT 0, -- 1: atom_vectors has its vectors of the current model
+    importance    REAL NOT NULL DEFAULT 0.5,
+    confirmations INTEGER NOT NULL DEFAULT 1,
+    access_count  INTEGER NOT NULL DEFAULT 0,
+    last_accessed INTEGER
+  );
+  CREATE INDEX atoms_scope ON atoms (scope, state, occurred_at DESC);
+  CREATE INDEX atoms_claim ON atoms (scope, claim_key);
+  CREATE INDEX atoms_mode ON atoms (mode, occurred_at);
+  CREATE INDEX atoms_core ON atoms (core_id, seq) WHERE core_id IS NOT NULL;
+  CREATE INDEX atoms_episode ON atoms (episode_id) WHERE episode_id IS NOT NULL;
+  CREATE INDEX atoms_unembedded ON atoms (seq) WHERE embedded = 0;
+  CREATE INDEX atoms_context ON atoms (context_id);
+  CREATE INDEX atoms_superseded ON atoms (superseded_by) WHERE superseded_by IS NOT NULL;
+
+  CREATE VIRTUAL TABLE atoms_fts USING fts5 (
+    claim,
+    content = 'atoms',
+    content_rowid = 'seq',
+    tokenize = 'unicode61 remove_diacritics 2'
+  );
+  CREATE TRIGGER atoms_ai AFTER INSERT ON atoms BEGIN
+    INSERT INTO atoms_fts (rowid, claim) VALUES (new.seq, new.claim);
+  END;
+  CREATE TRIGGER atoms_au AFTER UPDATE OF claim ON atoms BEGIN
+    INSERT INTO atoms_fts (atoms_fts, rowid, claim) VALUES ('delete', old.seq, old.claim);
+    INSERT INTO atoms_fts (rowid, claim) VALUES (new.seq, new.claim);
+  END;
+
+  -- Every field outside the core, and the core fields that are names (holder, machine, agent): a name (vocab), a number (times are ms) or a text. A reference
+  -- has its type in vocab_id and its id in text.
+  CREATE TABLE atom_values (
+    atom_id  TEXT NOT NULL,
+    field    TEXT NOT NULL,
+    pos      INTEGER NOT NULL,
+    vocab_id INTEGER,
+    num      REAL,
+    text     TEXT,
+    PRIMARY KEY (atom_id, field, pos)
+  ) WITHOUT ROWID;
+  CREATE INDEX atom_values_name ON atom_values (field, vocab_id, atom_id) WHERE vocab_id IS NOT NULL;
+  CREATE INDEX atom_values_vocab ON atom_values (vocab_id) WHERE vocab_id IS NOT NULL;
+  CREATE INDEX atom_values_num ON atom_values (field, num) WHERE num IS NOT NULL;
+
+  -- Relations. dst is an atom, a note or an episode.
+  CREATE TABLE atom_links (
+    src        TEXT NOT NULL,
+    dst        TEXT NOT NULL,
+    rel        TEXT NOT NULL,
+    weight     REAL NOT NULL DEFAULT 1,
+    set_by     TEXT NOT NULL,             -- agent | server | dreaming
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (src, dst, rel)
+  ) WITHOUT ROWID;
+  CREATE INDEX atom_links_dst ON atom_links (dst, rel);
+
+  CREATE TABLE atom_vectors (
+    atom_id TEXT PRIMARY KEY,
+    model   TEXT NOT NULL,
+    claim   BLOB NOT NULL,                -- int8
+    frame   BLOB                          -- int8, NULL: the atom has no frame
+  );
+
+  -- What claims are about: one row per holder, subject and predicate, with where it stands now.
+  -- It spans scopes, so nothing read from here may be shown without checking the atom's scope.
+  CREATE TABLE cores (
+    id         TEXT PRIMARY KEY,
+    holder     TEXT NOT NULL,
+    subject    INTEGER NOT NULL,          -- vocab.id
+    predicate  INTEGER NOT NULL,          -- vocab.id
+    kind       TEXT NOT NULL,             -- mode of the atom that stands
+    pole       TEXT,
+    object     INTEGER,                   -- vocab.id
+    since      INTEGER,
+    atom_id    TEXT,                      -- the atom that stands
+    flips      INTEGER NOT NULL DEFAULT 0,
+    state      TEXT,                      -- JSON of later folds
+    model      TEXT,                      -- version of the fold
+    created_at INTEGER NOT NULL,
+    UNIQUE (holder, subject, predicate)
+  );
+  CREATE INDEX cores_subject ON cores (subject);
+  CREATE TABLE core_flips (
+    seq         INTEGER PRIMARY KEY,
+    core_id     TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    from_pole   TEXT,
+    to_pole     TEXT,
+    from_object INTEGER,
+    to_object   INTEGER,
+    touch       INTEGER,                  -- touches.seq
+    cause       TEXT NOT NULL,            -- atom | person | dispute
+    atom_id     TEXT,
+    reversible  INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE INDEX core_flips_core ON core_flips (core_id, seq);
+  CREATE INDEX core_flips_atom ON core_flips (atom_id) WHERE atom_id IS NOT NULL;
+
+  CREATE TRIGGER atoms_ad AFTER DELETE ON atoms BEGIN
+    INSERT INTO atoms_fts (atoms_fts, rowid, claim) VALUES ('delete', old.seq, old.claim);
+    DELETE FROM atom_values WHERE atom_id = old.id;
+    DELETE FROM atom_links WHERE src = old.id;
+    DELETE FROM atom_links WHERE dst = old.id;
+    DELETE FROM atom_vectors WHERE atom_id = old.id;
+    DELETE FROM core_flips WHERE atom_id = old.id;
+  END;
+  `,
+  // 23: the map as of any day (src/as-of.ts). known_from says since when a note has its present
+  // wording: a rewrite keeps the earlier wording as a row of its own, and each row then covers its
+  // own time (NULL = since created_at). map_spans counts the notes of each building per clock by the
+  // bucket their time starts and ends in; triggers keep it on every write path, like map_counts.
+  `
+  ALTER TABLE items ADD COLUMN known_from INTEGER;
+  UPDATE items SET known_from = w.at FROM (
+      SELECT l.src AS id, MAX(b.expired_at) AS at FROM links l JOIN items b ON b.id = l.dst WHERE l.kind = 'reworded_from' GROUP BY l.src
+    ) AS w WHERE items.id = w.id;
+  UPDATE items SET known_from = w.at FROM (
+      SELECT l.dst AS id, MAX(b.expired_at) AS at FROM links l JOIN items i ON i.id = l.dst
+        JOIN links o ON o.src = l.src AND o.kind = 'reworded_from' JOIN items b ON b.id = o.dst AND b.expired_at < i.expired_at
+      WHERE l.kind = 'reworded_from' GROUP BY l.dst
+    ) AS w WHERE items.id = w.id;
+  CREATE INDEX items_known ON items (COALESCE(known_from, created_at)) WHERE kind = 'note';
+  CREATE INDEX items_valid_to ON items (valid_to) WHERE kind = 'note' AND valid_to IS NOT NULL;
+  CREATE INDEX links_contradicts ON links (src, dst, created_at) WHERE kind = 'contradicts';
+  CREATE TABLE map_spans (
+    clock  TEXT NOT NULL,                     -- known: when rhizome held the note; true: when the fact held
+    scope  TEXT NOT NULL,
+    topic  TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    source TEXT NOT NULL,
+    b_from INTEGER NOT NULL,                  -- bucket of the start: milliseconds >> 31
+    b_to   INTEGER NOT NULL,                  -- bucket of the end; 1 << 30 = no end
+    n      INTEGER NOT NULL,
+    t_min  INTEGER NOT NULL,                  -- earliest and latest start
+    t_max  INTEGER NOT NULL,
+    PRIMARY KEY (clock, scope, topic, kind, source, b_from, b_to)
+  ) WITHOUT ROWID;
+  ` + spanTriggers("known") + spanTriggers("true"),
+  // 24: the author of a note, once a memory can hold notes somebody else wrote. NULL is the holder,
+  // so every existing row is right as it stands. Set on insert and never changed. `people` keeps the
+  // names of foreign authors, so a name outlives the account; it goes with the author's last note.
+  `
+  ALTER TABLE items ADD COLUMN author TEXT;
+  CREATE INDEX items_author ON items (author) WHERE author IS NOT NULL;
+  CREATE TABLE people (
+    id   TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+  );
+  CREATE TRIGGER items_author_ad AFTER DELETE ON items WHEN old.author IS NOT NULL BEGIN
+    DELETE FROM people WHERE id = old.author AND NOT EXISTS (SELECT 1 FROM items WHERE author = old.author);
+  END;
+  `,
+  // 25: the notes in the person's own hand (saidBy: typed in the explorer, or from a folder they brought
+  // in), so the map counts them per building without reading the agents' notes.
+  `
+  CREATE INDEX items_said ON items (scope, topic, note_kind, origin)
+    WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*';
+  `,
+  // 26: the guest list of a memory (src/guest.ts, docs/sharing.md): who may read which project until
+  // when. The control database holds the same share; a read needs both. `wanted` is the scope a loop
+  // was meant for when a wall kept it in its project: such a loop is personal. For loops from before,
+  // the walls of today are the only sign, so an open one in a walled project counts as personal.
+  // `withheld` keeps notes closed to guests whose tie to a held note is gone (MemoryObject.keepWithheld).
+  `
+  CREATE TABLE guests (
+    share     TEXT PRIMARY KEY,
+    guest     TEXT NOT NULL,
+    scope     TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at   INTEGER NOT NULL,
+    ended_at  INTEGER
+  );
+  CREATE TABLE withheld (
+    item_id TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+  ALTER TABLE loops ADD COLUMN wanted TEXT;
+  UPDATE loops SET wanted = '?' WHERE scope IN (SELECT scope FROM walls);
+  CREATE INDEX audit_guests ON audit (at) WHERE substr(client_id, 1, 6) = 'guest:';
+  `,
+  // 27: atoms in the touch log (src/touches.ts) and the write chain (src/chain.ts), the same way as
+  // notes. Atoms that exist already are queued for the chain as "present", like every row was when the
+  // chain began; the touch log starts today for them. An atom's fields are written with it and never
+  // changed, so the trigger on atoms covers them too.
+  `
+  CREATE TRIGGER touches_atom_write AFTER INSERT ON atoms BEGIN
+    INSERT INTO touches (at, item_id, kind, scope, client_id, agent, provider, session, via)
+    VALUES (new.recorded_at, new.id, 'write', new.scope, new.client_id, new.agent, new.provider, new.session, new.producer);
+  END;
+  CREATE TRIGGER touches_atom_update AFTER UPDATE ON atoms WHEN old.claim IS NOT new.claim OR old.state IS NOT new.state
+    OR old.scope IS NOT new.scope OR old.expired_at IS NOT new.expired_at OR old.valid_to IS NOT new.valid_to BEGIN
+    INSERT INTO touches (at, item_id, kind, scope, via)
+    VALUES (CASE WHEN new.expired_at IS NOT old.expired_at AND new.expired_at IS NOT NULL THEN new.expired_at
+                 ELSE CAST(unixepoch('subsec') * 1000 AS INTEGER) END,
+            new.id, 'update', new.scope, new.state);
+  END;
+  CREATE TRIGGER touches_atom_forget AFTER DELETE ON atoms BEGIN
+    DELETE FROM touches WHERE item_id = old.id;
+  END;
+  INSERT INTO chain_pending (key, base) SELECT 'atom:' || id, 1 FROM atoms ORDER BY seq;
+  CREATE TRIGGER chain_atoms_ai AFTER INSERT ON atoms BEGIN
+    INSERT INTO chain_pending (key) VALUES ('atom:' || new.id);
+  END;
+  CREATE TRIGGER chain_atoms_au AFTER UPDATE ON atoms WHEN old.scope IS NOT new.scope OR old.claim IS NOT new.claim OR old.mode IS NOT new.mode OR old.holder IS NOT new.holder OR old.said_by IS NOT new.said_by OR old.source_kind IS NOT new.source_kind OR old.trust IS NOT new.trust OR old.sensitivity IS NOT new.sensitivity OR old.sphere IS NOT new.sphere OR old.machine IS NOT new.machine OR old.occurred_at IS NOT new.occurred_at OR old.precision IS NOT new.precision OR old.valid_from IS NOT new.valid_from OR old.valid_to IS NOT new.valid_to OR old.expired_at IS NOT new.expired_at OR old.state IS NOT new.state OR old.superseded_by IS NOT new.superseded_by OR old.episode_id IS NOT new.episode_id OR old.session IS NOT new.session OR old.client_id IS NOT new.client_id OR old.agent IS NOT new.agent OR old.provider IS NOT new.provider OR old.producer IS NOT new.producer OR old.model IS NOT new.model BEGIN
+    INSERT INTO chain_pending (key) VALUES ('atom:' || new.id);
+  END;
+  CREATE TRIGGER chain_atoms_ad AFTER DELETE ON atoms BEGIN
+    INSERT INTO chain_pending (key) VALUES ('atom:' || old.id);
+  END;
+  `,
+  // 28: the handover walk (src/walk.ts, docs/sharing.md): which notes a colleague marked as read or skipped in a
+  // project that is open to them. A guest writes this table and nothing else. A forgotten note takes its marks along.
+  `
+  CREATE TABLE walk_marks (
+    share   TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    mark    TEXT NOT NULL CHECK (mark IN ('read', 'skipped')),
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (share, item_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX walk_marks_item ON walk_marks (item_id);
+  CREATE TRIGGER walk_forget AFTER DELETE ON items BEGIN
+    DELETE FROM walk_marks WHERE item_id = old.id;
   END;
   `,
 ];

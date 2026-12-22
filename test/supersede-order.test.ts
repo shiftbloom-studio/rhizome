@@ -19,7 +19,7 @@ const day = (s: string) => Date.parse(`${s}T12:00:00Z`);
 const model =
   (trust: { march: string; april: string }): Script =>
   (system, user) => {
-    if (system !== EXTRACTION_PROMPT) return "{}";
+    if (!system.startsWith(EXTRACTION_PROMPT)) return "{}";
     const [episode, memory = ""] = user.split("\n\nRelated memory:\n");
     const march = /15 March/.test(episode!);
     const i = memory.split("\n").findIndex((l) => /final files are due/.test(l));

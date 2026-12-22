@@ -82,6 +82,9 @@ class LocalStorage {
     }
   }
 
+  /** Every statement is on disk when it returns. */
+  async sync(): Promise<void> {}
+
   async getAlarm(): Promise<number | null> {
     return this.storedAlarm();
   }
@@ -206,10 +209,16 @@ export class LocalNamespace<E, T extends { alarm?: () => Promise<void> }> {
   async resumeAll(): Promise<number> {
     let n = 0;
     for (const f of readdirSync(this.dir).filter((x) => x.endsWith(".sqlite"))) {
-      const entry = this.open(decodeURIComponent(f.slice(0, -".sqlite".length)));
-      await entry.ready;
-      await entry.storage.resume();
-      n++;
+      const name = decodeURIComponent(f.slice(0, -".sqlite".length));
+      // One memory that does not start must not keep the server, and everyone else's memory, down.
+      try {
+        const entry = this.open(name);
+        await entry.ready;
+        await entry.storage.resume();
+        n++;
+      } catch (e) {
+        console.error(`memory store ${name} does not open:`, e);
+      }
     }
     return n;
   }
@@ -233,9 +242,12 @@ export class LocalNamespace<E, T extends { alarm?: () => Promise<void> }> {
     const state = {
       storage,
       id: this.idFromName(name),
-      blockConcurrencyWhile: async <R>(fn: () => Promise<R> | R): Promise<R> => {
+      blockConcurrencyWhile: <R>(fn: () => Promise<R> | R): Promise<R> => {
         const p = Promise.resolve().then(fn);
         ready = p.then(() => undefined);
+        // An object that does not start fails every call made to it, not the whole server.
+        ready.catch(() => {});
+        p.catch(() => {});
         return p;
       },
       waitUntil: (p: Promise<unknown>) => void p.catch((e) => console.error(e)),
@@ -253,6 +265,12 @@ export class LocalNamespace<E, T extends { alarm?: () => Promise<void> }> {
     });
     const entry = { instance, storage, ready: Promise.resolve().then(() => ready), stub };
     this.live.set(name, entry);
+    // Like Durable Objects: an object that failed to start is dropped, and the next call starts it again.
+    entry.ready.catch(() => {
+      if (this.live.get(name) !== entry) return;
+      this.live.delete(name);
+      storage.close();
+    });
     if (fresh) console.log(`created memory store ${name}`);
     return entry;
   }

@@ -4,12 +4,14 @@
 // MemoryObject. All memory logic lives in the Durable Object.
 
 import { Hono, type Context } from "hono";
-import { authenticate, createClient, createKey, createUser, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
+import { authenticate, createClient, createKey, createUser, grantsProblem, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import { approveLinkChange, needsSecondAdmin, openLinkChanges, requestLinkChange, stopLinkChange, tellPerson } from "./approvals";
 import { companyName, type Env } from "./env";
+import { deletionAnswer, DeletionError, previewInput, runInput } from "./deletion";
+import { isForgetEqual } from "./forget";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
-import { can, isValidScope, isValidSlug, readsEverything, recallScopes, type Client, type Grants } from "./scopes";
+import { can, isValidScope, isValidSlug, readsEverything, readsProjects, recallScopes, type Client, type Grants } from "./scopes";
 import { parseRangeBound } from "./timewindow";
 import { explorer } from "./explorer";
 import { FAVICON, fontCss, fontFile } from "./fonts";
@@ -17,7 +19,10 @@ import { LEGAL_PATHS, legalPage } from "./legal";
 import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
-import { mcpResponse, rpcError } from "./mcp";
+import { atomErrorText, mcpResponse, rpcError } from "./mcp";
+import { loadRegistry } from "./atoms";
+import { atomsEnabled } from "./atom-store";
+import { endShareAsAdmin, listSharesForAdmin, ShareError } from "./shares";
 import { cleanupOAuth, oauth, resourceMetadataUrl } from "./oauth";
 import { authMode, signInProblem } from "./identity";
 import { login } from "./login";
@@ -29,16 +34,16 @@ import { callFromHook, cwdFromHook, HOOK_FORMATS, hookOutput, ordersEnabled, pro
 import { FlagCache } from "./flags";
 import { compute } from "./compute";
 import { oneLine } from "./logline";
+import { memoryOpens } from "./health";
+import { version as VERSION } from "../package.json";
 
 export { MemoryObject } from "./memory-object";
-
-const VERSION = "0.3.0";
 
 type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; auditTarget: string } };
 const app = new Hono<App>();
 
 class HttpError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 413 | 429, message: string) {
+  constructor(public status: 400 | 401 | 403 | 404 | 409 | 413 | 429, message: string) {
     super(message);
   }
 }
@@ -47,13 +52,17 @@ app.onError((err, c) => {
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
   if (err instanceof ForbiddenError) return c.json({ error: err.message }, 403);
   if (err instanceof SuspendedError) return c.json({ error: err.message }, 403);
+  if (err instanceof ShareError) return c.json({ error: err.message }, err.status);
   if (err instanceof StemUnavailable) return c.json({ error: err.message }, 503);
+  if (err instanceof DeletionError) return c.json({ error: err.message }, 400);
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON body" }, 400);
   const message = err instanceof Error ? err.message : String(err);
   // Validation errors thrown inside the Durable Object arrive as plain errors.
   if (/block changed:/.test(message)) return c.json({ error: message }, 409);
   if (/empty|limit is|must be|unknown user|invalid grant/.test(message)) return c.json({ error: message }, 400);
   console.error(err);
+  // Cloudflare stops a memory that computes too long. What it was writing in that moment is rolled back.
+  if (/exceeded its CPU time limit/i.test(message)) return c.json({ error: "this took the server too long and was broken off" }, 503);
   return c.json({ error: "internal error" }, 500);
 });
 
@@ -67,7 +76,9 @@ app.use("*", async (c, next) => {
   await next();
 });
 
-app.get("/v1/health", (c) => c.json({ ok: true, version: VERSION }));
+// 503 when memories do not open (src/health.ts), so uptime checks see an outage that MCP answers with a 200.
+app.get("/v1/health", async (c) =>
+  (await memoryOpens(c.env)) ? c.json({ ok: true, version: VERSION }) : c.json({ ok: false, version: VERSION, error: "the memory does not open" }, 503));
 
 // Public pages: imprint, privacy policy, fonts and icon.
 for (const [path, kind] of Object.entries(LEGAL_PATHS)) app.get(path, (c) => legalPage(kind, c.env));
@@ -116,7 +127,7 @@ app.post("/mcp", async (c) => {
     return rpcError(null, -32700, "parse error");
   }
   const stub = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on" };
+  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
   if (!analyticsHost(c.env)) return mcpResponse(stub, client, raw, VERSION, undefined, opts);
   // Anonymous usage analytics (MCP_ANALYTICS=on): sent after the answer, never in its way.
   const stats: McpStat[] = [];
@@ -273,6 +284,10 @@ admin.post("/users", async (c) => {
 admin.post("/clients", async (c) => {
   const b = await body<{ userId?: string; name?: string; agent?: string; provider?: string; grants?: Grants; label?: string; expiresAt?: number | string }>(c);
   if (!b.userId || !b.agent || !b.provider) throw new HttpError(400, "userId, agent and provider are required");
+  if (b.grants != null) {
+    const problem = grantsProblem(b.grants);
+    if (problem) throw new HttpError(400, problem);
+  }
   const grants = b.grants ? parseGrants(JSON.stringify(b.grants)) : undefined;
   if (grants) for (const p of [...grants.read, ...grants.write]) if (!validGrantPattern(p)) throw new HttpError(400, `invalid grant pattern: ${p}`);
   const created = await createClient(c.env, {
@@ -369,6 +384,37 @@ admin.delete("/users/:id", async (c) => {
   return c.json({ user: { id: row.id, name: row.name }, deletion: await userMemory(c.env, id).startWipe(id, actor) }, 202);
 });
 
+/**
+ * A deletion run in one person's memory (src/deletion.ts, docs/deletion.md): the dry run, the run, its
+ * receipt. The answers carry ids, times and scopes, never text.
+ */
+async function deletionTarget(c: Context<App>): Promise<{ memory: ReturnType<typeof userMemory>; client: Client }> {
+  const id = c.req.param("id")!;
+  const row = await c.env.CONTROL_DB.prepare("SELECT deleting_at FROM users WHERE id = ?").bind(id).first<{ deleting_at: number | null }>();
+  if (!row) throw new HttpError(404, "unknown user");
+  if (row.deleting_at !== null) throw new HttpError(409, "this memory is being deleted");
+  const actor = c.get("admin");
+  const all = ["profile", "project:*", "agent:*"];
+  return { memory: userMemory(c.env, id), client: { id: `admin:${actor.id ?? actor.kind}`, userId: id, name: actor.name, agent: "admin", provider: "rhizome", grants: { read: all, write: all } } };
+}
+
+admin.post("/users/:id/deletions/preview", async (c) => {
+  const input = previewInput(await body(c));
+  const { memory, client } = await deletionTarget(c);
+  return deletionAnswer(await memory.deletionPreview(client, input.select, input.equal, false, input.limit));
+});
+
+admin.post("/users/:id/deletions", async (c) => {
+  const input = runInput(await body(c));
+  const { memory, client } = await deletionTarget(c);
+  return deletionAnswer(await memory.deletionRun(client, input.targets, input.equal, input.hash));
+});
+
+admin.get("/users/:id/deletions/:hash/receipt", async (c) => {
+  const { memory, client } = await deletionTarget(c);
+  return deletionAnswer(await memory.deletionRunReceipt(client, c.req.param("hash")));
+});
+
 /** Where a person's deletion stands: `none`, `deleting` (with its step), or `deleted` once the person is gone. */
 admin.get("/users/:id/deletion", async (c) => {
   const id = c.req.param("id");
@@ -450,6 +496,19 @@ admin.delete("/clients/:id", async (c) => {
   return c.json({ revoked: true });
 });
 
+// Shares between people (src/shares.ts): who opened which project to whom, and ending one. Metadata only; an
+// admin can neither open nor extend nor read a share.
+admin.get("/shares", async (c) => {
+  const limit = c.req.query("limit");
+  if (limit !== undefined && !/^\d{1,4}$/.test(limit)) throw new HttpError(400, "limit must be a number");
+  return c.json(await listSharesForAdmin(c.env, { limit: limit === undefined ? undefined : Number(limit), before: c.req.query("before"), user: c.req.query("user") }));
+});
+
+admin.delete("/shares/:id", async (c) => {
+  if (!(await endShareAsAdmin(c.env, c.get("admin"), c.req.param("id")))) throw new HttpError(404, "no open share with this id");
+  return c.json({ ended: true });
+});
+
 app.route("/v1/admin", admin);
 
 // ------------------------------------------------------------------- memory
@@ -500,12 +559,13 @@ mem.post("/episodes", async (c) => {
 
 mem.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number }>(c);
+  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown; atom?: unknown }>(c);
   const scope = writableScope(client, b.scope);
   const content = str(b.content, "content", 8000)?.trim();
   if (!content) throw new HttpError(400, "content is required");
   if (b.kind && !NOTE_KINDS.includes(b.kind as NoteKind)) throw new HttpError(400, `kind must be one of ${NOTE_KINDS.join(", ")}`);
   if (b.trust && !TRUST_LEVELS.includes(b.trust as Trust)) throw new HttpError(400, `trust must be one of ${TRUST_LEVELS.join(", ")}`);
+  if (b.reasons !== undefined && !(Array.isArray(b.reasons) && b.reasons.every((r) => typeof r === "string"))) throw new HttpError(400, "reasons must be a list of note ids");
   const res = await memory(c).addNote(client, {
     scope,
     content,
@@ -513,8 +573,49 @@ mem.post("/notes", async (c) => {
     trust: b.trust as Trust | undefined,
     model: str(b.model, "model", 200),
     tEvent: parseTime(b.tEvent),
+    reasons: b.reasons as string[] | undefined,
+    ...(b.atom && typeof b.atom === "object" && !Array.isArray(b.atom) ? { atom: b.atom as Record<string, unknown> } : {}),
   });
   return c.json(res, 201);
+});
+
+/** Atoms (docs/atoms.md), all of them or none. Takes the same atoms as the MCP tool record, for hooks and scripts. */
+mem.post("/atoms", async (c) => {
+  if (!atomsEnabled(c.env)) throw new HttpError(404, "atoms are off");
+  const client = c.get("client");
+  const b = await body<{
+    atoms?: unknown;
+    scope?: string;
+    project?: unknown;
+    context?: Record<string, unknown> | null;
+    session?: { id?: unknown; agent?: unknown; model?: unknown } | null;
+    transcript?: { messages?: unknown; text?: unknown } | null;
+  }>(c, 1024 * 1024);
+  if (!Array.isArray(b?.atoms)) throw new HttpError(400, "atoms must be a list");
+  for (const k of ["context", "session", "transcript"] as const) if (b[k] && (typeof b[k] !== "object" || Array.isArray(b[k]))) throw new HttpError(400, `${k} must be an object`);
+  const context = b.context ?? {};
+  const extra = Object.keys(context).find((k) => !["machine", "agent", "project", "repo"].includes(k));
+  if (extra !== undefined) throw new HttpError(400, `context takes machine, agent, project and repo, not ${extra}`);
+  const project = b.project ?? undefined;
+  if (project !== undefined && (typeof project !== "string" || !isValidSlug(project))) throw new HttpError(400, "invalid project");
+  const messages = b.transcript?.messages ?? undefined;
+  if (messages !== undefined && (!Array.isArray(messages) || messages.length > 500 || messages.some((m) => typeof m?.role !== "string" || typeof m?.content !== "string"))) {
+    throw new HttpError(400, "transcript.messages must be a list of at most 500 messages with role and content strings");
+  }
+  const sessionId = str(b.session?.id ?? undefined, "session.id", 200);
+  const res = await memory(c).recordAtoms(client, {
+    atoms: b.atoms,
+    scope: writableScope(client, b.scope ?? (project ? `project:${project}` : undefined)),
+    project,
+    context: { agent: b.session?.agent, ...context },
+    sessionId,
+    model: str(b.session?.model ?? undefined, "session.model", 200),
+    transcript: b.transcript ? { messages: (messages as { role: string; content: string }[] | undefined)?.map((m) => ({ role: m.role.slice(0, 32), content: m.content })), text: str(b.transcript.text ?? undefined, "transcript.text", 500_000) } : undefined,
+    // A hook speaks for an agent's session, which may have been given walled memory without naming itself.
+    track: { conversation: sessionId, window: true },
+  });
+  if (!res.ok) return c.json({ error: atomErrorText(res.errors), errors: res.errors }, 400);
+  return c.json({ atoms: res.atoms, episode: res.episode, walled: res.walled }, 201);
 });
 
 mem.post("/recall", async (c) => {
@@ -639,10 +740,31 @@ mem.get("/episodes/:id", async (c) => {
   return c.json(ep);
 });
 
+// `?equal=keep|delete` says what happens to the same words from another source. Without it FORGET_EQUAL does.
 mem.delete("/items/:id", async (c) => {
-  const res = await memory(c).forget(c.get("client"), c.req.param("id"));
+  const equal = c.req.query("equal");
+  if (equal !== undefined && !isForgetEqual(equal)) throw new HttpError(400, "equal must be keep or delete");
+  const res = await memory(c).forget(c.get("client"), c.req.param("id"), equal);
   if (res.deleted === 0) throw new HttpError(404, "nothing found with this id");
   return c.json(res);
+});
+
+// The receipt of a note, an excerpt or a conversation's record (src/receipts.ts): what the write chain
+// holds about it, or about its deletion. It names other ids of that day, like the chain itself.
+mem.get("/items/:id/receipt", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "a receipt needs read access to every scope (profile, project:*, agent:*)");
+  const res = await memory(c).receipt(client, c.req.param("id"));
+  if ("error" in res) throw new HttpError(res.status, res.error);
+  return c.json(res.receipt);
+});
+
+// Merged notes that have no conversation of their own any more (src/forget.ts), as ids. Read only.
+mem.get("/forget/leftovers", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "leftovers need read access to every scope (profile, project:*, agent:*)");
+  const left = await memory(c).forgetLeftovers(client);
+  return c.json({ counts: { merged: left.merged.length, current: left.current.length, unknown: left.unknown.length }, ...left });
 });
 
 mem.get("/export", async (c) => {
@@ -683,7 +805,10 @@ mem.post("/import", async (c) => {
   return c.json({ scope, added: res.added, skipped: res.skipped }, 201);
 });
 
-mem.get("/stats", async (c) => c.json(await memory(c).stats(c.get("client"))));
+mem.get("/stats", async (c) => {
+  const client = c.get("client");
+  return c.json(readsProjects(client) ? await memory(c).stats(client) : await memory(c).scopeStats(client));
+});
 
 // The write chain (src/chain.ts): hashes over every write, sealed per UTC day. Like the audit
 // section it covers the whole memory, so it needs read access to every scope.
@@ -748,28 +873,38 @@ mem.post("/orders/check", async (c) => {
   if (!call) throw new HttpError(400, "the body must be a hook input with tool_name and tool_input");
   const project = c.req.query("project") ?? projectFromPath(cwdFromHook(input));
   const session = typeof input.session_id === "string" ? input.session_id : typeof input.conversation_id === "string" ? input.conversation_id : undefined;
-  const decision = await memory(c).checkToolCall(client, orderScopes(client, project), call, session);
+  const decision = await memory(c).checkToolCall(client, orderScopes(client, project), call, session, session ? { conversation: session } : undefined);
   return c.json(hookOutput(format, decision));
 });
 
 app.route("/v1/memory", mem);
 app.route("/v1/compute", compute);
 
+const CHECKER_PATHS = ["/check", "/check.html"];
+
 /** The explorer's policy (also in web/public/_headers, which covers everything but the page itself). */
 const EXPLORER_CSP =
   "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * The receipt checker (web/public/check.html) is one file with its script inside, so that it also
+ * works saved to disk. Its policy allows no request at all, and the sandbox gives it an origin of
+ * its own: nothing in a receipt someone opens there can reach the explorer's session.
+ */
+const CHECKER_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-modals allow-downloads";
 
 /**
  * Gives the explorer page a fresh script nonce. Cloudflare's bot detection injects an
  * inline script into HTML and adds the nonce it finds in this header to it, so the
  * policy can stay strict without 'unsafe-inline'. The page's own scripts are files.
  */
-export function withScriptNonce(res: Response): Response {
+export function withScriptNonce(res: Response, path = "/"): Response {
   if (!(res.headers.get("content-type") ?? "").startsWith("text/html")) return res;
   const bytes = crypto.getRandomValues(new Uint8Array(18));
   const nonce = btoa(String.fromCharCode(...bytes));
   const out = new Response(res.body, res);
-  out.headers.set("content-security-policy", EXPLORER_CSP.replace("{nonce}", nonce));
+  out.headers.set("content-security-policy", CHECKER_PATHS.includes(path) ? CHECKER_CSP : EXPLORER_CSP.replace("{nonce}", nonce));
   out.headers.set("cache-control", "no-store");
   return out;
 }
@@ -778,7 +913,7 @@ app.notFound(async (c) => {
   // Everything else is the explorer's single-page app.
   const api = ["/v1/", "/ui/api/", "/oauth/", "/.well-known/", "/auth/"].some((p) => c.req.path.startsWith(p));
   if (c.env.ASSETS && (c.req.method === "GET" || c.req.method === "HEAD") && !api) {
-    return withScriptNonce(await c.env.ASSETS.fetch(c.req.raw));
+    return withScriptNonce(await c.env.ASSETS.fetch(c.req.raw), c.req.path);
   }
   return c.json({ error: "not found" }, 404);
 });

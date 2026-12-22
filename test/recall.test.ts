@@ -43,10 +43,10 @@ describe("recall helpers", () => {
 
   it("parses feature lists", () => {
     expect([...parseFeatures("abstain, diversity,unknown")]).toEqual(["abstain", "diversity"]);
-    expect(parseFeatures("all").size).toBe(7);
+    expect(parseFeatures("all").size).toBe(8);
     // Unset means every step; "none" or an empty list turns them all off.
-    expect(parseFeatures(undefined).size).toBe(7);
-    expect(parseFeatures(null).size).toBe(7);
+    expect(parseFeatures(undefined).size).toBe(8);
+    expect(parseFeatures(null).size).toBe(8);
     expect(parseFeatures("none").size).toBe(0);
     expect(parseFeatures("").size).toBe(0);
     expect(parseFeatures([]).size).toBe(0);
@@ -260,7 +260,7 @@ const grants = { read: ["profile", "project:*", "agent:self"], write: ["profile"
 const claude: Client = { id: "c1", userId: "u1", name: "Claude Code", agent: "claude-code", provider: "anthropic", grants };
 
 function generate(_model: string, system: string, user: string): string {
-  if (system === EXTRACTION_PROMPT && user.includes("EDITOR")) {
+  if (system.startsWith(EXTRACTION_PROMPT) && user.includes("EDITOR")) {
     return JSON.stringify({
       facts: [
         { statement: "The user's favourite editor is Zed.", kind: "preference", scope: "profile", trust: "user_explicit", entities: [] },
@@ -269,13 +269,13 @@ function generate(_model: string, system: string, user: string): string {
       entities: [],
     });
   }
-  if (system === EXTRACTION_PROMPT && user.includes("RATE")) {
+  if (system.startsWith(EXTRACTION_PROMPT) && user.includes("RATE")) {
     return JSON.stringify({
       facts: [{ statement: "The user charges a day rate of 900 euros.", kind: "fact", scope: "profile", trust: "user_explicit", entities: [] }],
       entities: [],
     });
   }
-  if (system === EXTRACTION_PROMPT && user.includes("TABS")) {
+  if (system.startsWith(EXTRACTION_PROMPT) && user.includes("TABS")) {
     return JSON.stringify({
       facts: [{ statement: "The user indents code with tabs, never spaces.", kind: "preference", scope: "profile", trust: "user_explicit", entities: [] }],
       entities: [],

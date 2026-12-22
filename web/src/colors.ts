@@ -9,3 +9,5 @@ export const TRUST_COLOR: Record<string, string> = {
 };
 export const EPISODE_COLOR = "#B9AEB2";
 export const ENTITY_COLOR = "#1A1216";
+/** The rim of a note that is new or reworded since the last visit. Ink: every red already says something else. */
+export const CHANGED_COLOR = "#1A1216";

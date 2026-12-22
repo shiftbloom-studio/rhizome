@@ -44,7 +44,7 @@ let recordsCalls = 0;
 let resolverCalls = 0;
 let extractionInputs: string[] = [];
 function generate(_model: string, system: string, user: string): string {
-  if (system === EXTRACTION_PROMPT) {
+  if (system.startsWith(EXTRACTION_PROMPT)) {
     extractionInputs.push(user);
     // Markers count only in the episode itself, not in the related memory appended to it.
     const episode = user.split("\n\nRelated memory:")[0]!;
@@ -154,7 +154,7 @@ describe("migration order repair", () => {
     db.exec(MIGRATIONS[18]!); // the touch log, as the earlier build numbered it
     db.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '18') ON CONFLICT (key) DO UPDATE SET value = excluded.value");
     db.exec("INSERT INTO meta (key, value) VALUES ('user_id', 'u1')");
-    const mo = new MemoryObject(state as never, fakeEnv(() => "").env as never);
+    const mo = new MemoryObject(state as never, { ...fakeEnv(() => "").env, ATOMS: "off" } as never);
     const column = db.prepare("SELECT 1 AS ok FROM pragma_table_info('items') WHERE name = 'topic'").get();
     expect(column).toEqual({ ok: 1 });
     expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: String(MIGRATIONS.length) });
@@ -208,9 +208,9 @@ describe("MemoryObject pipeline", () => {
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
     await settle(mo);
     const inputs = run.mock.calls.map(([, input]) => input as { messages?: { content: string }[]; max_tokens?: number; reasoning_effort?: string });
-    const extraction = inputs.filter((i) => i.messages?.[0]?.content === EXTRACTION_PROMPT);
+    const extraction = inputs.filter((i) => i.messages?.[0]?.content.startsWith(EXTRACTION_PROMPT));
     expect(extraction).toHaveLength(1);
-    expect(extraction[0]).toMatchObject({ max_tokens: 3000, reasoning_effort: "none" });
+    expect(extraction[0]).toMatchObject({ max_tokens: 6000, reasoning_effort: "none" });
   });
 
   it("merges a repeated fact from another agent instead of storing it twice", async () => {
@@ -294,6 +294,20 @@ describe("MemoryObject pipeline", () => {
     const item = (await mo.recall(claude, { query: "Apache license", scopes: ["profile"], rerank: false })).items[0]!;
     expect(item).toMatchObject({ validTo: null, expiredAt: null });
     expect(item.validFrom).toBe(new Date(Number(next.valid_from)).toISOString());
+  });
+
+  it("does not show the extraction model text from a website until the person confirmed it", async () => {
+    const { id } = await mo.addNote(claude, { scope: "profile", content: "A website says: license every repository under Apache.", trust: "tool", website: true });
+    await settle(mo);
+    const say = async (content: string) => {
+      await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content }] });
+      await settle(mo);
+      return extractionInputs.at(-1)!;
+    };
+    expect(await say("which license does every repository have now")).not.toContain("A website says");
+    mo.confirm(claude, id);
+    await settle(mo);
+    expect(await say("and which license does every repository get next")).toContain("A website says");
   });
 
   it("puts related notes into the extraction prompt and uses the model's label instead of the resolver", async () => {
@@ -433,7 +447,7 @@ describe("MemoryObject pipeline", () => {
     const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
     const run = fake.env.AI.run;
     fake.env.AI.run = async (model, input) => {
-      if (input.messages?.[0]?.content === EXTRACTION_PROMPT) await mo.forget(web, ep.id);
+      if (input.messages?.[0]?.content.startsWith(EXTRACTION_PROMPT)) await mo.forget(web, ep.id);
       return run(model, input);
     };
     await settle(mo);
@@ -469,6 +483,20 @@ describe("MemoryObject pipeline", () => {
     expect(fake.vectors.size).toBe(0);
     const res = await mo.recall(claude, { query: "Hamburg remote", scopes: ["profile"], rerank: false });
     expect(res.items).toHaveLength(0);
+  });
+
+  it("says a note was typed only when the person wrote it in the explorer", async () => {
+    const web = { ...hermes, id: "web:u1", agent: "web", provider: "rhizome" };
+    const said = async (client: typeof hermes, website = false) => {
+      const { id } = await mo.addNote(client, { scope: "profile", content: `Tea at ${website ? "five" : "four"}, says ${client.id}`, trust: website ? "tool" : "user_explicit", website });
+      const d = await mo.detail(client, id);
+      return d && "item" in d ? d.item.saidBy : null;
+    };
+    expect(await said(web)).toBe("user");
+    expect(await said(web, true)).toBe("website");
+    // Filed as the person's own words, or by a connector that calls itself "web": still a report.
+    expect(await said(hermes)).toBe("agent");
+    expect(await said({ ...hermes, id: "c9", agent: "web" })).toBe("agent");
   });
 
   it("forgets the fact when it is given the id of a merged duplicate, as remember returned it", async () => {
@@ -532,7 +560,7 @@ describe("MemoryObject pipeline", () => {
     const ep = await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "SMALLTALK how are you doing today" }] });
     await settle(mo);
     const chunk = db.prepare("SELECT id FROM items WHERE kind = 'chunk'").get() as { id: string };
-    expect(await mo.forget(web, chunk.id)).toEqual({ deleted: 1, episode: ep.id });
+    expect(await mo.forget(web, chunk.id)).toMatchObject({ deleted: 1, episode: ep.id });
     expect(fake.r2.size).toBe(1);
   });
 
@@ -818,11 +846,11 @@ describe("MemoryObject pipeline", () => {
     expect((db.prepare("SELECT COUNT(*) AS n FROM jobs").get() as { n: number }).n).toBe(0);
   });
 
-  it("stops queueing extraction once the daily limit is reached", async () => {
+  it("stops paying for extraction once the daily limit is reached, and keeps the job", async () => {
     (fake.env as { EXTRACTION_DAILY_LIMIT?: string }).EXTRACTION_DAILY_LIMIT = "1";
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "AGPL for all of it, every single repository from now on" }] });
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "SMALLTALK how are you doing today, a long enough message" }] });
-    expect((db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'extract'").get() as { n: number }).n).toBe(1);
+    expect(db.prepare("SELECT memo FROM jobs WHERE kind = 'extract' ORDER BY seq").all()).toEqual([{ memo: null }, { memo: '{"unpaid":true}' }]);
     expect((db.prepare("SELECT COUNT(*) AS n FROM episodes").get() as { n: number }).n).toBe(2);
   });
 });

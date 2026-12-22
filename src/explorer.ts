@@ -4,15 +4,27 @@
 // person (see identity.ts); their session selects the person's memory.
 // The explorer acts as the owner and sees every scope, including agents' private ones.
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { mapTime } from "./as-of";
 import { approveKey, endKey, keysOf, openLinkChanges, stopLinkChange } from "./approvals";
 import { companyName, type Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
-import { EXPORT_SECTIONS, isExportSection, type MemoryObject } from "./memory-object";
+import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
+import { deletionAnswer, previewInput, runInput } from "./deletion";
+import { isForgetEqual } from "./forget";
+import { MAX_NODES } from "./map";
+import { FINDINGS, isFindingKind } from "./checklist";
+import { listClients } from "./auth";
 import { isValidScope, type Client } from "./scopes";
-import { ordersEnabled } from "./orders";
+import { disconnect, listConnections } from "./oauth";
+import { CHECK_BUDGET, evaluate, ordersEnabled, parseRule, type ToolCall } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
+import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, shareRecord, sharingEnabled, writeToShare } from "./shares";
+import type { GuestRequest } from "./guest";
+import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
+import { DATA_SLOT, offlineFile } from "../web/src/offline";
+import { type Entry, refOf } from "../web/src/activityLog";
 
 type Explorer = { Bindings: Env; Variables: { client: Client; email: string } };
 export const explorer = new Hono<Explorer>();
@@ -59,6 +71,8 @@ async function allScopes(env: Env, client: Client): Promise<string[]> {
   return (await memory(env, client).scopes(client)).filter(isValidScope);
 }
 
+const isIdList = (v: unknown): v is string[] => Array.isArray(v) && v.length <= MAX_REASONS && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 64);
+
 function requested(raw: string | undefined, all: string[]): string[] {
   if (!raw) return all;
   const wanted = new Set(raw.split(",").map((s) => s.trim()));
@@ -76,7 +90,8 @@ explorer.get("/me", async (c) => {
   const account = issuer ? `${issuer}/account` : null;
   const stub = memory(c.env, client);
   const [stats, scopes] = await Promise.all([stub.stats(client), stub.scopes(client)]);
-  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut });
+  // With a password there is one person, so nobody to share with.
+  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut, sharing: sharingEnabled(c.env) && mode !== "password", orders: ordersEnabled(c.env) });
 });
 
 explorer.use("*", async (c, next) => {
@@ -84,27 +99,72 @@ explorer.use("*", async (c, next) => {
   await next();
 });
 
+/** The time a question about the map names (src/as-of.ts), or the complaint about it. */
+const timeOf = (c: { req: { query(name: string): string | undefined } }) => mapTime(c.req.query("asOf"), c.req.query("clock"), c.req.query("since"));
+
 explorer.get("/graph", async (c) => {
   const client = c.get("client");
   const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 900);
-  return c.json(await memory(c.env, client).graph(client, scopes, Number.isFinite(limit) ? limit : 900));
+  return c.json(await memory(c.env, client).graph(client, scopes, Number.isFinite(limit) ? limit : 900, at));
 });
 
 // The map at any size: cells with counts, the notes of one cell page by page, and where a note stands.
 explorer.get("/map", async (c) => {
   const client = c.get("client");
   const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
-  return c.json(await memory(c.env, client).map(client, scopes));
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
+  return c.json(await memory(c.env, client).map(client, scopes, at));
 });
 
 explorer.get("/map/notes", async (c) => {
   const client = c.get("client");
   const cell = c.req.query("cell") ?? "";
   if (!cell || cell.length > 400) return json(c, 400, "cell is required");
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
   const limit = Number(c.req.query("limit") ?? 200);
-  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200);
+  const page = await memory(c.env, client).mapNotes(client, await allScopes(c.env, client), cell, c.req.query("cursor"), Number.isFinite(limit) ? limit : 200, at);
   return page ? c.json(page) : json(c, 404, "no such topic or building");
+});
+
+// The notes, conversations and links the map draws when a scope is opened: at most `limit` notes, spread over its topics.
+explorer.get("/map/district", async (c) => {
+  const client = c.get("client");
+  const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
+  if (!scope) return json(c, 404, "no such scope");
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
+  const limit = Number(c.req.query("limit") ?? 1200);
+  return c.json(await memory(c.env, client).mapDistrict(client, scope, Number.isFinite(limit) ? limit : 1200, at));
+});
+
+// Named notes and conversations with their place on the map: search hits, and the note a link opens.
+explorer.get("/map/nodes", async (c) => {
+  const client = c.get("client");
+  const ids = (c.req.query("ids") ?? "").split(",").filter((id) => id && id.length <= 100).slice(0, MAX_NODES);
+  if (ids.length === 0) return json(c, 400, "ids is required");
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
+  return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids, at));
+});
+
+// How many claims (docs/atoms.md) stand where on the map, by one of their fields, and the claims behind a number.
+explorer.get("/map/fields", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).mapFields(client, requested(c.req.query("scopes"), await allScopes(c.env, client)), c.req.query("field")));
+});
+
+explorer.get("/map/claims", async (c) => {
+  const client = c.get("client");
+  const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
+  const { topic = "", field = "", value = "" } = c.req.query();
+  if (!scope) return json(c, 404, "no such scope");
+  if (!topic || !field || !value || topic.length + field.length + value.length > 1000) return json(c, 400, "topic, field and value are required");
+  return c.json(await memory(c.env, client).mapClaims(client, scope, topic, field, value));
 });
 
 explorer.get("/map/locate", async (c) => {
@@ -144,21 +204,105 @@ explorer.post("/items/:id/confirm", async (c) => {
   return res ? c.json(res) : json(c, 404, "not found");
 });
 
+/** Move a note out of its project to the profile. GET says what would go along; the journal takes a move back. */
+explorer.get("/items/:id/move", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).previewMove(client, c.req.param("id"));
+  if (!res) return json(c, 404, "not found");
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
+});
+
+explorer.post("/items/:id/move", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).moveToProfile(client, c.req.param("id"));
+  if (!res) return json(c, 404, "not found");
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
+});
+
+/** New words for a note: they take its place, and the old note stays in the history. */
+explorer.post("/items/:id/revise", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown };
+  const content = typeof b.content === "string" ? b.content.trim() : "";
+  if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
+  const res = await memory(c.env, client).revise(client, c.req.param("id"), content);
+  if (!res) return json(c, 404, "not found");
+  return res.revised ? c.json(res) : json(c, 409, res.why);
+});
+
+/** What a decision rests on: the whole list of note ids. */
+explorer.put("/items/:id/reasons", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { reasons?: unknown };
+  if (!isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
+  const res = await memory(c.env, client).setReasons(client, c.req.param("id"), b.reasons);
+  return res ? c.json(res) : json(c, 404, "not found");
+});
+
 explorer.delete("/items/:id", async (c) => {
   const client = c.get("client");
-  const res = await memory(c.env, client).forget(client, c.req.param("id"));
+  const equal = c.req.query("equal");
+  if (equal !== undefined && !isForgetEqual(equal)) return json(c, 400, "equal must be keep or delete");
+  const res = await memory(c.env, client).forget(client, c.req.param("id"), equal);
   return res.deleted ? c.json(res) : json(c, 404, "not found");
+});
+
+// A deletion run (src/deletion.ts, docs/deletion.md): the dry run, the run, its receipt. For the
+// signed-in person; an agent's key has no way here.
+explorer.post("/deletions/preview", async (c) => {
+  const client = c.get("client");
+  const input = previewInput(await c.req.json().catch(() => null));
+  return deletionAnswer(await memory(c.env, client).deletionPreview(client, input.select, input.equal, true, input.limit));
+});
+
+explorer.post("/deletions", async (c) => {
+  const client = c.get("client");
+  const input = runInput(await c.req.json().catch(() => null));
+  return deletionAnswer(await memory(c.env, client).deletionRun(client, input.targets, input.equal, input.hash));
+});
+
+explorer.get("/deletions/:hash/receipt", async (c) => {
+  const client = c.get("client");
+  return deletionAnswer(await memory(c.env, client).deletionRunReceipt(client, c.req.param("hash")));
+});
+
+// Takes back the atoms that were added to older notes. The notes stay.
+explorer.delete("/atoms/backfill", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).removeBackfill(client));
+});
+
+// The receipt as one file: the checker page with the receipt inside. It prints, and it checks
+// itself offline. The same page without a receipt is at /check.html.
+explorer.get("/items/:id/receipt.html", async (c) => {
+  const client = c.get("client");
+  const id = c.req.param("id");
+  const res = await memory(c.env, client).receipt(client, id);
+  if ("error" in res) return json(c, res.status, res.error);
+  // Static assets answer /check.html with a redirect to /check on Cloudflare.
+  let page = await c.env.ASSETS?.fetch(new URL("/check.html", c.req.url).href);
+  const moved = page?.headers.get("location");
+  if (page && page.status >= 300 && page.status < 400 && moved) page = await c.env.ASSETS!.fetch(new URL(moved, c.req.url).href);
+  const html = page?.ok ? await page.text() : "";
+  if (!html.includes(DATA_SLOT)) return json(c, 404, "this server has no checker page (run npm run build:web)");
+  const name = `rhizome-${res.receipt.type === "deletion" ? "deletion-" : ""}receipt-${id.replace(/[^A-Za-z0-9_-]/g, "")}.html`;
+  // Not sent as text/html: Cloudflare adds a script of its own to HTML on the way, and this file is to be kept.
+  return new Response(offlineFile(html, res.receipt), {
+    headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox" },
+  });
 });
 
 explorer.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown };
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown; reasons?: unknown; quoted?: unknown };
   const content = typeof b.content === "string" ? b.content.trim() : "";
   if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
   const scope = typeof b.scope === "string" && isValidScope(b.scope) ? b.scope : "profile";
   const kinds = ["preference", "decision", "fact", "learning", "note"] as const;
   const kind = kinds.find((k) => k === b.kind) ?? "note";
-  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, trust: "user_explicit" }), 201);
+  if (b.reasons !== undefined && !isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
+  // Text marked on a website (web/src/marked.ts) is not the person's word until they confirm it: agents must not follow what it says.
+  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, ...(b.quoted === true ? { trust: "tool", website: true } : { trust: "user_explicit" }), ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
 });
 
 explorer.get("/blocks", async (c) => {
@@ -168,7 +312,36 @@ explorer.get("/blocks", async (c) => {
 
 explorer.get("/activity", async (c) => {
   const client = c.get("client");
-  return c.json({ activity: await memory(c.env, client).activity(client, Number(c.req.query("limit") ?? 50)) });
+  const mo = memory(c.env, client);
+  const log: Entry[] = await mo.activity(client, Number(c.req.query("limit") ?? 50));
+  // What agents were given when they asked for the overview is in the touch log. It joins the rows for the time they cover.
+  const from = log.length ? Date.parse(log.at(-1)!.at) : 0;
+  const full = log.length >= Math.min(Number(c.req.query("limit") ?? 50) || 50, 200);
+  const given = await mo.starts(client, full ? from : 0);
+  const activity = [...log, ...given.starts.map((s): Entry => ({ at: new Date(s.at).toISOString(), client: s.client, action: "context", detail: { notes: s.notes } }))]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const seen = new Set(activity.map((r) => r.client));
+  const agents = (await listClients(c.env, client.userId)).filter((a) => seen.has(a.id)).map((a) => ({ id: a.id, name: a.name, connectedAt: a.created_at }));
+  // The log holds no text. The words of a note are read from the memory now, so a forgotten one has none.
+  const ids = [...new Set(activity.map(refOf))].filter((id): id is string => id !== null);
+  const scopes = ids.length ? await allScopes(c.env, client) : [];
+  const texts: Record<string, string> = {};
+  for (let i = 0; i < ids.length; i += MAX_NODES) {
+    for (const n of (await mo.mapNodes(client, scopes, ids.slice(i, i + MAX_NODES))).nodes) if (n.type !== "entity") texts[n.id] = n.label;
+  }
+  return c.json({
+    activity, agents, texts,
+    ...(full ? { back: log.at(-1)!.at } : {}),
+    ...(given.back === null ? {} : { startsBack: new Date(given.back).toISOString() }),
+  });
+});
+
+/** The notes behind one "context" row of the activity page. */
+explorer.get("/activity/given", async (c) => {
+  const client = c.get("client");
+  const by = c.req.query("client") ?? "", at = Date.parse(c.req.query("at") ?? "");
+  if (!by || !Number.isFinite(at)) return json(c, 400, "client and at are needed");
+  return c.json({ notes: await memory(c.env, client).givenAt(client, by, at) });
 });
 
 // Who can reach this memory: its keys, and changes of the person's sign-in that admins have asked for (src/approvals.ts).
@@ -261,6 +434,7 @@ explorer.get("/chain/verify", async (c) => {
 explorer.get("/dreams", async (c) => {
   const client = c.get("client");
   const before = c.req.query("before");
+  if (c.req.query("open")) return c.json({ changes: await memory(c.env, client).questions(client) });
   return c.json({ changes: await memory(c.env, client).dreams(client, Number(c.req.query("limit") ?? 50), before === undefined ? undefined : Number(before)) });
 });
 
@@ -270,10 +444,11 @@ explorer.post("/dreams/:seq/undo", async (c) => {
   if (!Number.isInteger(seq)) return json(c, 404, "not found");
   const res = await memory(c.env, client).undoDream(client, seq);
   if (!res) return json(c, 404, "not found");
-  return res.undone ? c.json(res) : json(c, 409, res.why);
+  // An import with many notes is taken back in steps: `left` says how many are still there, and the same call goes on.
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
 });
 
-// A folder the person brings in: one page of its Markdown and text files per call. The first page
+// A folder the person brings in: one page of its files per call, as text. The first page
 // that adds a note opens a row in the dream journal; later pages name it in `change`.
 explorer.post("/imports", async (c) => {
   const client = c.get("client");
@@ -297,7 +472,7 @@ explorer.post("/imports", async (c) => {
   for (const f of b.files as { path?: unknown; content?: unknown; modified?: unknown }[]) {
     const path = typeof f?.path === "string" ? cleanPath(f.path) : "";
     if (!path || typeof f.content !== "string") return json(c, 400, "every file needs a path and its text as content");
-    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown and text files can be brought in`);
+    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown, text, PDF, Word (.docx) and mail (.eml, .mbox) files can be brought in`);
     chars += f.content.length;
     files.push({ path, content: f.content.slice(0, MAX_IMPORT_CHARS), ...(typeof f.modified === "number" && Number.isFinite(f.modified) ? { modified: f.modified } : {}) });
   }
@@ -307,16 +482,53 @@ explorer.post("/imports", async (c) => {
   return c.json({ scope: b.scope, ...res });
 });
 
-// The person's yes or no to a question of dreaming (a journal row in state "asked").
+// The person's answer to a question of the journal (a row in state "asked"): yes or no to dreaming,
+// Keep or Revise when a reason of a decision changed.
 explorer.post("/dreams/:seq/answer", async (c) => {
   const client = c.get("client");
   const seq = Number(c.req.param("seq"));
-  const b = (await c.req.json().catch(() => ({}))) as { apply?: unknown };
+  const b = (await c.req.json().catch(() => ({}))) as { apply?: unknown; answer?: unknown; content?: unknown };
   if (!Number.isInteger(seq)) return json(c, 404, "not found");
+  if (b.answer === "keep" || b.answer === "revise") {
+    const content = typeof b.content === "string" ? b.content.trim() : "";
+    if (b.answer === "revise" && (!content || content.length > 8000)) return json(c, 400, "content must be 1 to 8000 characters");
+    const res = await memory(c.env, client).answerReason(client, seq, b.answer === "keep" ? { answer: "keep" } : { answer: "revise", content });
+    if (!res) return json(c, 404, "not found");
+    return res.answered ? c.json(res) : json(c, 409, res.why);
+  }
   if (typeof b.apply !== "boolean") return json(c, 400, "apply must be true or false");
   const res = await memory(c.env, client).answerDream(client, seq, b.apply);
   if (!res) return json(c, 404, "not found");
   return res.answered ? c.json(res) : json(c, 409, res.why);
+});
+
+// The person's own checklist before they hand a project over (src/checklist.ts). Only here: no agent
+// and no API key reads it.
+explorer.get("/checklist", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).checklist(client, c.req.query("scope") || undefined, Number(c.req.query("limit") ?? FINDINGS));
+  return res ? c.json(res) : json(c, 404, "no such project");
+});
+
+explorer.post("/checklist", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; kind?: unknown; ref?: unknown; do?: unknown; text?: unknown };
+  const text = typeof b.text === "string" ? b.text.trim() : "";
+  if (typeof b.scope !== "string" || !isValidScope(b.scope) || !b.scope.startsWith("project:")) return json(c, 400, "scope must be project:<slug>");
+  if (!isFindingKind(b.kind)) return json(c, 400, "kind must be a kind of finding");
+  if (typeof b.ref !== "string" || !b.ref.trim() || b.ref.length > 100) return json(c, 400, "ref is required");
+  let settle: Settle;
+  if (b.do === "answer") {
+    if (!text || text.length > 7000) return json(c, 400, "text must be 1 to 7000 characters");
+    settle = { do: "answer", text };
+  } else if (b.do === "dismiss") {
+    if (!text || text.length > 300) return json(c, 400, "say why in 1 to 300 characters");
+    settle = { do: "dismiss", why: text };
+  } else if (b.do === "hand" || b.do === "reopen") settle = { do: b.do };
+  else return json(c, 400, "do must be answer, hand, dismiss or reopen");
+  const res = await memory(c.env, client).settleFinding(client, b.scope, b.kind, b.ref, settle);
+  if (!res) return json(c, 404, "no such project");
+  return res.settled ? c.json(res) : json(c, 409, res.why);
 });
 
 explorer.get("/walls", async (c) => {
@@ -373,9 +585,29 @@ explorer.use("/orders", async (c, next) => {
 explorer.get("/orders", async (c) => {
   const client = c.get("client");
   const stub = memory(c.env, client);
-  const scopes = ["profile", ...(await allScopes(c.env, client)).filter((s) => s.startsWith("project:"))];
-  const [list, strikes] = await Promise.all([stub.listOrders(client, scopes), stub.listStrikes(client, 50)]);
-  return c.json({ orders: list.orders, strikes });
+  // Not by the scopes that hold notes: a rule of an empty project stops calls too, so the person has to see it.
+  const [list, strikes, clients] = await Promise.all([stub.listOrders(client, null), stub.listStrikes(client, 50), listClients(c.env, client.userId)]);
+  const names = new Map(clients.map((k) => [k.id, k.name]));
+  return c.json({ orders: list.orders, strikes: strikes.map((s) => ({ ...s, agent: names.get(s.client) ?? null })) });
+});
+
+/** What a rule would do to a few calls, before the person saves it. It never reaches the memory, so it leaves no strike. */
+explorer.post("/orders/try", async (c) => {
+  const b = (await c.req.json().catch(() => ({}))) as { says?: unknown; action?: unknown; when?: unknown; calls?: unknown };
+  const calls = b.calls as ToolCall[];
+  const isCall = (x: ToolCall | null) => typeof x?.tool_name === "string" && x.tool_name.length <= 200 && typeof x.tool_input === "object" && x.tool_input !== null;
+  if (!Array.isArray(calls) || !calls.length || calls.length > 10 || !calls.every(isCall)) return json(c, 400, "calls is a list of 1 to 10 calls with tool_name and tool_input");
+  try {
+    const rule = parseRule(b);
+    const order = { ...rule, id: "", scope: "profile", state: "active" as const, said: "", createdBy: "", createdAt: "", updatedAt: "" };
+    // One budget for all of them: a try-out may cost no more than one real check.
+    const budget = { left: CHECK_BUDGET };
+    return c.json({ results: calls.map((call) => evaluate([order], call, budget)?.action ?? null) });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    if (message.includes("must be")) return json(c, 400, message);
+    throw e;
+  }
 });
 
 explorer.post("/orders", async (c) => {
@@ -402,3 +634,104 @@ explorer.delete("/orders/:id", async (c) => {
   const res = await memory(c.env, client).deleteOrder(client, c.req.param("id"));
   return res.deleted ? c.json(res) : json(c, 404, "not found");
 });
+
+// Sharing (src/shares.ts, docs/sharing.md): one project, one named colleague, until a date. Only here,
+// for signed-in people: no API key and no MCP tool opens or reads a share.
+for (const path of ["/shares", "/shares/*", "/shared/*"]) {
+  explorer.use(path, async (c, next) => {
+    if (!sharingEnabled(c.env)) return json(c, 404, "sharing is off");
+    await next();
+  });
+}
+
+explorer.get("/shares", async (c) => c.json(await listShares(c.env, c.get("client"))));
+
+// Every try answers whether an address belongs to somebody here, so there are few tries.
+async function triesLeft(c: Context<Explorer>): Promise<boolean> {
+  const limiter = c.env.LOGIN_RATE_LIMITER ?? c.env.RATE_LIMITER;
+  return !limiter || (await limiter.limit({ key: `share:${c.get("client").userId}` })).success;
+}
+
+// Before anything is opened: who an address belongs to, and what a share would show and leave closed.
+explorer.post("/shares/person", async (c) => {
+  if (!(await triesLeft(c))) return json(c, 429, "too many tries; wait a minute");
+  const b = (await c.req.json().catch(() => null)) as { email?: unknown } | null;
+  const { name, email } = await findColleague(c.env, c.get("client"), b?.email);
+  return c.json({ name, email });
+});
+
+explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.get("client"), c.req.query("scope") ?? "", c.req.query("cursor"))));
+
+// The handover walk for the holder: how far each colleague is (src/walk.ts).
+explorer.get("/shares/walks", async (c) => c.json(await listWalks(c.env, c.get("client"))));
+
+explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
+
+// What is left of a handover once it is over (src/walk.ts), for the holder.
+explorer.get("/shares/:id/record", async (c) => c.json(await shareRecord(c.env, c.get("client"), c.req.param("id"), c.req.query("cursor"))));
+
+explorer.post("/shares", async (c) => {
+  if (!(await triesLeft(c))) return json(c, 429, "too many tries; wait a minute");
+  const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  return c.json(await openShare(c.env, c.get("client"), b ?? {}), 201);
+});
+
+explorer.patch("/shares/:id", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { until?: unknown } | null;
+  return c.json(await changeShare(c.env, c.get("client"), c.req.param("id"), b?.until));
+});
+
+explorer.delete("/shares/:id", async (c) => {
+  await endShare(c.env, c.get("client").userId, c.req.param("id"));
+  return c.json({ ended: true });
+});
+
+const guestCalls = async (c: Context<Explorer>) => !c.env.RATE_LIMITER || (await c.env.RATE_LIMITER.limit({ key: `guest:${c.get("client").userId}` })).success;
+
+async function shared(c: Context<Explorer>, req: GuestRequest): Promise<Response> {
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await readShare(c.env, c.get("client").userId, c.req.param("id") ?? "", req);
+  return res ? c.json(res) : json(c, 404, "not found");
+}
+
+explorer.get("/shared/:id", (c) => shared(c, { kind: "overview" }));
+
+explorer.get("/shared/:id/notes", (c) => {
+  const cell = c.req.query("cell") ?? "";
+  if (!cell || cell.length > 400) return json(c, 400, "cell is required");
+  return shared(c, { kind: "notes", cell, cursor: c.req.query("cursor"), limit: Number(c.req.query("limit") ?? 200) });
+});
+
+explorer.get("/shared/:id/note", (c) => {
+  const id = c.req.query("id") ?? "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
+  return shared(c, { kind: "note", id });
+});
+
+explorer.post("/shared/:id/search", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { query?: unknown; limit?: unknown } | null;
+  const query = typeof b?.query === "string" ? b.query.trim() : "";
+  if (!query) return json(c, 400, "query is required");
+  return shared(c, { kind: "search", query, limit: typeof b?.limit === "number" ? b.limit : undefined });
+});
+
+explorer.get("/shared/:id/walk", (c) => shared(c, { kind: "walk", cursor: c.req.query("cursor") }));
+
+/** The one thing a colleague can write: a mark on a note of the walk. */
+explorer.put("/shared/:id/walk/mark", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { id?: unknown; mark?: unknown } | null;
+  const id = typeof b?.id === "string" ? b.id : "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
+  const mark = b?.mark === null ? null : MARKS.find((m) => m === b?.mark);
+  if (mark === undefined) return json(c, 400, `mark must be one of ${MARKS.join(", ")}, or null to take it off`);
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await writeToShare(c.env, c.get("client").userId, c.req.param("id"), { id, mark });
+  return res ? c.json(res) : json(c, 404, "not found");
+});
+
+// The agents this person allowed on the consent page. They can disconnect their own; nobody else's exists here.
+explorer.get("/connections", async (c) => c.json({ connections: await listConnections(c.env, c.get("client").userId) }));
+
+explorer.delete("/connections/:id", async (c) =>
+  (await disconnect(c.env, c.get("client").userId, c.req.param("id"))) ? c.json({ disconnected: true }) : json(c, 404, "no such connection"),
+);

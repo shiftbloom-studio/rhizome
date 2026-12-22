@@ -17,7 +17,7 @@ import { dreamersMode } from "./thoughts";
 import type { Env } from "./env";
 import { identify, hmacHex, signedIn, signInHint, signInUrl } from "./identity";
 import { newId, newSecret, sha256Hex } from "./ids";
-import { DEFAULT_GRANTS, isValidSlug } from "./scopes";
+import { DEFAULT_GRANTS, isValidSlug, type Grants } from "./scopes";
 
 export const ACCESS_TOKEN_TTL = 3600_000;
 export const REFRESH_TOKEN_TTL = 90 * 86_400_000;
@@ -483,6 +483,77 @@ oauth.post("/oauth/revoke", async (c) => {
   }
   return new Response(null, { status: 200, headers: { ...noStore, ...cors } });
 });
+
+/** An agent a person allowed on the consent page. Times are epoch ms. */
+export interface Connection {
+  /** The rhizome client: one agent of one provider. */
+  id: string;
+  /** Names the connected apps gave themselves when they registered. */
+  apps: string[];
+  agent: string;
+  provider: string;
+  grants: Grants;
+  connectedAt: number;
+  /** The last call or token refresh that is still on record. */
+  lastSeenAt: number;
+  /** Keys of the same client that were issued by hand. Disconnecting leaves them alone. */
+  otherKeys: number;
+}
+
+const LIVE_GRANT = "g.revoked_at IS NULL AND g.refresh_hash IS NOT NULL AND g.refresh_expires_at >= ?1";
+const LIVE_KEY = "k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?1)";
+
+/** The agents connected to a person's memory through OAuth. */
+export async function listConnections(env: Env, userId: string, now = Date.now()): Promise<Connection[]> {
+  const { results } = await env.CONTROL_DB.prepare(
+    `SELECT c.id, c.agent, c.provider, c.grants,
+            json_group_array(DISTINCT o.name) AS apps,
+            MIN(g.created_at) AS connected_at,
+            MAX(g.refresh_expires_at) - ${REFRESH_TOKEN_TTL} AS refreshed_at,
+            (SELECT MAX(k.last_used_at) FROM api_keys k WHERE k.client_id = c.id AND k.label = 'oauth') AS used_at,
+            (SELECT COUNT(*) FROM api_keys k WHERE k.client_id = c.id AND k.label IS NOT 'oauth' AND ${LIVE_KEY}) AS other_keys
+       FROM clients c JOIN oauth_grants g ON g.client_id = c.id JOIN oauth_clients o ON o.id = g.oauth_client_id
+      WHERE c.user_id = ?2 AND c.revoked_at IS NULL AND ${LIVE_GRANT}
+      GROUP BY c.id ORDER BY connected_at`,
+  )
+    .bind(now, userId)
+    .all<{ id: string; agent: string; provider: string; grants: string; apps: string; connected_at: number; refreshed_at: number; used_at: number | null; other_keys: number }>();
+  return results.map((r) => ({
+    id: r.id,
+    apps: JSON.parse(r.apps) as string[],
+    agent: r.agent,
+    provider: r.provider,
+    grants: parseGrants(r.grants),
+    connectedAt: r.connected_at,
+    lastSeenAt: Math.max(r.refreshed_at, r.used_at ?? 0),
+    otherKeys: r.other_keys,
+  }));
+}
+
+/**
+ * Ends every OAuth connection of one of the person's own clients: its access tokens, its refresh tokens and
+ * codes not exchanged yet. The client itself is revoked too, unless it also has a key that was issued by hand.
+ * False when this person has no such connection.
+ */
+export async function disconnect(env: Env, userId: string, clientId: string, now = Date.now()): Promise<boolean> {
+  const db = env.CONTROL_DB;
+  const own = await db
+    .prepare(
+      `SELECT 1 AS ok FROM clients c WHERE c.id = ?2 AND c.user_id = ?3 AND c.revoked_at IS NULL
+          AND EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id AND ${LIVE_GRANT})`,
+    )
+    .bind(now, clientId, userId)
+    .first();
+  if (!own) return false;
+  await db.batch([
+    db.prepare("UPDATE oauth_grants SET revoked_at = ?, refresh_hash = NULL, code_hash = NULL WHERE client_id = ? AND revoked_at IS NULL").bind(now, clientId),
+    db.prepare("UPDATE api_keys SET revoked_at = ? WHERE client_id = ? AND label = 'oauth' AND revoked_at IS NULL").bind(now, clientId),
+    db
+      .prepare(`UPDATE clients SET revoked_at = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.client_id = ?2 AND k.label IS NOT 'oauth' AND ${LIVE_KEY})`)
+      .bind(now, clientId),
+  ]);
+  return true;
+}
 
 /** Housekeeping for the nightly cron: unused registrations and dead codes. */
 export async function cleanupOAuth(env: Env, now = Date.now()): Promise<void> {

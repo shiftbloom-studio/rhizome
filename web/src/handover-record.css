@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: MIT */
+/* The record of a handover that is over (HandoverRecord.tsx), on the paper of project-paper.css. */
+.handover header p + p { margin-top: 4px; }
+.handover dl { margin: 0 0 18px; max-width: 560px; }
+.handover dl div { display: flex; justify-content: space-between; gap: 24px; padding: 10px 0; border-top: 1px solid var(--line); }
+.handover dl div:first-child { border-top: 0; }
+.handover dt, .handover dd { margin: 0; }
+.handover dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.paper.handover dl .left { color: var(--ink); }
+.handover .part { padding-left: 22px !important; color: var(--ink60); }
+.handover .part dd { font-weight: 400; }
+@media screen and (max-width: 700px) {
+  .handover .margin span + span::before { content: " · "; }
+}
+@media print {
+  .handover dl div { padding: 4pt 0; break-inside: avoid; }
+}

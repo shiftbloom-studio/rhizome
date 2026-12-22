@@ -2,7 +2,7 @@
 // The server-side map (src/map.ts, migration 18): counts kept by triggers on every write, stable
 // cells and sites, topics placed by reflection, paged notes and locate.
 import { describe, expect, it } from "vitest";
-import { buildingCell, cellNotes, locate, mapCells, rebuildMap, scopeCell, topicCell } from "../src/map";
+import { buildingCell, cellNotes, districtRows, locate, mapCells, nodeRows, rebuildMap, scopeCell, topicCell } from "../src/map";
 import { MIGRATIONS } from "../src/schema";
 import { fakeState } from "./support/fake-do";
 
@@ -37,7 +37,7 @@ describe("map", () => {
     const b = m.note("project:b");
     let cells = mapCells(m.sql, ["project:a", "project:b"], NOW);
     const scopeA = cells.find((c) => c.id === scopeCell("project:a"))!;
-    expect(scopeA).toMatchObject({ level: "scope", notes: 2, kinds: { fact: 1, decision: 1 }, ages: { month: 1, year: 0, older: 1 } });
+    expect(scopeA).toMatchObject({ level: "scope", notes: 2, kinds: { fact: 1, decision: 1 }, ages: { month: 1, half: 0, year: 0, older: 1 } });
     expect(cells.find((c) => c.id === buildingCell("project:a", "~", "fact"))).toMatchObject({ level: "building", parent: topicCell("project:a", "~"), notes: 1 });
     const sites = new Map(cells.map((c) => [c.id, c.site]));
 
@@ -92,11 +92,46 @@ describe("map", () => {
     expect(cellNotes(m.sql, topicCell("project:a", "e_pg"), ["project:b"])).toBeUndefined();
   });
 
+  it("loads a district with every topic in it and never a note of another scope", () => {
+    const m = memory();
+    m.entity("big", "Billing");
+    m.entity("small", "Kafka");
+    for (let i = 0; i < 300; i++) m.mention(m.note("project:a", "fact", Date.UTC(2026, 1, 1) + i), "big");
+    for (let i = 0; i < 5; i++) m.mention(m.note("project:a", "fact", Date.UTC(2025, 1, 1) + i), "small");
+    const old = m.note("project:a", "fact", Date.UTC(2020, 1, 1));
+    m.db.prepare("UPDATE items SET status = 'disputed' WHERE id = ?").run(old);
+    const secret = m.note("project:b", "fact", NOW);
+    rebuildMap(m.sql, NOW);
+
+    const district = districtRows(m.sql, "project:a", 60).notes;
+    expect(district.length).toBeLessThan(90);
+    expect(district.map((n) => n.id)).toContain(old); // old, but it waits for a look
+    expect(new Set(district.map((n) => n.topic))).toEqual(new Set(["big", "small", "~"]));
+    expect(district.map((n) => n.id)).not.toContain(secret);
+
+    expect(nodeRows(m.sql, ["project:a"], [old, secret, "nope"]).notes.map((n) => n.id)).toEqual([old]);
+  });
+
+  it("counts what the person typed or brought in, and never an agent's word for it", () => {
+    const m = memory();
+    const by = (id: string, client: string, origin: string) => m.db.prepare("UPDATE items SET client_id = ?, origin = ? WHERE id = ?").run(client, origin, id);
+    const ids = Array.from({ length: 6 }, () => m.note("project:a"));
+    by(ids[5]!, "web:u1", "website");
+    by(ids[0]!, "web:u1", "user");
+    by(ids[1]!, "web:u1", "import");
+    by(ids[2]!, "c1", "user"); // a connector that says "user" is still an agent
+    by(ids[3]!, "web:u1", "user");
+    m.db.prepare("UPDATE items SET status = 'archived' WHERE id = ?").run(ids[3]!);
+    const cells = mapCells(m.sql, ["project:a"], NOW);
+    for (const id of [scopeCell("project:a"), topicCell("project:a", "~"), buildingCell("project:a", "~", "fact")])
+      expect(cells.find((c) => c.id === id)!.said).toEqual({ user: 1, file: 1, website: 1, agent: 2 });
+  });
+
   it("migration 18 maps a memory that already has notes", () => {
     const m = memory(17);
     m.note("profile", "preference");
     m.note("profile", "preference", Date.UTC(2024, 1, 1));
-    m.state.storage.sql.exec(MIGRATIONS[17]!);
+    for (const later of MIGRATIONS.slice(17)) m.state.storage.sql.exec(later);
     expect(mapCells(m.sql, ["profile"], NOW).map((c) => [c.id, c.notes])).toEqual([
       [scopeCell("profile"), 2],
       [topicCell("profile", "~"), 2],

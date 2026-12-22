@@ -9,6 +9,8 @@ export function fakeState() {
   const toParam = (v: unknown) => (v instanceof ArrayBuffer ? new Uint8Array(v) : v);
   const sql = {
     exec(query: string, ...params: unknown[]) {
+      // Durable Objects refuse more; node:sqlite would take them.
+      if (params.length > 100) throw new Error(`too many SQL variables: ${params.length}, the limit is 100: ${query.slice(0, 120)}`);
       const multi = query.split(";").filter((s) => s.trim()).length > 1 && !/BEGIN[\s\S]*END/i.test(query.split(";")[0] ?? "");
       if (params.length === 0 && (multi || /CREATE TRIGGER/i.test(query))) {
         db.exec(query);
@@ -45,6 +47,7 @@ export function fakeState() {
             throw e;
           }
         },
+        sync: async () => {},
         getAlarm: async () => alarm,
         setAlarm: async (t: number) => {
           alarm = t;
@@ -84,6 +87,10 @@ export function fakeEnv(generate: (model: string, system: string, user: string) 
     r2,
     vectors,
     env: {
+      // No control database here, so no count of Workers AI (test/ai-limit.test.ts has one).
+      AI_DAILY_NEURONS: "off",
+      // Tests that count model calls write notes without atoms (test/atom-backfill.test.ts turns it on).
+      ATOM_BACKFILL_DAILY: "off",
       EPISODES: {
         put: async (k: string, v: string) => void r2.set(k, v),
         get: async (k: string) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)!) } : null),
@@ -92,8 +99,14 @@ export function fakeEnv(generate: (model: string, system: string, user: string) 
       VECTORS: {
         upsert: async (rows: { id: string; values: number[]; metadata: Record<string, string> }[]) => rows.forEach((r) => vectors.set(r.id, r)),
         deleteByIds: async (ids: string[]) => ids.forEach((id) => vectors.delete(id)),
-        query: async () => ({ matches: [] }),
+        query: async (_vector: number[], opts?: { filter?: unknown }): Promise<{ matches: { id: string; score: number }[] }> => {
+          const bytes = new TextEncoder().encode(JSON.stringify(opts?.filter ?? {})).length;
+          if (bytes >= 2048) throw new Error(`Vectorize takes filters under 2048 bytes, this one has ${bytes}`);
+          return { matches: [] };
+        },
       },
+      /** A control database without settings: the atom fields are the defaults. */
+      CONTROL_DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) },
       AI: {
         run: async (model: string, input: { text?: string[]; messages?: { content: string }[]; query?: string; contexts?: unknown[] }) => {
           calls.push(model);

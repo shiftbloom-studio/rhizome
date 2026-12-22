@@ -26,13 +26,13 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
   const hash = await sha256Hex(key);
   const company = companyName(env) !== null;
   const row = await env.CONTROL_DB.prepare(
-    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, u.suspended_at${company ? ", k.approved_at" : ""}
+    `SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, k.last_used_at, k.label, u.suspended_at${company ? ", k.approved_at" : ""}
        FROM api_keys k JOIN clients c ON c.id = k.client_id JOIN users u ON u.id = c.user_id
       WHERE k.hash = ? AND k.revoked_at IS NULL AND c.revoked_at IS NULL
         AND (k.expires_at IS NULL OR k.expires_at > ?)`,
   )
     .bind(hash, Date.now())
-    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; suspended_at: number | null; approved_at?: number | null }>();
+    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; last_used_at: number | null; label: string | null; suspended_at: number | null; approved_at?: number | null }>();
   if (!row) return null;
   if (row.suspended_at) throw new SuspendedError();
   if (company && !row.approved_at) throw new UnapprovedKeyError();
@@ -42,7 +42,7 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
     if (ctx) ctx.waitUntil(touch);
     else await touch;
   }
-  return { id: row.id, userId: row.user_id, name: row.name, agent: row.agent, provider: row.provider, grants: parseGrants(row.grants) };
+  return { id: row.id, userId: row.user_id, name: row.name, agent: row.agent, provider: row.provider, grants: parseGrants(row.grants), ...(row.label && row.label !== "oauth" ? { label: row.label } : {}) };
 }
 
 export function parseGrants(json: string): Grants {
@@ -54,6 +54,15 @@ export function parseGrants(json: string): Grants {
   } catch {
     return { read: [], write: [] };
   }
+}
+
+/** What is wrong with the grants an admin sent, or null. Read as they are, they would give a key without access. */
+export function grantsProblem(g: unknown): string | null {
+  const shape = 'grants must look like {"read":["profile","project:*"],"write":["profile"]}, or {"compute":true} for a dreamer';
+  if (typeof g !== "object" || g === null || Array.isArray(g)) return shape;
+  const entries = Object.entries(g);
+  const ok = entries.every(([k, v]) => (k === "read" || k === "write" ? Array.isArray(v) && v.every((p) => typeof p === "string") : k === "compute" && typeof v === "boolean"));
+  return ok && entries.length > 0 ? null : shape;
 }
 
 export function validGrantPattern(p: string): boolean {

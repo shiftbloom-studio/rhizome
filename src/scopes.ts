@@ -27,6 +27,8 @@ export interface Client {
   agent: string;
   provider: string;
   grants: Grants;
+  /** Label of the API key this call came in with, e.g. "laptop". */
+  label?: string;
 }
 
 export function isValidScope(scope: string): boolean {
@@ -53,6 +55,19 @@ function patternMatches(pattern: string, scope: string, agent: string): boolean 
 /** True when the client may read every scope there is: the person's own explorer, or an agent given the same reach. */
 export function readsEverything(client: Client): boolean {
   return ["profile", "project:*", "agent:*"].every((p) => client.grants.read.includes(p));
+}
+
+/**
+ * The signed-in person, or an admin of the instance (src/index.ts), for what no agent key may do. The ids
+ * are set by the server: a connection's own id is random letters and digits (src/ids.ts).
+ */
+export function isOwner(client: Pick<Client, "id" | "userId">): boolean {
+  return client.id === `web:${client.userId}` || client.id.startsWith("admin:");
+}
+
+/** True when no project (nor the profile) is closed to the client. Other agents' private notes may be. */
+export function readsProjects(client: Client): boolean {
+  return ["profile", "project:*"].every((p) => client.grants.read.includes(p));
 }
 
 export function can(client: Client, access: Access, scope: string): boolean {
