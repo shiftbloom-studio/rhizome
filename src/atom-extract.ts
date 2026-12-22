@@ -8,15 +8,13 @@
 // Whose words a claim is comes from here, not from the model: only a quote that a message of the
 // person really holds makes an atom theirs.
 
-import { activeFields, fold, GROUPS, offered, validateAtom, type Field, type NormalAtom, type Registry, type Relation } from "./atoms";
+import { activeFields, fold, GROUPS, offered, REASONS, validateAtom, type Field, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { EXTRACTION_PROMPT, type ExtractedFact } from "./intel";
 
 /** Room for 12 facts with the fields of their atoms, about twice what facts alone take. */
 export const ATOM_EXTRACTION_TOKENS = 6000;
 /** Fields the server fills from the conversation and the fact, so the model is not asked for them. */
 const KNOWN = new Set(["claim", "said_by", "machine", "agent", "project", "repo", "valid_from", "valid_to", "precision"]);
-/** Fields that give reasons in free text. In the person's name they hold the person's words or nothing. */
-const REASONS = ["rationale", "alternatives", "blocked_by", "root_cause"];
 const LINKS: readonly Relation[] = ["because", "supports", "led_to", "part_of", "refines", "blocked_by"];
 /** Shorter than this proves nothing: "yes" stands in every conversation. */
 const MIN_QUOTE = 6;

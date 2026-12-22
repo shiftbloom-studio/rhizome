@@ -174,13 +174,15 @@ describe("atoms from a conversation without any", () => {
     expect(all("SELECT confirmations FROM atoms")).toEqual([{ confirmations: 2 }]);
   });
 
-  it("gives the claim the person's trust when they say it later, and leaves the reason an agent's", async () => {
+  it("gives the claim the person's trust when they say it later, and puts their reason before the agent's", async () => {
     answers.Friday = [fact("The user moved the shop's deploys to Friday.", { mode: "decision", rationale: "Mondays carry more risk" }, { trust: "agent_inference" })];
     await say(TALK, { sessionId: "s1" });
     answers.Friday = [{ ...friday(), relation: "same", related: 0 }];
     await say([...TALK, { role: "user", content: "As I said." }], { sessionId: "s2" });
     expect(all("SELECT trust, confirmations FROM atoms")).toEqual([{ trust: "user_explicit", confirmations: 2 }]);
-    expect(all("SELECT text FROM atom_values WHERE field = 'reasons_by'")).toEqual([{ text: "agent" }]);
+    expect(all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' OR field = 'reasons_by' ORDER BY field")).toEqual([
+      { field: "agent_rationale", text: "Mondays carry more risk" }, { field: "rationale", text: "Mondays are too busy" },
+    ]);
     expect(all("SELECT trust FROM items WHERE kind = 'note'")).toEqual([{ trust: "user_explicit" }]);
   });
 
@@ -244,6 +246,10 @@ describe("atoms beside a note that is remembered", () => {
     await remember({ holder: "user", rationale: "Mondays carry more risk" }, { trust: "agent_inference" });
     await remember();
     expect(all("SELECT a.trust, v.text FROM atoms a JOIN atom_values v ON v.atom_id = a.id WHERE v.field = 'reasons_by'")).toEqual([{ trust: "user_explicit", text: "agent" }]);
+    await remember({ rationale: "Mondays are too busy" });
+    expect(all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' OR field = 'reasons_by' ORDER BY field")).toEqual([
+      { field: "agent_rationale", text: "Mondays carry more risk" }, { field: "rationale", text: "Mondays are too busy" },
+    ]);
   });
 
   it("tells the note itself when there is nothing to add, and writes none with ATOMS=off", async () => {
