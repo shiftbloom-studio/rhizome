@@ -167,6 +167,16 @@ describe("atoms from a conversation without any", () => {
     expect(told.corrections!.join("\n")).toMatch(/Friday[^]*Tuesday/);
   });
 
+  it("stands for its note as a reason of a decision", async () => {
+    await say();
+    const [hit] = await recall("shop deploys Friday", "k1");
+    const note = all("SELECT id FROM items WHERE kind = 'note'")[0]!.id;
+    const decide = (more = {}) => mo.addNote(client, { scope: "profile", content: "Shop deploys need a second reviewer.", kind: "decision", track: { conversation: "k1" }, ...more });
+    expect((await decide()).given).toMatchObject([{ id: note }]);
+    const { id } = await decide({ reasons: [hit!.id] });
+    expect(all("SELECT src FROM links WHERE dst = ? AND kind = 'supports'", id as never)).toEqual([{ src: note }]);
+  });
+
   it("goes with its note or its conversation, and takes its note along", async () => {
     const note = () => String(all("SELECT id FROM items WHERE kind = 'note'")[0]?.id);
     await say();

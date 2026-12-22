@@ -7188,7 +7188,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (ids.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
     const out = new Set<string>();
     for (const given of ids) {
-      let id = given;
+      // Recall hands out the atom in place of the note it speaks for: the reason is that note.
+      let id = isAtomId(given) ? (this.atoms.noteOf(given) ?? given) : given;
       for (const seen = new Set([id]); ; seen.add(id)) {
         const up = this.sql.exec("SELECT i.superseded_by AS id FROM items i JOIN links l ON l.src = i.id AND l.dst = i.superseded_by AND l.kind = 'merged_into' WHERE i.id = ? AND i.status = 'superseded'", id).toArray()[0];
         if (!up || seen.has(String(up.id))) break;
@@ -7217,7 +7218,8 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.content, i.scope, MAX(t.seq) AS last FROM (SELECT * FROM touches ORDER BY seq DESC LIMIT ?1) t
-         JOIN items i ON i.id = t.item_id AND i.kind = 'note' AND i.status IN ('active', 'disputed')
+         JOIN items i ON i.id = COALESCE((SELECT n.id FROM atom_links l JOIN items n ON n.id = l.dst AND n.status IN ('active', 'disputed')
+           WHERE l.src = t.item_id AND l.rel = 'source' AND l.set_by = 'server' LIMIT 1), t.item_id) AND i.kind = 'note' AND i.status IN ('active', 'disputed')
          WHERE t.kind = 'read' AND t.client_id = ?2 AND t.at > ?3 AND (?4 IS NULL OR t.session = ?4)
          GROUP BY i.id ORDER BY last DESC`,
         PROPOSE_TOUCHES, client.id, since, session,
