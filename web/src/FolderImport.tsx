@@ -187,7 +187,7 @@ export function FolderImport({ name, files: all, onPick, onClose, onDone }: Prop
             {files.length.toLocaleString()} {files.length === 1 ? "file" : "files"}
             {all.length > files.length ? ` of ${all.length.toLocaleString()} (the rest are of other kinds and stay out)` : ""}. Every paragraph and list item becomes a note that names its file and carries the file's date.
           </p>
-          {foreign && <p className="muted">Text from PDF, Word and mail files is marked as foreign. Agents find it when they search, but it does not go into your profile or the project summaries. A note you confirm does.</p>}
+          {foreign && <p className="muted">Text from PDF, Word and mail files is marked as foreign. Agents find it when they search, but it does not go into your profile or the project summaries. A note you confirm does. PDF and Word files you wrote yourself are treated the same way.</p>}
           {mail && <p className="muted">Every mail becomes a note with its sender, subject and date. Attachments, signatures and quoted replies stay out.</p>}
           <label className="field">
             <span className="label">into</span>
