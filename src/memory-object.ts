@@ -9,11 +9,11 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOf
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
-import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
+import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
-import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, rebuildMap, renameTopics, timeArg } from "./map";
+import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
@@ -7888,19 +7888,55 @@ export class MemoryObject extends DurableObject<Env> {
     return res;
   }
 
+  /**
+   * What a colleague would see if this project were shared now, for the holder before they decide: built by the same
+   * code a guest's read goes through. With it, as counts, what stays closed. Null when the project does not exist.
+   */
+  sharePreview(client: Client, scope: string, cursor?: string): Record<string, unknown> | null {
+    this.requirePerson(client);
+    if (!isWallableScope(scope)) return null;
+    if (!this.sql.exec("SELECT 1 FROM items WHERE scope = ? AND kind = 'note' LIMIT 1", scope).toArray().length) return null;
+    const view = guestView(this.sql, scope);
+    const page = guestNotes(this.sql, view, { cell: scopeCell(scope), cursor });
+    // In full: a list that cuts a long note would hide what the person is about to open.
+    const list = (page?.notes ?? []).map((n) => ({ ...n, content: String(this.sql.exec("SELECT content FROM items WHERE id = ?", n.id).one().content) }));
+    const { notes, summary, loops } = guestOverview(this.sql, view, { loops: loopsEnabled(this.flagEnv()), summaryBy: SYSTEM_REFLECTION });
+    return { scope, notes, summary, loops, list, next: page?.next ?? null, kept: keptPrivate(this.sql, view) };
+  }
+
+  /** What a colleague read through one share, for the holder: one line per day and thing, newest first. */
+  shareActivity(client: Client, share: string): { day: string; at: string; what: string; times: number; notes: number; id: string | null; label: string | null }[] {
+    this.requirePerson(client);
+    return this.sql
+      .exec(
+        `SELECT date(a.at / 1000, 'unixepoch') AS day, MAX(a.at) AS at, substr(a.action, 7) AS what, COUNT(*) AS times,
+                MAX(json_extract(a.detail, '$.n')) AS notes, json_extract(a.detail, '$.id') AS id,
+                COALESCE((SELECT i.content FROM items i WHERE i.id = json_extract(a.detail, '$.id')),
+                         (SELECT c.label FROM map_cells c WHERE c.id = json_extract(a.detail, '$.cell') AND c.level > 0)) AS label
+         FROM audit a WHERE substr(a.client_id, 1, 6) = 'guest:' AND substr(a.action, 1, 6) = 'guest.' AND json_extract(a.detail, '$.share') = ?
+         GROUP BY day, what, id, json_extract(a.detail, '$.cell') ORDER BY at DESC LIMIT 200`,
+        share,
+      )
+      .toArray()
+      .map((r) => ({
+        day: String(r.day), at: iso(Number(r.at)), what: String(r.what), times: Number(r.times), notes: Number(r.notes ?? 0),
+        id: r.id == null ? null : String(r.id), label: r.label == null ? null : String(r.label).slice(0, 220),
+      }));
+  }
+
   /** Reads per share and UTC day, for the holder. The single reads are in the audit export. */
-  shareReads(client: Client, shares: string[]): Record<string, { day: string; reads: number }[]> {
+  shareReads(client: Client, shares: string[]): Record<string, { day: string; reads: number; last: string }[]> {
     this.userId(client);
-    const out: Record<string, { day: string; reads: number }[]> = {};
+    const out: Record<string, { day: string; reads: number; last: string }[]> = {};
     for (const r of this.sql
       .exec(
-        `SELECT json_extract(detail, '$.share') AS share, date(at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM audit
+        `SELECT json_extract(detail, '$.share') AS share, date(at / 1000, 'unixepoch') AS day, COUNT(*) AS n, MAX(at) AS last FROM audit
          WHERE substr(client_id, 1, 6) = 'guest:' AND substr(action, 1, 6) = 'guest.' AND json_extract(detail, '$.share') IN (SELECT value FROM json_each(?))
          GROUP BY 1, 2 ORDER BY 2 DESC`,
         JSON.stringify(shares),
       )
       .toArray()) {
-      (out[String(r.share)] ??= []).push({ day: String(r.day), reads: Number(r.n) });
+      (out[String(r.share)] ??= []).push({ day: String(r.day), reads: Number(r.n), last: iso(Number(r.last)) });
     }
     return out;
   }
