@@ -451,9 +451,11 @@ function recallCondition(t: string, window?: { from: number; to: number }, asOf?
 const IMPORTANCE_LAG = 0.01;
 const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
-/** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 /** `last_error` of a conversation that waits because EXTRACTION_DAILY_LIMIT is reached. */
 const CAPPED = `${WAITS}today's conversations are read`;
+/** Workers AI turned the call away (rate limit, no capacity) without running it. */
+const REFUSED_AI_CALL = /\b(429|3040)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
+/** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
 const SYSTEM_DREAMING = "system:dreaming";
 const SYSTEM_REASONS = "system:reasons";
@@ -1149,7 +1151,14 @@ export class MemoryObject extends DurableObject<Env> {
       if (lane === "chat" && err instanceof AiLimit) this.setMeta("ai_chat_wait", String(err.until));
       throw err;
     }
-    const res = await runAi<T>(this.env.AI, model, input);
+    let res: T;
+    try {
+      res = await runAi<T>(this.env.AI, model, input);
+    } catch (err) {
+      // Turned away before a model ran: nothing is billed. After any other error the estimate stays.
+      if (REFUSED_AI_CALL.test(String(err))) await settleNeurons(this.env, held, 0);
+      throw err;
+    }
     const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
     const [sent, wrote] = [Number(usage?.prompt_tokens), Number(usage?.completion_tokens)];
     if (lane === "chat" && sent > 0 && wrote >= 0) await settleNeurons(this.env, held, neurons(model, sent, wrote));
@@ -1184,7 +1193,8 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * Gives the jobs that wait for a limit of the instance's own models to a dreamer that can do
-   * them: its thinking costs the instance nothing.
+   * them: its thinking costs the instance nothing. The dreamer's patience counts from here (see
+   * `park`): a conversation that waited longer than that would be taken back from it at once.
    */
   private releaseTo(exam: ExamResult): void {
     const kinds = [
@@ -1194,7 +1204,7 @@ export class MemoryObject extends DurableObject<Env> {
       ...(exam.classes.dream ? ["dream"] : []),
     ];
     this.sql.exec(
-      `UPDATE jobs SET not_before = ?1, last_error = NULL WHERE waiting = 0 AND not_before > ?1 AND last_error LIKE '${WAITS}%'
+      `UPDATE jobs SET not_before = ?1, last_error = NULL, memo = json_set(COALESCE(memo, '{}'), '$.released', ?1) WHERE waiting = 0 AND not_before > ?1 AND last_error LIKE '${WAITS}%'
          AND kind IN (SELECT value FROM json_each(?2)) AND json_extract(memo, '$.own') IS NULL`,
       Date.now(), JSON.stringify(kinds),
     );
@@ -4306,11 +4316,12 @@ export class MemoryObject extends DurableObject<Env> {
         waiting, notBefore, voided, JSON.stringify(run.memo), run.at, run.seq,
       );
     let voided = run.moved ? 0 : Number(job.voided);
+    const since = Number(run.memo.released ?? run.at);
     // Only to run again (memory was cut under it, or the instance's own model has to do it): due now.
     if (signal.thought === null) {
       if (signal.visit) {
         // Waits for a dreamer to come; with DREAMERS=on no longer than its patience.
-        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : now) + patienceMs(this.env) : Number(job.not_before), voided);
+        keep(1, this.dreamers === "on" ? (run.kind === "extract" ? since : now) + patienceMs(this.env) : Number(job.not_before), voided);
         return "waiting";
       }
       keep(0, now, voided);
@@ -4330,8 +4341,8 @@ export class MemoryObject extends DurableObject<Env> {
     if (voided > MAX_VOIDED) return new Error(`the prompt of model call ${slot} changed ${voided} times in a row while its answer was awaited`);
     // With DREAMERS=on the wait ends when the oldest open thought has used up the dreamer's patience.
     const oldest = this.sql.exec("SELECT MIN(created_at) AS t FROM thoughts WHERE job_seq = ? AND state IN ('pending', 'leased')", run.seq).toArray()[0]?.t;
-    // A conversation's patience counts from its arrival: its thought is only made when a dreamer visits.
-    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? run.at : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
+    // A conversation's patience counts from its arrival, or from when it was released to a dreamer: its thought is only made when a dreamer visits.
+    keep(1, this.dreamers === "on" ? (run.kind === "extract" ? since : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
     return "waiting";
   }
 

@@ -586,6 +586,28 @@ describe("DREAMERS=on", () => {
     expect(w.chats()).toBe(0);
   });
 
+  it("leaves a conversation with the dreamer that got it, also when it waited for model volume longer than the patience", async () => {
+    const w = world(model, { RECORDS: "off", DREAMING: "off" });
+    const control = new LocalD1(":memory:");
+    control.migrate("migrations");
+    Object.assign(w.env, { CONTROL_DB: control, AI_DAILY_NEURONS: "8000", DREAMERS: "on" });
+    const full = () => control.db.prepare("INSERT OR REPLACE INTO settings VALUES ('ai_neurons', ?, 0)").run(`${new Date(now).toISOString().slice(0, 10)}|6800`);
+    full();
+    await say(w, "APACHE", "2026-11-20");
+    await settle(w, 3);
+    now += 30 * HOUR;
+    full();
+    await settle(w, 3);
+
+    examined(w.db);
+    const t = (await w.mo.exchange(thinker, ask())).thoughts[0]!;
+    // The alarm fires while the dreamer thinks: it must not take the work back.
+    await settle(w, 3);
+    expect((await w.mo.exchange(thinker, ask({ results: [answer(t)] }))).ignored).toEqual([]);
+    expect(notes(w)).toHaveLength(1);
+    expect(w.chats()).toBe(0);
+  });
+
   it("ends in the same memory as the instance's own model when a dreamer does the thinking", async () => {
     for (const scenario of [extracting, reflecting]) {
       const { w } = await dreamt(scenario, {}, "on");
