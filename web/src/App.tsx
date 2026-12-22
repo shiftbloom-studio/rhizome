@@ -28,6 +28,7 @@ import { Checklist } from "./Checklist";
 import { FirstVisit, isBlank } from "./FirstVisit";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
+import { paperHash } from "./paper";
 import { vaultZip } from "./vault";
 import viewerHtml from "./viewer.html?raw";
 
@@ -594,6 +595,9 @@ export function App() {
     }
   };
   const empty = base && base.nodes.length === 0;
+  /** The project to read as a page: the only one picked, else null for the list to pick from. Undefined without any project. */
+  const projects = (scopes ?? me.scopes ?? []).filter((s) => s.startsWith("project:"));
+  const toRead = (me.scopes ?? []).some((s) => s.startsWith("project:")) ? (projects.length === 1 ? projects[0]! : null) : undefined;
 
   return (
     <div
@@ -692,6 +696,7 @@ export function App() {
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
           <Activity onOpenNote={(id) => { setResult(null); setSelected(id); }} />
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
+          {toRead !== undefined && <button className="btn ghost narrow" onClick={() => window.location.assign(paperHash(toRead))}>Read a project</button>}
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           {me.orders && <button className="btn ghost narrow" onClick={toggleRules}>Rules for agents</button>}
           <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page.">Bring in files</button>
@@ -729,6 +734,7 @@ export function App() {
               </button>
             ))}
           </div>
+          {toRead !== undefined && <p className="read-project"><a href={paperHash(toRead)}>Read a project as a page</a></p>}
         </section>
         {(disputed > 0 || reviewOnly) && (
           <section>

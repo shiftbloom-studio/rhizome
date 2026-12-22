@@ -142,6 +142,7 @@ The web UI at `/` shows the memory as a 3D graph.
 
 * Notes are coloured by trust, and their size follows importance.
 * Conversations and the people, projects and tools they mention are nodes too.
+* "Read a project as a page" in the explorer puts one project on a page to read, print or save as PDF: decisions with their reasons, what is still open, what is disputed, the other notes and what is no longer true, each with its date and who said it. It needs no map, agent or model. A reason from outside the project, such as your profile, is left out, and the page says so in its place. One click adds those, marked with where they come from. Notes of a project behind another wall stay out. The browser builds the page from your export, so opening it is in the activity log as a saved copy.
 * The export comes as one offline HTML file, as JSON, or as a zip of Markdown files for Obsidian. The zip has a file for every note, claim and conversation, with its properties and links to the others. Notes that were replaced or archived are in folders called `earlier`. The browser builds the zip.
 * Search runs the same hybrid recall as the agents and shows the scores and sources of every result.
 * A detail panel shows where a memory came from, what it replaced and what contradicts it. From there you can confirm or forget it, everywhere. A note of a project can also be moved to your profile.
