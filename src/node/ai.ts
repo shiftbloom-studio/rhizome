@@ -7,6 +7,8 @@
 //
 // Reranking is optional with "openai": without AI_RERANK_URL recall keeps its fused order.
 
+import { request as http } from "node:http";
+import { request as https } from "node:https";
 import { trimEndChars } from "../text";
 
 export interface AiConfig {
@@ -32,9 +34,29 @@ type Input = {
   contexts?: { text: string }[];
 };
 
+/** Node's fetch gives up when no answer has started after five minutes, whatever the signal says. */
+const FETCH_LIMIT_MS = 300_000;
+
+/** The part of fetch that `post` needs, without that limit. */
+function patientFetch(url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }): Promise<Pick<Response, "ok" | "status" | "text">> {
+  return new Promise((resolve, reject) => {
+    const req = (url.startsWith("https:") ? https : http)(url, { method: init.method, headers: { ...init.headers, "content-length": Buffer.byteLength(init.body) }, signal: init.signal }, (res) => {
+      const parts: Buffer[] = [];
+      res.on("data", (d: Buffer) => parts.push(d));
+      res.on("error", reject);
+      res.on("end", () => {
+        const status = res.statusCode ?? 0;
+        resolve({ ok: status >= 200 && status < 300, status, text: async () => Buffer.concat(parts).toString("utf8") });
+      });
+    });
+    req.on("error", reject);
+    req.end(init.body);
+  });
+}
+
 /** label names the call in errors (the model), so the URL with its account ID never reaches logs or results. */
 async function post(url: string, body: unknown, apiKey: string | undefined, timeoutMs: number, label: string): Promise<unknown> {
-  const res = await fetch(url, {
+  const res = await (timeoutMs > FETCH_LIMIT_MS ? patientFetch : fetch)(url, {
     method: "POST",
     headers: { "content-type": "application/json", ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
     body: JSON.stringify(body),

@@ -52,10 +52,12 @@ function fail(message: string): never {
 const noModels = (vars.MODELS ?? "").trim().toLowerCase() === "off";
 const provider = (vars.AI_PROVIDER ?? "openai").toLowerCase();
 if (provider !== "openai" && provider !== "cloudflare") fail(`AI_PROVIDER must be "openai" or "cloudflare", not "${provider}"`);
+const aiSeconds = Number(vars.AI_TIMEOUT_SECONDS || 180);
+if (!(aiSeconds >= 1 && aiSeconds <= 86_400)) fail("AI_TIMEOUT_SECONDS must be a number of seconds from 1 to 86400");
 const ai: AiConfig =
   provider === "cloudflare"
-    ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN }
-    : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL };
+    ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN, timeoutMs: aiSeconds * 1000 }
+    : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL, timeoutMs: aiSeconds * 1000 };
 if (provider === "cloudflare" && !noModels && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
 // DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
 const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
