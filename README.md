@@ -6,7 +6,7 @@ A long-term memory people can read, and their agents can use.
 
 **License:** MIT
 
-rhizome keeps what you know, decided and prefer as short notes and draws them as a map. Every project is a region. Up to 2,000 notes, every note has its own mark; in a larger memory you see counts first, and a region shows its notes when you open it. Open a note to see who said it, when, and what it replaced, then confirm it, correct it or forget it. You can use it on your own, without any agent.
+rhizome keeps what you know, decided and prefer as short notes and draws them as a map. Every project is a region. Up to 2,000 notes, every note has its own mark; in a larger memory you see counts first, and a region shows its own notes, up to 1,200, when you open it. Open a note to see who said it, when, and what it replaced, then confirm it, correct it or forget it. You can use it on your own, without any agent.
 
 With agents, it is one shared memory across all of them, served over MCP. It is a long-horizon memory that belongs to a person, not to an agent. Claude, ChatGPT, Hermes, Cursor and your own agents all read and write the same memory, so each of them knows how you work, what you decided and what you prefer, whichever provider it comes from.
 
@@ -146,7 +146,7 @@ Embeddings and reranking stay on the instance's own model in every mode, because
 
 ## Memory explorer
 
-The web UI at `/` shows the memory as a map: every scope is a region. Up to 2,000 notes, every note has its own mark in it; above that a mark stands for several notes, and a region loads its own notes when you open it. A 3D graph of the same memory is one click away.
+The web UI at `/` shows the memory as a map: every scope is a region. Up to 2,000 notes, every note has its own mark in it; above that a mark stands for several notes, and a region loads up to 1,200 of its notes when you open it. A 3D graph of the same memory is one click away.
 
 * In the graph, notes are coloured by trust, and their size follows importance.
 * Conversations and the people, projects and tools they mention are nodes of the graph too.
