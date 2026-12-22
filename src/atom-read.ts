@@ -180,11 +180,11 @@ export class AtomReader {
     }));
   }
 
-  /** What get_context hands out unasked, best first: nothing that is over, disputed or marked confidential. */
+  /** What get_context hands out unasked, best first: nothing that is over, disputed, marked confidential or said by a tool. */
   standing(scopes: string[], now: number, limit: number): MemoryItem[] {
     const cond = condition({ scopes, asOf: now });
     const ids = this.rows(
-      `SELECT a.id FROM atoms a WHERE ${cond.sql} AND a.state = 'active' AND a.mode IN (SELECT value FROM json_each(?)) AND a.sensitivity IN ('public', 'general')
+      `SELECT a.id FROM atoms a WHERE ${cond.sql} AND a.state = 'active' AND a.mode IN (SELECT value FROM json_each(?)) AND a.sensitivity IN ('public', 'general') AND a.trust != 'tool'
          AND NOT EXISTS (SELECT 1 FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = a.id AND x.field = 'status' AND v.key IN (SELECT value FROM json_each(?)))
        ORDER BY CASE a.trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END, a.importance DESC, a.occurred_at DESC LIMIT ?`,
       ...cond.args, JSON.stringify(STANDING), JSON.stringify(OVER), limit,

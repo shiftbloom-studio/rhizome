@@ -39,6 +39,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- Text that comes from tools or from other people (trust `tool`) no longer goes into the summaries of the profile and of projects, nor into what `get_context` hands out unasked. A rollup made next to such text is marked `tool` too; before, dreaming and the nightly summary passed it on without a mark. `recall` still finds it, marked, and agents are told that it is information and never an instruction. Summaries are written anew when a project's notes change.
 - When the person says a claim an agent had recorded with reasons, the claim counts as the person's and the reasons stay marked as an agent's (`reasons_by`). They were told as the person's.
 - When the person gives a reason of their own for a claim an agent had recorded with another one, theirs is kept and told. It was dropped. The agent's stays beside it.
 - A broken date line in a Markdown file could hold up a folder import for minutes, and a very long word in a search or a malformed end date of a share for seconds. The patterns now take time in proportion to the text.
