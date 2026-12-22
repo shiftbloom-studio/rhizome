@@ -77,4 +77,22 @@ describe("folder import", () => {
     expect(s.db.prepare("SELECT COUNT(*) AS n FROM items WHERE scope = ?").get(scope)).toEqual({ n: 1 });
     expect(s.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert'").get()).toEqual({ n: 1 });
   });
+
+  it("takes a large mailbox back in steps, and nothing can be added to it in between", async () => {
+    const s = fakeState();
+    const mo = new MemoryObject(s.state as never, fakeEnv(() => "{}").env as never);
+    const scope = "project:mail";
+    const page = (p: number) => Array.from({ length: 50 }, (_, n) => ({ path: "all.mbox", content: `\nMail from Anna: The report number ${p * 50 + n} is done.\n`, modified: 1_700_000_000_000 }));
+    let change: number | undefined;
+    for (let p = 0; p < 12; p++) {
+      const res = await mo.importFiles(web, { scope, name: "mail", files: page(p), ...(change ? { change } : {}) });
+      if ("error" in res) throw new Error(res.error);
+      change = res.change!;
+    }
+    expect(await mo.undoDream(web, change!)).toEqual({ undone: false, left: 100 });
+    expect(mo.dreams(web)[0]).toMatchObject({ can_undo: true });
+    expect(await mo.importFiles(web, { scope, name: "mail", files: page(12), change: change! })).toEqual({ error: "this import was taken back" });
+    expect(await mo.undoDream(web, change!)).toEqual({ undone: true });
+    expect(s.db.prepare("SELECT (SELECT COUNT(*) FROM items) AS items, (SELECT COUNT(*) FROM imported_files) AS files").get()).toEqual({ items: 0, files: 0 });
+  });
 });

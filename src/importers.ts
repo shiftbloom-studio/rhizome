@@ -134,7 +134,7 @@ function headingText(raw: string): string {
  */
 export const FOLDER_FILE = /\.(md|markdown|mdx|txt|text|pdf|docx|eml|mbox)$/i;
 /** Files that hold mail. */
-export const MAIL_FILE = /\.(eml|mbox)$/i;
+export const FOREIGN_FILE = /\.(pdf|docx|eml|mbox)$/i;
 /** Files per page of a folder import: a larger folder arrives in several pages. */
 export const MAX_FOLDER_FILES = 50;
 /** Characters per page of a folder import, all files together. */

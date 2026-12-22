@@ -29,6 +29,10 @@ const MAX_MESSAGES = 20_000;
 /** One message, without the header line. */
 const MAX_MESSAGE_CHARS = 40_000;
 const STEP_TIMEOUT_MS = 60_000;
+/** Tables inside tables. */
+const MAX_TABLE_DEPTH = 12;
+/** Lines of a PDF are joined into a paragraph up to this length: joining takes longer the longer it is. */
+const MAX_PARAGRAPH_CHARS = 20_000;
 
 /** A part stays below what the server reads of one file (MAX_IMPORT_CHARS and MAX_IMPORT_ENTRIES in src/importers.ts). */
 const PART_CHARS = 150_000;
@@ -202,7 +206,7 @@ function pdfBlocks(pages: Line[][]): Block[] {
   const edge = (l: Line) => l.text.replace(/\d+/g, "#");
   const seen = new Map<string, number>();
   for (const p of pages) for (const k of new Set([p[0], p.at(-1)].filter((l) => l !== undefined).map(edge))) seen.set(k, (seen.get(k) ?? 0) + 1);
-  const running = (l: Line) => /^\W*#\W*$/.test(edge(l)) || (pages.length > 2 && (seen.get(edge(l)) ?? 0) > pages.length / 2);
+  const running = (l: Line) => (l.text.length <= 60 && /^\W*#\W*$/.test(edge(l))) || (pages.length > 2 && (seen.get(edge(l)) ?? 0) > pages.length / 2);
   // The size most of the text is set in.
   const sizes = new Map<number, number>();
   for (const p of pages) for (const l of p) sizes.set(Math.round(l.size * 2) / 2, (sizes.get(Math.round(l.size * 2) / 2) ?? 0) + l.text.length);
@@ -223,8 +227,8 @@ function pdfBlocks(pages: Line[][]): Block[] {
       const goesOn = jump
         ? !heading && last !== null && /[\p{Ll},-]$/u.test(last.text) && /^\p{Ll}/u.test(text)
         : last !== null && last.y - l.y <= Math.max(last.size, l.size) * 1.7;
-      const joins = cur && goesOn && !mark && !NUMBERED.test(text) && sameSize && Boolean(cur.level) === heading;
-      if (joins) cur.text = /\p{L}-$/u.test(cur.text) && /^\p{Ll}/u.test(text) ? cur.text.slice(0, -1) + text : `${cur.text} ${text}`;
+      const joins = cur && last && cur.text.length < MAX_PARAGRAPH_CHARS && goesOn && !mark && !NUMBERED.test(text) && sameSize && Boolean(cur.level) === heading;
+      if (joins) cur.text = /\p{L}-$/u.test(last!.text) && /^\p{Ll}/u.test(text) ? cur.text.slice(0, -1) + text : `${cur.text} ${text}`;
       // Level 1 would be dropped as the file's title.
       else out.push({ text, ...(heading ? { level: l.size > body * 1.5 ? 2 : 3 } : {}), ...(mark ? { item: true } : {}) });
       last = l;
@@ -259,11 +263,11 @@ async function* readWord(file: File): AsyncGenerator<Part, string[]> {
   let tooLarge = false;
   let files: Record<string, Uint8Array>;
   try {
-    // fflate unpacks no more than the size a file states, so checking that size is enough.
+    // fflate unpacks no more than the size a file states, and copies one that is stored without compression by its packed size.
     files = unzipSync(bytes, {
       filter: (f) => {
         if (!/^(?:_rels\/\.rels|docProps\/core\.xml|word\/(?:document\d*|styles\d*|footnotes\d*|endnotes\d*)\.xml)$/.test(f.name)) return false;
-        room -= f.originalSize;
+        room -= Math.max(f.size, f.originalSize);
         if (room < 0) tooLarge = true;
         return !tooLarge;
       },
@@ -334,7 +338,17 @@ function wordStyles(doc: Document | null): Map<string, WordStyle> {
 /** Deleted text, field codes, and the copy of a text box for older versions of Word. */
 const WORD_SKIP = new Set(["del", "moveFrom", "instrText", "delText", "Fallback", "pPr", "rPr", "sectPr"]);
 
-function wordBlocks(els: Iterable<Element>, styles: Map<string, WordStyle>, out: Block[]): void {
+/** The cells of a table row. Word wraps some in content controls; the cells of a table inside a cell are not the row's. */
+function rowCells(row: Element, out: Element[] = []): Element[] {
+  for (const c of row.children) {
+    if (c.localName === "tc") out.push(c);
+    else if (c.localName !== "tbl" && !WORD_SKIP.has(c.localName)) rowCells(c, out);
+  }
+  return out;
+}
+
+function wordBlocks(els: Iterable<Element>, styles: Map<string, WordStyle>, out: Block[], tables = 0): void {
+  if (tables > MAX_TABLE_DEPTH) throw new Unreadable("holds too many tables inside each other");
   for (const c of els) {
     if (WORD_SKIP.has(c.localName)) continue;
     if (c.localName === "p") {
@@ -346,18 +360,17 @@ function wordBlocks(els: Iterable<Element>, styles: Map<string, WordStyle>, out:
       // numId 0 takes a paragraph out of its style's list.
       const item = list ? val(child(list, "numId")) !== "0" : style.item;
       out.push({ text, ...(style.level ? { level: style.level } : item ? { item: true } : {}) });
-      for (const b of boxes) wordBlocks(b.children, styles, out);
+      for (const b of boxes) wordBlocks(b.children, styles, out, tables);
     } else if (c.localName === "tr") {
       const cells: string[] = [];
-      for (const cell of c.getElementsByTagNameNS("*", "tc")) {
+      for (const cell of rowCells(c)) {
         const inner: Block[] = [];
-        // A table inside a cell brings its own cells.
-        wordBlocks([...cell.children].filter((p) => p.localName !== "tbl"), styles, inner);
+        wordBlocks(cell.children, styles, inner, tables + 1);
         const text = oneLine(inner.map((b) => b.text).join(" "));
         if (text) cells.push(text);
       }
       out.push({ text: cells.join(" | ") });
-    } else wordBlocks(c.children, styles, out);
+    } else wordBlocks(c.children, styles, out, tables);
   }
 }
 
@@ -507,12 +520,18 @@ function ownWords(text: string): string {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const signature = lines.findIndex((l, i) => i > 0 && l === "-- ");
   const kept = signature > 0 ? lines.slice(0, signature) : lines;
+  // Whether the next line with text is a quote, for every line.
+  const quoteNext: boolean[] = [];
+  for (let i = kept.length - 1, next = false; i >= 0; i--) {
+    quoteNext[i] = next;
+    if (kept[i]!.trim()) next = kept[i]!.startsWith(">");
+  }
   const out: string[] = [];
   for (const [i, l] of kept.entries()) {
     if (/^>+From /.test(l)) out.push(l.slice(1));
     else if (l.startsWith(">")) continue;
     // "On Tuesday Anna wrote:" in front of a quote, in any language.
-    else if (l.trimEnd().endsWith(":") && kept.slice(i + 1).find((n) => n.trim())?.startsWith(">")) continue;
+    else if (quoteNext[i] && l.trimEnd().endsWith(":")) continue;
     else out.push(l);
   }
   return out.join("\n");

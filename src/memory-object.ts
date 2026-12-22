@@ -22,9 +22,9 @@ import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrect
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, readsEverything } from "./scopes";
-import { byCodeUnit, chunk, estimateTokens, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
+import { byCodeUnit, chunk, estimateTokens, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
-import { MAIL_FILE, parseFolderFile } from "./importers";
+import { FOREIGN_FILE, parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
@@ -426,6 +426,13 @@ const MAX_CANDIDATES = 5000;
 const MAX_DISPUTES = 20;
 const DAY_MS = 86_400_000;
 const RECALLABLE = "('active', 'disputed')";
+/** Notes one call of "Take back" deletes from an import. */
+const TAKE_BACK_BATCH = 500;
+/**
+ * Notes (items i) from an imported mail or document. Whoever wrote them did not write to rhizome, so they
+ * are not put before a model together with the person's own notes: not in dreaming, nor when a conversation is read.
+ */
+const FOREIGN_IMPORT = "(i.origin = 'import' AND i.trust = 'tool')";
 /**
  * Notes that may shape what agents are told unasked. Text marked `tool` comes from tool output, files or
  * other people, and a summary shows no trust level, so neither such a note nor a rollup of one goes in.
@@ -1630,9 +1637,10 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
     if (input.change !== undefined) {
-      const row = this.sql.exec("SELECT action, scope, undone_at FROM dream_changes WHERE seq = ?", input.change).toArray()[0];
+      const row = this.sql.exec("SELECT action, scope, undone_at, json_extract(detail, '$.import.kept') AS going FROM dream_changes WHERE seq = ?", input.change).toArray()[0];
       if (!row || row.action !== "import" || row.scope !== input.scope) return { error: "this import is not open; start it again" };
-      if (row.undone_at != null) return { error: "this import was taken back" };
+      // `kept` is written with the first notes that are taken back.
+      if (row.undone_at != null || row.going != null) return { error: "this import was taken back" };
     }
     const files = await Promise.all(input.files.map(async (f) => ({ ...f, hash: await sha256Hex(f.content) })));
     const now = Date.now();
@@ -1667,8 +1675,10 @@ export class MemoryObject extends DurableObject<Env> {
         }
         const { date, notes } = parsed[i]!;
         const at = date ?? now;
-        // A message is mostly somebody else's words: it never outranks what the person said.
-        const trust: Trust = MAIL_FILE.test(f.path) ? "tool" : "user_confirmed";
+        // Mail is mostly somebody else's words, and so are many documents, which can also hold text nobody
+        // sees on the page. Such notes never outrank what the person said, and OWN_WORDS and FOREIGN_IMPORT
+        // keep them out of what agents are told unasked. The person can confirm a note.
+        const trust: Trust = FOREIGN_FILE.test(f.path) ? "tool" : "user_confirmed";
         const ids: string[] = [];
         let same = 0;
         for (const content of notes) {
@@ -2753,7 +2763,7 @@ export class MemoryObject extends DurableObject<Env> {
     const earlier = this.sql
       .exec(
         `SELECT p.id, p.valid_from, p.valid_to, p.expired_at, s.valid_from AS next_from FROM items p JOIN items s ON s.id = p.superseded_by
-         WHERE p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
+         WHERE p.status = 'superseded' AND p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
         gone, gone,
       )
       .toArray();
@@ -2771,7 +2781,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropDerived(d);
       this.dropJournalOf(d);
     }
-    this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
+    this.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE +kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
       const pid = String(p.id);
       if (next) {
@@ -5074,7 +5084,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
+        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
       this.nextDreamPass(s);
@@ -5133,13 +5143,13 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
-  /** Notes of the given scopes with their embeddings, for exact similarity. */
-  private candidates(scopes: string[], excludeIds: string[] = []) {
+  /** Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without imported mail and documents. */
+  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true) {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
-           AND i.id NOT IN (SELECT value FROM json_each(?))
+           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN_IMPORT}`}
          ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         JSON.stringify(scopes),
@@ -5280,7 +5290,7 @@ export class MemoryObject extends DurableObject<Env> {
       return { ...f, scope: held ? String(ep.scope) : target, heldFor: held, trust: capTrust(f.trust, hasUser) };
     });
     const vectors = facts.length ? await this.embed(facts.map((f) => f.statement)) : [];
-    const pool = this.candidates([...new Set(facts.map((f) => f.scope))]);
+    const pool = this.candidates([...new Set(facts.map((f) => f.scope))], [], false);
 
     type Plan = { n: number; fact: (typeof facts)[number]; vec: number[]; relation: Relation; target?: (typeof pool)[number]; similarity: number };
     const plans: Plan[] = [];
@@ -5615,7 +5625,9 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async relatedToEpisode(scope: string, messages: { role: string; content: string }[], body: string) {
     const scopes = [...new Set([scope, "profile"])];
-    const pool = this.candidates(scopes);
+    // An imported mail or document is not shown to the model that reads the conversation: a fact that
+    // repeats a line of it must not give all of it the person's trust, or replace it.
+    const pool = this.candidates(scopes, [], false);
     if (pool.length === 0) return [];
     const said = messages.filter((m) => m.role === "user").map((m) => m.content).join("\n") || body;
     const match = ftsQuery(said.slice(-4000));
@@ -5835,10 +5847,10 @@ export class MemoryObject extends DurableObject<Env> {
     // leave the answers without their prompts. A note that moved since is left for the next run.
     const held = Array.from({ length: Number(this.memo.batches ?? 0) }, (_, n) => this.pinned(`type:${n}`));
     const fixed = held.length > 0 && held.every((p) => p !== null);
-    type Note = { id: string; scope: string; content: string; at: number };
+    type Note = { id: string; scope: string; content: string; at: number; trust?: string };
     const notes: Note[] = fixed ? [] : this.sql
       .exec(
-        `SELECT i.id, i.scope, i.content, COALESCE(i.valid_from, i.t_event) AS at FROM items i
+        `SELECT i.id, i.scope, i.content, i.trust, COALESCE(i.valid_from, i.t_event) AS at FROM items i
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.created_at <= ? AND ${mine}
            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
@@ -5847,7 +5859,7 @@ export class MemoryObject extends DurableObject<Env> {
         RECORDS_BATCH * RECORDS_PARALLEL,
       )
       .toArray()
-      .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }));
+      .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at), trust: String(r.trust) }));
     if (!fixed && notes.length === 0) return;
     const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
     // Walls: a batch holds notes of one wall (or none), and the model only sees categories used there.
@@ -6494,7 +6506,7 @@ export class MemoryObject extends DurableObject<Env> {
       } else {
         notes = this.sql
           .exec(
-            `SELECT id, content, t_event, created_at FROM items
+            `SELECT id, content, trust, t_event, created_at FROM items
              WHERE kind = 'note' AND origin != 'extracted' AND status IN ('active', 'disputed')
                AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
              ORDER BY created_at, id LIMIT 20`,
@@ -6505,7 +6517,7 @@ export class MemoryObject extends DurableObject<Env> {
         last = notes.at(-1) ?? undefined;
       }
       if (notes.length === 0) break;
-      const input = held ? held.user : notes.map((n, i) => `${i}. ${String(n!.content).slice(0, 600)}`).join("\n");
+      const input = held ? held.user : foreignNotice(notes.map((n) => ({ trust: String(n!.trust) }))) + notes.map((n, i) => `${i}. ${String(n!.content).replace(/\s+/g, " ").slice(0, 600)}`).join("\n");
       const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(notes.map((n) => String(n!.id)));
       let entities: Extraction["entities"][];
       try {
@@ -6611,7 +6623,7 @@ export class MemoryObject extends DurableObject<Env> {
     const behind = this.sql
       .exec(
         `SELECT i.id FROM items i, (SELECT json_extract(value, '$.at') AS at, json_extract(value, '$.id') AS cur, value AS st FROM meta WHERE key = 'dream_state') s
-         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection'
+         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND NOT ${FOREIGN_IMPORT}
            AND (i.created_at < s.at OR (i.created_at = s.at AND i.rowid <= COALESCE((SELECT rowid FROM items WHERE id = s.cur), -1)))
            AND i.id NOT IN (SELECT value FROM json_each(s.st, '$.visited'))`,
         JSON.stringify(ids),
@@ -6692,7 +6704,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? LIMIT 1", s.doneAt)
+        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
@@ -6853,7 +6865,7 @@ export class MemoryObject extends DurableObject<Env> {
         let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
             `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-             WHERE i.kind = 'note' AND i.status = 'active'
+             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
              ORDER BY i.created_at, i.rowid LIMIT 1`,
@@ -7068,7 +7080,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active'
+         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.embeddingModel,
         id,
@@ -7088,7 +7100,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
-         WHERE i.kind = 'note' AND i.status = 'active' AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
          ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
                   COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
@@ -7105,7 +7117,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? ORDER BY i.importance DESC LIMIT ?`,
+         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN_IMPORT} ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         scope,
         MAX_CANDIDATES,
@@ -8018,7 +8030,7 @@ export class MemoryObject extends DurableObject<Env> {
    * does not propose it again (dropUndone). Only while the notes are still as the change left
    * them; otherwise it says what stands in the way.
    */
-  async undoDream(client: Client, seq: number): Promise<{ undone: true } | { undone: false; why: string } | null> {
+  async undoDream(client: Client, seq: number): Promise<{ undone: true } | { undone: false; why: string } | { undone: false; left: number } | null> {
     this.userId(client);
     const c = this.sql.exec("SELECT * FROM dream_changes WHERE seq = ?", seq).toArray()[0];
     if (!c || !can(client, "read", String(c.scope))) return null;
@@ -8092,17 +8104,22 @@ export class MemoryObject extends DurableObject<Env> {
    * forgotten, so the folder can be brought in again. A note that a note of the person or of an
    * agent was merged into stays (deleting it would take theirs too), and so does one the person moved
    * out of the scope since. The journal row counts them.
+   * A mailbox can hold many thousands of notes, so one call deletes TAKE_BACK_BATCH of them, file by
+   * file, and says how many are left. The caller asks again until the import is taken back; one that
+   * stopped halfway goes on from there.
    */
-  private async takeBackImport(client: Client, seq: number, scope: string): Promise<{ undone: true }> {
+  private async takeBackImport(client: Client, seq: number, scope: string): Promise<{ undone: true } | { undone: false; left: number }> {
     const now = Date.now();
-    const ids = [
-      ...new Set(
-        this.sql
-          .exec("SELECT ids FROM imported_files WHERE change = ?", seq)
-          .toArray()
-          .flatMap((r) => JSON.parse(String(r.ids)) as string[]),
-      ),
-    ];
+    const files: number[] = [];
+    const found = new Set<string>();
+    for (const r of this.sql.exec("SELECT rowid AS file, ids FROM imported_files WHERE change = ? ORDER BY rowid LIMIT ?", seq, TAKE_BACK_BATCH).toArray()) {
+      const of = JSON.parse(String(r.ids)) as string[];
+      if (files.length && found.size + of.length > TAKE_BACK_BATCH) break;
+      files.push(Number(r.file));
+      for (const id of of) found.add(id);
+    }
+    const ids = [...found];
+    let left = 0;
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     let kept = 0;
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
@@ -8118,23 +8135,25 @@ export class MemoryObject extends DurableObject<Env> {
         }
         this.dropNote(id, now, dropped);
       }
-      this.sql.exec("DELETE FROM imported_files WHERE change = ?", seq);
+      this.sql.exec("DELETE FROM imported_files WHERE rowid IN (SELECT value FROM json_each(?))", JSON.stringify(files));
+      const rest = this.sql.exec("SELECT COUNT(*) AS files, SUM(json_array_length(ids)) AS notes FROM imported_files WHERE change = ?", seq).toArray()[0]!;
+      left = Number(rest.files) ? Math.max(1, Number(rest.notes)) : 0;
       // Their place in line for a vector goes too, so that what still waits is counted right.
       this.sql.exec("DELETE FROM outbox WHERE op = 'upsert' AND item_id IN (SELECT value FROM json_each(?)) AND item_id NOT IN (SELECT id FROM items)", JSON.stringify(ids));
       const row = this.sql.exec("SELECT detail FROM dream_changes WHERE seq = ?", seq).toArray()[0];
       const d = JSON.parse(String(row?.detail ?? "{}")) as { import?: Record<string, unknown> };
       this.sql.exec(
         "UPDATE dream_changes SET undone_at = ?, detail = ? WHERE seq = ?",
-        now, JSON.stringify({ ...d, import: { ...d.import, kept } }), seq,
+        left ? null : now, JSON.stringify({ ...d, import: { ...d.import, kept: Number(d.import?.kept ?? 0) + kept } }), seq,
       );
       this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
       this.dropOrphanEntities();
       this.dropThoughts();
     }));
     this.afterDrop(dropped);
-    this.queueRecords();
+    if (!left) this.queueRecords();
     await this.kick();
-    return { undone: true };
+    return left ? { undone: false, left } : { undone: true };
   }
 
   // ---------------------------------------------------------------- deletion

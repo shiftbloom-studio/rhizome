@@ -100,6 +100,7 @@ export function FolderImport({ name, files: all, onPick, onClose, onDone }: Prop
   const [error, setError] = useState<string | null>(null);
   // The journal row of this import, kept across "Try again" so a retry adds to the same entry.
   const change = useRef<number | undefined>(undefined);
+  const foreign = files.some((f) => DOCUMENT.test(f.path));
   const mail = files.some((f) => /\.(eml|mbox)$/i.test(f.path));
   const busy = progress !== null && result === null && error === null;
 
@@ -186,6 +187,7 @@ export function FolderImport({ name, files: all, onPick, onClose, onDone }: Prop
             {files.length.toLocaleString()} {files.length === 1 ? "file" : "files"}
             {all.length > files.length ? ` of ${all.length.toLocaleString()} (the rest are of other kinds and stay out)` : ""}. Every paragraph and list item becomes a note that names its file and carries the file's date.
           </p>
+          {foreign && <p className="muted">Text from PDF, Word and mail files is marked as foreign. Agents find it when they search, but it does not go into your profile or the project summaries. A note you confirm does.</p>}
           {mail && <p className="muted">Every mail becomes a note with its sender, subject and date. Attachments, signatures and quoted replies stay out.</p>}
           <label className="field">
             <span className="label">into</span>

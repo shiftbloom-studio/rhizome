@@ -343,7 +343,8 @@ explorer.post("/dreams/:seq/undo", async (c) => {
   if (!Number.isInteger(seq)) return json(c, 404, "not found");
   const res = await memory(c.env, client).undoDream(client, seq);
   if (!res) return json(c, 404, "not found");
-  return res.undone ? c.json(res) : json(c, 409, res.why);
+  // An import with many notes is taken back in steps: `left` says how many are still there, and the same call goes on.
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
 });
 
 // A folder the person brings in: one page of its files per call, as text. The first page

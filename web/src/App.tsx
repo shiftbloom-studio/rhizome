@@ -423,13 +423,15 @@ export function App() {
   };
   const undoDream = async (seq: number) => {
     const action = journal?.changes.find((c) => c.seq === seq)?.action;
+    let left = 0;
     try {
-      await api.undoDream(seq);
+      // A large import goes in steps; each answer says how many notes are left.
+      while ((left = (await api.undoDream(seq)).left ?? 0)) setNotice(`Taking the import back. ${left.toLocaleString()} ${left === 1 ? "note is" : "notes are"} left.`);
       setNotice(action === "import" ? "Taken back. The notes of this import are deleted; the files can be brought in again." : action === "move" ? "Taken back. The note is in its project again." : "Taken back. The notes are as they were, and dreaming will not propose this again.");
       await Promise.all([openJournal(), load()]);
     } catch (err) {
       // The notes have moved on since: the server says what stands in the way, in a few words.
-      setNotice(`This change cannot be taken back: ${(err as Error).message}.`);
+      setNotice(left ? `Taking the import back stopped with ${left.toLocaleString()} ${left === 1 ? "note" : "notes"} left: ${(err as Error).message}. Choose Take back again to go on.` : `This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
   const toggleChecklist = () => {

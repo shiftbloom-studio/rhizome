@@ -86,7 +86,7 @@ export const api = {
   /** One page of a folder import; pass the `change` of the first page that added notes with every later page. */
   importFiles: (body: { scope: string; name: string; files: { path: string; content: string; modified?: number }[]; change?: number }) =>
     call<{ scope: string; change: number | null; added: number; skipped: number; waiting: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }>("POST", "/imports", body),
-  undoDream: (seq: number) => call<{ undone: boolean }>("POST", `/dreams/${seq}/undo`),
+  undoDream: (seq: number) => call<{ undone: boolean; left?: number }>("POST", `/dreams/${seq}/undo`),
   answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
   /** A reason of a decision changed: keep the decision, or replace it with new words. */
   answerReason: (seq: number, content?: string) =>
