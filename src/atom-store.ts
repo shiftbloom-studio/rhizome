@@ -494,6 +494,17 @@ export class AtomStore {
     return this.forget(own.filter((id) => !this.sourced(id)), said);
   }
 
+  /** Forgets the atoms a later pass read from an earlier wording of this note, which goes while the note stays. */
+  forgetWording(note: string, until: number, said?: Set<string>): number {
+    return this.forget(
+      this.rows(
+        "SELECT a.id FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' WHERE l.dst = ? AND a.producer = 'backfill' AND a.recorded_at <= ?",
+        note, until,
+      ).map((r) => String(r.id)),
+      said,
+    );
+  }
+
   /**
    * Whether an agent wrote atoms from this conversation: with its transcript, or in the same session. A
    * conversation without a handle counts what its connection wrote within WINDOW_MS of it, as with walls.

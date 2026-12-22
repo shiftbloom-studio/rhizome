@@ -94,19 +94,61 @@ const saidDirectly = (n: Merged): boolean => n.children.some((c) => c.row === nu
 /** Whether the journal, or being current, tells where its wording came from. */
 const known = (n: Merged): boolean => n.origin === "extracted" && (n.parent === null || n.row !== null) && !saidDirectly(n);
 
+/** What a current note says its present words from: its own conversations, and whether the person or an agent wrote them too. */
+export interface WordedFrom {
+  from: string[];
+  direct: boolean;
+}
+
+export function wordedFrom(sql: SqlStorage, note: string): WordedFrom {
+  const n = mergedInto(sql, note).at(-1);
+  return n ? { from: [...n.own], direct: n.origin !== "extracted" || saidDirectly(n) } : { from: [], direct: false };
+}
+
+/** An earlier wording of a note, kept as a row of its own, and when Dreaming replaced it. */
+export interface Wording {
+  id: string;
+  note: string;
+  until: number;
+}
+
+/**
+ * The earlier wordings of a note that stays, which came from this conversation alone. The note then has
+ * other sources only because they said its newer wording. What a rewrite was made from is in its journal
+ * row; for one from before that was written down, it is what the note has from conversations as old as it.
+ */
+function earlierOnlyIn(sql: SqlStorage, n: Merged, episode: string): Wording[] {
+  if (n.origin !== "extracted") return [];
+  let holder = n;
+  while (holder.parent && !holder.row) holder = holder.parent;
+  const own = JSON.stringify([...n.own, ...holder.own]);
+  return rows(sql, "SELECT at, other, detail FROM dream_changes WHERE note = ? AND action = 'rewrite' AND state = 'done' AND undone_at IS NULL", n.id)
+    .filter((c) => {
+      const was = JSON.parse(String(c.detail)) as Partial<WordedFrom>;
+      if (was.from ? was.direct : saidDirectly(n)) return false;
+      const from = was.from
+        ? rows(sql, "SELECT id FROM episodes WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(was.from))
+        : rows(sql, "SELECT id FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND created_at <= ?", own, c.at!);
+      return from.length === 1 && from[0]!.id === episode;
+    })
+    .map((c) => ({ id: String(c.other), note: n.id, until: Number(c.at) }));
+}
+
 /**
  * The extracted notes whose wording came from this conversation alone, also when Dreaming merged them
- * into another note or another one into them, and the merges to take apart so that the rest stays.
+ * into another note or another one into them, earlier wordings of notes that stay, and the merges to take apart so that the rest stays.
  */
-export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope: string) => boolean): { notes: string[]; splits: Split[] } {
+export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope: string) => boolean): { notes: string[]; wordings: Wording[]; splits: Split[] } {
   const tops = new Set(rows(sql, "SELECT l.src FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' WHERE l.dst = ? AND l.kind = 'derived_from'", episode).map((r) => topOf(sql, String(r.src))));
   const notes: string[] = [];
+  const wordings: Wording[] = [];
   const splits: Split[] = [];
   for (const top of tops) {
     const tree = mergedInto(sql, top);
     const goes = new Set(tree.filter((n) => known(n) && n.own.size === 1 && n.own.has(episode) && mayWrite(n.scope)));
     // From the top down, so that a note takes what was merged into it along.
     for (const n of tree.toReversed()) if (goes.has(n)) notes.push(n.id);
+    for (const n of tree) if (!goes.has(n) && mayWrite(n.scope)) wordings.push(...earlierOnlyIn(sql, n, episode));
     for (const n of tree) {
       if (!n.row || goes.has(n) === goes.has(n.parent!)) continue;
       const above: Merged[] = [];
@@ -115,7 +157,7 @@ export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope:
       splits.push({ row: n.row, child: n.id, top, stays, gone: stays && above.every((p) => goes.has(p)) ? above.map((p) => p.id) : [] });
     }
   }
-  return { notes, splits };
+  return { notes, wordings, splits };
 }
 
 /** Merged notes that have no conversation of their own any more. Ids only, nothing is changed. */

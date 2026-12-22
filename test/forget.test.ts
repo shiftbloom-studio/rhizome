@@ -40,6 +40,12 @@ const merge = (keep: string, drop: string) => {
   now += 1_000;
   (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [keep, drop], "profile", "m", now);
 };
+/** What dreaming does with a clearer wording its guards allowed. */
+const reword = (id: string, content: string) => {
+  now += 1_000;
+  const plan = { merge: [], supersede: [], rewrite: [{ id, content, why: "Clearer." }], kind: [], rollups: [], rejected: [], ask: [] };
+  (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [id], "profile", "m", now);
+};
 const status = (id: string) => all("SELECT status FROM items WHERE id = ?", id)[0]?.status;
 const sources = (id: string) => all("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' ORDER BY dst", id).map((l) => l.dst);
 const recall = async (query: string) => (await mo.recall(client, { query, scopes: ["profile"], rerank: false } as never)).items.map((i) => i.content);
@@ -131,28 +137,60 @@ describe("notes dreaming merged", () => {
     expect(all("SELECT status, superseded_by FROM items WHERE id = ?", old.note)).toEqual([{ status: "superseded", superseded_by: b.note }]);
   });
 
-  // Fixed seeds: conversations that share facts, merges over merges, replacements and undos in any order.
+  it("take an earlier wording along that nothing else says, when the note stays for its newer one", async () => {
+    const a = await talk("ALPHA", "He keeps it at Doctor Weber's.");
+    // As a later pass over older notes reads fields from one.
+    const { atoms } = (await mo.recordAtoms(client, { scope: "profile", sessionId: "s9", atoms: [{ claim: "Doctor Weber keeps it.", mode: "fact" }] } as never)) as unknown as { atoms: { id: string }[] };
+    db.prepare("UPDATE atoms SET producer = 'backfill', prompt = '1' WHERE id = ?").run(atoms[0]!.id);
+    db.prepare("INSERT INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, 'source', 'server', ?)").run(atoms[0]!.id, a.note, now);
+    reword(a.note, "The user keeps the vaccination card at the practice.");
+    expect(mo.dreams(client)[0]).toMatchObject({ action: "rewrite", can_undo: true });
+    facts = { BETA: "The user keeps the vaccination card at the practice." };
+    const b = await mo.addEpisode(client, { scope: "profile", messages: [{ role: "user", content: "BETA, and that is all there is to say about it today." }] });
+    await background();
+    expect(sources(a.note)).toEqual([a.episode, b.id].sort());
+    // Taken back, the note would say something the second conversation never did.
+    expect(mo.dreams(client)[0]).toMatchObject({ action: "rewrite", can_undo: false });
+    await mo.forget(client, a.episode);
+    await background();
+    expect(holding("Weber")).toEqual([]);
+    expect(status(a.note)).toBe("active");
+    expect(await recall("vaccination card")).toContain("The user keeps the vaccination card at the practice.");
+    expect(await mo.chainVerify(client)).toMatchObject({ ok: true });
+  });
+
+  // Fixed seeds: conversations that share facts, merges over merges, replacements, new wordings and undos in any order.
   it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])("stay exactly as long as a conversation says them, in any order (%i)", async (seed) => {
     let state = seed * 7919;
     const random = () => (state = (Math.imul(state, 1103515245) + 12345) >>> 0) / 2 ** 32;
     const pick = <T>(from: T[]): T => from[Math.floor(random() * from.length)]!;
     const said = new Map<string, string[]>();
     const steps: string[] = [];
+    /** The conversations each note was taken from, and for each new wording what its note was taken from. */
+    const own = new Map<string, Set<string>>();
+    const reworded = new Map<string, { from: Set<string> }>();
+    const sentence = (name: string) => `The user keeps ${name} in the ${name.startsWith("word") ? "shed" : "garage"}.`;
+    /** What a note was taken from, with the notes joined to it for their equal wording. */
+    const from = (note: string): string[] => [
+      ...(own.get(note) ?? []),
+      ...all("SELECT l.src FROM links l WHERE l.dst = ? AND l.kind = 'merged_into' AND NOT EXISTS (SELECT 1 FROM dream_changes c WHERE c.note = l.src AND c.other = l.dst AND c.action = 'merge' AND c.undone_at IS NULL)", note).flatMap((l) => from(String(l.src))),
+    ];
     let n = 0;
     const say = async (names: string[]) => {
       const word = `W${++n}W`;
-      facts = Object.fromEntries(names.map((name, i) => [word + i, `The user keeps ${name} in the garage.`]));
+      facts = Object.fromEntries(names.map((name, i) => [word + i, sentence(name)]));
       const { id } = await mo.addEpisode(client, { scope: "profile", messages: [{ role: "user", content: `${Object.keys(facts).join(" ")}, and that is all there is to say about it today.` }] });
       said.set(id, names);
       steps.push(`say ${names}`);
     };
     for (let i = 0; i < 24; i++) {
-      const op = i < 4 ? "say" : i > 16 ? "forget" : pick(["say", "again", "merge", "merge", "merge", "merge", "replace", "undo", "forget"]);
+      const op = i < 4 ? "say" : i > 16 ? "forget" : pick(["say", "again", "merge", "merge", "merge", "merge", "replace", "reword", "reword", "echo", "echo", "undo", "forget"]);
       const active = all("SELECT id, content FROM items WHERE kind = 'note' AND status = 'active'");
       const [one, other] = active.length ? [pick(active), pick(active)] : [];
       now += 60_000;
       if (op === "say") await say([`thing-${i}-a`, `thing-${i}-b`]);
       else if (op === "again" && said.size) await say([pick([...said.values()].flat())]);
+      else if (op === "echo" && reworded.size) await say([pick([...reworded.keys()])]);
       else if (op === "undo") {
         const open = mo.dreams(client).filter((c) => c.can_undo);
         if (open.length) steps.push(`undo ${JSON.stringify(await mo.undoDream(client, pick(open).seq))}`);
@@ -161,14 +199,29 @@ describe("notes dreaming merged", () => {
         await mo.forget(client, id);
         said.delete(id);
         steps.push(`forget ${names}`);
+      } else if (op === "reword" && one) {
+        const word = `word-${i}-c`;
+        reworded.set(word, { from: new Set(from(String(one.id))) });
+        reword(String(one.id), sentence(word));
+        steps.push(`reword ${one.content} ${word}`);
       } else if ((op === "merge" || op === "replace") && one && one.id !== other!.id) {
         if (op === "merge") merge(String(one.id), String(other!.id));
         else (mo as unknown as { supersede(...x: unknown[]): void }).supersede(String(one.id), String(other!.id), now);
         steps.push(`${op} ${one.content} ${other!.content}`);
       }
+      const last = [...said.keys()].at(-1);
       await background();
-      const stored = JSON.stringify([all("SELECT content FROM items WHERE kind = 'note'"), all("SELECT * FROM dream_changes")]);
-      expect([...new Set(stored.match(/thing-\d+-[ab]/g))].sort(), steps.join(" > ")).toEqual([...new Set([...said.values()].flat())].sort());
+      if (last && !own.has(last)) {
+        own.set(last, new Set());
+        for (const l of all("SELECT src FROM links WHERE dst = ? AND kind = 'derived_from'", last)) own.set(String(l.src), (own.get(String(l.src)) ?? new Set()).add(last));
+      }
+      const stored = JSON.stringify([all("SELECT content FROM items WHERE kind = 'note'"), all("SELECT * FROM dream_changes"), all("SELECT * FROM atoms")]);
+      const direct = [...said.values()].flat();
+      // A wording that was taken back stays in the journal as long as its note.
+      const back = new Set(all("SELECT detail FROM dream_changes WHERE action = 'rewrite' AND undone_at IS NOT NULL").flatMap((c) => String(c.detail).match(/word-\d+-c/g) ?? []));
+      const backed = [...reworded].filter(([, w]) => [...w.from].some((e) => said.has(e))).map(([word]) => word);
+      const settled = (names: Iterable<string>) => [...new Set(names)].filter((name) => direct.includes(name) || !back.has(name)).sort();
+      expect(settled(stored.match(/(thing|word)-\d+-[abc]/g) ?? []), steps.join(" > ")).toEqual(settled([...direct, ...backed]));
       expect(all("SELECT id FROM items WHERE status = 'superseded' AND superseded_by NOT IN (SELECT id FROM items)"), steps.join(" > ")).toEqual([]);
     }
     expect(await mo.chainVerify(client)).toMatchObject({ ok: true });

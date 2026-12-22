@@ -118,7 +118,7 @@ A note written with `remember` or `POST /v1/memory/notes` gets an atom in the sa
 
 - The claim is the note, and scope, trust, project and `said_by` come from the note and the server; what the agent sends for them is dropped. A field with a wrong value is left out and named in the answer. The note is stored either way.
 - Without fields the atom only repeats its note. Recall then tells the note, and the atom gets no vectors. When a conversation that is read later says the same, the extraction adds the fields that are missing instead of writing a second atom.
-- When the same agent recorded the claim with `record` before, that atom is linked to the note instead of writing a second one. If it was recorded with a transcript, the conversation stays a source of its own. What another agent recorded is not linked: it is a source of its own, stays when the note is forgotten, and is named in `still`.
+- When the same agent recorded the claim with `record` before, that atom is linked to the note instead of writing a second one. If it was recorded with a transcript, the conversation stays a source of its own. What another agent recorded, or what was confirmed since, is not linked: it is a source of its own, stays when the note is forgotten, and is named in `still`.
 - The atom holds as long as its note does, and both are forgotten together. Fields that came from a conversation go with it: forgetting the conversation takes the atom and leaves the note.
 - A note written by somebody other than the holder of the memory gets no atom.
 

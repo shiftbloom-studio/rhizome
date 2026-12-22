@@ -30,7 +30,7 @@ import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typed
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
-import { leftovers, wordedOnlyIn, type Leftovers, type MergeRow, type Split } from "./forget";
+import { leftovers, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type WordedFrom } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { guestWalk, walkCounts, writeAsGuest, type GuestWrite, type WalkCounts, type Written } from "./walk";
@@ -2708,15 +2708,16 @@ export class MemoryObject extends DurableObject<Env> {
       if (!can(client, "write", String(episode.scope))) throw new ForbiddenError(String(episode.scope));
       const r2Key = String(episode.r2_key);
       const chunks = this.sql.exec("SELECT id FROM items WHERE episode_id = ?", id).toArray().map((r) => String(r.id));
-      const { notes, splits } = wordedOnlyIn(this.sql, id, (scope) => can(client, "write", scope));
+      const { notes, wordings, splits } = wordedOnlyIn(this.sql, id, (scope) => can(client, "write", scope));
       const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [], said: new Set() };
       let atoms = 0;
       this.ctx.storage.transactionSync(() => {
         atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes], dropped.said);
+        for (const w of wordings) atoms += this.atoms.forgetWording(w.note, w.until, dropped.said);
         const chain = this.chainedForget(() => {
           this.keepWithheld(() => {
             const back = splits.filter((s) => this.splitMerge(s, now, dropped)).map((s) => s.child);
-            for (const n of notes) this.dropNote(n, now, dropped);
+            for (const n of [...notes, ...wordings.map((w) => w.id)]) this.dropNote(n, now, dropped);
             if (back.length) this.reasonsTouched(back, now);
           });
           for (const c of chunks) this.dropDerived(c);
@@ -7617,6 +7618,7 @@ export class MemoryObject extends DurableObject<Env> {
         // stays as a row of its own, like a merged duplicate: replaced by the note, no end of
         // validity, never recalled, and reachable from the note over a reworded_from edge.
         const before = newId();
+        const said = wordedFrom(this.sql, w.id);
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic, author)
@@ -7631,7 +7633,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
         this.refreshFactKeys(w.id);
         // Ids only: the log outlives forget, so it never holds memory text.
-        const change = journal("rewrite", w.id, before, w.why, {}, []);
+        const change = journal("rewrite", w.id, before, w.why, { ...said }, []);
         log("dream.rewrite", { id: w.id, before, change });
         done.rewritten++;
       }
@@ -8526,6 +8528,13 @@ export class MemoryObject extends DurableObject<Env> {
       if (this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'rewrite' AND state = 'done' AND undone_at IS NULL AND seq > ?", c.note, c.seq).toArray().length) {
         return "the note was reworded again; undo that change first";
       }
+      const was = JSON.parse(String(c.detail)) as Partial<WordedFrom>;
+      const now = wordedFrom(this.sql, String(c.note));
+      // The earlier wording would then stand for a source that never said it.
+      const since = was.from
+        ? (now.direct && !was.direct) || now.from.some((e) => !was.from!.includes(e))
+        : this.sql.exec("SELECT 1 FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND created_at > ?", JSON.stringify(now.from), c.at!).toArray().length > 0;
+      if (since) return "the new wording has been said since";
     }
     if (c.action === "kind" && note.note_kind !== (JSON.parse(String(c.detail)) as { after?: string }).after) return "the kind has changed since";
     return null;
