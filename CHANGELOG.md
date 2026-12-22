@@ -35,6 +35,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- An atom with reasons an agent gave no longer counts as the person's words once the person says the same claim.
 - A broken date line in a Markdown file could hold up a folder import for minutes, and a very long word in a search or a malformed end date of a share for seconds. The patterns now take time in proportion to the text.
 - On your own server, a reverse proxy that passes on the inner address as `Host`, as nginx does by default, no longer puts rhizome's inner port into the OAuth addresses. No MCP client could connect that way.
 - On your own server, records are filed by `EXTRACTION_MODEL` (or `RECORDS_MODEL`). They asked the model server for a Workers AI model, so every batch failed. Batches that failed are tried again a day later.
