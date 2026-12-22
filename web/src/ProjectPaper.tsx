@@ -6,13 +6,14 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { scopeLabel } from "./canopyData";
+import { changesHash } from "./since";
 import { type PaperData, paperHash, type PaperNote, paperOf, whoSaid } from "./paper";
 import type { Me } from "./types";
 import "./project-paper.css";
 
-const day = (at: string | number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
-const KIND: Record<string, string> = { fact: "Facts", preference: "Preferences", learning: "Learned along the way", note: "Other notes" };
+export const day = (at: string | number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+export const KIND: Record<string, string> = { fact: "Facts", preference: "Preferences", learning: "Learned along the way", note: "Other notes" };
 
 interface Loaded extends PaperData { at: number }
 
@@ -112,6 +113,7 @@ export function ProjectPaper({ scope }: { scope: string }) {
       <nav className="paper-bar" aria-label="This page">
         {back}
         <label>Project <select value={scope} onChange={(e) => window.location.replace(paperHash(e.target.value))}>{projects.map((s) => <option key={s} value={s}>{scopeLabel(s)}</option>)}</select></label>
+        <a href={changesHash(scope)}>What changed since a day</a>
         <button className="btn" onClick={() => window.print()}>Print or save as PDF</button>
         {paper.outside > 0 && (
           <label className="outside">
@@ -224,6 +226,6 @@ export function ProjectPaper({ scope }: { scope: string }) {
   );
 }
 
-function Margin({ when, who, place = "", state = "" }: { when: string; who: string; place?: string; state?: string }) {
+export function Margin({ when, who, place = "", state = "" }: { when: string; who: string; place?: string; state?: string }) {
   return <p className="margin">{when && <span>{when}</span>} <span>{who}</span>{place && <> <span>{place}</span></>}{state && <> <span>{state}</span></>}</p>;
 }

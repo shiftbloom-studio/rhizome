@@ -162,7 +162,7 @@ It is worked out when the card is opened, without a model, and nothing is stored
 - A claim beside a note stands on the note's topic. One without a note stands on the largest topic of its scope that its fields name; `project`, `holder`, `machine` and `agent` do not count as naming one. If there is none, only the scope is given.
 - Up to 12 values are listed, the most frequent ones; a scale runs from low to high.
 - Counting happens when somebody opens it, in the scopes picked there. It asks no model and stores nothing. With 20,000 atoms it takes 0.1 to 0.3 seconds, depending on how many scopes and topics there are.
-- The panel is not there on narrow screens, for a past day, or in a shared project.
+- The panel is not there for a past day, or in a shared project.
 
 Endpoints: [map.md](map.md#endpoints-explorer-signed-in).
 

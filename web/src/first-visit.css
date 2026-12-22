@@ -2,7 +2,7 @@
 /* The first visit and its example memory, in the explorer's own colours: the page stands on the paper the map is drawn on. */
 .first { position: absolute; inset: 0; z-index: 22; overflow-y: auto; background: var(--paper); }
 /* The page takes the place of the map and its panels. */
-.app:has(> .first) > :is(.stage, .bar, .side) { display: none; }
+.app:has(> .first) > :is(.stage, .chrome) { display: none; }
 .first :is(h1, h2, p) { margin: 0; }
 .first p { text-wrap: pretty; }
 .first :is(button, a, textarea):focus-visible { outline: 2px solid var(--root); outline-offset: 3px; }

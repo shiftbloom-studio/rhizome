@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, DREAMS_PAGE } from "./api";
 import { regionId } from "./canopyData";
 import { CanopyView } from "./CanopyView";
@@ -30,6 +31,7 @@ import { FirstVisit, isBlank } from "./FirstVisit";
 import { MemoryPaste } from "./MemoryPaste";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
+import { changesHash } from "./since";
 import { paperHash } from "./paper";
 import { vaultZip } from "./vault";
 import viewerHtml from "./viewer.html?raw";
@@ -115,6 +117,11 @@ export function App() {
   const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  /** Up to 900 px the header's buttons and the side panel are one menu, and "Write a note" shows its form alone. Wider, both always stand. */
+  const [menu, setMenu] = useState<"all" | "note" | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const noteButton = useRef<HTMLButtonElement>(null);
+  const side = useRef<HTMLElement>(null);
   // What the person dropped or picked, waiting to be brought in (FolderImport). Without files: the panel to pick them in, or with `paste` the one for an assistant's memories.
   const [importing, setImporting] = useState<{ name: string; files: Picked[]; paste?: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -268,9 +275,12 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        flushSync(() => setMenu(null)); // an open menu hides the search
         searchInput.current?.focus();
       }
       if (e.key === "Escape") {
+        // A dialog opened from the menu closes first, by itself.
+        if (!document.querySelector("dialog[open]")) setMenu(null);
         setSelected(null);
         setResult(null);
       }
@@ -278,6 +288,26 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // What was opened from the menu is what the person wants to see next.
+  useEffect(() => setMenu(null), [selected, result, journal, asking, checking, importing, ruling]);
+  // A window made wide shows the panel anyway, and the map behind it has to answer again. Made narrow, an open dialog
+  // stays in sight only in the open menu: hidden with its button it would still block the page.
+  useEffect(() => {
+    const small = window.matchMedia("(max-width: 900px)");
+    const onChange = () => setMenu(small.matches && document.querySelector(".who dialog[open]") ? "all" : null);
+    small.addEventListener("change", onChange);
+    return () => small.removeEventListener("change", onChange);
+  }, []);
+  // The keyboard goes where the eye goes: into the form, and back to the button that opened it or on to the panel that took its place.
+  useEffect(() => {
+    if (!menu) return;
+    if (menu === "note") side.current?.querySelector<HTMLElement>(".remember textarea")?.focus();
+    return () => {
+      const panel = document.querySelector<HTMLElement>(":is(.results, .detail) .close");
+      (panel ?? (menu === "note" ? noteButton : menuButton).current)?.focus();
+    };
+  }, [menu]);
 
   useEffect(() => {
     if (!notice) return;
@@ -631,7 +661,7 @@ export function App() {
           reducedMotion={reducedMotion}
         />
       )}
-      <div className="stage">
+      <div className="stage" inert={menu !== null}>
         {cells && visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
             graph={visible}
@@ -677,6 +707,8 @@ export function App() {
         )}
       </div>
 
+      {menu && <div className="menu-veil" onClick={() => setMenu(null)} />}
+      <div className={`chrome${menu ? ` open ${menu}` : ""}`}>
       <header className="bar">
         <Wordmark />
         <form className="search" onSubmit={search} role="search">
@@ -690,7 +722,14 @@ export function App() {
           <kbd>⌘K</kbd>
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
-        <div className="who">
+        <div className="quick">
+          <button ref={noteButton} className="btn ghost" onClick={() => setMenu("note")}>Write a note</button>
+          <button ref={menuButton} className="btn ghost" aria-expanded={menu !== null} aria-controls="menu-items menu-panel" onClick={() => setMenu(menu ? null : "all")}>
+            {menu ? "Close" : "Menu"}
+            {!menu && Boolean(stats?.questions) && <span className="count" aria-label={`, ${stats!.questions} ${stats!.questions === 1 ? "question" : "questions"} for you`}>{stats!.questions}</span>}
+          </button>
+        </div>
+        <div className="who" id="menu-items">
           {(stats?.questions || asking) && (
             <button className="btn ghost waiting" onClick={() => (asking && !covered ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking) && !covered} title="Decisions whose reason changed, and what dreaming would not decide without you">
               {stats?.questions ? `${stats.questions} ${stats.questions === 1 ? "question" : "questions"} for you` : "Questions"}
@@ -699,9 +738,6 @@ export function App() {
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
           <Activity onOpenNote={(id) => { setResult(null); setSelected(id); }} />
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
-          {toRead !== undefined && <button className="btn ghost narrow" onClick={() => window.location.assign(paperHash(toRead))}>Read a project</button>}
-          {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
-          {me.orders && <button className="btn ghost narrow" onClick={toggleRules}>Rules for agents</button>}
           <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page, or paste what ChatGPT or Gemini remembers.">Bring in files</button>
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
@@ -709,7 +745,8 @@ export function App() {
         </div>
       </header>
 
-      <aside className="side">
+      <aside className="side" id="menu-panel" ref={side}>
+        <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setMenu(null); setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <section>
           <h2 className="label">view</h2>
           <div className="chips" role="group" aria-label="View">
@@ -737,7 +774,7 @@ export function App() {
               </button>
             ))}
           </div>
-          {toRead !== undefined && <p className="read-project"><a href={paperHash(toRead)}>Read a project as a page</a></p>}
+          {toRead !== undefined && <p className="read-project"><a href={paperHash(toRead)}>Read a project as a page</a> · <a href={changesHash(toRead)}>What changed since a day</a></p>}
         </section>
         {(disputed > 0 || reviewOnly) && (
           <section>
@@ -820,7 +857,7 @@ export function App() {
         )}
         {/* Claims are counted as they stand today, so not on a past day. */}
         {!past && Boolean(stats?.atoms) && (
-          <ClaimCounts scopes={scopes} onCount={setCounted} onFocus={(s) => cells?.some((c) => c.scope === s) && setWanted(regionId(s))} onSelect={setSelected} />
+          <ClaimCounts scopes={scopes} onCount={setCounted} onFocus={(s) => { if (cells?.some((c) => c.scope === s)) { setMenu(null); setWanted(regionId(s)); } }} onSelect={setSelected} />
         )}
         {stats && (
           <section>
@@ -851,10 +888,10 @@ export function App() {
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         {me.orders && <Orders open={ruling && !covered} onToggle={toggleRules} />}
         <Connections onNotice={setNotice} />
-        <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <KeepBookmark onNotice={setNotice} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
+      </div>
 
       {result && !selected && (
         <section className="results" aria-live="polite">
@@ -936,8 +973,8 @@ export function App() {
       {past && !city && cells && !empty && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
       {(!city || view === "graph") && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
       {past && (
-        // A small screen has no side panel, so no dial: a link to a past day still needs a way out of it.
-        <p className="past-day label">
+        // On a small screen the dial is in the menu: the map says itself which day it shows.
+        <p className="past-day label" inert={menu !== null}>
           as of {sayDay(past.day)}{" "}
           <button type="button" className="link" onClick={() => { setMoment(null); setDialReset((n) => n + 1); }}>Back to today</button>
         </p>
@@ -1044,7 +1081,7 @@ function Remember({ scopes, onSaved, onError }: { scopes: string[]; onSaved: (id
     }
   };
   return (
-    <section>
+    <section className="remember-note">
       <h2 className="label">remember</h2>
       <form className="remember" onSubmit={save}>
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Something every agent should know about you" maxLength={8000} />

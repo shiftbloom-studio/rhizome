@@ -58,8 +58,9 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .who { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .who > .btn { flex: none; }
 .who > .label { overflow: hidden; text-overflow: ellipsis; }
-/* For what stands in the side panel, which narrow screens do not show. */
-.who .narrow { display: none; }
+/* The header and the side panel. On a small screen this becomes the menu (below). */
+.chrome { display: contents; }
+.quick { display: none; }
 
 .side { position: absolute; top: 92px; left: 16px; bottom: 16px; width: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; padding: 20px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; z-index: 20; }
 .side h2 { margin: 0 0 10px; }
@@ -230,13 +231,38 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .toast { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 50; animation: unfurl 600ms var(--ease); }
 
 @media (max-width: 900px) {
-  .bar { flex-wrap: wrap; }
-  .search { min-width: 300px; }
-  .who .label { display: none; }
-  .side { display: none; }
-  .who { flex-wrap: wrap; }
-  .who .narrow { display: inline-block; }
-  .past-day { display: block; }
+  .bar { flex-wrap: wrap; gap: 10px 8px; padding: 10px 12px; }
+  .wordmark { flex: 1; gap: 8px; }
+  .search { order: 1; flex: 1 0 100%; min-width: 0; max-width: none; }
+  .search input { font-size: 16px; }
+  .search kbd { display: none; }
+  .quick { display: flex; gap: 6px; }
+  .quick .btn { min-height: 44px; padding: 8px 11px; }
+  .count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin: 0 -4px 0 4px; padding: 0 5px; border-radius: 999px; background: var(--root); color: #fff; font: 500 12px/1 var(--mono); }
+  .who, .side { display: none; }
+  .past-day { display: block; top: 148px; }
+
+  /* The menu: the same header and side panel, one under the other in one scrolling sheet. */
+  .menu-veil { position: absolute; inset: 0; z-index: 44; }
+  .chrome.open { position: absolute; inset: 0 0 0 auto; z-index: 45; width: min(100%, 440px); display: flex; flex-wrap: wrap; align-content: flex-start; padding: 0 20px 32px; overflow-y: auto; overscroll-behavior: contain; background: #fbf8f6; box-shadow: 0 0 0 1px var(--line); }
+  .open .bar { display: contents; }
+  .open :is(.wordmark, .quick) { position: sticky; top: 0; z-index: 1; height: 68px; align-items: center; background: #fbf8f6; }
+  .open .quick .btn:first-child, .open .search { display: none; }
+  .open .side { position: static; z-index: auto; width: 100%; gap: 32px; padding: 8px 0 0; overflow: visible; background: none; backdrop-filter: none; border: 0; border-radius: 0; }
+  .open.all :is(.who, .side), .open.note .side { display: flex; }
+  .open.all .remember-note, .open.note .side > :not(.remember-note) { display: none; }
+  .open .who { flex: 0 0 100%; flex-direction: column; align-items: stretch; gap: 0; margin-bottom: 32px; }
+  .open .who > .btn { min-height: 48px; padding: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; text-align: left; font-size: 16px; }
+  .open .who > .label { order: -1; padding: 4px 0 8px; letter-spacing: 0; text-transform: none; font-size: 12px; }
+  .open .side :is(input:not([type="range"]), textarea, select) { font-size: 16px; }
+  .open .side :is(.btn, select, input) { min-height: 44px; }
+  .open .side a.btn { line-height: 28px; }
+  .open .chips { gap: 8px; }
+  .open .chip { min-height: 40px; padding: 3px 14px; font-size: 13px; }
+  .open .legend.pick button { min-height: 44px; }
+  .open .side :is(.link, .foot a, .read-project a) { display: inline-block; padding-block: 10px; }
+  .open .side .keep-mark + .link { display: block; }
+  .open .foot { line-height: 1.8; }
   /* The header wraps to a height of its own here, so an open panel lies over it: its close button is never covered. */
   .results, .detail { left: 16px; width: auto; top: 16px; z-index: 40; }
   .empty { padding-left: 0; }

@@ -6,6 +6,7 @@ All notable changes to this project are listed here.
 
 ### Added
 - Bring in what ChatGPT or Gemini remembers about you: copy it there, paste it under "Bring in files" and see what would be kept, what is there already and which lines stay out. Nothing is saved before you say so. Agents and scripts can use the import formats `chatgpt` and `gemini`; notes from them stay unconfirmed until you confirm them.
+- The explorer works on a phone: one Menu button opens everything the side panel holds, such as scopes, walls, connected agents, export and sign-out. Search and "Write a note" stay outside it. On a wide screen "remember" is now at the top of the side panel.
 - "What your agents did" also lists when an agent started and which notes it was given then, in their words of today. Deleted notes are left out, and summaries are not listed.
 - "Keep in rhizome", a bookmark for text from websites: mark text, click it, and the explorer opens with the text and its source in a note for you to save or drop. It needs no agent and no extension.
 - Deletion runs: delete everything about a name, some words, a project, a conversation, an agent or a stretch of time. A dry run lists what would go and what would stay and why, and offers matches by meaning to choose from. The run then deletes exactly that list, answers a receipt and can be repeated after a break-off. For the signed-in person (`/ui/api/deletions`) and admins (`/v1/admin/users/:id/deletions`), never for an agent's key. `scripts/forget.mjs` does it from the command line. See docs/deletion.md.
