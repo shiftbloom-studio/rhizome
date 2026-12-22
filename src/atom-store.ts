@@ -531,6 +531,12 @@ export class AtomStore {
     );
   }
 
+  /** An atom leaves its scope: Dreaming only relates atoms of one scope, and its journal row would show the one in the other. */
+  unrelate(id: string): void {
+    this.sql.exec("DELETE FROM atom_links WHERE set_by = 'dreaming' AND (src = ?1 OR dst = ?1)", id);
+    this.dropJournal(id);
+  }
+
   /** Takes an atom out of the dream journal: the rows quote it, or show it beside an atom of the scope it leaves. */
   private dropJournal(id: string): void {
     this.sql.exec("DELETE FROM dream_changes WHERE action = 'relate' AND (note = ?1 OR other = ?1)", id);
@@ -562,9 +568,7 @@ export class AtomStore {
     if (!a) return;
     const twin = a.state === "active" ? this.sameClaim(scope, String(a.claim), String(a.mode), String(a.holder), Number(a.occurred_at)) : undefined;
     this.sql.exec("UPDATE atoms SET scope = ? WHERE id = ?", scope, id);
-    // Dreaming only relates atoms of one scope.
-    this.sql.exec("DELETE FROM atom_links WHERE set_by = 'dreaming' AND (src = ?1 OR dst = ?1)", id);
-    this.dropJournal(id);
+    this.unrelate(id);
     if (twin) {
       this.sql.exec("UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?", String(twin.id), now, id);
       return;

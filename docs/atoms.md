@@ -148,11 +148,11 @@ With `DREAMING` on, atoms are linked while nobody has written or recalled for te
 | `same_as`, `refines` | Same holder, kind and frame: the claims have the same words, or one has all words of the other in the same order and more |
 | `supports` | The note beside the one is kept as a reason for the note beside the other, or its claim is, word for word, the `rationale` of the other |
 | `blocked_by`, `because` | The same with `blocked_by` and `root_cause`. A reason that an agent gave for something the person said is not used |
-| `depends_on` | The agent that recorded it had been given the other atom before, with the same subject and the same predicate or object |
+| `depends_on` | The agent that recorded it had been given the other atom in the 24 hours before, with the same subject and the same predicate or object |
 
 This costs no model volume. Once a week, when there are new atoms, it looks at the latest 2,000 again, because fields and reasons can be added to an atom later.
 
-**With a dreamer.** What takes understanding, such as one event being the cause of another, goes to a [dreamer](dreamers.md) that passed the exam question about dreaming, when it has nothing else to do: up to 12 claims that are close in meaning per question. The instance's own model is never asked. An answer is checked: one link per pair, a cause is not later than its effect, `same_as` needs the same numbers, and nothing is linked twice. The checks cannot tell whether a reason is true.
+**With a dreamer.** What takes understanding, such as one event being the cause of another, goes to a [dreamer](dreamers.md) that passed the exam question about dreaming, when it has nothing else to do: up to 12 claims that are close in meaning per question. The instance's own model is never asked. A group without an answer waits a day while the others go on, and is given up after three times. An answer is checked: one link per pair, a cause is not later than its effect, `same_as` needs the same numbers, and nothing is linked twice. The checks cannot tell whether a reason is true.
 
 **The journal.** Each link is a row with action `relate`, the two claims and why, and can be taken back like any other change. A pair whose link was taken back is left alone from then on. Dreaming asks first when a contradiction involves something the person said or confirmed, because recall then marks both as disputed, and when a dreamer sees a reason for such a claim. Forgetting an atom deletes its links and its journal rows; moving it to another scope deletes the links Dreaming made. The activity log keeps ids only (`dream.relate`, `dream.relations`).
 

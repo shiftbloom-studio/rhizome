@@ -9,7 +9,7 @@
 // ever adds. The claim, its fields, its trust, its confirmations and its core stay as they were written.
 
 import { fold, REASONS, type Relation } from "./atoms";
-import { REASONS_BY, stands, STANCES, telling } from "./atom-store";
+import { ATOM_PREFIX, REASONS_BY, stands, STANCES, telling } from "./atom-store";
 import { DREAM_NEIGHBOUR, negated, numbers, WHY_CHARS } from "./dreaming";
 import { cosine, TRUST_RANK } from "./intel";
 import { ftsQuery } from "./text";
@@ -27,8 +27,10 @@ export interface RelationProposal {
   ask?: string;
 }
 
-/** Atoms looked at in one run without a model. */
+/** Atoms looked at in one run without a model. The memory answers nobody meanwhile, so a large one takes smaller steps. */
 export const RELATE_BATCH = 100;
+export const RELATE_BATCH_LARGE = 25;
+export const RELATE_LARGE = 2_000;
 /** Claims shown to a dreamer at a time. */
 export const RELATE_GROUP = 12;
 /** Links one answer of a dreamer may add. */
@@ -37,6 +39,11 @@ const MAX_LINKS = 12;
 const MAX_CANDIDATES = 20;
 /** Atoms read before writing that are linked, latest first. */
 const MAX_READ = 5;
+/** Atoms the writer was given that are looked at, and rows of the touch log read to find them. */
+const MAX_GIVEN = 200;
+const GIVEN_ROWS = 2_000;
+/** Up to here the rows of a name are counted to find the rarest one of a frame. */
+const COUNTED = 500;
 /** Vectors compared for a group, latest first. */
 const MAX_VECTORS = 2000;
 const DAY = 86_400_000;
@@ -104,6 +111,7 @@ const contradiction = (from: Claim, to: Claim, why: string): RelationProposal =>
   ...(theirs(from) || theirs(to) ? { ask: "at least one of the two is something you said or confirmed" } : {}),
 });
 
+/** The queries join with CROSS JOIN, which fixes the order: SQLite would start from every atom of the scope. */
 export class AtomRelations {
   constructor(private sql: SqlStorage) {}
 
@@ -155,15 +163,34 @@ export class AtomRelations {
     for (const r of this.rows(
       `SELECT x.field, v.id, v.kind, v.key FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = ? AND x.pos = 0 AND x.field IN ('subject', 'predicate', 'object')`, id,
     )) {
-      const key = String(r.key);
-      const first = String.fromCodePoint(key.codePointAt(0) ?? 0);
-      out[r.field as keyof typeof out] = [
-        Number(r.id),
-        ...this.rows("SELECT id, key FROM vocab WHERE kind = ? AND key >= ? AND key < ? AND id != ?", String(r.kind), first, `${first}\u{10FFFF}`, Number(r.id))
-          .filter((o) => spelled(String(o.key)) === spelled(key)).map((o) => Number(o.id)),
-      ];
+      const id = Number(r.id);
+      out[r.field as keyof typeof out] = [id, ...this.spellings(String(r.kind), String(r.key)).filter((o) => o !== id)];
     }
     return out.subject.length ? out : null;
+  }
+
+  private names = new Map<string, Map<string, number[]>>();
+
+  /** Names that differ in their spelling only. Those with one first letter are read once for all atoms of a run. */
+  private spellings(kind: string, key: string): number[] {
+    const first = String.fromCodePoint(key.codePointAt(0) ?? 0);
+    let known = this.names.get(`${kind} ${first}`);
+    if (!known) {
+      known = new Map();
+      for (const o of this.rows("SELECT id, key FROM vocab WHERE kind = ? AND key >= ? AND key < ?", kind, first, `${first}\u{10FFFF}`)) {
+        const form = spelled(String(o.key));
+        known.set(form, [...(known.get(form) ?? []), Number(o.id)]);
+      }
+      this.names.set(`${kind} ${first}`, known);
+    }
+    return known.get(spelled(key)) ?? [];
+  }
+
+  /** The part of a frame that the fewest atoms have: the search starts there. */
+  private rarest(f: Record<"subject" | "predicate" | "object", number[]>): "subject" | "predicate" | "object" {
+    const count = (field: keyof typeof f) =>
+      Number(this.rows(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM atom_values WHERE field = ? AND vocab_id IN (SELECT value FROM json_each(?)) LIMIT ${COUNTED})`, field, JSON.stringify(f[field]))[0]!.n);
+    return (["object", "subject", "predicate"] as const).map((field) => ({ field, n: count(field) })).sort((x, y) => x.n - y.n)[0]!.field;
   }
 
   /** The same thing said about the same thing: against it, again, or in more detail. */
@@ -171,12 +198,14 @@ export class AtomRelations {
     if (!STANCES.has(b.mode)) return [];
     const f = this.frame(b.id);
     if (!f?.predicate.length || !f.object.length) return [];
+    const start = this.rarest(f);
+    const [one, two] = (["subject", "predicate", "object"] as const).filter((field) => field !== start) as ["subject", "object"];
     const has = (field: string) => `EXISTS (SELECT 1 FROM atom_values x WHERE x.atom_id = a.id AND x.field = '${field}' AND x.pos = 0 AND x.vocab_id IN (SELECT value FROM json_each(?)))`;
     const older = this.rows(
-      `SELECT ${COLUMNS} FROM atom_values s JOIN atoms a ON a.id = s.atom_id
-       WHERE s.field = 'subject' AND s.pos = 0 AND s.vocab_id IN (SELECT value FROM json_each(?)) AND ${has("predicate")} AND ${has("object")}
+      `SELECT ${COLUMNS} FROM atom_values s CROSS JOIN atoms a ON a.id = s.atom_id
+       WHERE s.field = '${start}' AND s.pos = 0 AND s.vocab_id IN (SELECT value FROM json_each(?)) AND ${has(one)} AND ${has(two)}
          AND a.scope = ? AND a.mode = ? AND a.seq < ? AND ${CURRENT} AND ${telling("a")} ORDER BY a.seq DESC LIMIT ${MAX_CANDIDATES}`,
-      JSON.stringify(f.subject), JSON.stringify(f.predicate), JSON.stringify(f.object), b.scope, b.mode, b.seq,
+      JSON.stringify(f[start]), JSON.stringify(f[one]), JSON.stringify(f[two]), b.scope, b.mode, b.seq,
     ).map(claimOf);
     const words = gist(b.claim);
     const out: RelationProposal[] = [];
@@ -203,8 +232,8 @@ export class AtomRelations {
     const beside = "rel = 'source' AND set_by = 'server'";
     const pairs = (mine: "src" | "dst", other: "src" | "dst") =>
       this.rows(
-        `SELECT DISTINCT a.id FROM (SELECT dst AS note FROM atom_links WHERE src = ? AND ${beside}) n JOIN links l ON l.${mine} = n.note AND l.kind = 'supports'
-         JOIN (SELECT src, dst FROM atom_links WHERE ${beside}) o ON o.dst = l.${other} JOIN atoms a ON a.id = o.src
+        `SELECT DISTINCT a.id FROM (SELECT dst AS note FROM atom_links WHERE src = ? AND ${beside}) n CROSS JOIN links l ON l.${mine} = n.note AND l.kind = 'supports'
+         CROSS JOIN atom_links o ON o.dst = l.${other} AND o.rel = 'source' AND o.set_by = 'server' CROSS JOIN atoms a ON a.id = o.src
          WHERE a.scope = ? AND a.id != ? AND ${CURRENT} LIMIT ${MAX_CANDIDATES}`,
         b.id, b.scope, b.id,
       ).map((r) => String(r.id));
@@ -225,10 +254,11 @@ export class AtomRelations {
     const out: RelationProposal[] = [];
     for (const g of given) {
       const words = gist(String(g.text));
-      const match = words.length >= 3 ? ftsQuery(String(g.text)) : null;
+      // Only a claim with all of these words can be the same: few rows, however common each word is.
+      const match = words.length >= 3 ? (ftsQuery(words.join(" "))?.replaceAll(" OR ", " AND ") ?? null) : null;
       if (!match) continue;
       const same = this.rows(
-        `SELECT ${COLUMNS} FROM atoms_fts JOIN atoms a ON a.seq = atoms_fts.rowid WHERE atoms_fts MATCH ? AND a.scope = ? AND a.id != ? AND ${CURRENT} ORDER BY bm25(atoms_fts) LIMIT ${MAX_CANDIDATES}`,
+        `SELECT ${COLUMNS} FROM atoms_fts CROSS JOIN atoms a ON a.seq = atoms_fts.rowid WHERE atoms_fts MATCH ? AND a.scope = ? AND a.id != ? AND ${CURRENT} ORDER BY bm25(atoms_fts) LIMIT ${MAX_CANDIDATES}`,
         match, b.scope, b.id,
       ).map(claimOf).find((a) => gist(a.claim).join(" ") === words.join(" "));
       if (!same) continue;
@@ -244,15 +274,40 @@ export class AtomRelations {
     // The extraction writes long after the conversation it read: what was given out until then says nothing.
     const f = b.producer === "agent" ? this.frame(b.id) : null;
     if (!f) return [];
+    const read = this.given(b);
+    if (!read.length) return [];
+    // From what was given to the matter, not the other way round: "user" can be the subject of half a memory.
     return this.rows(
-      `SELECT a.id, MAX(t.at) AS read FROM atom_values s JOIN atoms a ON a.id = s.atom_id JOIN touches t ON t.item_id = a.id AND t.kind = 'read'
-       WHERE s.field = 'subject' AND s.pos = 0 AND s.vocab_id IN (SELECT value FROM json_each(?1)) AND a.scope = ?2 AND a.id != ?3 AND a.seq < ?4 AND ${CURRENT}
-         AND EXISTS (SELECT 1 FROM atom_values x WHERE x.atom_id = a.id AND x.pos = 0 AND ((x.field = 'predicate' AND x.vocab_id IN (SELECT value FROM json_each(?5)))
-           OR (x.field = 'object' AND x.vocab_id IN (SELECT value FROM json_each(?6)))))
-         AND t.at <= ?7 AND (t.session = ?8 OR (t.client_id = ?9 AND t.at > ?10 AND (t.session IS NULL OR ?8 IS NULL)))
-       GROUP BY a.id ORDER BY read DESC LIMIT ${MAX_READ}`,
-      JSON.stringify(f.subject), b.scope, b.id, b.seq, JSON.stringify(f.predicate), JSON.stringify(f.object), b.recordedAt, b.session, b.client, b.recordedAt - WINDOW_MS,
+      `SELECT a.id FROM json_each(?1) g CROSS JOIN atoms a ON a.id = g.value
+       WHERE a.scope = ?2 AND a.id != ?3 AND a.seq < ?4
+         AND EXISTS (SELECT 1 FROM atom_values s WHERE s.atom_id = a.id AND s.field = 'subject' AND s.pos = 0 AND s.vocab_id IN (SELECT value FROM json_each(?5)))
+         AND EXISTS (SELECT 1 FROM atom_values x WHERE x.atom_id = a.id AND x.pos = 0 AND ((x.field = 'predicate' AND x.vocab_id IN (SELECT value FROM json_each(?6)))
+           OR (x.field = 'object' AND x.vocab_id IN (SELECT value FROM json_each(?7)))))
+         AND ${CURRENT}
+       ORDER BY g.key LIMIT ${MAX_READ}`,
+      JSON.stringify(read), b.scope, b.id, b.seq, JSON.stringify(f.subject), JSON.stringify(f.predicate), JSON.stringify(f.object),
     ).map((r) => ({ from: b.id, to: String(r.id), rel: "depends_on" as const, why: "It was written after the other had been read, on the same matter." }));
+  }
+
+  private lastGiven: { key: string; ids: string[] } | null = null;
+
+  /**
+   * The atoms the writer's session, or its connection within WINDOW_MS, was given last before it wrote, latest
+   * first. The touch log is indexed by time only, so this looks at the latest GIVEN_ROWS rows of one day.
+   * Atoms of one call share the answer.
+   */
+  private given(b: Claim): string[] {
+    const key = JSON.stringify([b.session, b.client, b.recordedAt]);
+    if (this.lastGiven?.key !== key) {
+      const ids = this.rows(
+        `SELECT t.item_id AS id FROM (SELECT item_id, kind, session, client_id, at FROM touches WHERE at <= ?1 AND at > ?2 ORDER BY at DESC LIMIT ${GIVEN_ROWS}) t
+         WHERE t.kind = 'read' AND substr(t.item_id, 1, ${ATOM_PREFIX.length}) = '${ATOM_PREFIX}' AND (t.session = ?3 OR (t.client_id = ?4 AND t.at > ?5 AND (t.session IS NULL OR ?3 IS NULL)))
+         GROUP BY t.item_id ORDER BY MAX(t.at) DESC LIMIT ${MAX_GIVEN}`,
+        b.recordedAt, b.recordedAt - DAY, b.session, b.client, b.recordedAt - WINDOW_MS,
+      ).map((r) => String(r.id));
+      this.lastGiven = { key, ids };
+    }
+    return this.lastGiven.ids;
   }
 
   // -------------------------------------------------------------- for a dreamer

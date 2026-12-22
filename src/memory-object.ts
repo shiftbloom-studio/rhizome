@@ -10,7 +10,7 @@ import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, s
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
-import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
+import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
@@ -487,6 +487,17 @@ const RELATE_LOOK_BACK_MS = 7 * 86_400_000;
 /** Atoms tried as the middle of a group per step, atoms remembered as already asked about, and tokens of an answer. */
 const RELATE_SEEDS = 20;
 const RELATE_SEEN = 2_000;
+/** A group without an answer waits this long and lets the others go first, and is asked about this often. */
+const RELATE_AGAIN_MS = 86_400_000;
+const RELATE_TRIES = 3;
+const RELATE_AGAIN = 50;
+interface RelateState {
+  seq: number;
+  since: number;
+  asked: number;
+  seen: string[];
+  again?: { ids: string[]; scope: string; tries: number; at: number }[];
+}
 const RELATE_TOKENS = 1_200;
 /** Neighbourhoods of old notes in a row that needed no change before the instance's own model reads no more old notes that day. */
 const DREAM_DRY = 15;
@@ -2454,6 +2465,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.relocate(plan.notes, plan.rollups, from, "profile", now);
       for (const c of plan.conversations) this.placeEpisode(c.id, shelf, now);
       this.sql.exec("UPDATE atoms SET scope = 'profile' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
+      for (const a of plan.atoms) this.atoms.unrelate(a);
       this.sql.exec("UPDATE deliveries SET scope = 'profile' WHERE item_id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
       // The person decided where a held note or atom goes, so nothing is left to ask.
       const held = this.sql
@@ -2560,6 +2572,7 @@ export class MemoryObject extends DurableObject<Env> {
       const kept = new Set(liveMoves(this.sql, seq).flatMap((m) => m.conversations.map((c) => c.id)));
       this.relocate(notes, rollupsOf(this.sql, notes, "profile"), "profile", move.from, now);
       for (const c of move.conversations) if (!kept.has(c.id) && this.episodeScope(c.id) === shelf) this.placeEpisode(c.id, c.home, now);
+      for (const a of move.atoms) if (this.atoms.scopeOf(a) === "profile") this.atoms.unrelate(a);
       this.sql.exec("UPDATE atoms SET scope = ? WHERE scope = 'profile' AND id IN (SELECT value FROM json_each(?))", move.from, JSON.stringify(move.atoms));
       this.sql.exec("UPDATE deliveries SET scope = ? WHERE scope = 'profile' AND item_id IN (SELECT value FROM json_each(?))", move.from, JSON.stringify(move.atoms));
       this.sql.exec("UPDATE promotions SET state = 'held', decided_at = NULL WHERE seq IN (SELECT value FROM json_each(?))", JSON.stringify(move.held));
@@ -3852,7 +3865,7 @@ export class MemoryObject extends DurableObject<Env> {
     const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
     // Vectors that wait for model volume are made as soon as there is some.
     const vectors = this.vectorsWait > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? this.vectorsWait : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateAtoms() ?? Infinity);
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateSafely() ?? Infinity);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
@@ -7307,15 +7320,25 @@ export class MemoryObject extends DurableObject<Env> {
     return this.dreamingOn && this.atomsOn;
   }
 
-  /** Where the walks over atoms are: `seq` without a model, `asked` and `seen` for dreamers, `since` when the walk last looked back. */
-  private relateState(): { seq: number; since: number; asked: number; seen: string[] } {
+  /** Where the walks over atoms are: `seq` without a model, `asked` and `seen` for dreamers, `since` when the walk last looked back, `again` the groups that got no answer. */
+  private relateState(): RelateState {
     try {
-      const s = JSON.parse(this.meta("relate_state") ?? "null") as { seq: number; since: number; asked: number; seen: string[] } | null;
+      const s = JSON.parse(this.meta("relate_state") ?? "null") as RelateState | null;
       if (s && typeof s.seq === "number" && typeof s.asked === "number" && Array.isArray(s.seen)) return s;
     } catch {
       // a broken state starts over: what is linked already is not proposed again
     }
     return { seq: 0, since: Date.now(), asked: 0, seen: [] };
+  }
+
+  /** An atom that cannot be related must not keep the alarm from being set: saving and search wait for it. */
+  private relateSafely(): number | null {
+    try {
+      return this.relateAtoms();
+    } catch (err) {
+      console.error("relating atoms failed", String(err));
+      return null;
+    }
   }
 
   /**
@@ -7337,11 +7360,12 @@ export class MemoryObject extends DurableObject<Env> {
       state.since = now;
     }
     const relations = new AtomRelations(this.sql);
-    const batch = relations.after(state.seq);
+    const step = last > RELATE_LARGE ? RELATE_BATCH_LARGE : RELATE_BATCH;
+    const batch = relations.after(state.seq, step);
     this.ctx.storage.transactionSync(() => {
       // One after the other, so each sees the links made before it.
       for (const claim of batch) this.applyRelations(relations.find(claim), claim.scope, null, now);
-      state.seq = batch.length < RELATE_BATCH ? last : batch[batch.length - 1]!.seq;
+      state.seq = batch.length < step ? last : batch[batch.length - 1]!.seq;
       this.setMeta("relate_state", JSON.stringify(state));
     });
     return state.seq < last ? now + 1_000 : null;
@@ -7399,18 +7423,25 @@ export class MemoryObject extends DurableObject<Env> {
       if (ids.length < 2) continue;
       state.seen = [...state.seen, ...ids].slice(-RELATE_SEEN);
       this.setMeta("relate_state", JSON.stringify(state));
-      this.enqueue("relate", seed.scope, 0, { ids, before: seed.seq - 1 });
+      this.enqueue("relate", seed.scope, 0, { ids, tries: 0 });
+      return true;
+    }
+    // Through, for now: the groups that got no answer have their turn.
+    const due = state.asked === from ? state.again?.find((g) => g.at <= Date.now()) : undefined;
+    if (due) {
+      this.setMeta("relate_state", JSON.stringify({ ...state, again: state.again!.filter((g) => g !== due) }));
+      this.enqueue("relate", due.scope, 0, { ids: due.ids, tries: due.tries });
       return true;
     }
     if (state.asked > from) this.setMeta("relate_state", JSON.stringify(state));
-    // Alone so far: there may be more to look through.
-    return state.asked > from;
+    // Alone so far. The next exchange looks on: comparing vectors is all CPU, and the clock that ends an exchange stands still meanwhile.
+    return false;
   }
 
-  /** One group of claims, answered by a dreamer. Without an answer the group is asked about again another day. */
+  /** One group of claims, answered by a dreamer. Without an answer the group is asked about again another day, after the others. */
   private async relateByDreamer(scope: string): Promise<void> {
     const run = this.run!;
-    const { ids, before } = run.memo as { ids: string[]; before: number };
+    const { ids, tries } = run.memo as { ids: string[]; tries: number };
     let answer: string | null = null;
     let claims: Claim[] = [];
     if (this.relating && !run.own) {
@@ -7426,7 +7457,10 @@ export class MemoryObject extends DurableObject<Env> {
     }
     if (answer === null) {
       const state = this.relateState();
-      this.setMeta("relate_state", JSON.stringify({ ...state, asked: Math.min(state.asked, before), seen: state.seen.filter((id) => !ids.includes(id)) }));
+      if (tries + 1 < RELATE_TRIES) {
+        const again = [...(state.again ?? []), { ids, scope, tries: tries + 1, at: Date.now() + RELATE_AGAIN_MS }].slice(-RELATE_AGAIN);
+        this.setMeta("relate_state", JSON.stringify({ ...state, again }));
+      }
       return;
     }
     let raw: unknown = null;

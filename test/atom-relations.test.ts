@@ -120,6 +120,25 @@ describe("without a model", () => {
     expect(all("SELECT * FROM dream_changes")).toEqual([]);
   });
 
+  it("takes the links and journal rows of an atom away when its note is moved, and when the move is taken back", async () => {
+    const noted = () =>
+      mo.addNote(web, { content: "The deploy script prefers Node.js.", kind: "preference", scope: "project:shop", trust: "agent_inference", atom: { mode: "preference", holder: "agent", frame: { subject: "deploy script", predicate: "prefers", object: "Node.js" } } } as never) as Promise<{ id: string }>;
+    const more = deploys("The deploy script prefers Node.js on the build server.", "nodejs");
+    const related = () => all("SELECT scope FROM dream_changes WHERE action = 'relate'");
+    const { id } = await noted();
+    now += 60_000;
+    await write(more, "s1", "shop");
+    await dream();
+    expect([links().length, related()]).toEqual([1, [{ scope: "project:shop" }]]);
+    const moved = (await mo.moveToProfile(web, id)) as { change: number };
+    expect([links(), related()]).toEqual([[], []]);
+    await write(more, "s2");
+    await dream();
+    expect([links().length, related()]).toEqual([1, [{ scope: "profile" }]]);
+    await mo.undoDream(web, moved.change);
+    expect([links(), related()]).toEqual([[], []]);
+  });
+
   it("does nothing with DREAMING=off", async () => {
     start({ DREAMING: "off" });
     await write(deploys("The deploy script prefers Node.js.", "Node.js"), "s1");
@@ -157,6 +176,30 @@ describe("with a dreamer", () => {
     expect(all("SELECT * FROM thoughts")).toEqual([]);
     now += 48 * HOUR;
     for (let i = 0; i < 4; i++) await mo.alarm();
+    expect(w.chats()).toBe(0);
+  });
+
+  it("lets the other groups go first when one gets no answer, and asks about it again a day later", async () => {
+    start({ DREAMERS: "on" });
+    const run = (w.env.AI as { run: (m: string, i: { text?: string[] }) => Promise<unknown> }).run;
+    (w.env.AI as { run: unknown }).run = async (m: string, i: { text?: string[] }) => (i.text ? { data: i.text.map(() => [1, 0.5, 0.2]) } : run(m, i));
+    for (const project of ["shop", "blog"]) {
+      await write({ ...expired, claim: `The login of the ${project} had expired.` }, project, project);
+      await write({ ...failed, claim: `The deploy of the ${project} failed.` }, project, project);
+    }
+    await dream();
+    examined(w.db);
+    const next = async (results: unknown[] = []) => (await mo.exchange(thinker, ask({ results: results as never }))).thoughts[0];
+    const first = await next();
+    expect(first!.user).toContain("shop");
+    expect(await next([{ id: first!.id, error: "too hard" }])).toBeUndefined(); // the alarm takes it from here
+    now += 2_000;
+    await mo.alarm();
+    const second = await next();
+    expect(second!.user).toContain("blog");
+    expect(await next([{ id: second!.id, text: '{"links":[]}' }])).toBeUndefined();
+    now += 25 * HOUR;
+    expect((await next())!.user).toContain("shop");
     expect(w.chats()).toBe(0);
   });
 
