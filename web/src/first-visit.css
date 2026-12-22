@@ -12,6 +12,14 @@
 .first .btn.ghost:hover { box-shadow: inset 0 0 0 1px var(--root); }
 
 .first-bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 44px; padding: 20px clamp(20px, 5vw, 72px); }
+.first-shared { margin: 8px clamp(20px, 5vw, 72px) 24px; padding-bottom: 36px; border-bottom: 1px solid var(--line); display: grid; gap: 32px; }
+.first-shared > div { display: grid; gap: 14px; justify-items: start; }
+.first-shared h2 { font: 600 clamp(30px, 3.4vw, 48px)/1.08 var(--display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.first-shared p { font-size: 17px; }
+.first-shared .btn { display: inline-flex; align-items: center; text-decoration: none; white-space: normal; }
+/* The project comes first, so the question below it speaks more quietly. */
+.first-shared + .first-page { align-items: start; }
+.first-shared + .first-page h1 { font-size: 28px; line-height: 1.15; }
 .first-page { display: grid; grid-template-columns: minmax(0, 540px) minmax(0, 1fr); gap: clamp(32px, 6vw, 104px); align-items: center; padding: 24px clamp(20px, 5vw, 72px) 40px; }
 .first-ways { display: grid; gap: 32px; }
 .first-ways form { display: grid; gap: 16px; justify-items: start; }

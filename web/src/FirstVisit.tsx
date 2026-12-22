@@ -7,6 +7,8 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { api, call } from "./api";
 import { Example } from "./Example";
 import exampleMap from "./example-map.webp";
+import { scopeLabel } from "./canopyData";
+import { longDay, type Received, sharedHash, sharing as shares } from "./sharing";
 import type { Me } from "./types";
 import "./first-visit.css";
 
@@ -15,7 +17,7 @@ export const isBlank = (me: Me | null): boolean => Boolean(me?.linked && me.stat
 
 interface Props {
   mark: ReactNode;
-  /** The sharing button: a new person may already have been given a project to read. */
+  /** The sharing button, where this server has sharing. */
   sharing: ReactNode;
   foot: ReactNode;
   onFiles: () => void;
@@ -32,16 +34,19 @@ export function FirstVisit({ mark, sharing, foot, onFiles, onFilled, onSkip, red
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, setCopied] = useState<"yes" | "no" | null>(null);
   const [connected, setConnected] = useState<string[]>([]);
+  /** Projects colleagues opened to this person: often the reason they came. Null until known, so the page does not jump. */
+  const [received, setReceived] = useState<Received[] | null>(sharing ? null : []);
   const address = `${window.location.origin}/mcp`;
   const draft = useRef("");
   draft.current = text.trim();
 
   // An assistant is connected in another window. Coming back, the page looks whether it is, and whether it wrote something.
   const look = useCallback(async () => {
+    if (sharing) shares.list().then((l) => setReceived(l.received), () => setReceived((r) => r ?? []));
     const [me, list] = await Promise.all([api.me().catch(() => null), call<{ connections: { apps: string[] }[] }>("GET", "/connections").catch(() => null)]);
     if (list) setConnected(list.connections.flatMap((c) => c.apps));
     if (me && !isBlank(me) && !draft.current) onFilled();
-  }, [onFilled]);
+  }, [onFilled, sharing]);
   const looking = useRef(look);
   looking.current = look;
   useEffect(() => {
@@ -74,7 +79,18 @@ export function FirstVisit({ mark, sharing, foot, onFiles, onFilled, onSkip, red
   return (
     <main className="first">
       <header className="first-bar">{mark}{sharing}</header>
-      <div className="first-page">
+      {received && received.length > 0 && (
+        <section className="first-shared" aria-label="Open to you">
+          {received.map((r) => (
+            <div key={r.id}>
+              <h2>{r.holder.name} opened {scopeLabel(r.scope)} to you</h2>
+              <p>You can read this project until {longDay(r.until)}.</p>
+              <a className="btn" href={sharedHash(r.id)}>Open {r.holder.name}'s project</a>
+            </div>
+          ))}
+        </section>
+      )}
+      {received && <div className="first-page">
         <div className="first-ways">
           <form onSubmit={(e) => void save(e)}>
             <h1 id="first-ask">What should rhizome remember?</h1>
@@ -109,7 +125,7 @@ export function FirstVisit({ mark, sharing, foot, onFiles, onFilled, onSkip, red
           </button>
           <p>The memory of Maren, who runs a joinery workshop. She is invented, and nothing you open there is saved.</p>
         </section>
-      </div>
+      </div>}
       <footer className="first-foot">
         <button className="link" onClick={onSkip}>Open the empty map</button>
         {foot}
