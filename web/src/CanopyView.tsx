@@ -4,7 +4,7 @@
 // are leaves, the sub-topics of a large topic are buildings on its tuft, and what several scopes share
 // runs below ground. No cell or label is ever hidden behind another.
 
-import { type CanopyHit, Voronoi3D, type Voronoi3DHandle } from "@shiftbloom-studio/webgl-voronoi3d/react";
+import { type CanopyHit, Voronoi3D, type Voronoi3DHandle, type Voronoi3DProps } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { describeBuilding, plural, regionId, standing, toCanopy } from "./canopyData";
 import { toCity } from "./cityData";
@@ -49,8 +49,8 @@ interface Props {
   walls: Wall[];
   /** Numbers of claims to write under the districts, by region id (ClaimCounts.tsx). */
   counted?: ReadonlyMap<string, string> | null;
-  /** Somebody else's project (SharedProject.tsx): the page has its own card and room, and a pointed-at note names its author. */
-  guest?: { inset: { top: number; right: number; bottom: number; left: number }; byline: (id: string) => string | undefined };
+  /** A page of its own around the map (SharedProject.tsx, Example.tsx): it has its own card and room, a pointed-at note names its author, and it may bring its own colours. */
+  guest?: { inset: { top: number; right: number; bottom: number; left: number }; byline: (id: string) => string | undefined; theme?: Voronoi3DProps["theme"] };
 }
 
 /**
@@ -181,6 +181,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       hubs={drawn.hubs}
       links={drawn.links}
       params={PARAMS}
+      theme={guest?.theme}
       highlight={shown}
       selected={shownAt}
       onSelect={(hit: CanopyHit | null) => {
