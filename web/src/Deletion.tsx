@@ -8,6 +8,7 @@ import { api } from "./api";
 import { scopeLabel } from "./canopyData";
 import { brokeOff, type List, look, receiptOf, run, wentThrough } from "./deletionCalls";
 import { counted, type DryRun, EMPTY, type Equal, type Form, KINDS, type Listed, type RunResult, selectionOf, sum, toType, typed, type Why } from "./deletionForm";
+import { askBeforeLeaving } from "./leave";
 import type { Me } from "./types";
 import "./project-paper.css";
 import "./deletion.css";
@@ -33,14 +34,17 @@ const WHY: Record<Why, string> = {
   longer_word: "a longer form of the word",
 };
 
-interface Done { list: List; result: RunResult; saved: boolean; trouble?: string }
+/** One search from the form to its last round, and what it was about. */
+interface Search { form: Form; ids: string[]; equal?: Equal; limit: number; no: number }
+const subject = (f: Form) => (f.by === "scope" ? place(f.scope) : toType(f));
+interface Done { no: number; about: string; list: List; result: RunResult; saved: boolean; trouble?: string }
 
 export function Deletion() {
   const [me, setMe] = useState<Me | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
   /** What the list on the page was made from. The form is closed while it stands. */
-  const [asked, setAsked] = useState<{ form: Form; ids: string[]; equal?: Equal; limit: number } | null>(null);
+  const [asked, setAsked] = useState<Search | null>(null);
   const [dry, setDry] = useState<DryRun | null>(null);
   const [done, setDone] = useState<Done[]>([]);
   /** The last round left matches behind. How many is said by the next list: some of them went along with this one. */
@@ -51,6 +55,9 @@ export function Deletion() {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [words, setWords] = useState("");
+  /** A list the server had not deleted when it was asked after a lost answer. The request may still arrive, so it is asked about again before the next look. */
+  const doubt = useRef<{ list: DryRun; from: Search } | null>(null);
+  const searches = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(() => {
@@ -66,10 +73,14 @@ export function Deletion() {
     if (!unsaved && !open) return;
     const ask = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
+    askBeforeLeaving(open ? "It is not known yet whether the last list was deleted. Leave anyway?" : "You have not saved the receipt. This page cannot find it again. Leave anyway?");
+    return () => {
+      window.removeEventListener("beforeunload", ask);
+      askBeforeLeaving(null);
+    };
   }, [unsaved, open]);
 
-  const find = async (a: NonNullable<typeof asked>) => {
+  const find = async (a: Search) => {
     const select = selectionOf(a.form, a.ids);
     if ("lacks" in select) return setTrouble(select.lacks);
     setTrouble(null);
@@ -79,6 +90,11 @@ export function Deletion() {
     setAsked(a);
     setBusy("Looking. Nothing is deleted.");
     try {
+      const late = doubt.current;
+      if (late && (await wentThrough(late.list.hash))) {
+        note(late.list, await run(late.list), late.from);
+        doubt.current = null;
+      }
       const { dry, limit } = await look(select, a.equal, a.limit, (l) => setBusy(`Too much at once. Looking for at most ${matches(l)}. Nothing is deleted.`));
       setAsked({ ...a, limit, equal: dry.equal });
       setDry(dry);
@@ -89,6 +105,7 @@ export function Deletion() {
     }
   };
 
+  const note = (list: DryRun, result: RunResult, from: Search) => setDone((d) => [...d, { no: from.no, about: subject(from.form), list, result, saved: false }]);
   const finish = (list: DryRun, result: RunResult) => {
     setOpen(false);
     setBusy(null);
@@ -96,7 +113,7 @@ export function Deletion() {
     setDry(null);
     setWords("");
     setMore(list.left > 0);
-    setDone((d) => [...d, { list, result, saved: false }]);
+    note(list, result, asked!);
     // The last round: look once more, so the page can say what is left.
     if (!list.left) void find(asked!);
   };
@@ -104,11 +121,13 @@ export function Deletion() {
   const settle = async (list: DryRun, tooHeavy = false) => {
     setBusy("Asking whether it was deleted.");
     try {
-      if (await wentThrough(list.hash)) return finish(list, await run(list));
+      // The request can be slower than the question about it, so a no is asked for twice.
+      if ((await wentThrough(list.hash)) || (await new Promise((s) => setTimeout(s, 4_000)), await wentThrough(list.hash))) return finish(list, await run(list));
+      doubt.current = { list, from: asked! };
       setOpen(false);
       setDry(null);
       if (tooHeavy) setAsked({ ...asked!, limit: Math.max(1, Math.floor(list.targets.length / 2)) });
-      setTrouble(`It broke off before it was done, and nothing on this list was deleted. ${tooHeavy ? "The next list is smaller." : "Look again."}`);
+      setTrouble(`It broke off. When the server was asked, this list had not been deleted. Look again to be sure.${tooHeavy ? " The next list is smaller." : ""}`);
     } catch {
       setOpen(true);
       setTrouble("The connection broke off. The list was deleted as a whole or not at all, but which of the two is not known yet.");
@@ -156,7 +175,7 @@ export function Deletion() {
   const set = (change: Partial<Form>) => setForm({ ...form, ...change });
   const back = (
     <nav className="paper-bar">
-      <a className="paper-back" href="#" onClick={(e) => { if ((unsaved || open) && !window.confirm(open ? "It is not known yet whether the last list was deleted. Leave anyway?" : "You have not saved the receipt. This page cannot find it again. Leave anyway?")) e.preventDefault(); }}>Back to the map</a>
+      <a className="paper-back" href="#">Back to the map</a>
     </nav>
   );
 
@@ -171,8 +190,33 @@ export function Deletion() {
   }
 
   const scopes = [...(me.scopes ?? [])].sort((a, b) => a.localeCompare(b));
-  const about = asked && (asked.form.by === "scope" ? place(asked.form.scope) : toType(asked.form));
-  const rounds = dry !== null && (dry.left > 0 || done.length > 0);
+  const about = asked && subject(asked.form);
+  /** Rounds of the search on the page. What was deleted before it stands at the end, with its receipts. */
+  const round = done.filter((d) => d.no === asked?.no).length;
+  const rounds = dry !== null && (dry.left > 0 || round > 0);
+  const list = (of: Done[], title: ReactNode, more = false) => (
+    <section className="done" aria-label="Deleted">
+      {title}
+      <ol>
+        {of.map((d) => {
+          const { result: r, saved, trouble } = d;
+          const i = done.indexOf(d);
+          const same = done.filter((x) => x.no === d.no);
+          return (
+            <li key={r.hash}>
+              <p className="says">{same.length > 1 || more ? `Round ${same.indexOf(d) + 1} of “${d.about}”` : `“${d.about}”`}: {sum(r.counts)}, on {day(r.deletedAt)} at {time(r.deletedAt)}.</p>
+              {r.receipt ? (
+                <p><button className={saved ? "btn ghost" : "btn"} onClick={() => void save(i)}>{saved ? "Save the receipt again" : "Save the receipt"}</button> {!saved && <span className="muted">This page cannot find it again later.</span>}</p>
+              ) : <p className="muted">There is no receipt: tasks, summaries and rules are not in the write chain.</p>}
+              {trouble && <p role="alert" className="trouble">{trouble}</p>}
+            </li>
+          );
+        })}
+      </ol>
+      <Aftermath last={of.at(-1)!} onResult={(result) => update(done.indexOf(of.at(-1)!), { result })} />
+    </section>
+  );
+  const earlier = done.filter((d) => d.no !== asked?.no);
   const none = dry !== null && dry.targets.length === 0;
 
   return (
@@ -180,7 +224,7 @@ export function Deletion() {
       {back}
 
       {!asked && (
-        <form onSubmit={(e) => { e.preventDefault(); setDone([]); void find({ form, ids: [], limit: LIMIT }); }}>
+        <form onSubmit={(e) => { e.preventDefault(); void find({ form, ids: [], limit: LIMIT, no: ++searches.current }); }}>
           <h1><label htmlFor="about">Delete everything about</label></h1>
           {form.by === "scope" ? (
             <select id="about" className="about" value={form.scope} onChange={(e) => set({ scope: e.target.value })}>
@@ -209,32 +253,16 @@ export function Deletion() {
         </form>
       )}
 
-      {done.length > 0 && (
-        <section className="done" aria-label="Deleted">
-          <h1 ref={dry || busy ? undefined : heading} tabIndex={-1}>Deleted</h1>
-          <ol>
-            {done.map(({ result: r, saved, trouble }, i) => (
-              <li key={r.hash}>
-                <p className="says">{done.length > 1 || more ? `Round ${i + 1}: ` : ""}{sum(r.counts)}, on {day(r.deletedAt)} at {time(r.deletedAt)}.</p>
-                {r.receipt ? (
-                  <p><button className={saved ? "btn ghost" : "btn"} onClick={() => void save(i)}>{saved ? "Save the receipt again" : "Save the receipt"}</button> {!saved && <span className="muted">This page cannot find it again later.</span>}</p>
-                ) : <p className="muted">There is no receipt: tasks, summaries and rules are not in the write chain.</p>}
-                {trouble && <p role="alert" className="trouble">{trouble}</p>}
-              </li>
-            ))}
-          </ol>
-          <Aftermath last={done.at(-1)!} onResult={(result) => update(done.length - 1, { result })} />
-        </section>
-      )}
+      {round > 0 && list(done.filter((d) => d.no === asked!.no), <h1 ref={dry || busy ? undefined : heading} tabIndex={-1}>Deleted</h1>, more)}
 
-      {asked && !dry && !done.length && <h1>“{about}”</h1>}
+      {asked && !dry && !round && <h1>“{about}”</h1>}
       {busy && <p role="status" className="busy">{busy}</p>}
       {asked && trouble && <p role="alert" className="trouble">{trouble}</p>}
       {asked && !busy && !dry && (
         <div className="next">
           {!trouble && more && <p>There is more about “{about}”, and it is still in your memory.</p>}
-          <button className="btn" onClick={() => void find(asked)}>{trouble || !done.length ? "Look again" : "Look at the next round"}</button>
-          <button className="btn ghost" onClick={restart}>{done.length ? "Delete something else" : "Change the search"}</button>
+          <button className="btn" onClick={() => void find(asked)}>{trouble || !round ? "Look again" : "Look at the next round"}</button>
+          <button className="btn ghost" onClick={restart}>{round ? "Delete something else" : "Change the search"}</button>
         </div>
       )}
       {open && dry && !busy && <p className="next"><button className="btn" onClick={() => { setTrouble(null); void settle(dry); }}>Find out</button></p>}
@@ -242,12 +270,12 @@ export function Deletion() {
       {asked && dry && !open && (
         <>
           <header>
-            {done.length > 0
+            {round > 0
               ? <h2 ref={heading} tabIndex={-1}>{none ? `Looked again: nothing more to delete for “${about}”` : `Not deleted yet: “${about}”`}</h2>
               : <h1 ref={heading} tabIndex={-1}>{none ? "Nothing to delete for" : "Would go:"} “{about}”</h1>}
             {!none && <p>{sum(dry.counts)}. Nothing on this list is deleted yet.</p>}
-            {!none && rounds && <p>This is round {done.length + 1}. {matches(dry.targets.length + dry.left)} {dry.targets.length + dry.left === 1 ? "is" : "are"} in your memory now{dry.left > 0 && ", too many for one round. What is not on this list stays until you have looked at it and confirmed it in a round of its own"}.</p>}
-            <p><button className="link" onClick={restart} disabled={busy !== null}>{done.length ? "Delete something else" : "Change the search"}</button></p>
+            {!none && rounds && <p>This is round {round + 1}. {matches(dry.targets.length + dry.left)} {dry.targets.length + dry.left === 1 ? "is" : "are"} in your memory now{dry.left > 0 && ", too many for one round. What is not on this list stays until you have looked at it and confirmed it in a round of its own"}.</p>}
+            <p><button className="link" onClick={restart} disabled={busy !== null}>{round ? "Delete something else" : "Change the search"}</button></p>
           </header>
 
           {dry.goes.length > 0 && (
@@ -278,11 +306,11 @@ export function Deletion() {
           )}
           {asked.ids.length > 0 && !none && <p>You added {n(asked.ids.length)} by hand. <button className="link" onClick={() => void find({ ...asked, ids: [] })}>Take {asked.ids.length === 1 ? "it" : "them"} off again</button></p>}
 
-          {(!none || done.length > 0) && <NotReached dry={dry} />}
+          {(!none || round > 0) && <NotReached dry={dry} />}
 
           {!none && (
             <form className="confirm" onSubmit={(e) => void remove(e)}>
-              <h2>Delete {rounds ? `round ${done.length + 1}` : "this list"}</h2>
+              <h2>Delete {rounds ? `round ${round + 1}` : "this list"}</h2>
               <p>It cannot be taken back. Exactly this list goes. If something on it changes before you confirm, nothing is deleted.</p>
               <label htmlFor="typed">Type <strong>{toType(asked.form)}</strong> to go on</label>
               <input id="typed" value={words} onChange={(e) => setWords(e.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} disabled={busy !== null} />
@@ -292,6 +320,8 @@ export function Deletion() {
           )}
         </>
       )}
+
+      {earlier.length > 0 && list(earlier, <h2>Deleted before, on this page</h2>)}
     </main>
   );
 }
