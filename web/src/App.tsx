@@ -26,6 +26,7 @@ import { Checklist } from "./Checklist";
 import { FirstVisit, isBlank } from "./FirstVisit";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
+import { vaultZip } from "./vault";
 import viewerHtml from "./viewer.html?raw";
 
 const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -923,19 +924,21 @@ function Wordmark() {
 function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
   const [exporting, setExporting] = useState(false);
   // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
-  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone.
-  const exportMemory = async (as: "file" | "json") => {
+  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone;
+  // "vault": a zip of Markdown files with links, for Obsidian (vault.ts).
+  const exportMemory = async (as: "file" | "json" | "vault") => {
     setExporting(true);
     try {
       const data = await api.exportAll();
       const day = new Date().toISOString().slice(0, 10);
       const blob = as === "file"
         ? new Blob([offlineFile(viewerHtml, data)], { type: "text/html" })
+        : as === "vault" ? new Blob([await vaultZip(data)], { type: "application/zip" })
         : new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = as === "file" ? `rhizome-memory-${day}.html` : `rhizome-export-${day}.json`;
+      a.download = as === "file" ? `rhizome-memory-${day}.html` : as === "vault" ? `rhizome-memory-${day}.zip` : `rhizome-export-${day}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -963,6 +966,8 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
         <>
           {" · "}
           <button type="button" className="link" onClick={() => void exportMemory("file")} disabled={exporting} title="Download everything in your memory as one file that opens offline in any browser">{exporting ? "Exporting" : "Export my memory"}</button>
+          {", as "}
+          <button type="button" className="link" onClick={() => void exportMemory("vault")} disabled={exporting} title="A zip of Markdown files, one per note, with the links between them. Unpack it and open the folder in Obsidian or any editor.">Markdown for Obsidian</button>
           {" or as "}
           <button type="button" className="link" onClick={() => void exportMemory("json")} disabled={exporting} title="The same export as plain JSON, for scripts and imports">JSON</button>
           {" · audit trail as "}
