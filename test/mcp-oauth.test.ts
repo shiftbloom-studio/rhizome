@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { createKey } from "../src/auth";
 import worker from "../src/index";
 import { createSession } from "../src/identity";
 import { MemoryObject } from "../src/memory-object";
@@ -162,6 +163,48 @@ describe("OAuth", () => {
     expect(wrong.status).toBe(400);
     expect((await call("/oauth/register", { method: "POST", body: JSON.stringify({ redirect_uris: ["javascript:alert(1)"] }) })).status).toBe(400);
     expect((await call("/oauth/register", { method: "POST", body: JSON.stringify({ redirect_uris: ["http://evil.example/cb"] }) })).status).toBe(400);
+  });
+});
+
+describe("disconnecting an agent in the explorer", () => {
+  type Listed = { id: string; apps: string[]; agent: string; otherKeys: number };
+  const list = async (who: { cookie: string }) => ((await (await call("/ui/api/connections", { headers: who })).json()) as { connections: Listed[] }).connections;
+  const disconnect = (who: { cookie: string }, id: string) => call(`/ui/api/connections/${id}`, { method: "DELETE", headers: { ...who, "x-rhizome": "1" } });
+  const refresh = (t: { refresh_token: string; client_id: string }) => call("/oauth/token", form({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id }));
+
+  it("ends access and refresh at once, only for the person's own agents, and a new consent connects again", async () => {
+    d1.db.exec("INSERT INTO users (id, name, created_at, email, stem_sub) VALUES ('u2', 'Other', 0, 'other@example.com', 's2')");
+    const other = { cookie: `__Host-rz_session=${await createSession(env as never, { userId: "u2", sub: "s2" })}` };
+    const t = await connect();
+    const [mine] = await list(signedIn);
+    expect(mine).toMatchObject({ apps: ["Claude"], agent: "claude", otherKeys: 0 });
+
+    expect(await list(other)).toEqual([]);
+    expect((await disconnect(other, mine!.id)).status).toBe(404);
+    expect((await call(`/ui/api/connections/${mine!.id}`, { method: "DELETE" })).status).toBe(401);
+    expect((await rpc(t.access_token, "ping")).status).toBe(200);
+
+    expect((await disconnect(signedIn, mine!.id)).status).toBe(200);
+    expect((await rpc(t.access_token, "ping")).status).toBe(401);
+    const refused = await refresh(t);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: "invalid_grant" });
+    expect(await list(signedIn)).toEqual([]);
+    expect((await disconnect(signedIn, mine!.id)).status).toBe(404);
+
+    expect((await rpc((await connect()).access_token, "ping")).status).toBe(200);
+  });
+
+  it("leaves a key alone that was issued by hand for the same agent", async () => {
+    const t = await connect();
+    const [mine] = await list(signedIn);
+    const { apiKey } = await createKey(env as never, mine!.id);
+    expect((await list(signedIn))[0]!.otherKeys).toBe(1);
+    expect((await disconnect(signedIn, mine!.id)).status).toBe(200);
+    expect((await rpc(t.access_token, "ping")).status).toBe(401);
+    expect((await refresh(t)).status).toBe(400);
+    expect((await rpc(apiKey, "ping")).status).toBe(200);
+    expect(await list(signedIn)).toEqual([]);
   });
 });
 

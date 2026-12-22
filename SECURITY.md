@@ -9,6 +9,7 @@ Please do not open a public issue for security problems. Write to **safety@shift
 rhizome stores what AI agents learn about a person, so it treats every memory as private data.
 
 * **API keys per agent.** Every agent client has its own key. Keys are random 32-character secrets, stored only as SHA-256 hashes in D1 and shown once at creation. A key can be revoked on its own.
+* **People can disconnect their own agents.** Disconnecting in the explorer revokes the access and refresh tokens of that agent at once. A key issued by hand for the same agent keeps working until it is revoked.
 * **Scopes are enforced on the server.** A client can only read and write the scopes its grants allow. Another agent's private `agent:<id>` scope is never returned, not by recall, not by export.
 * **One Durable Object per person.** Memory of different people never shares a database. The Durable Object refuses calls for a client of another user.
 * **Vectorize namespaces.** Every vector query is pinned to the person's namespace and filtered by the allowed scopes.

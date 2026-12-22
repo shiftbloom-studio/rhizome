@@ -200,7 +200,7 @@ With `STANDING_ORDERS=on` there are three more: `standing_orders` lists the acti
 
 There are two ways to connect.
 
-* **OAuth**, for Claude, ChatGPT and any client that adds a server by URL. Add `https://<your host>/mcp` as a custom connector. The client registers itself, and you approve it on a consent page that needs you signed in. There you choose the agent and provider names its notes are signed with. Approving creates a client with the default grants, or reuses the one you already have for that agent and provider. Access tokens are API keys that expire after an hour and are refreshed automatically, so revoking the client in your token manager ends the connection.
+* **OAuth**, for Claude, ChatGPT and any client that adds a server by URL. Add `https://<your host>/mcp` as a custom connector. The client registers itself, and you approve it on a consent page that needs you signed in. There you choose the agent and provider names its notes are signed with. Approving creates a client with the default grants, or reuses the one you already have for that agent and provider. Access tokens are API keys that expire after an hour and are refreshed automatically, so revoking the client ends the connection. You can do that yourself: the explorer lists your connected agents under "connected agents", each with a Disconnect button.
 * **API key**, for Claude Code, Hermes and other clients that can send a header:
 
 ```sh
