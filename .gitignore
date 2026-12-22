@@ -9,3 +9,6 @@ wrangler.deploy.jsonc
 web/node_modules
 web/dist
 data/
+
+# plans and receipts of scripts/forget.mjs
+/deletion-*.json

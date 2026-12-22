@@ -228,7 +228,7 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/blocks/:label/versions` | The last 20 earlier values of a block, newest first |
 | `GET` | `/v1/memory/episodes` | List episodes, newest first |
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
-| `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere. `receipt` in the answer names the day recovery copies of the database end, and `still` lists the ids of notes and atoms that say the same words and stay, because they have another source |
+| `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere. `receipt` in the answer names the day recovery copies of the database end, and `still` lists the ids of notes and atoms that say the same words and stay, because they have another source. `?equal=delete` deletes those too, as far as the key may, and `also` lists them ([docs/deletion.md](docs/deletion.md)) |
 | `GET` | `/v1/memory/forget/leftovers` | Counts and ids of merged notes that have no conversation of their own any more. Changes nothing; only for a client that reads every scope |
 | `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown; optional `scope`, `kind`, `trust`, `fileName`) |
 | `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log and `?section=chain` through the write chain, its first page with the day seals (both only for a client that reads every scope: `profile`, `project:*`, `agent:*`), `?section=links` through the typed links between notes and conversations (only where the client may read both ends), `?section=dreams` through the dream journal, `?section=ledger` through which connector was given which memory and `?section=atoms` through the atoms with their fields and links; a conversations page ends early once it holds about four million characters; follow `next` with `after`. The explorer's "Export my memory" saves every section as one HTML file that opens offline in any browser and shows the notes with their history, links, sources, the dream journal and who was given what; nothing in it loads from the network. "or as JSON" saves the same export as plain JSON, and the HTML file without data inside opens such a JSON file too |
@@ -307,6 +307,16 @@ Every admin call that passes authentication is logged: who made it (the named ad
 | `GET` | `/v1/admin/audit` | The log, newest first. Optional `limit` (up to 500), `actor` (an admin id, or `admin-token` for the shared secret) and `before` (the `next` of the previous page) |
 | `GET` | `/v1/admin/shares` | Who shares which project with whom, for what purpose and until when, newest first. Optional `limit` (up to 500), `user` (either side) and `before` |
 | `DELETE` | `/v1/admin/shares/:id` | Ends a share at once. No admin call opens, extends or reads one |
+
+### Deleting everything about something
+
+`scripts/forget.mjs` deletes everything about a name, some words, a project, a conversation, an agent or a stretch of time in one person's memory. It shows a dry run first, deletes exactly that list and saves a receipt. It works with an instance on Cloudflare and on your own server. [docs/deletion.md](docs/deletion.md) has the filters, the API and what a deletion does not reach. `FORGET_EQUAL` says whether a forget also takes the same words from another source.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/admin/users/:id/deletions/preview` | What would go and what would stay for `{"select": {…}}`, as ids, dates and scopes, never text. Changes nothing |
+| `POST` | `/v1/admin/users/:id/deletions` | Deletes the list of a dry run (`targets`, `equal`, `hash`), or nothing when the memory changed since |
+| `GET` | `/v1/admin/users/:id/deletions/:hash/receipt` | The deletion receipt of that run |
 
 ### Deleting a person's memory
 

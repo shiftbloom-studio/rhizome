@@ -7,6 +7,8 @@ import { Hono, type Context } from "hono";
 import { authenticate, createClient, createKey, createUser, grantsProblem, listClients, listKeys, parseExpiresAt, parseGrants, revokeClient, revokeKey, safeEqual, SuspendedError, validGrantPattern } from "./auth";
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import type { Env } from "./env";
+import { deletionAnswer, DeletionError, previewInput, runInput } from "./deletion";
+import { isForgetEqual } from "./forget";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
 import { can, isValidScope, isValidSlug, readsEverything, recallScopes, type Client, type Grants } from "./scopes";
 import { parseRangeBound } from "./timewindow";
@@ -51,6 +53,7 @@ app.onError((err, c) => {
   if (err instanceof SuspendedError) return c.json({ error: err.message }, 403);
   if (err instanceof ShareError) return c.json({ error: err.message }, err.status);
   if (err instanceof StemUnavailable) return c.json({ error: err.message }, 503);
+  if (err instanceof DeletionError) return c.json({ error: err.message }, 400);
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON body" }, 400);
   const message = err instanceof Error ? err.message : String(err);
   // Validation errors thrown inside the Durable Object arrive as plain errors.
@@ -335,6 +338,37 @@ admin.delete("/users/:id", async (c) => {
       .run();
   }
   return c.json({ user: { id: row.id, name: row.name }, deletion: await userMemory(c.env, id).startWipe(id, actor) }, 202);
+});
+
+/**
+ * A deletion run in one person's memory (src/deletion.ts, docs/deletion.md): the dry run, the run, its
+ * receipt. The answers carry ids, times and scopes, never text.
+ */
+async function deletionTarget(c: Context<App>): Promise<{ memory: ReturnType<typeof userMemory>; client: Client }> {
+  const id = c.req.param("id")!;
+  const row = await c.env.CONTROL_DB.prepare("SELECT deleting_at FROM users WHERE id = ?").bind(id).first<{ deleting_at: number | null }>();
+  if (!row) throw new HttpError(404, "unknown user");
+  if (row.deleting_at !== null) throw new HttpError(409, "this memory is being deleted");
+  const actor = c.get("admin");
+  const all = ["profile", "project:*", "agent:*"];
+  return { memory: userMemory(c.env, id), client: { id: `admin:${actor.id ?? actor.kind}`, userId: id, name: actor.name, agent: "admin", provider: "rhizome", grants: { read: all, write: all } } };
+}
+
+admin.post("/users/:id/deletions/preview", async (c) => {
+  const input = previewInput(await body(c));
+  const { memory, client } = await deletionTarget(c);
+  return deletionAnswer(await memory.deletionPreview(client, input.select, input.equal, false));
+});
+
+admin.post("/users/:id/deletions", async (c) => {
+  const input = runInput(await body(c));
+  const { memory, client } = await deletionTarget(c);
+  return deletionAnswer(await memory.deletionRun(client, input.targets, input.equal, input.hash));
+});
+
+admin.get("/users/:id/deletions/:hash/receipt", async (c) => {
+  const { memory, client } = await deletionTarget(c);
+  return deletionAnswer(await memory.deletionRunReceipt(client, c.req.param("hash")));
 });
 
 /** Where a person's deletion stands: `none`, `deleting` (with its step), or `deleted` once the person is gone. */
@@ -651,8 +685,11 @@ mem.get("/episodes/:id", async (c) => {
   return c.json(ep);
 });
 
+// `?equal=keep|delete` says what happens to the same words from another source. Without it FORGET_EQUAL does.
 mem.delete("/items/:id", async (c) => {
-  const res = await memory(c).forget(c.get("client"), c.req.param("id"));
+  const equal = c.req.query("equal");
+  if (equal !== undefined && !isForgetEqual(equal)) throw new HttpError(400, "equal must be keep or delete");
+  const res = await memory(c).forget(c.get("client"), c.req.param("id"), equal);
   if (res.deleted === 0) throw new HttpError(404, "nothing found with this id");
   return c.json(res);
 });

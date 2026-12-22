@@ -8,6 +8,17 @@
 
 type Row = Record<string, SqlStorageValue>;
 
+/**
+ * How far a forget goes for the same words from another source: they stay and the answer names them, or
+ * they go too. FORGET_EQUAL sets it for the instance, `equal` for one request.
+ */
+export type ForgetEqual = "keep" | "delete";
+
+export const isForgetEqual = (v: unknown): v is ForgetEqual => v === "keep" || v === "delete";
+
+/** What is not spelled right keeps: a typing mistake in a setting must not delete more. */
+export const forgetEqual = (setting: string | undefined): ForgetEqual => (setting?.trim().toLowerCase() === "delete" ? "delete" : "keep");
+
 export type MergeRow = Row;
 
 /** One note among those merged with it, directly or over others. */
@@ -134,12 +145,19 @@ function earlierOnlyIn(sql: SqlStorage, n: Merged, episode: string): Wording[] {
     .map((c) => ({ id: String(c.other), note: n.id, until: Number(c.at) }));
 }
 
+/** What goes with a forget: notes, earlier wordings of notes that stay, and merges to take apart first. */
+export interface Worded {
+  notes: string[];
+  wordings: Wording[];
+  splits: Split[];
+}
+
 /**
  * The extracted notes whose wording came from this conversation alone, also when Dreaming merged them
  * into another note or another one into them, earlier wordings of notes that stay, and the merges to take apart so that the rest stays.
  */
-export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope: string) => boolean): { notes: string[]; wordings: Wording[]; splits: Split[] } {
-  const tops = new Set(rows(sql, "SELECT l.src FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' WHERE l.dst = ? AND l.kind = 'derived_from'", episode).map((r) => topOf(sql, String(r.src))));
+export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope: string) => boolean): Worded {
+  const tops = new Set(rows(sql, "SELECT l.src FROM links l JOIN items n ON n.id = l.src AND +n.kind = 'note' WHERE l.dst = ? AND l.kind = 'derived_from'", episode).map((r) => topOf(sql, String(r.src))));
   const notes: string[] = [];
   const wordings: Wording[] = [];
   const splits: Split[] = [];
@@ -149,15 +167,41 @@ export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope:
     // From the top down, so that a note takes what was merged into it along.
     for (const n of tree.toReversed()) if (goes.has(n)) notes.push(n.id);
     for (const n of tree) if (!goes.has(n) && mayWrite(n.scope)) wordings.push(...earlierOnlyIn(sql, n, episode));
-    for (const n of tree) {
-      if (!n.row || goes.has(n) === goes.has(n.parent!)) continue;
-      const above: Merged[] = [];
-      for (let p = n.parent; p; p = p.parent) above.push(p);
-      const stays = !goes.has(n);
-      splits.push({ row: n.row, child: n.id, top, stays, gone: stays && above.every((p) => goes.has(p)) ? above.map((p) => p.id) : [] });
-    }
+    splits.push(...splitsOf(tree, goes, top));
   }
   return { notes, wordings, splits };
+}
+
+/** The merges to take apart when these notes of a tree go and the others stay. */
+function splitsOf(tree: Merged[], goes: Set<Merged>, top: string): Split[] {
+  const splits: Split[] = [];
+  for (const n of tree) {
+    if (!n.row || goes.has(n) === goes.has(n.parent!)) continue;
+    const above: Merged[] = [];
+    for (let p = n.parent; p; p = p.parent) above.push(p);
+    const stays = !goes.has(n);
+    splits.push({ row: n.row, child: n.id, top, stays, gone: stays && above.every((p) => goes.has(p)) ? above.map((p) => p.id) : [] });
+  }
+  return splits;
+}
+
+/** Exactly these notes, whatever they were taken from: what they were merged with in other words stays. */
+export function wordedAs(sql: SqlStorage, ids: string[]): Worded {
+  const wanted = new Set(ids);
+  const out: Worded = { notes: [], wordings: [], splits: [] };
+  for (const top of new Set(ids.map((id) => topOf(sql, id)))) {
+    const tree = mergedInto(sql, top);
+    const goes = new Set(tree.filter((n) => wanted.has(n.id)));
+    for (const n of tree.toReversed()) if (goes.has(n)) out.notes.push(n.id);
+    out.splits.push(...splitsOf(tree, goes, top));
+  }
+  // An earlier wording is a row of its own. What quoted it goes with it, and the note stays for its newer words.
+  for (const c of rows(sql, "SELECT note, other, at FROM dream_changes WHERE action = 'rewrite' AND state = 'done' AND undone_at IS NULL AND other IN (SELECT value FROM json_each(?))", JSON.stringify(ids))) {
+    if (!wanted.has(String(c.note))) out.wordings.push({ id: String(c.other), note: String(c.note), until: Number(c.at) });
+  }
+  const reworded = new Set(out.wordings.map((w) => w.id));
+  out.notes = out.notes.filter((id) => !reworded.has(id));
+  return out;
 }
 
 /** Merged notes that have no conversation of their own any more. Ids only, nothing is changed. */

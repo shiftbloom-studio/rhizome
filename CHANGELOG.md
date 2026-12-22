@@ -5,6 +5,8 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- Deletion runs: delete everything about a name, some words, a project, a conversation, an agent or a stretch of time. A dry run lists what would go and what would stay and why, and offers matches by meaning to choose from. The run then deletes exactly that list, answers a receipt and can be repeated after a break-off. For the signed-in person (`/ui/api/deletions`) and admins (`/v1/admin/users/:id/deletions`), never for an agent's key. `scripts/forget.mjs` does it from the command line. See docs/deletion.md.
+- `FORGET_EQUAL=delete` makes a forget delete the same words from another source too, and `equal` on a request chooses for that request. The default stays `keep`: they stay and the answer names them.
 - The handover walk: a colleague goes through a shared project note by note and marks each note as read or skipped. Both sides see how many notes are read and still open. A guest can write these marks and nothing else, and they stop with the share. See docs/sharing.md.
 - The card of a claim in the explorer shows why it is there and what followed from it, over several steps: the deploy failed because the login had expired, because the laptop was set up again. Links that dreaming found are marked. No model is asked.
 - "Claims by field" in the explorer counts claims by any field, such as their outcome, a tool or who said it, and shows on the map where each value stands. The claims behind a number can be opened. It asks no model and stores nothing.

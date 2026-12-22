@@ -13,6 +13,7 @@ import { agentScope, can, isValidSlug, recallScopes, type Client } from "./scope
 import { isValidDue, MAX_LOOP_CHARS, MAX_OUTCOME_CHARS } from "./loops";
 import { activeFields, GROUPS, MAX_ATOM_LINKS, MAX_NAME_CHARS, offered, RELATIONS, type Field, type Registry } from "./atoms";
 import { connectionName, MAX_ATOMS } from "./atom-store";
+import { type ForgetEqual, isForgetEqual } from "./forget";
 import type { McpStat } from "./analytics";
 import { quoted } from "./text";
 import { parseRangeBound } from "./timewindow";
@@ -46,7 +47,7 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
   ): Promise<{ added: number; skipped: number; scope?: string; heldFor?: string }>;
-  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; still?: string[]; receipt?: DeletionNotice | null }>;
+  forget(client: Client, id: string, equal?: ForgetEqual): Promise<{ deleted: number; episode?: string; note?: string; still?: string[]; also?: string[]; unchecked?: true; receipt?: DeletionNotice | null }>;
   scopes(client: Client): Promise<string[]> | string[];
   /** Open loops (OPEN_LOOPS=on). */
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
@@ -241,7 +242,15 @@ export const TOOLS = [
     title: "Forget a memory",
     description:
       "Deletes a note or a whole conversation by its id, including its search index. A conversation goes with the notes taken from it alone. The id of an excerpt only removes that excerpt from search; forget the conversation to delete its text. Only when the person asks for it.",
-    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        equal: { type: "string", enum: ["keep", "delete"], description: "What happens to the same words from another source: keep names them, delete removes them too where you may write. Leave it out unless the person said." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
@@ -673,17 +682,21 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
     }
     case "forget": {
       const id = str(args.id, "id", 64, true)!;
-      const res = await memory.forget(client, id);
+      if (args.equal !== undefined && !isForgetEqual(args.equal)) throw new ToolError("equal must be keep or delete");
+      const res = await memory.forget(client, id, args.equal);
       if (!res.deleted) throw new ToolError("nothing found with this id");
       if (res.episode) {
         return text(`Removed the excerpt ${id} from search. The conversation ${res.episode} still holds its text: forget that id to delete it for good.`, { episode: res.episode });
       }
-      const still = res.still?.length ? ` The same words are kept in ${res.still.join(", ")}, from another source: forget ${res.still.length > 1 ? "those ids" : "that id"} too to delete them.` : "";
+      const still =
+        (res.also ? ` The same words went from ${res.also.join(", ")} too.` : "") +
+        (res.still?.length ? ` The same words are kept in ${res.still.join(", ")}, from another source: forget ${res.still.length > 1 ? "those ids" : "that id"} too to delete them.` : "") +
+        (res.unchecked ? " Scopes you cannot read were not looked at." : "");
       if (res.note) {
         return text(`Removed ${id}, the fields that were added to an older note. The note ${res.note} still says the same: forget that id to delete it for good.${still}`, { note: res.note, ...(res.still ? { still: res.still } : {}) });
       }
       const ends = res.receipt?.recoveryEnds;
-      return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}${still}`, res.still ? { still: res.still } : undefined);
+      return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}${still}`, res.still || res.also ? { ...(res.still ? { still: res.still } : {}), ...(res.also ? { also: res.also } : {}) } : undefined);
     }
     default:
       throw new RpcError(-32602, `unknown tool: ${name}`);

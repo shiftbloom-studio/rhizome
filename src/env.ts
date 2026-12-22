@@ -30,6 +30,11 @@ export interface Env {
    * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
    */
   RECOVERY_DAYS?: string;
+  /**
+   * How far "forget" goes for the same words from another source (docs/deletion.md). "keep", the default: they stay
+   * and the answer names them. "delete": they go too. A request can choose with `equal`.
+   */
+  FORGET_EQUAL?: string;
   /** Optional per-key rate limiter. */
   RATE_LIMITER?: RateLimit;
 
