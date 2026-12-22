@@ -80,39 +80,24 @@ export class LocalAi {
       // reasoning_effort "none" keeps a reasoning model such as qwen3 from spending the whole answer on its
       // thoughts, and JSON mode keeps a small model's answer readable.
       const optional: Record<string, unknown> = { reasoning_effort: input.reasoning_effort, response_format: input.response_format };
-      const chat = () =>
-        post(
-          `${base}/chat/completions`,
-          {
-            model,
-            messages: input.messages,
-            max_tokens: input.max_tokens,
-            temperature: input.temperature,
-            ...Object.fromEntries(Object.entries(optional).filter(([k]) => !this.refused.has(`${model} ${k}`))),
-          },
-          this.cfg.apiKey,
-          timeout,
-          model,
-        );
+      let fields = Object.keys(optional).filter((k) => optional[k] !== undefined && !this.refused.has(`${model} ${k}`));
+      const dropped: string[] = [];
       let res: { choices?: { message?: { content?: string } }[]; usage?: unknown } | undefined;
-      let guessed: string[] = [];
       while (!res) {
+        const body = { model, messages: input.messages, max_tokens: input.max_tokens, temperature: input.temperature, ...Object.fromEntries(fields.map((k) => [k, optional[k]])) };
         try {
-          res = (await chat()) as NonNullable<typeof res>;
+          res = (await post(`${base}/chat/completions`, body, this.cfg.apiKey, timeout, model)) as NonNullable<typeof res>;
         } catch (err) {
-          // Some servers and models refuse one of the two: ask again without the one the error names,
-          // or without both when it names none. If that fails as well, the fields were not the reason.
-          const left = Object.keys(optional).filter((k) => optional[k] !== undefined && !this.refused.has(`${model} ${k}`));
+          // Some servers and models refuse one of the two: ask again without the one the error names, or
+          // without both when it names none. Calls run side by side, so each keeps its own list until it worked.
           const refusal = [400, 422].some((status) => String(err).includes(`${model}: HTTP ${status} `));
-          if (!refusal || left.length === 0) {
-            for (const k of guessed) this.refused.delete(`${model} ${k}`);
-            throw err;
-          }
-          const named = left.filter((k) => String(err).includes(k));
-          if (named.length === 0) guessed = left;
-          for (const k of named.length ? named : left) this.refused.add(`${model} ${k}`);
+          if (!refusal || fields.length === 0) throw err;
+          const named = fields.filter((k) => String(err).includes(k));
+          dropped.push(...(named.length ? named : fields));
+          fields = named.length ? fields.filter((k) => !named.includes(k)) : [];
         }
       }
+      for (const k of dropped) this.refused.add(`${model} ${k}`);
       // Reasoning models may wrap their thoughts in <think> tags before the answer.
       const content = (res.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
       return { response: content, usage: res.usage };
