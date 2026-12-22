@@ -10,6 +10,7 @@
 // exchange and the exam a new dreamer sits. src/memory-object.ts stores thoughts
 // and runs the jobs that wait for them; src/compute.ts is the HTTP side.
 
+import { RELATE_PROMPT } from "./atom-relations";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, typedWords } from "./atom-extract";
 import { DEFAULT_REGISTRY, effectiveRegistry } from "./atoms";
 import { DREAM_PROMPT, dreamInput, planDream, type DreamNote } from "./dreaming";
@@ -161,6 +162,7 @@ const CLASS_OF_PROMPT = new Map<string, WorkClass>([
   [DISPUTE_PROMPT, "settle"],
   [NOTE_ENTITIES_PROMPT, "entities"],
   [DREAM_PROMPT, "dream"],
+  [RELATE_PROMPT, "dream"],
 ]);
 
 /** The class of a model call, from its system prompt. Null for a prompt no dreamer is asked. */

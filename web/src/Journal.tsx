@@ -5,6 +5,7 @@
 // What the person answered to a question stands in the list too; the open ones have a panel of their own (Questions.tsx).
 
 import { useState } from "react";
+import { RELATION } from "./AtomCard";
 import type { DreamChange, Stats } from "./types";
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -24,9 +25,12 @@ export function describeChange(c: DreamChange): { did: string; before: string; a
   if (c.action === "supersede") return { did: "marked a note as replaced by a newer one", before: "was", after: "now" };
   if (c.action === "rewrite") return { did: "reworded a note so it stands on its own", before: "was", after: "now" };
   if (c.action === "kind") return { did: `filed a ${c.before ?? "note"} as a ${c.after ?? "note"}`, before: "", after: "" };
+  if (c.action === "relate") return { did: "linked two memories", before: "this one", after: related(c) };
   const n = c.members?.length ?? 0;
   return { did: n ? `wrote a summary of ${n} notes` : "wrote a summary", before: "", after: "summary" };
 }
+
+const related = (c: DreamChange) => RELATION[c.relation ?? ""]?.out ?? "related to";
 
 const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -64,6 +68,7 @@ export function dreamingLine(d: NonNullable<Stats["dreaming"]>): string {
 export function describeQuestion(c: DreamChange): { would: string; before: string; after: string } {
   if (c.action === "merge") return { would: "Merge this note into one that says the same?", before: "would go", after: "would stay" };
   if (c.action === "supersede") return { would: "Mark this note as replaced by the later one?", before: "would be replaced", after: "would stand" };
+  if (c.action === "relate") return { would: c.relation === "contradicts" ? "Do these two contradict each other?" : "Link these two memories?", before: "this one", after: related(c) };
   return { would: "Reword this note so it stands on its own?", before: "now", after: "would read" };
 }
 
@@ -110,7 +115,7 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose
         <span className="label">dream journal · {count(listed.length, "entry", "entries")}</span>
         <button className="close" onClick={onClose} aria-label="Close journal">×</button>
       </header>
-      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced and rewords unclear notes. Every change is listed here with its reason, and lit on the map. Folders you bring in are listed too, so you can take them back, and so are your answers to questions.</p>
+      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced, rewords unclear notes and links memories that belong together. Every change is listed here with its reason, and lit on the map. Folders you bring in are listed too, so you can take them back, and so are your answers to questions.</p>
       {listed.length === 0 && <p className="muted">Nothing changed yet.</p>}
       <ol>
         {listed.map((c) => {
@@ -138,7 +143,7 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose
                 {textual && c.before && (
                   <button onClick={() => onSelect(c.action === "rewrite" && c.other ? c.other : c.note)}>
                     <span className="label">{words.before}</span>
-                    <span className={c.action === "move" ? "text" : "text before"}>{c.before}</span>
+                    <span className={c.action === "move" || c.action === "relate" ? "text" : "text before"}>{c.before}</span>
                   </button>
                 )}
                 {textual && c.after && (

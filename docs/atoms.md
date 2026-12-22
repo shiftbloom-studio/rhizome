@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: on by default. Agents can write atoms, conversations saved without any get them from the extraction, and recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. `ATOMS=off` turns it off: `record` and `POST /v1/memory/atoms` are gone, the extraction writes notes only, and recall and `get_context` read notes only. Atoms that exist stay stored, exported and in the write chain, and are read again once it is back on. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
+State: on by default. Agents can write atoms, conversations saved without any get them from the extraction, and recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. `ATOMS=off` turns it off: `record` and `POST /v1/memory/atoms` are gone, the extraction writes notes only, and recall and `get_context` read notes only. Atoms that exist stay stored, exported and in the write chain, and are read again once it is back on. Dreaming links atoms and lists each link in the dream journal; it never changes an atom. Notes work as before.
 
 ## Fields
 
@@ -136,12 +136,32 @@ When an agent records a claim after it was given another atom on the same matter
 
 Whoever a project is shared with ([sharing.md](sharing.md)) reads its notes only, never its atoms.
 
+## Relations found by Dreaming
+
+With `DREAMING` on, atoms are linked while nobody has written or recalled for ten minutes (`src/atom-relations.ts`). Dreaming adds links and nothing else: the claim, its fields, trust and confirmations stay as they were written, nothing is replaced, and no core moves. It only relates current atoms of one scope.
+
+**Without a model.** Every new atom is held against the older ones. Names count as the same when they differ only in case, spaces and punctuation ("Node.js", "nodejs").
+
+| Link | When |
+| --- | --- |
+| `contradicts` | Two opinions, feelings, preferences, rules or facts of the same kind have the same frame and opposite `valence`, and neither had ended before the other began. Facts and rules also need a "not" in one of the claims. Two holders contradict each other only about facts |
+| `same_as`, `refines` | Same holder, kind and frame: the claims have the same words, or one has all words of the other in the same order and more |
+| `supports` | The note beside the one is kept as a reason for the note beside the other, or its claim is, word for word, the `rationale` of the other |
+| `blocked_by`, `because` | The same with `blocked_by` and `root_cause`. A reason that an agent gave for something the person said is not used |
+| `depends_on` | The writer had been given the other atom before, with the same subject and the same predicate or object |
+
+This costs no model volume. Once a week, when there are new atoms, it looks at the latest 2,000 again, because fields and reasons can be added to an atom later.
+
+**With a dreamer.** What takes understanding, such as one event being the cause of another, goes to a [dreamer](dreamers.md) that passed the exam question about dreaming, when it has nothing else to do: up to 12 claims that are close in meaning per question. The instance's own model is never asked. An answer is checked: one link per pair, a cause is not later than its effect, `same_as` needs the same numbers, and nothing is linked twice. The checks cannot tell whether a reason is true.
+
+**The journal.** Each link is a row with action `relate`, the two claims and why, and can be taken back like any other change. A pair whose link was taken back is left alone from then on. Dreaming asks first when a contradiction involves something the person said or confirmed, because recall then marks both as disputed, and when a dreamer sees a reason for such a claim. Forgetting an atom deletes its links and its journal rows; moving it to another scope deletes the links Dreaming made. The activity log keeps ids only (`dream.relate`, `dream.relations`).
+
 ## Store
 
 - `atoms`: one row per atom, core fields as columns. `state` says whether it is current; `status` is a field of its own.
 - `atom_values`: every other field as rows, a name, a number or a text. Core fields that are names (`holder`, `machine`, `agent`) have a row here too, so all names can be joined the same way.
 - `vocab`: every name once, so spellings of one thing can be folded together.
-- `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`), and `depends_on`, which only the server sets.
+- `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`), and `depends_on`, which only the server and Dreaming set. `set_by` says who made a link: `agent`, `server` or `dreaming`.
 - `atom_vectors`: the claim and the frame as int8 vectors. `atoms_fts`: full text over claims.
 - `atom_registry`: every registry an atom was written under, by its version.
 - `contexts`: each combination of context slots once.

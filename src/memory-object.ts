@@ -10,6 +10,7 @@ import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, s
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
+import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
@@ -480,6 +481,13 @@ const DREAM_RETRY_MS = [60_000, 5 * 60_000];
 const DREAM_REPLAY_RETRY_MS = [2_000, 10_000];
 /** Questions to the person that can be open at a time; dreaming asks no more until some are answered. */
 const DREAM_ASK_OPEN = 20;
+/** Relations of atoms: how far the walk without a model looks back, and how often. */
+const RELATE_LOOK_BACK = 2_000;
+const RELATE_LOOK_BACK_MS = 7 * 86_400_000;
+/** Atoms tried as the middle of a group per step, atoms remembered as already asked about, and tokens of an answer. */
+const RELATE_SEEDS = 20;
+const RELATE_SEEN = 2_000;
+const RELATE_TOKENS = 1_200;
 /** Neighbourhoods of old notes in a row that needed no change before the instance's own model reads no more old notes that day. */
 const DREAM_DRY = 15;
 /** Dreaming pauses for the day when the guards turned down at least this many proposals, and more than DREAM_PAUSE_RATIO times what was applied. */
@@ -539,7 +547,7 @@ interface Pin {
 /** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
 /** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
 /** "missing" is what the person set aside on their checklist (src/checklist.ts). The journal does not list it. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing";
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing" | "relate";
 
 /** What the person does with a finding of their checklist; `reopen` takes "handed" and "dismissed" back. */
 export type Settle = { do: "answer"; text: string } | { do: "hand" } | { do: "dismiss"; why: string } | { do: "reopen" };
@@ -1079,7 +1087,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
+  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "relate" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
     const now = Date.now();
     this.sql.exec("INSERT INTO jobs (kind, ref, not_before, created_at, memo) VALUES (?, ?, ?, ?, ?)", kind, ref, now + delayMs, now, memo ? JSON.stringify(memo) : null);
   }
@@ -2656,6 +2664,8 @@ export class MemoryObject extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const deleted = this.atoms.forget([id]);
       this.audit(client, "forget.item", { id });
+      // A dreamer may have been asked how it relates to others.
+      this.dropThoughts();
       return { deleted };
     });
   }
@@ -3842,7 +3852,7 @@ export class MemoryObject extends DurableObject<Env> {
     const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
     // Vectors that wait for model volume are made as soon as there is some.
     const vectors = this.vectorsWait > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? this.vectorsWait : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors);
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateAtoms() ?? Infinity);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
@@ -4309,6 +4319,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (kind === "extract") await this.extract(ref);
       else if (kind === "reflect") await this.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
       else if (kind === "dream") await this.dream(ref);
+      else if (kind === "relate") await this.relateByDreamer(ref);
       else if (kind === "type") await this.fileRecords();
       else if (kind === "embed") await this.embedAtoms();
       else if (kind === "purge") await this.env.EPISODES.delete(ref);
@@ -4999,7 +5010,7 @@ export class MemoryObject extends DurableObject<Env> {
         }
         if (!job) {
           // Nothing else to run: dreaming takes what is left of the dreamer's time.
-          if (!this.startDream(exam)) break;
+          if (!this.startDream(exam) && !this.startRelate(exam)) break;
           continue;
         }
         // "again": the alarm runs it, with the instance's own model if need be.
@@ -7290,6 +7301,152 @@ export class MemoryObject extends DurableObject<Env> {
     plan.rollups = plan.rollups.filter((u) => !lists.some((l) => u.members.filter((id) => l.has(id)).length >= 2) || (said("rollup"), false));
   }
 
+  // ------------------------------------------------------- relations of atoms
+
+  private get relating(): boolean {
+    return this.dreamingOn && this.atomsOn;
+  }
+
+  /** Where the walks over atoms are: `seq` without a model, `asked` and `seen` for dreamers, `since` when the walk last looked back. */
+  private relateState(): { seq: number; since: number; asked: number; seen: string[] } {
+    try {
+      const s = JSON.parse(this.meta("relate_state") ?? "null") as { seq: number; since: number; asked: number; seen: string[] } | null;
+      if (s && typeof s.seq === "number" && typeof s.asked === "number" && Array.isArray(s.seen)) return s;
+    } catch {
+      // a broken state starts over: what is linked already is not proposed again
+    }
+    return { seq: 0, since: Date.now(), asked: 0, seen: [] };
+  }
+
+  /**
+   * Relates the atoms written since the last run (src/atom-relations.ts). No model is asked, so it
+   * takes nothing from the day's volume. Waits until nothing was written or recalled for DREAM_IDLE_MS. Returns when the alarm should look again, null when nothing is left.
+   */
+  private relateAtoms(): number | null {
+    if (!this.relating) return null;
+    const state = this.relateState();
+    const last = Number(this.sql.exec("SELECT MAX(seq) AS n FROM atoms").toArray()[0]?.n ?? 0);
+    if (last <= state.seq) return null;
+    const now = Date.now();
+    const used = this.sql.exec("SELECT MAX(recorded_at) AS w, MAX(last_accessed) AS r FROM atoms").toArray()[0];
+    const idle = Math.max(this.lastActivity(), Number(used?.w ?? 0), Number(used?.r ?? 0)) + DREAM_IDLE_MS;
+    if (idle > now) return idle;
+    // Fields and reasons can reach an atom after it was read. With new work at hand the walk looks back once a week.
+    if (now - state.since > RELATE_LOOK_BACK_MS) {
+      state.seq = Math.max(0, state.seq - RELATE_LOOK_BACK);
+      state.since = now;
+    }
+    const relations = new AtomRelations(this.sql);
+    const batch = relations.after(state.seq);
+    this.ctx.storage.transactionSync(() => {
+      // One after the other, so each sees the links made before it.
+      for (const claim of batch) this.applyRelations(relations.find(claim), claim.scope, null, now);
+      state.seq = batch.length < RELATE_BATCH ? last : batch[batch.length - 1]!.seq;
+      this.setMeta("relate_state", JSON.stringify(state));
+    });
+    return state.seq < last ? now + 1_000 : null;
+  }
+
+  /**
+   * Links atoms, with a journal row each that can be undone. What would overrule the person becomes a
+   * question. Only the link is written: no atom, no confirmation and no core changes.
+   */
+  private applyRelations(found: RelationProposal[], scope: string, model: string | null, now: number): { made: number; asked: number } {
+    const relations = new AtomRelations(this.sql);
+    let made = 0;
+    let asked = 0;
+    for (const p of found) {
+      // Forgotten, moved, replaced or linked since it was proposed.
+      if (relations.current([p.from, p.to], scope).length < 2 || !relations.open(p)) continue;
+      if (p.ask) asked += this.askPerson([{ action: "relate", from: p.from, to: p.to, rel: p.rel, why: p.why, blocked: p.ask }], scope, model, now);
+      else {
+        this.relate(p, scope, model, now);
+        made++;
+      }
+    }
+    return { made, asked };
+  }
+
+  private relate(p: { from: string; to: string; rel: string; why: string | null }, scope: string, model: string | null, now: number): number {
+    this.sql.exec("INSERT OR IGNORE INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, 'dreaming', ?)", p.from, p.to, p.rel, now);
+    const change = Number(
+      this.sql
+        .exec(
+          "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, ?, 'relate', ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+          now, this.run?.seq ?? null, p.from, p.to, scope, p.why, model, JSON.stringify({ rel: p.rel }), JSON.stringify([p.from, p.to]),
+        )
+        .toArray()[0]!.seq,
+    );
+    this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.relate', ?)", now, SYSTEM_DREAMING, JSON.stringify({ from: p.from, to: p.to, rel: p.rel, change }));
+    return change;
+  }
+
+  /**
+   * Starts a job that asks a dreamer how a group of close claims relate, when it has nothing else to do.
+   * Only a dreamer is ever asked: the instance's own model volume is for saving and search.
+   */
+  private startRelate(exam: ExamResult): boolean {
+    if (!exam.classes.dream || !this.relating || this.dreamDay().paused) return false;
+    if (this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'relate' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray().length) return false;
+    const relations = new AtomRelations(this.sql);
+    const state = this.relateState();
+    const from = state.asked;
+    for (let i = 0; i < RELATE_SEEDS; i++) {
+      const seed = relations.seed(state.asked, this.embeddingModel, state.seen);
+      if (!seed) break;
+      state.asked = seed.seq;
+      const ids = relations.group(seed, this.embeddingModel);
+      if (ids.length < 2) continue;
+      state.seen = [...state.seen, ...ids].slice(-RELATE_SEEN);
+      this.setMeta("relate_state", JSON.stringify(state));
+      this.enqueue("relate", seed.scope, 0, { ids, before: seed.seq - 1 });
+      return true;
+    }
+    if (state.asked > from) this.setMeta("relate_state", JSON.stringify(state));
+    // Alone so far: there may be more to look through.
+    return state.asked > from;
+  }
+
+  /** One group of claims, answered by a dreamer. Without an answer the group is asked about again another day. */
+  private async relateByDreamer(scope: string): Promise<void> {
+    const run = this.run!;
+    const { ids, before } = run.memo as { ids: string[]; before: number };
+    let answer: string | null = null;
+    let claims: Claim[] = [];
+    if (this.relating && !run.own) {
+      claims = new AtomRelations(this.sql).current(ids, scope);
+      if (claims.length < 2) return;
+      try {
+        answer = await this.think(RELATE_PROMPT, relateInput(claims), RELATE_TOKENS, { json: true, thinking: false, temperature: 0 });
+      } catch (err) {
+        if (err instanceof Waiting) throw err;
+        console.error("a dreamer could not relate atoms", String(err));
+        return;
+      }
+    }
+    if (answer === null) {
+      const state = this.relateState();
+      this.setMeta("relate_state", JSON.stringify({ ...state, asked: Math.min(state.asked, before), seen: state.seen.filter((id) => !ids.includes(id)) }));
+      return;
+    }
+    let raw: unknown = null;
+    try {
+      raw = parseJsonObject(answer);
+    } catch {
+      // Nothing to use in it. The next group is asked about instead of the same one again.
+    }
+    const plan = planRelations(raw, claims);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      const model = this.author("");
+      const done = this.applyRelations(plan.links, scope, model, now);
+      this.sql.exec(
+        "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.relations', ?)",
+        now, SYSTEM_DREAMING, JSON.stringify({ claims: claims.length, ...done, rejected: plan.rejected, ...(raw === null ? { unusable: true } : {}), model, run: run.seq }),
+      );
+    });
+  }
+
   /** Why a question cannot be answered with yes any more, or null when it can. */
   private askBlocked(c: Record<string, SqlStorageValue>): string | null {
     if (c.action === "reason") return this.reasonOpen(c) ? null : "the notes have changed since the question was asked";
@@ -7304,6 +7461,11 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** What a question depends on in a note: null unless active, else its wording, trust and scope. */
   private noteFace(id: string): string | null {
+    if (isAtomId(id)) {
+      const scope = this.atoms.scopeOf(id);
+      const a = scope === null ? undefined : new AtomRelations(this.sql).current([id], scope)[0];
+      return a ? JSON.stringify([a.claim, a.trust, a.scope]) : null;
+    }
     const r = this.sql.exec("SELECT status, content, trust, scope FROM items WHERE id = ?", id).toArray()[0];
     return r?.status === "active" ? JSON.stringify([r.content, r.trust, r.scope]) : null;
   }
@@ -7313,7 +7475,7 @@ export class MemoryObject extends DurableObject<Env> {
    * state "asked"). Nothing is asked twice, whatever the answer was, nor what the person undid;
    * at most DREAM_ASK_OPEN questions are open at a time. Returns how many were added.
    */
-  private askPerson(asks: DreamAsk[], scope: string, model: string, now: number): number {
+  private askPerson(asks: DreamAsk[], scope: string, model: string | null, now: number): number {
     if (!asks.length) return 0;
     // Questions whose notes moved on are no longer questions.
     for (const c of this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray()) {
@@ -7323,8 +7485,8 @@ export class MemoryObject extends DurableObject<Env> {
     let added = 0;
     for (const a of asks) {
       if (open >= DREAM_ASK_OPEN) break;
-      const note = a.action === "merge" ? a.drop : a.action === "supersede" ? a.old : a.id;
-      const other = a.action === "merge" ? a.keep : a.action === "supersede" ? a.new : null;
+      const note = a.action === "merge" ? a.drop : a.action === "supersede" ? a.old : a.action === "relate" ? a.from : a.id;
+      const other = a.action === "merge" ? a.keep : a.action === "supersede" ? a.new : a.action === "relate" ? a.to : null;
       const before = this.sql
         .exec(
           `SELECT 1 FROM dream_changes WHERE action = ?1 AND (state != 'done' OR undone_at IS NOT NULL) AND state != 'expired'
@@ -7340,7 +7502,7 @@ export class MemoryObject extends DurableObject<Env> {
           .exec(
             "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'asked') RETURNING seq",
             now, this.run?.seq ?? null, a.action, note, other, scope, a.why ?? null, model,
-            JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}) }),
+            JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}), ...(a.action === "relate" ? { rel: a.rel } : {}) }),
             JSON.stringify(other ? [note, other] : [note]),
           )
           .toArray()[0]!.seq,
@@ -7373,7 +7535,10 @@ export class MemoryObject extends DurableObject<Env> {
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
     let change: number | undefined;
-    if (apply) {
+    if (apply && c.action === "relate") {
+      const { rel } = JSON.parse(String(c.detail)) as { rel: FoundRelation };
+      change = this.ctx.storage.transactionSync(() => this.relate({ from: note, to: other, rel, why: c.reason == null ? null : String(c.reason) }, String(c.scope), c.model == null ? null : String(c.model), now));
+    } else if (apply) {
       const d = JSON.parse(String(c.detail)) as { content?: string };
       const reason = c.reason == null ? {} : { why: String(c.reason) };
       const plan: DreamPlan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
@@ -7847,6 +8012,11 @@ export class MemoryObject extends DurableObject<Env> {
     if (c.state !== "done") return "not a change";
     if (c.undone_at != null) return "already undone";
     if (c.action === "import") return null;
+    if (c.action === "relate") {
+      const { rel } = JSON.parse(String(c.detail)) as { rel: string };
+      const link = this.sql.exec("SELECT set_by FROM atom_links WHERE src = ? AND dst = ? AND rel = ?", c.note, c.other, rel).toArray()[0];
+      return !link ? "the link is gone" : link.set_by === "dreaming" ? null : "an agent has recorded the same link since";
+    }
     const item = (id: unknown) => this.sql.exec("SELECT status, superseded_by, note_kind FROM items WHERE id = ?", String(id)).toArray()[0];
     const note = item(c.note);
     if (!note) return "the note is gone";
@@ -7907,11 +8077,11 @@ export class MemoryObject extends DurableObject<Env> {
   /** One journal row as the explorer shows it, with the texts read from the notes. */
   private journalRow(client: Client, c: Record<string, SqlStorageValue>) {
     const text = (id: unknown) => {
-      const r = id == null ? undefined : this.sql.exec("SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
+      const r = id == null ? undefined : this.sql.exec(isAtomId(String(id)) ? "SELECT claim AS content FROM atoms WHERE id = ?" : "SELECT content FROM items WHERE id = ?", String(id)).toArray()[0];
       return r ? String(r.content) : null;
     };
     const d = JSON.parse(String(c.detail)) as {
-      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string;
+      before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string; rel?: string;
       import?: { name: string; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
     };
     const question = c.state !== "done";
@@ -7936,6 +8106,8 @@ export class MemoryObject extends DurableObject<Env> {
       ...(c.action === "reason" ? { decision: text(c.note), ...(d.was ? { was: d.was } : {}), ...(d.made ? { made: d.made, revised: text(d.made) } : {}) } : {}),
       ...(d.answered ? { answered_at: iso(d.answered) } : {}),
       ...(d.members ? { members: d.members } : {}),
+      // Two atoms: `note` stands in this relation to `other`.
+      ...(d.rel ? { relation: d.rel } : {}),
       ...(d.import ? { import: d.import } : {}),
       ...(d.move ? { move: { from: d.move.from, conversations: d.move.conversations.length } } : {}),
       undone_at: c.undone_at == null ? null : iso(c.undone_at),
@@ -7960,7 +8132,7 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
-    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string };
+    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string; rel?: string };
     const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
@@ -8006,6 +8178,8 @@ export class MemoryObject extends DurableObject<Env> {
         const reasons: ReasonEffects = { lost: new Map(), changed: new Set() };
         this.dropRollup(note, now, reasons);
         this.settleReasons(reasons, now);
+      } else if (c.action === "relate") {
+        this.sql.exec("DELETE FROM atom_links WHERE src = ? AND dst = ? AND rel = ? AND set_by = 'dreaming'", note, other, d.rel ?? "");
       }
       if (c.action === "merge" || c.action === "supersede") this.reasonsTouched([note, other], now);
       this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
