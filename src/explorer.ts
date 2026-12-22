@@ -146,6 +146,21 @@ explorer.get("/map/nodes", async (c) => {
   return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids, at));
 });
 
+// How many claims (docs/atoms.md) stand where on the map, by one of their fields, and the claims behind a number.
+explorer.get("/map/fields", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).mapFields(client, requested(c.req.query("scopes"), await allScopes(c.env, client)), c.req.query("field")));
+});
+
+explorer.get("/map/claims", async (c) => {
+  const client = c.get("client");
+  const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
+  const { topic = "", field = "", value = "" } = c.req.query();
+  if (!scope) return json(c, 404, "no such scope");
+  if (!topic || !field || !value || topic.length + field.length + value.length > 1000) return json(c, 400, "topic, field and value are required");
+  return c.json(await memory(c.env, client).mapClaims(client, scope, topic, field, value));
+});
+
 explorer.get("/map/locate", async (c) => {
   const client = c.get("client");
   const id = c.req.query("id") ?? "";

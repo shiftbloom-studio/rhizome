@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- "Claims by field" in the explorer counts claims by any field, such as their outcome, a tool or who said it, and shows on the map where each value stands. The claims behind a number can be opened. It asks no model and stores nothing.
 - The explorer lists the agents you connected through the consent page, with what each may read and write and when it was last active. You can disconnect one yourself: its tokens stop working at once and the notes it wrote stay. Until now only an admin could do that.
 - The folder import also reads PDF, Word (`.docx`) and mail (`.eml`, `.mbox`), and "Bring in files" takes a folder or single files. The browser turns them into text, so the files themselves are not uploaded. Notes carry the date of the document or message. Files that are damaged, protected or only a scan are listed with the reason and do not stop the rest. These notes have the trust `tool`: search finds them, but dreaming, the summaries and `get_context` leave them out until you confirm one.
 - "Take back" on a large import works in steps of 500 notes and shows how many are left. `POST /ui/api/dreams/:seq/undo` then answers `{"undone": false, "left": n}`; the same call goes on.
