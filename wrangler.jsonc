@@ -53,6 +53,7 @@
     "DREAMERS": "<DREAMERS?>",
     // "off": no model is ever called (no extraction, records, dreaming, summaries, embeddings or reranking). Empty: models on.
     "MODELS": "<MODELS?>",
+    "AI_DAILY_NEURONS": "<AI_DAILY_NEURONS?>",
     // "on": recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README). Empty: off.
     "VECTOR_FILTERS": "<VECTOR_FILTERS?>"
   },

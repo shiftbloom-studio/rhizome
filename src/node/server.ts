@@ -59,6 +59,8 @@ const ai: AiConfig =
     ? { provider, accountId: vars.CLOUDFLARE_ACCOUNT_ID, apiKey: vars.CLOUDFLARE_API_TOKEN, timeoutMs: aiSeconds * 1000 }
     : { provider, baseUrl: vars.AI_BASE_URL ?? "http://localhost:11434/v1", apiKey: vars.AI_API_KEY, rerankUrl: vars.AI_RERANK_URL, timeoutMs: aiSeconds * 1000 };
 if (provider === "cloudflare" && !noModels && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
+// The daily limit counts Workers AI's neurons (src/ai-limit.ts). Your own server has none.
+if (provider === "openai") vars.AI_DAILY_NEURONS = "off";
 // DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
 const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
 if (provider === "openai" && !noModels) {

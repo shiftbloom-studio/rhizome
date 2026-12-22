@@ -22,6 +22,8 @@ All notable changes to this project are listed here.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 
 ### Changed
+- Workers AI has a daily limit: rhizome uses at most `AI_DAILY_NEURONS` a day (default 8,000 of the 10,000 neurons an account has for free), checked before each call. Work over it waits for a dreamer or the next day, search falls back to words, and the explorer says what waits. **If you pay for more on purpose, set `AI_DAILY_NEURONS=off`.** Nothing changes with an OpenAI-compatible server.
+- Conversations over `EXTRACTION_DAILY_LIMIT` are read on a later day or by a dreamer. They were stored and never read.
 - Conversations that were waiting to be read when `MODELS=off` was set wait until models are back. They used up their tries and were never read; those get their tries back.
 - `POST /v1/admin/clients` refuses `grants` in a shape it cannot read with a 400. It made a key without any access.
 - On Node, `AI_TIMEOUT_SECONDS` sets how long one model call may take (default 180, as before).

@@ -5,7 +5,7 @@ import { regionId } from "./canopyData";
 import { CanopyView } from "./CanopyView";
 import { TRUST_COLOR } from "./colors";
 import { DetailPanel } from "./DetailPanel";
-import { dreamingLine, Journal, touched } from "./Journal";
+import { dreamingLine, Journal, limitedLine, touched } from "./Journal";
 import { cityGraph, isCity, notesIn, unitOf } from "./cityData";
 import { Dial } from "./Dial";
 import { forceGraphSlice } from "./forceGraphSlice";
@@ -720,6 +720,11 @@ export function App() {
               from conversations, records, settling contradictions, dreaming, nightly summaries and meaning-based search.
               {stats.pendingVectors > 0 && ` ${stats.pendingVectors} ${stats.pendingVectors === 1 ? "note waits" : "notes wait"} to be made searchable by meaning once a model is on again.`}
             </p>
+          </section>
+        )}
+        {stats?.limited && (
+          <section>
+            <p className="muted">{limitedLine(stats.limited, stats.compute !== undefined)}</p>
           </section>
         )}
         {stats?.dreaming && (

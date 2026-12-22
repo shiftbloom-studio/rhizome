@@ -100,7 +100,19 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
 
    **Moving a note to the profile.** When a note of a project turns out to be private, `POST /ui/api/items/<id>/move` takes it out of the project, with its duplicates and every earlier version. Only the person who wrote a note can move it: what a colleague wrote stays in the project, and so does a note that took its place or was merged with it. Records, links, reasons and atoms made from it go along. Dreaming's summaries that quote it are deleted, and so is the project's digest until the next reflection. A conversation the note came from, or that says it word for word, leaves the project whole: only the explorer can read it then, because it usually holds more than the note. Other notes taken from that conversation stay. Past days of the map follow the move: the note is gone from the project on all of them and stands in the profile instead. `GET` on the same address says beforehand what goes along, and lists what stays because the move cannot judge it: notes that say something similar, atoms, memory blocks, open loops and standing orders that quote the note. The dream journal lists the move, and undoing it brings the note, its conversations and its atoms back. Deleted summaries are written anew when dreaming finds them again, and journal rows that also named other notes stay deleted. The activity log has ids and counts only (`note.move`).
 
-Set `EXTRACTION=off` to store episodes without extraction (disputes are then only settled where trust decides), and `EXTRACTION_MODEL` or `REFLECTION_MODEL` to use other Workers AI models. At most `EXTRACTION_DAILY_LIMIT` episodes (default 200) per person and UTC day go through extraction; the rest are stored and searchable without extracted notes.
+Set `EXTRACTION=off` to store episodes without extraction (disputes are then only settled where trust decides), and `EXTRACTION_MODEL` or `REFLECTION_MODEL` to use other Workers AI models. The instance's own model reads at most `EXTRACTION_DAILY_LIMIT` episodes (default 200) per person and UTC day. The rest are stored and searchable at once, and are read on the next day or by a dreamer. `EXTRACTION_DAILY_LIMIT=0` leaves all reading to dreamers.
+
+### The daily limit on Workers AI
+
+Cloudflare gives every account 10,000 neurons of Workers AI a day for free, reset at 00:00 UTC, and bills what goes over. rhizome stays inside that: it uses at most `AI_DAILY_NEURONS` a day (default 8,000), counted over everyone on the instance and checked before each call. Every call first takes the most it can cost out of the count, and what a chat model did not use goes back afterwards.
+
+When the day's share is used up, nothing is lost:
+
+* Saving works as before. Conversations wait to be read, and so do records, dreaming and the nightly summaries. A dreamer that can do the work gets it at once; otherwise it runs on the next day's volume. `save_conversation` tells the agent to save what matters itself.
+* The last 15 % are kept for embeddings and search. When those are gone too, search finds notes and conversations by their words.
+* The explorer says what waits and until when.
+
+The free volume belongs to the whole account, and rhizome cannot see what your other Workers use. If they use Workers AI as well, give each of them a share so that the sum stays below 10,000. `AI_DAILY_NEURONS=off` removes the limit, and calls over the free volume are then billed. With a small limit (below about 6,000) the nightly summaries of a large memory may not fit and wait for a dreamer. The count is kept in the control database's `settings` table; when it cannot be read, no background call is made. On Node with an OpenAI-compatible server there is no such limit.
 
 ### Without any model
 
