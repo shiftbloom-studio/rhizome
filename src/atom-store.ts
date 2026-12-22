@@ -86,6 +86,8 @@ type Row = Record<string, SqlStorageValue>;
 
 /** Modes that say how things stand, so a later one can replace an earlier one. The others happened, or are open. */
 const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
+/** Set by the server, on an atom the person confirmed that has reasons (rationale, alternatives, blocked_by, root_cause) of an agent. */
+export const REASONS_BY = "reasons_by";
 const DAY = 86_400_000;
 const SALIENCE_LIFT: Record<string, number> = { low: -0.1, high: 0.1 };
 
@@ -217,9 +219,15 @@ export class AtomStore {
     // Neither does an agent that was given the claim and only hands it back.
     const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session, b.read) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
-    // Reasons an agent gave do not become the person's because the person said the claim.
-    const reasoned = this.rows("SELECT 1 AS x FROM atom_values WHERE atom_id = ? AND field IN ('rationale', 'alternatives', 'blocked_by', 'root_cause') LIMIT 1", String(r.id)).length > 0;
-    const best = !reasoned && TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
+    const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
+    // The person said the claim, not the reasons an agent gave for it: the atom rises and says whose they are.
+    if (best === "user_explicit" && r.trust !== best) {
+      this.sql.exec(
+        `INSERT OR IGNORE INTO atom_values (atom_id, field, pos, text)
+         SELECT ?1, '${REASONS_BY}', 0, 'agent' WHERE EXISTS (SELECT 1 FROM atom_values WHERE atom_id = ?1 AND field IN ('rationale', 'alternatives', 'blocked_by', 'root_cause'))`,
+        String(r.id),
+      );
+    }
     this.sql.exec(
       "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
       confirmations, best, importance({ trust: best, kind: "note", confirmations, accessCount: Number(r.access_count), lastTouched: b.now }, b.now), String(r.id),

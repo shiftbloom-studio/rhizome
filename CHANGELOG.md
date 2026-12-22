@@ -23,6 +23,8 @@ All notable changes to this project are listed here.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 
 ### Changed
+- Workers AI has a daily limit: rhizome uses at most `AI_DAILY_NEURONS` a day (default 8,000 of the 10,000 neurons an account has for free), checked before each call. Work over it waits for a dreamer or the next day, search falls back to words, and the explorer says what waits. **If you pay for more on purpose, set `AI_DAILY_NEURONS=off`.** Nothing changes with an OpenAI-compatible server.
+- Conversations over `EXTRACTION_DAILY_LIMIT` are read on a later day or by a dreamer. They were stored and never read.
 - Conversations that were waiting to be read when `MODELS=off` was set wait until models are back. They used up their tries and were never read; those get their tries back.
 - `POST /v1/admin/clients` refuses `grants` in a shape it cannot read with a 400. It made a key without any access.
 - On Node, `AI_TIMEOUT_SECONDS` sets how long one model call may take (default 180, as before).
@@ -33,7 +35,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
-- An atom with reasons an agent gave no longer counts as the person's words once the person says the same claim.
+- When the person says a claim an agent had recorded with reasons, the claim counts as the person's and the reasons stay marked as an agent's (`reasons_by`). They were told as the person's.
 - A broken date line in a Markdown file could hold up a folder import for minutes, and a very long word in a search or a malformed end date of a share for seconds. The patterns now take time in proportion to the text.
 - On your own server, a reverse proxy that passes on the inner address as `Host`, as nginx does by default, no longer puts rhizome's inner port into the OAuth addresses. No MCP client could connect that way.
 - On your own server, records are filed by `EXTRACTION_MODEL` (or `RECORDS_MODEL`). They asked the model server for a Workers AI model, so every batch failed. Batches that failed are tried again a day later.

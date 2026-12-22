@@ -65,7 +65,9 @@ The daily caps (`EXTRACTION_DAILY_LIMIT`, `DREAM_DAILY_LIMIT`) limit what the
 instance's own model costs. A dreamer's thinking does not count against them. In
 `on` mode, an extraction that falls back to the instance after patience counts
 against the cap at that moment; if the cap is spent it waits for the next day or
-for a dreamer, whichever comes first.
+for a dreamer, whichever comes first. `AI_DAILY_NEURONS` caps Workers AI for the
+whole instance; work that meets it is handed to a dreamer that can do it with the
+dreamer's next exchange.
 
 ## How a job waits
 
