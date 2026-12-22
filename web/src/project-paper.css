@@ -31,7 +31,7 @@ body:has(.paper) { overflow: auto; background: #fbf8f6; }
 .paper .more { font-size: 15px; }
 .paper .past .margin { grid-area: 1 / 2 / span 2; }
 .paper .past .more { grid-column: 1; }
-.paper .was, .paper .past > li > .says { color: var(--ink60); }
+.paper .left, .paper .was, .paper .past > li > .says { color: var(--ink60); }
 .paper .was { text-decoration: line-through; text-decoration-thickness: 1px; }
 .paper .more span[dir] { white-space: pre-wrap; }
 

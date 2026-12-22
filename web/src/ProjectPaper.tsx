@@ -20,7 +20,8 @@ export function ProjectPaper({ scope }: { scope: string }) {
   const [me, setMe] = useState<Me | null>(null);
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [outside, setOutside] = useState(true);
+  /** Notes of other scopes, such as the profile, come on the page only when the person adds them: it is made to be passed on. */
+  const [outside, setOutside] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
@@ -113,7 +114,7 @@ export function ProjectPaper({ scope }: { scope: string }) {
         {paper.outside > 0 && (
           <label className="outside">
             <input type="checkbox" checked={outside} onChange={(e) => setOutside(e.target.checked)} />
-            Show {count(paper.outside, "note")} from outside this project
+            Add {count(paper.outside, "note")} from outside this project
           </label>
         )}
       </nav>
@@ -133,7 +134,7 @@ export function ProjectPaper({ scope }: { scope: string }) {
               <>
                 {d.note.status === "disputed" && <p>Another note contradicts this. Both are under “Disputed”.</p>}
                 {d.asked && <p>A reason for this changed. Whether the decision still stands is open.</p>}
-                {d.reasons.length > 0 && (
+                {d.reasons.length + d.leftOut > 0 && (
                   <>
                     <p className="because">Because</p>
                     <ul>
@@ -144,10 +145,10 @@ export function ProjectPaper({ scope }: { scope: string }) {
                           {note.status === "superseded" && <p className="more">{now ? <>This no longer holds. Now: <span dir="auto">{now.content}</span></> : "This no longer holds."}</p>}
                         </li>
                       ))}
+                      {d.leftOut > 0 && <li className="left"><p>{d.leftOut === 1 ? "A reason" : `${d.leftOut} reasons`} from outside this project {d.leftOut === 1 ? "is" : "are"} left out.</p></li>}
                     </ul>
                   </>
                 )}
-                {d.leftOut > 0 && <p>{count(d.leftOut, "reason is", "reasons are")} noted outside this project and left out here.</p>}
                 {d.reasons.length + d.leftOut === 0 && <p>No reason was noted.</p>}
               </>
             )))}
