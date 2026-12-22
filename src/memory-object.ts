@@ -3209,7 +3209,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Atoms are written and read (docs/atoms.md). */
   private get atomsOn(): boolean {
-    return atomsEnabled(this.env);
+    return atomsEnabled(this.flagEnv());
   }
 
   // ---------------------------------------------------------------- ledger
@@ -7601,12 +7601,21 @@ export class MemoryObject extends DurableObject<Env> {
          WHERE ?1 IS NULL OR (happened, seq) < (SELECT happened, seq FROM rows WHERE seq = ?1)
             OR (seq < ?1 AND NOT EXISTS (SELECT 1 FROM rows WHERE seq = ?1))
          ORDER BY happened DESC, seq DESC`,
-        before !== undefined && Number.isFinite(before) ? before : null,
-        CHECKLIST,
+        before !== undefined && Number.isFinite(before) ? before : null, CHECKLIST,
       )
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
       .slice(0, n)
+      .map((c) => this.journalRow(client, c));
+  }
+
+  /** Every question the person can still answer, newest first: the ones `stats.questions` counts. */
+  questions(client: Client) {
+    this.userId(client);
+    return this.sql
+      .exec("SELECT * FROM dream_changes WHERE state = 'asked' ORDER BY seq DESC")
+      .toArray()
+      .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c) && this.askBlocked(c) === null)
       .map((c) => this.journalRow(client, c));
   }
 

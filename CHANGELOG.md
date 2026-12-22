@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
 - The explorer shows atoms in search, opens them with their fields and links, and can forget them.
 - `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.
@@ -23,6 +24,7 @@ All notable changes to this project are listed here.
 - Below ground the map draws what topics share as a metro map: one line for each thing that notes on several topics mention, wider the more notes do. Floors and lines follow the time dial and the chosen scopes, and `GET /ui/api/map/lines` returns the lines.
 
 ### Changed
+- Atoms are on by default. Agents see the `record` tool, and recall and `get_context` read atoms beside the notes. `ATOMS=off` turns it off and keeps what is stored.
 - The time dial replaces the slider that faded notes by their date. It moves by whole days, where the slider also moved within one. Links with the old `time` value open the map of today.
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
 - Projects keep their place on the memory map from one visit to the next, also when new notes arrive.

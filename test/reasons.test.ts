@@ -37,6 +37,7 @@ describe("reasons of decisions", () => {
     replace(b, c);
     expect(open()).toMatchObject([{ was: a, other: c }]);
     expect(mo.stats(me).questions).toBe(1);
+    expect(mo.questions(me)).toEqual(open());
     expect(await mo.answerReason(me, open()[0]!.seq, { answer: "keep" })).toEqual({ answered: true, note: d });
     expect(open()).toEqual([]);
     expect(links(d)).toEqual([a, c]);

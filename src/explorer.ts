@@ -349,6 +349,7 @@ explorer.get("/chain/verify", async (c) => {
 explorer.get("/dreams", async (c) => {
   const client = c.get("client");
   const before = c.req.query("before");
+  if (c.req.query("open")) return c.json({ changes: await memory(c.env, client).questions(client) });
   return c.json({ changes: await memory(c.env, client).dreams(client, Number(c.req.query("limit") ?? 50), before === undefined ? undefined : Number(before)) });
 });
 
