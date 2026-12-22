@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
-import { type Building, describeBuilding, buildingForm, mergeSameName, type Plan, regionId, scopeLabel, toCanopy } from "../web/src/canopyData";
+import { type Building, describeBuilding, buildingForm, mergeSameName, type Plan, regionId, scopeLabel, standing, toCanopy } from "../web/src/canopyData";
 import { toCanopy as toCanopyOnMain } from "./support/canopy-main";
 import { flatTopic, largeMemory, node, smallGraph, T0, topicWithSubtopics } from "./support/memory-graph";
 
@@ -27,6 +27,17 @@ describe("toCanopy", () => {
     expect(by.get("project:atlas/conv")?.shape).toBe("diamond");
     expect(by.get("project:atlas/5")?.state).toBe("fallen");
     expect(by.get("project:atlas/1")?.state).toBe("normal");
+  });
+
+  it("finds the note that stands in a replaced note's place", () => {
+    const old = (id: string) => ({ ...node(id), id, status: "superseded" as const });
+    const edge = (source: string, target: string, kind: string) => ({ source, target, kind, weight: 1 });
+    const now = { ...node("c"), id: "c" };
+    // b took the place of a, and was merged into c.
+    const edges = [edge("b", "a", "supersedes"), edge("b", "c", "merged_into")];
+    expect(standing({ nodes: [old("a"), old("b"), now], edges }, "a")).toBe("c");
+    expect(standing({ nodes: [old("a"), old("b"), now], edges }, "c")).toBe("c");
+    expect(standing({ nodes: [old("a"), old("b")], edges }, "a")).toBeNull();
   });
 
   it("puts an entity several scopes share below ground and one scope's entity into its tuft", () => {
