@@ -627,6 +627,7 @@ export function App() {
             onDepthChange={setDepth}
             marking={Boolean(shown?.since)}
             past={past !== null}
+            whole={scopes === null}
             reading={reading}
             only={only}
           />

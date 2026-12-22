@@ -33,6 +33,14 @@ export const MAX_STATEMENTS = 600;
 export const MAX_LINES = 60;
 /** Mentions read for the lines. A memory with more reads every second, third, ... one and scales the counts up. */
 const MENTIONS = 100_000;
+/** Mentions read in one go: about 40 ms. Between two parts the memory answers whoever else is waiting. */
+const PART = 10_000;
+/**
+ * SQL: the row is one of the sample, every `step`-th on average. The row number is scrambled first: notes written by
+ * the same routine name the same things in the same order, so counting off plain row numbers would hit one thing
+ * always and another never.
+ */
+const sampled = (row: string, step: string) => `(((${row} * 2654435761) & 4294967295) >> 12) % ${step} = 0`;
 
 interface Summary {
   id: string;
@@ -141,15 +149,17 @@ export interface MapLine {
  * The lines below ground, busiest first. Only things that are a topic somewhere can be one (at least MIN_TOPIC
  * notes of a scope mention them), so the choice reads a few hundred rows; the stops read the mentions of those,
  * at most about `budget` of them. With `about` the counts are scaled up from such a sample.
+ *
+ * It yields between its parts, so that the caller can let other requests to the same memory through.
  */
-export function mapLines(sql: SqlStorage, scopes: string[], time: MapTime = {}, budget = MENTIONS): { lines: MapLine[]; about: boolean } {
+export function* mapLines(sql: SqlStorage, scopes: string[], time: MapTime = {}, budget = MENTIONS): Generator<undefined, { lines: MapLine[]; about: boolean }> {
   const scopeJson = JSON.stringify(scopes);
   const chosen = sql
     .exec("SELECT topic, SUM(n) AS n FROM map_topics WHERE scope IN (SELECT value FROM json_each(?)) GROUP BY topic ORDER BY n DESC, topic LIMIT ?", scopeJson, MAX_LINES)
     .toArray();
   if (chosen.length === 0) return { lines: [], about: false };
   const things = JSON.stringify(chosen.map((r) => String(r.topic)));
-  // Every `step`-th mention, told by its row number: the index alone skips the others.
+  // One mention in `step`, told by its row number: the index alone skips the others.
   const step = Math.max(1, Math.ceil(chosen.reduce((s, r) => s + Number(r.n), 0) / budget));
   const lines = new Map<string, MapLine>();
   const add = (rows: Record<string, unknown>[]) => {
@@ -162,18 +172,32 @@ export function mapLines(sql: SqlStorage, scopes: string[], time: MapTime = {}, 
       else line.stops.push({ scope, topic, notes: n });
     }
   };
-  // The joins are in this order so that both parts read by id.
-  add(
-    sql
-      .exec(
-        `SELECT m.entity_id, (SELECT name FROM entities WHERE id = m.entity_id) AS name, i.scope, i.topic, COUNT(*) AS n
-         FROM json_each(?1) j CROSS JOIN mentions m ON m.entity_id = j.value CROSS JOIN items i ON i.id = m.ref
-         WHERE m.rowid % ?3 = 0 AND i.kind = 'note' AND +i.scope IN (SELECT value FROM json_each(?2)) AND ${time.asOf ? isLive(time.asOf.clock, "i", "?4") : "i.status != 'archived'"}
-         GROUP BY m.entity_id, i.scope, i.topic`,
-        things, scopeJson, step, ...(time.asOf ? [time.asOf.at] : []),
-      )
-      .toArray(),
-  );
+  // The things read together: as many as make up a part.
+  const parts: string[][] = [];
+  let size = PART;
+  for (const r of chosen) {
+    if (size >= PART) {
+      parts.push([]);
+      size = 0;
+    }
+    parts.at(-1)!.push(String(r.topic));
+    size += Number(r.n) / step;
+  }
+  // The joins are in this order so that both queries read by id.
+  for (const part of parts) {
+    add(
+      sql
+        .exec(
+          `SELECT m.entity_id, (SELECT name FROM entities WHERE id = m.entity_id) AS name, i.scope, i.topic, COUNT(*) AS n
+           FROM json_each(?1) j CROSS JOIN mentions m ON m.entity_id = j.value CROSS JOIN items i ON i.id = m.ref
+           WHERE ${sampled("m.rowid", "?3")} AND i.kind = 'note' AND +i.scope IN (SELECT value FROM json_each(?2)) AND ${time.asOf ? isLive(time.asOf.clock, "i", "?4") : "i.status != 'archived'"}
+           GROUP BY m.entity_id, i.scope, i.topic`,
+          JSON.stringify(part), scopeJson, step, ...(time.asOf ? [time.asOf.at] : []),
+        )
+        .toArray(),
+    );
+    yield;
+  }
   // On a past day an earlier wording mentions what the note that took its place mentions.
   if (time.asOf)
     add(
@@ -181,7 +205,7 @@ export function mapLines(sql: SqlStorage, scopes: string[], time: MapTime = {}, 
         .exec(
           `SELECT m.entity_id, (SELECT name FROM entities WHERE id = m.entity_id) AS name, i.scope, i.topic, COUNT(*) AS n
            FROM items i INDEXED BY items_status CROSS JOIN mentions m ON m.ref = i.superseded_by
-           WHERE i.rowid % ?3 = 0 AND i.status = 'superseded' AND i.kind = 'note' AND i.scope IN (SELECT value FROM json_each(?2))
+           WHERE ${sampled("i.rowid", "?3")} AND i.status = 'superseded' AND i.kind = 'note' AND i.scope IN (SELECT value FROM json_each(?2))
              AND ${isLive(time.asOf.clock, "i", "?4")} AND ${FOLLOWS("i")} AND NOT EXISTS (SELECT 1 FROM mentions o WHERE o.ref = i.id)
              AND +m.entity_id IN (SELECT value FROM json_each(?1))
            GROUP BY m.entity_id, i.scope, i.topic`,

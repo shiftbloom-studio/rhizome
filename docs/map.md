@@ -38,7 +38,8 @@ Migration 28 only adds the index `items_rollups`, which holds the summaries, so 
 A line is a thing (entity) that notes on at least two topics mention. Its stops are those topics, each with the number of
 notes, and the more notes, the wider the line. `mapLines` takes the up to 60 most mentioned topics of the scopes asked for.
 Names and counts come only from notes in those scopes that stand on the map at the time asked for. Above 100,000 mentions
-the counts come from an even sample, scaled up, and the answer says `about: true`.
+the counts come from an even sample, scaled up, and the answer says `about: true`. They are read in parts of about
+40 ms, and between two parts other requests to the same memory get their turn.
 
 ## Endpoints (explorer, signed in)
 
@@ -64,7 +65,7 @@ the counts come from an even sample, scaled up, and the answer says `about: true
 - Search hits, a note from a link and the notes of the open journal are fetched one by one and drawn at
   their place. Choosing one opens its district and flies to it.
 - A scope keeps the place it was first drawn at (`placed` on its cell), and every later visit starts from it, on
-  any device. New notes change the size of a district, not where it lies.
+  any device. Only a map of today with every scope on it sets a place, not a selection of scopes or a past day. New notes change the size of a district, not where it lies.
 - The floors stand on top of each other and one is read at a time. The names beside the map (below it where there is no room) switch
   floors and say how many notes stand there. On a large memory the map answer brings the key statements themselves, up to 600; other summaries are marks until their district is opened.
 - Below ground runs the metro map: the 14 heaviest lines in colour, the rest in grey tunnels. Its lines load after the map.

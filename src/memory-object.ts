@@ -2911,10 +2911,18 @@ export class MemoryObject extends DurableObject<Env> {
     };
   }
 
-  /** What runs below ground: things that notes on several topics mention, with their stops (src/floors.ts). */
-  mapLines(client: Client, scopes: string[], at: MapTime = {}) {
+  /**
+   * What runs below ground: things that notes on several topics mention, with their stops (src/floors.ts).
+   * On a very large memory that takes about half a second, so other requests get their turn between its parts.
+   */
+  async mapLines(client: Client, scopes: string[], at: MapTime = {}) {
     this.userId(client);
-    return mapLines(this.sql, scopes.filter((s) => can(client, "read", s)), at);
+    const work = mapLines(this.sql, scopes.filter((s) => can(client, "read", s)), at);
+    for (;;) {
+      const part = work.next();
+      if (part.done) return part.value;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
   }
 
   /** Keeps where the explorer drew the scopes the first time (src/map.ts). */

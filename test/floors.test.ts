@@ -3,10 +3,18 @@
 // building's own counts on every day, and a line never says more than the notes of the scopes asked for.
 import { describe, expect, it } from "vitest";
 import { mapCellsAsOf, type Clock } from "../src/as-of";
-import { addFloors, floorsOf, mapLines } from "../src/floors";
+import { addFloors, floorsOf, mapLines as linesInParts } from "../src/floors";
 import { buildingCell, mapCells, placeSummaries, rebuildMap } from "../src/map";
 import { MIGRATIONS } from "../src/schema";
 import { fakeState } from "./support/fake-do";
+
+/** All parts at once. */
+const mapLines = (...of: Parameters<typeof linesInParts>) => {
+  const work = linesInParts(...of);
+  let part = work.next();
+  while (!part.done) part = work.next();
+  return part.value;
+};
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 0, 1);
@@ -110,5 +118,18 @@ describe("lines", () => {
     m.db.prepare("DELETE FROM items WHERE id IN ('kafka0', 'kafka1')").run();
     m.db.prepare("DELETE FROM mentions WHERE ref IN ('kafka0', 'kafka1')").run();
     expect(mapLines(m.sql, ["project:a"]).lines).toEqual([]);
+  });
+
+  it("samples every thing alike when all notes name the same things in the same order", () => {
+    const m = memory();
+    for (let i = 0; i < 2000; i++) {
+      m.note(`n${i}`, i % 4 < 2 ? "project:a" : "project:b", T0);
+      for (const thing of ["one", "two"]) m.mention(`n${i}`, thing);
+    }
+    rebuildMap(m.sql, NOW);
+    const { lines, about } = mapLines(m.sql, ["project:a", "project:b"], {}, 1000);
+    expect(about).toBe(true);
+    expect(lines.map((l) => l.label).sort()).toEqual(["ONE", "TWO"]);
+    for (const l of lines) expect(Math.abs(l.notes - 2000)).toBeLessThan(400);
   });
 });

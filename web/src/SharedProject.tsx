@@ -303,6 +303,7 @@ export function SharedProject({ id }: { id: string }) {
             onDepthChange={setDepth}
             marking={false}
             past={false}
+            whole={false}
             reading={map.reading}
             only={NONE}
             walls={[]}

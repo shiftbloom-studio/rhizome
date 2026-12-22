@@ -51,6 +51,8 @@ interface Props {
   marking: boolean;
   /** The map stands at a past day, which search does not read. */
   past: boolean;
+  /** Every scope is drawn. The places of a selection are not kept: alone, any scope lies in the middle. */
+  whole: boolean;
   /** What the colours say, and the classes picked in the legend: the rest dims. */
   reading: Reading;
   only: ReadonlySet<string>;
@@ -80,7 +82,7 @@ function useInset(rightPanel: boolean, stacked: boolean) {
 /** How long the map has to stand still before its places are kept. */
 const SETTLED_MS = 1500;
 
-export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, reading, only, walls, guest }: Props) {
+export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, whole, reading, only, walls, guest }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
   const sent = useRef(new Set<string>());
   const plain = useMemo(
@@ -94,7 +96,8 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   useEffect(() => () => clearTimeout(settling.current), []);
   const keep = (drawn: Record<string, [number, number]>) => {
     clearTimeout(settling.current);
-    if (guest) return; // the places of somebody else's project are theirs
+    // The first place kept stays, so it has to come from the whole map of today; somebody else's project is theirs to place.
+    if (guest || past || !whole) return;
     settling.current = setTimeout(() => {
       const news = cells.filter((c) => c.level === "scope" && !c.placed && !sent.current.has(c.scope) && drawn[regionId(c.scope)]);
       if (news.length === 0) return;
@@ -126,7 +129,9 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
         for (const k of ["notes", "disputed", "changed"] as const) sum[k] += here[k];
       }
       const short = (n: number) => (city ? n.toLocaleString("en", { notation: "compact" }) : n.toLocaleString());
-      const count = (n: { notes: number; disputed: number }) => (review ? `${short(n.disputed)} to review` : n.notes === 0 ? `no ${f.many}` : `${short(n.notes)} ${n.notes === 1 ? f.one : f.many}`);
+      // Above the ground a bare number: a district is as wide as its longest caption on any floor, and "14 key statements"
+      // would fold most projects into one. The name of the floor stands beside the map.
+      const count = (n: { notes: number; disputed: number }) => (review ? `${short(n.disputed)} to review` : f.id === "note" ? `${short(n.notes)} ${n.notes === 1 ? f.one : f.many}` : short(n.notes));
       const total = [...at.values()].reduce((s, n) => s + (review ? n.disputed : n.notes), 0);
       return {
         id: f.id, label: f.label, caption: review ? `${total.toLocaleString()} to review` : total.toLocaleString(),
