@@ -316,3 +316,4 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .rule-list .off .text { color: var(--ink60); }
 .results .rule-list li button { width: auto; border: 0; border-radius: 0; background: none; padding: 4px 0; overflow: visible; display: inline; }
 @media (max-width: 900px) { .rule-form :is(textarea, select, input, .mono) { font-size: 16px; } }
+.read-project { margin: 12px 0 0; font-size: 13px; }
