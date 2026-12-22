@@ -101,6 +101,7 @@
 
 /* ---- the walk: the list keeps the place, the note gets the room */
 .walk-sum { margin: 0 0 10px; }
+.walk-start .btn + .link { margin-left: 16px; }
 .walk-start { margin: 0 0 18px; padding: 0 0 18px; border-bottom: 1px solid var(--line); }
 .walk-list section { margin: 0; }
 .walk-list .state { font-size: 13px; color: var(--ink60); }
