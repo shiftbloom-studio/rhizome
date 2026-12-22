@@ -204,7 +204,7 @@ export function Deletion() {
             <label className="check"><input type="checkbox" checked={form.keepConversations} onChange={(e) => set({ keepConversations: e.target.checked })} /> Keep the conversations, delete only what was noted</label>
           </fieldset>
           {trouble && <p role="alert" className="trouble">{trouble}</p>}
-          <button className="btn">Show me what would go</button>
+          <button type="submit" className="btn">Show me what would go</button>
           <p className="muted">This only looks. You see the whole list before anything is deleted.</p>
         </form>
       )}
@@ -286,7 +286,7 @@ export function Deletion() {
               <p>It cannot be taken back. Exactly this list goes. If something on it changes before you confirm, nothing is deleted.</p>
               <label htmlFor="typed">Type <strong>{toType(asked.form)}</strong> to go on</label>
               <input id="typed" value={words} onChange={(e) => setWords(e.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} disabled={busy !== null} />
-              <button className="btn danger" disabled={busy !== null || !typed(asked.form, words)}>Delete {sum(dry.counts)}</button>
+              <button type="submit" className="btn danger" disabled={busy !== null || !typed(asked.form, words)}>Delete {sum(dry.counts)}</button>
               {picked.size > 0 && <p className="trouble">What you ticked above is not part of this list. Make a new one to include it.</p>}
             </form>
           )}
