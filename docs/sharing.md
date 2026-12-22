@@ -17,7 +17,7 @@ The colleague can go through the project note by note. **Walk through the notes*
 * A question goes to the holder with the colleague's name. It waits under "questions for you", and once it is answered it stands in the journal and on the note. The colleague finds the answer on the same note.
 * Both sides see the same counts: the notes handed over, the ones read, and the ones still open. The open ones are named when they were skipped, wait for an answer, or have an answer the colleague has not read. The counts are worked out from the notes as they are now, so read and open always add up to all.
 * When a note gets a new version, its questions go along, and the new version is open again. A note added later joins the end of its topic. Roundups written by dreaming are not part of the walk, since they repeat the notes.
-* The holder sees how many notes were read, not which ones, on the list and when they look at the project as the colleague. The activity log and its export do hold every mark with its time, like every read. The colleague is told so before the first note.
+* The holder sees how many notes were marked as read, not which ones, on the list and when they look at the project as the colleague. "What was read" names every note the colleague opened, in the walk too. The activity log and its export do hold every mark with its time, like every read. The colleague is told so before the first note.
 
 ### What a colleague can write
 
