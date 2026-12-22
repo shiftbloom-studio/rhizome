@@ -10,6 +10,7 @@
 // "- run npm test" under "## Testing" becomes "Testing: run npm test".
 
 import { trimEndChars } from "./text";
+import { visible } from "./visible";
 
 export type ImportFormat = "claude-md" | "hermes" | "markdown" | Assistant;
 export const IMPORT_FORMATS: ImportFormat[] = ["claude-md", "hermes", "markdown", "chatgpt", "gemini"];
@@ -35,7 +36,7 @@ export const importTrust = (format: ImportFormat) => (isAssistant(format) ? "too
 /** Splits a memory file into note texts, in file order, without duplicates. */
 export function parseMemoryFile(content: string, format: ImportFormat): string[] {
   if (isAssistant(format)) return parseMemoryList(content.slice(0, MAX_IMPORT_CHARS)).entries.slice(0, MAX_IMPORT_ENTRIES).map((e) => e.text);
-  const text = content.replace(/\r\n?/g, "\n").slice(0, MAX_IMPORT_CHARS);
+  const text = visible(content.slice(0, MAX_IMPORT_CHARS)).replace(/\r\n?/g, "\n");
   const entries = format === "hermes" && text.split("\n").some(isHermesSeparator) ? hermesEntries(text) : markdownEntries(text);
   const seen = new Set<string>();
   const out: string[] = [];
@@ -160,7 +161,7 @@ const NAME_DATE = /(?:^|[^0-9])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[
 /** A file path as the person sees it: forward slashes, no leading "./" or "/", no control characters. */
 export function cleanPath(raw: string): string {
   // eslint-disable-next-line no-control-regex
-  const path = raw.replace(/\\/g, "/").replace(/[\u0000-\u001f\u007f]/g, "").replace(/^(?:\.\/|\/)+/, "").trim();
+  const path = visible(raw).replace(/\\/g, "/").replace(/[\u0000-\u001f\u007f]/g, "").replace(/^(?:\.\/|\/)+/, "").trim();
   return path.length > MAX_PATH_CHARS ? `…${path.slice(-(MAX_PATH_CHARS - 1))}` : path;
 }
 
@@ -211,30 +212,35 @@ export interface MemoryList {
   left: { text: string; why: string }[];
 }
 
-const LIST_MARK = /^(?:[-*+•◦▪‣·–—]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?/;
+const BULLET_MARK = /^[-*+•◦▪‣·–—]\s+(?:\[[ xX]\]\s+)?/;
+const NUMBER_MARK = /^(\d{1,4})[.)]\s+/;
+/** "12. März": the number is the day, not a place in the list. */
+const MONTH_NAME = /^(?:jan(?:uary?|uar)?|feb(?:ruary?|ruar)?|mar(?:ch)?|märz|mrz|apr(?:il)?|may|mai|june?|juni|july?|juli|aug(?:ust)?|sept?(?:ember)?|o[ck]t(?:ober)?|nov(?:ember)?|de[cz](?:ember)?)(?![\p{L}\p{N}])/iu;
 const NO_DATE = /^[[(](?:unknown|unknown date|date unknown|no date|undated|n\/a|not available|date not available)[\])]\s*(?:[:|–—-]\s+)?/i;
 const ISO_DAY = /^([[(]?)(\d{4})-(\d\d)-(\d\d)(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?/;
 const DOTTED_DAY = /^([[(]?)(\d{1,2})\.(\d{1,2})\.(\d{4})/;
-const MONTH = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\\.?";
-const MONTH_FIRST = new RegExp(`^([[(]?)${MONTH} (\\d{1,2}),? (\\d{4})`, "i");
-const DAY_FIRST = new RegExp(`^([[(]?)(\\d{1,2})\\.? ${MONTH},? (\\d{4})`, "i");
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH = "(jan|feb|mar|mär|mrz|apr|may|mai|jun|jul|aug|sep|oct|okt|nov|dec|dez)\\p{L}{0,6}\\.?";
+const MONTH_FIRST = new RegExp(`^([[(]?)${MONTH} (\\d{1,2}),? (\\d{4})`, "iu");
+const DAY_FIRST = new RegExp(`^([[(]?)(\\d{1,2})\\.? ${MONTH},? (\\d{4})`, "iu");
+const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, mär: 3, mrz: 3, apr: 4, may: 5, mai: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dez: 12 };
 
 /** Splits a pasted list of memories into one entry per line, and names every line that is left out. */
 export function parseMemoryList(content: string): MemoryList {
   const entries: ListedMemory[] = [];
   const left: MemoryList["left"] = [];
   const seen = new Set<string>();
-  for (const raw of content.replace(/^\uFEFF/, "").split(/\r\n?|\n|\u2028|\u2029/)) {
-    const line = raw.replace(/[\s\p{Cc}]+/gu, " ").trim();
+  const lines = visible(content)
+    .split(/\r\n?|\n|\u2028|\u2029/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
     // Blank lines, rulers and the fences of a code block hold nothing to name.
-    if (!/[\p{L}\p{N}]/u.test(line) || FENCE.test(line)) continue;
+    .filter((l) => /[\p{L}\p{N}]/u.test(l) && !FENCE.test(l));
+  const counted = countedLines(lines);
+  for (const [i, line] of lines.entries()) {
     if (isListHeading(line)) {
       left.push({ text: line, why: "a heading" });
       continue;
     }
-    const { rest, at } = takeDay(line.replace(LIST_MARK, ""));
-    const text = rest.replace(LIST_MARK, "").trim();
+    const { text, at } = readEntry(line, counted.has(i));
     const key = text.toLowerCase();
     if (!text) left.push({ text: line, why: "only a date" });
     else if (text.length < MIN_ENTRY_CHARS) left.push({ text: line, why: "too short" });
@@ -247,10 +253,37 @@ export function parseMemoryList(content: string): MemoryList {
   return { entries, left };
 }
 
+/** The lines whose number counts the list: it goes on from the numbered line before, or the next one goes on from it. */
+function countedLines(lines: string[]): Set<number> {
+  const counted = new Set<number>();
+  let before: { line: number; n: number } | null = null;
+  for (const [i, line] of lines.entries()) {
+    const m = NUMBER_MARK.exec(line);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (n === 1) counted.add(i);
+    if (before && n === before.n + 1) counted.add(before.line).add(i);
+    before = { line: i, n };
+  }
+  return counted;
+}
+
+/** One line without its bullet, its number in the list and its date. A number that could belong to the sentence stays. */
+function readEntry(line: string, counted: boolean): { text: string; at: number | null } {
+  const entry = line.replace(BULLET_MARK, "");
+  let day = takeDay(entry);
+  if (day.rest === entry && counted) {
+    const rest = entry.replace(NUMBER_MARK, "");
+    day = takeDay(rest);
+    if (day.rest === rest && MONTH_NAME.test(rest)) return { text: entry, at: null };
+  }
+  return { text: (day.rest === entry ? entry : day.rest.replace(BULLET_MARK, "")).trim(), at: day.at };
+}
+
 /** "## Work", "**Work**" or "Work:" on a line of its own. */
 function isListHeading(line: string): boolean {
   if (HEADING.test(line)) return true;
-  if (line.length > 80 || LIST_MARK.test(line)) return false;
+  if (line.length > 80 || BULLET_MARK.test(line) || NUMBER_MARK.test(line)) return false;
   return line.endsWith(":") || /^\*\*[^*]+\*\*:?$/.test(line);
 }
 
@@ -265,8 +298,8 @@ function takeDay(line: string): { rest: string; at: number | null } {
   let ymd: [number, number, number];
   if ((m = ISO_DAY.exec(line))) ymd = [Number(m[2]), Number(m[3]), Number(m[4])];
   else if ((m = DOTTED_DAY.exec(line))) ymd = [Number(m[4]), Number(m[3]), Number(m[2])];
-  else if ((m = MONTH_FIRST.exec(line))) ymd = [Number(m[4]), MONTHS.indexOf(m[2]!.toLowerCase()) + 1, Number(m[3])];
-  else if ((m = DAY_FIRST.exec(line))) ymd = [Number(m[4]), MONTHS.indexOf(m[3]!.toLowerCase()) + 1, Number(m[2])];
+  else if ((m = MONTH_FIRST.exec(line))) ymd = [Number(m[4]), MONTHS[m[2]!.toLowerCase()]!, Number(m[3])];
+  else if ((m = DAY_FIRST.exec(line))) ymd = [Number(m[4]), MONTHS[m[3]!.toLowerCase()]!, Number(m[2])];
   else return { rest: line, at: null };
   const rest = line.slice(m[0].length);
   const end = m[1] ? /^[\])]\s*(?:[:|–—-]\s+)?/.exec(rest) : /^\s*(?:[:|–—-]\s+|$)/.exec(rest);

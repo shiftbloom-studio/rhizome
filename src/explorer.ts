@@ -20,6 +20,7 @@ import { CHECK_BUDGET, evaluate, ordersEnabled, parseRule, type ToolCall } from 
 import { cleanPath, FOLDER_FILE, isAssistant, type ListedMemory, MAX_ENTRY_CHARS, MAX_MEMORIES, parseMemoryList, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
 import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
+import { visible } from "./visible";
 import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
@@ -462,7 +463,7 @@ explorer.post("/memories", async (c) => {
   if (!Array.isArray(b.entries) || !b.entries.length || b.entries.length > MAX_MEMORIES) return json(c, 400, `entries must hold 1 to ${MAX_MEMORIES} memories`);
   const entries: ListedMemory[] = [];
   for (const e of b.entries as { text?: unknown; at?: unknown }[]) {
-    const text = typeof e?.text === "string" ? e.text.trim() : "";
+    const text = typeof e?.text === "string" ? visible(e.text).replace(/\s+/g, " ").trim() : "";
     if (!text || text.length > MAX_ENTRY_CHARS) return json(c, 400, `every memory needs a text of at most ${MAX_ENTRY_CHARS} characters`);
     const at = typeof e.at === "number" && e.at > 0 && e.at <= Date.now() + 86_400_000 ? e.at : null;
     entries.push({ text, at });

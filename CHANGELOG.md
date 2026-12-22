@@ -51,6 +51,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.
 - Forgetting a conversation also deletes notes from it that dreaming had merged into another note. When the kept note is the one that goes, the notes merged into it stand for themselves again. An earlier wording of a note that stays goes too when only the forgotten conversation had said it, with the summaries and journal reasons written from it. Names on the map are read again right away.
 - The dream journal says why a change can no longer be taken back.
 - The answer of a forget lists in `still` the notes and atoms that say the same words and stay for another source. A claim that an agent records first and remembers later is one memory with its note. `GET /v1/memory/forget/leftovers` counts merged notes that have no conversation of their own any more, and changes nothing.

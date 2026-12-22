@@ -48,6 +48,7 @@ import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, qu
 import { newId, sha256Hex } from "./ids";
 import { type Assistant, FOREIGN_FILE, type ListedMemory, parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
+import { visible } from "./visible";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -1479,7 +1480,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[]; ignored?: string[] }> {
     this.userId(client);
-    const content = input.content.trim();
+    const content = visible(input.content).trim();
     if (!content) throw new Error("note is empty");
     if (input.reasons?.length && input.kind !== "decision") throw new Error("kind must be decision for a note with reasons");
     const reasons = this.reasonIds(client, input.reasons ?? []);
@@ -8914,7 +8915,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     // The other kinds are answered on the note itself: Confirm, or Keep and Revise.
     if (kind !== "name" && kind !== "why" && kind !== "loop" && kind !== "quiet") return { settled: false, why: "this one is answered on the note itself" };
-    const words = input.text.trim();
+    const words = visible(input.text).trim();
     if (!words) throw new Error("the answer is empty");
     const made = newId();
     const content =
@@ -8946,7 +8947,7 @@ export class MemoryObject extends DurableObject<Env> {
     const row = this.sql.exec("SELECT scope, content, status FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
     if (!row || !can(client, "read", String(row.scope))) return null;
     if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
-    const words = content.trim();
+    const words = visible(content).trim();
     if (!words) throw new Error("the note is empty");
     if (row.status === "superseded") return { revised: false, why: "the note was replaced already" };
     if (sameText(words, String(row.content))) return { revised: false, why: "the note reads the same" };
@@ -9156,7 +9157,7 @@ export class MemoryObject extends DurableObject<Env> {
       });
       return { answered: true, note: old };
     }
-    const content = input.content.trim();
+    const content = visible(input.content).trim();
     if (!content) throw new Error("the revised decision is empty");
     if (sameText(content, String(this.sql.exec("SELECT content FROM items WHERE id = ?", old).toArray()[0]!.content))) return { answered: false, why: "the decision reads the same; keep it instead" };
     const id = newId();

@@ -4,6 +4,8 @@
 // without the text: an address stays in the browser's history. The page then says it is ready, and the bookmark hands
 // the text over with postMessage, addressed to the explorer's origin only.
 
+import { visible } from "../../src/visible";
+
 /** The most characters a note holds (POST /ui/api/notes). */
 export const NOTE_CHARS = 8000;
 /** What the opened page says to the bookmark. */
@@ -40,8 +42,9 @@ export function keptFrom(data: unknown, origin: string): Kept | null {
   const title = (typeof m.title === "string" ? m.title : "").replace(/[\s\p{C}]+/gu, " ").trim().slice(0, 200).toWellFormed();
   const source = from && `From: ${title ? `${title}, ` : ""}${from}`;
   const room = roomFor(source);
-  const marked = Math.max(m.text.length, Number.isFinite(m.length) ? Number(m.length) : 0);
-  return { text: m.text.slice(0, room).toWellFormed(), source, cutFrom: marked > room ? marked : null };
+  const text = visible(m.text);
+  const marked = Math.max(text.length, Number.isFinite(m.length) ? Number(m.length) : 0);
+  return { text: text.slice(0, room).toWellFormed(), source, cutFrom: marked > room ? marked : null };
 }
 
 /** Characters left for the text beside its source. */
