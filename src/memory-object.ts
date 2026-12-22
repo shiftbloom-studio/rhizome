@@ -27,6 +27,7 @@ import {
 } from "./atom-backfill";
 import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
+import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
@@ -3255,7 +3256,8 @@ export class MemoryObject extends DurableObject<Env> {
 
     if (isAtomId(id)) {
       const atom = this.atoms.detail(id, (s) => can(client, "read", s));
-      return atom && { type: "atom" as const, atom, ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
+      const note = atom && this.atoms.noteOf(id);
+      return atom && { type: "atom" as const, atom, path: atomPath(this.sql, note ? [id, note] : [id], (s) => can(client, "read", s)), ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
     }
     const item = this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0];
     if (item) {
@@ -3263,7 +3265,7 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
-        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id) } : {}),
+        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id), ...this.notePath(client, id) } : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
@@ -8033,6 +8035,13 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((c) => this.reasonReadable(client, c))
       .map((c) => this.journalRow(client, c));
     return { reasons, questions };
+  }
+
+  /** How the claim of a note came about, by the atom beside it. Reasons the note itself is kept with stand on its card already. */
+  private notePath(client: Client, id: string) {
+    if (!this.atomsOn) return {};
+    const reasons = this.reasonsOf(id).map((r) => r.id);
+    return { path: atomPath(this.sql, [id, ...this.atoms.ofNotes([id])], (s) => can(client, "read", s), [...reasons, ...this.atoms.ofNotes(reasons)]) };
   }
 
   /** What the journal knows about how this note changed: answers to a changed reason, for the old and the new decision, and what dreaming replaced it for. Oldest first. */
