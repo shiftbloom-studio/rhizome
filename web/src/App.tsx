@@ -401,6 +401,8 @@ export function App() {
       setNotice(String((err as Error).message));
     }
   };
+  // A note or a search lies over an open list: its button then brings the list back instead of closing it unseen.
+  const covered = Boolean(selected || result);
   const openQuestions = async () => {
     try {
       setAsking((await api.questions()).changes);
@@ -649,12 +651,12 @@ export function App() {
         </form>
         <div className="who">
           {(stats?.questions || asking) && (
-            <button className="btn ghost waiting" onClick={() => (asking ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking)} title="Decisions whose reason changed, and what dreaming would not decide without you">
+            <button className="btn ghost waiting" onClick={() => (asking && !covered ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking) && !covered} title="Decisions whose reason changed, and what dreaming would not decide without you">
               {stats?.questions ? `${stats.questions} ${stats.questions === 1 ? "question" : "questions"} for you` : "Questions"}
             </button>
           )}
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
+          <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
