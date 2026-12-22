@@ -148,7 +148,7 @@ With `DREAMING` on, atoms are linked while nobody has written or recalled for te
 | `same_as`, `refines` | Same holder, kind and frame: the claims have the same words, or one has all words of the other in the same order and more |
 | `supports` | The note beside the one is kept as a reason for the note beside the other, or its claim is, word for word, the `rationale` of the other |
 | `blocked_by`, `because` | The same with `blocked_by` and `root_cause`. A reason that an agent gave for something the person said is not used |
-| `depends_on` | The writer had been given the other atom before, with the same subject and the same predicate or object |
+| `depends_on` | The agent that recorded it had been given the other atom before, with the same subject and the same predicate or object |
 
 This costs no model volume. Once a week, when there are new atoms, it looks at the latest 2,000 again, because fields and reasons can be added to an atom later.
 

@@ -161,7 +161,7 @@ describe("with a dreamer", () => {
   });
 
   it("holds an answer against its guards", () => {
-    const claim = (id: string, over: Partial<Claim> = {}): Claim => ({ id, seq: 1, scope: "profile", claim: `Claim ${id}.`, mode: "fact", holder: "user", trust: "agent_inference", pole: null, at: 0, validTo: null, session: null, client: "c1", recordedAt: 0, ...over });
+    const claim = (id: string, over: Partial<Claim> = {}): Claim => ({ id, seq: 1, scope: "profile", claim: `Claim ${id}.`, mode: "fact", holder: "user", trust: "agent_inference", pole: null, at: 0, validTo: null, session: null, client: "c1", recordedAt: 0, producer: "agent", ...over });
     const claims = [claim("a"), claim("b", { at: 9 * 86_400_000 }), claim("c", { trust: "user_explicit" }), claim("d", { mode: "event" }), claim("e", { claim: "It costs 5 euros." }), claim("f", { claim: "It costs 7 euros." })];
     const plan = planRelations(
       {

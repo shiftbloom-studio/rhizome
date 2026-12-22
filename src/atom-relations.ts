@@ -56,15 +56,16 @@ export interface Claim {
   session: string | null;
   client: string;
   recordedAt: number;
+  producer: string;
 }
 
-const COLUMNS = "a.id, a.seq, a.scope, a.claim, a.mode, a.holder, a.trust, a.pole, COALESCE(a.valid_from, a.occurred_at) AS at, a.valid_to, a.session, a.client_id, a.recorded_at";
+const COLUMNS = "a.id, a.seq, a.scope, a.claim, a.mode, a.holder, a.trust, a.pole, COALESCE(a.valid_from, a.occurred_at) AS at, a.valid_to, a.session, a.client_id, a.recorded_at, a.producer";
 const CURRENT = `a.state = 'active' AND ${stands("a")}`;
 
 const claimOf = (r: Row): Claim => ({
   id: String(r.id), seq: Number(r.seq), scope: String(r.scope), claim: String(r.claim), mode: String(r.mode), holder: String(r.holder), trust: String(r.trust),
   pole: r.pole === null ? null : String(r.pole), at: Number(r.at), validTo: r.valid_to === null ? null : Number(r.valid_to),
-  session: r.session === null ? null : String(r.session), client: String(r.client_id), recordedAt: Number(r.recorded_at),
+  session: r.session === null ? null : String(r.session), client: String(r.client_id), recordedAt: Number(r.recorded_at), producer: String(r.producer),
 });
 
 /** A name without what spellings differ in: "deploy-script" and "Deploy script". Digits stay apart, so 1.5 is not 15. */
@@ -240,7 +241,8 @@ export class AtomRelations {
 
   /** What the writer had been given on the same matter, also under another spelling: a claim after it is not independent of it. */
   private fromReads(b: Claim): RelationProposal[] {
-    const f = this.frame(b.id);
+    // The extraction writes long after the conversation it read: what was given out until then says nothing.
+    const f = b.producer === "agent" ? this.frame(b.id) : null;
     if (!f) return [];
     return this.rows(
       `SELECT a.id, MAX(t.at) AS read FROM atom_values s JOIN atoms a ON a.id = s.atom_id JOIN touches t ON t.item_id = a.id AND t.kind = 'read'
