@@ -47,6 +47,8 @@ interface Props {
   only: ReadonlySet<string>;
   /** The person's walls: a walled project says so under its name. */
   walls: Wall[];
+  /** Somebody else's project (SharedProject.tsx): the page has its own card and room, and a pointed-at note names its author. */
+  guest?: { inset: { top: number; right: number; bottom: number; left: number }; byline: (id: string) => string | undefined };
 }
 
 /**
@@ -69,7 +71,7 @@ function useInset(rightPanel: boolean) {
   return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
 }
 
-export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, marking, past, reading, only, walls }: Props) {
+export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, marking, past, reading, only, walls, guest }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
   const plain = useMemo(
     () => (city ? toCity(cells, graph, opened, review) : toCanopy(graph, new Map(cells.filter((c) => c.level === "scope").map((c) => [c.scope, c.site] as const)))),
@@ -103,7 +105,8 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   const shown = useMemo(() => (marks ? new Set(marks) : lit(reading, city ? NONE : only, highlight)), [marks, reading, city, only, highlight]);
   const strings = useMemo(() => ({ label: "Memory map", ...(marks ? { hits: (n: number) => `${n} changed` } : only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [marks, only, highlight]);
   const classes = useMemo(() => new Map(reading.swatches.map((s) => [s.key, s.label] as const)), [reading]);
-  const inset = useInset(rightPanel);
+  const own = useInset(rightPanel);
+  const inset = guest?.inset ?? own;
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
   const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
   // What the part of the map the lens is on holds, in words (explain.ts).
@@ -213,6 +216,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
           <div className="canopy-tip">
             <span className="label">{kinds.get(hit.id) ?? hit.type}</span>
             <span>{labels.get(hit.id)}</span>
+            {guest?.byline(hit.id) && <span className="muted">{guest.byline(hit.id)}</span>}
             {reading.id !== "source" && reading.id !== "kind" && classes.get(reading.keyOf.get(hit.id) ?? "") && <span className="label">{classes.get(reading.keyOf.get(hit.id)!)}</span>}
           </div>
         );
@@ -231,7 +235,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       </aside>
     )}
     {/* An opened note has its own panel; the card would cover the place the map just flew to. */}
-    {told && !(city && selected) && (
+    {told && !guest && !(city && selected) && (
       <aside className={`explain${explained ? "" : " folded"}`} style={{ left: inset.left + 16, bottom: inset.bottom + 16 }} aria-live="polite" aria-label={`What ${told.name} holds`}>
         <button className="explain-head" onClick={() => setExplained(!explained)} aria-expanded={explained}>
           <span className="label">{told.what}</span>

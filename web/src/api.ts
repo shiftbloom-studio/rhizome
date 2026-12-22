@@ -4,7 +4,8 @@ import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
 import type { Block, ChecklistPage, Detail, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** One request to the explorer's API. An error carries the HTTP status. */
+export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
     method,
     credentials: "same-origin",
@@ -20,7 +21,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     throw new Error("signed out");
   }
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 

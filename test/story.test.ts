@@ -20,4 +20,20 @@ describe("the story of a memory", () => {
     expect(steps.at(-1)).toMatchObject({ what: "replaced by", ended: true });
     expect(detail.neighbours.filter((n) => !STORY_KINDS.has(n.kind)).map((n) => n.id)).toEqual(["n5"]);
   });
+
+  it("names the day and the cause when a decision was replaced", () => {
+    const at = "2026-11-02T10:00:00Z";
+    const steps = storyOf({
+      type: "note",
+      item: { id: "d1", kind: "note", scope: "profile", content: "x", noteKind: "decision", trust: "user_explicit", agent: "web", provider: "rhizome", episodeId: null, tEvent: "2026-09-14T00:00:00Z", status: "superseded", origin: "user", importance: 0.5, confirmations: 1, supersededBy: "d2" },
+      neighbours: [{ ...link("d2", "supersedes", "in"), at }],
+      entities: [],
+      accessCount: 0,
+      trail: [{ seq: 1, at, run: null, action: "reason", note: "d1", other: "r2", scope: "profile", reason: null, model: null, before: "old reason", after: "new reason", made: "d2", state: "accepted", undone_at: null, can_undo: false }],
+    });
+    expect(steps.slice(-2)).toMatchObject([
+      { what: "a reason changed", when: at, ref: { id: "r2" } },
+      { what: "replaced by", when: at, ref: { id: "d2" }, note: "you decided again after a reason changed" },
+    ]);
+  });
 });

@@ -40,6 +40,7 @@ describe("reasons of decisions", () => {
     expect(await mo.answerReason(me, open()[0]!.seq, { answer: "keep" })).toEqual({ answered: true, note: d });
     expect(open()).toEqual([]);
     expect(links(d)).toEqual([a, c]);
+    expect(mo.dreams(me)[0]).toMatchObject({ state: "declined", note: d, answered_at: expect.any(String) });
     // The earlier version may go without a question: the decision was kept with the current one.
     await mo.forget(me, a);
     expect(open()).toEqual([]);
@@ -77,6 +78,18 @@ describe("reasons of decisions", () => {
     expect(db.prepare("SELECT status, superseded_by FROM items WHERE id = ?").get(d)).toEqual({ status: "superseded", superseded_by: made });
     expect(db.prepare("SELECT note_kind, trust, scope FROM items WHERE id = ?").get(made)).toEqual({ note_kind: "decision", trust: "user_explicit", scope: "project:shop" });
     expect(open()).toMatchObject([{ note: e, was: d, other: made }]);
+    // The answer stays readable: in the journal, and in the history of the old and the new decision.
+    const answer = { action: "reason", state: "accepted", note: d, was: a, other: b, made, decision: "We work without tickets.", revised: "We use tickets.", answered_at: expect.any(String) };
+    const trail = async (id: string) => ((await mo.detail(me, id)) as { trail: unknown[] }).trail;
+    expect(mo.dreams(me).filter((c) => c.state === "accepted")).toMatchObject([answer]);
+    expect(await trail(d)).toMatchObject([answer]);
+    expect(await trail(made)).toMatchObject([answer]);
+    // Every page of the journal continues where the last one ended.
+    const rows = mo.dreams(me).map((c) => c.seq);
+    expect([...mo.dreams(me, 1), ...mo.dreams(me, 1, rows[0])].map((c) => c.seq)).toEqual(rows);
+    // Forgetting the new decision leaves neither its text nor its id in the journal.
+    await mo.forget(me, made);
+    expect(JSON.stringify(db.prepare("SELECT * FROM dream_changes WHERE action = 'reason' AND state != 'asked'").all())).not.toContain(made);
   });
 
   it("decisions that rest on each other end with a Keep, and a kept version speaks for the earlier one", async () => {
