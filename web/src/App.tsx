@@ -672,7 +672,7 @@ export function App() {
           />
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
-          <span className="label">{me.email}</span>
+          <span className="label" title={me.email}>{me.email}</span>
         </div>
       </header>
 
@@ -824,9 +824,9 @@ export function App() {
           <ol>
             {result.items.map((i) => (
               <li key={i.id}>
-                <button onClick={() => setSelected(highlight?.has(i.id) ? i.id : (i.episodeId ?? i.id))}>
+                <button onClick={() => setSelected(i.kind === "atom" || highlight?.has(i.id) ? i.id : (i.episodeId ?? i.id))}>
                   <span className="score" style={{ width: `${Math.round((i.score ?? 0) * 100)}%` }} />
-                  <span className="meta label">{i.kind === "note" ? i.noteKind : "conversation"} · {i.scope} · {(i.score ?? 0).toFixed(2)}{then && !then.has(i.kind === "note" ? i.id : (i.episodeId ?? i.id)) ? ` · not ${clockSays} that day` : ""}</span>
+                  <span className="meta label">{i.kind === "chunk" ? "conversation" : i.noteKind} · {i.scope} · {(i.score ?? 0).toFixed(2)}{then && i.kind !== "atom" && !then.has(i.kind === "note" ? i.id : (i.episodeId ?? i.id)) ? ` · not ${clockSays} that day` : ""}</span>
                   <span className="text">{i.content}</span>
                 </button>
               </li>

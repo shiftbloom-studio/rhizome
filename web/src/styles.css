@@ -50,12 +50,14 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .graph-layer { position: absolute; inset: 0; }
 
 .bar { position: absolute; top: 16px; left: 16px; right: 16px; display: flex; align-items: center; gap: 20px; padding: 10px 12px 10px 20px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; z-index: 30; }
-.search { flex: 1; display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto; background: var(--panel); border-radius: 999px; padding: 4px 4px 4px 18px; border: 1px solid transparent; transition: border-color 240ms var(--ease); }
+.search { flex: 1; min-width: 160px; display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto; background: var(--panel); border-radius: 999px; padding: 4px 4px 4px 18px; border: 1px solid transparent; transition: border-color 240ms var(--ease); }
 .search:focus-within { border-color: var(--petal); background: #fbf8f6; }
 .search input { flex: 1; border: 0; background: transparent; outline: none; padding: 6px 0; min-width: 0; }
 .search input::placeholder { color: var(--ink40); }
 .search kbd { font: 11px var(--mono); color: var(--ink40); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
-.who { display: flex; align-items: center; gap: 14px; }
+.who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.who > .btn { flex: none; }
+.who > .label { overflow: hidden; text-overflow: ellipsis; }
 /* For what stands in the side panel, which narrow screens do not show. */
 .who .narrow { display: none; }
 
@@ -213,6 +215,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 
 @media (max-width: 900px) {
   .bar { flex-wrap: wrap; }
+  .search { min-width: 300px; }
   .who .label { display: none; }
   .side { display: none; }
   .who { flex-wrap: wrap; }
