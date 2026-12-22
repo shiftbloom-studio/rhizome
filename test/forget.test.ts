@@ -41,10 +41,17 @@ const merge = (keep: string, drop: string) => {
   (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [keep, drop], "profile", "m", now);
 };
 /** What dreaming does with a clearer wording its guards allowed. */
-const reword = (id: string, content: string) => {
+const reword = (id: string, content: string, why = "Clearer.") => {
   now += 1_000;
-  const plan = { merge: [], supersede: [], rewrite: [{ id, content, why: "Clearer." }], kind: [], rollups: [], rejected: [], ask: [] };
+  const plan = { merge: [], supersede: [], rewrite: [{ id, content, why }], kind: [], rollups: [], rejected: [], ask: [] };
   (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [id], "profile", "m", now);
+};
+/** What dreaming does with a summary of several notes, which can take the place of earlier ones. */
+const rollUp = (members: string[], content: string, replaces: string[] = []) => {
+  now += 1_000;
+  const plan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [{ members, replaces, content, t: now, why: `About ${content}` }], rejected: [], ask: [] };
+  (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, members, "profile", "m", now);
+  return String(all("SELECT id FROM items WHERE content = ? AND status = 'active'", content)[0]!.id);
 };
 const status = (id: string) => all("SELECT status FROM items WHERE id = ?", id)[0]?.status;
 const sources = (id: string) => all("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' ORDER BY dst", id).map((l) => l.dst);
@@ -143,23 +150,33 @@ describe("notes dreaming merged", () => {
     const { atoms } = (await mo.recordAtoms(client, { scope: "profile", sessionId: "s9", atoms: [{ claim: "Doctor Weber keeps it.", mode: "fact" }] } as never)) as unknown as { atoms: { id: string }[] };
     db.prepare("UPDATE atoms SET producer = 'backfill', prompt = '1' WHERE id = ?").run(atoms[0]!.id);
     db.prepare("INSERT INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, 'source', 'server', ?)").run(atoms[0]!.id, a.note, now);
-    reword(a.note, "The user keeps the vaccination card at the practice.");
-    expect(mo.dreams(client)[0]).toMatchObject({ action: "rewrite", can_undo: true });
+    const c = await talk("GAMMA", "The user has a cat.");
+    const summary = rollUp([a.note, c.note], "Cat, card at Doctor Weber's.");
+    // A name only this wording had, which the map shows.
+    db.prepare("INSERT INTO entities (id, key, name, type, first_seen, last_seen) VALUES ('en_w', 'doctor weber', 'Doctor Weber', 'person', ?, ?)").run(now, now);
+    db.prepare("INSERT INTO mentions (ref, entity_id) VALUES (?, 'en_w')").run(a.note);
+    db.prepare("UPDATE items SET topic = 'en_w' WHERE id = ?").run(a.note);
+    db.prepare("UPDATE map_cells SET top = '[\"Doctor Weber\"]' WHERE topic = 'en_w'").run();
+    db.prepare("INSERT INTO dream_changes (at, action, note, scope, reason, detail, refs, state) VALUES (?, 'rewrite', ?, 'profile', 'Unclear.', '{\"content\":\"Doctor Weber keeps the card.\"}', ?, 'declined')").run(now, a.note, JSON.stringify([a.note]));
+    reword(a.note, "The user keeps the vaccination card at the practice.", "It did not say what Doctor Weber keeps.");
+    // The next summary keeps what the first one said, and is written after the new wording.
+    rollUp([a.note, c.note], "A cat, and the card is at Doctor Weber's.", [summary]);
+    expect(mo.dreams(client).find((d) => d.action === "rewrite" && !d.blocked && d.after === "The user keeps the vaccination card at the practice.")).toMatchObject({ can_undo: true });
     facts = { BETA: "The user keeps the vaccination card at the practice." };
     const b = await mo.addEpisode(client, { scope: "profile", messages: [{ role: "user", content: "BETA, and that is all there is to say about it today." }] });
     await background();
     expect(sources(a.note)).toEqual([a.episode, b.id].sort());
     // Taken back, the note would say something the second conversation never did.
-    expect(mo.dreams(client)[0]).toMatchObject({ action: "rewrite", can_undo: false });
+    expect(mo.dreams(client).find((d) => d.action === "rewrite" && !d.blocked && d.after === "The user keeps the vaccination card at the practice.")).toMatchObject({ can_undo: false, undo_blocked: "the new wording has been said since" });
     await mo.forget(client, a.episode);
     await background();
     expect(holding("Weber")).toEqual([]);
-    expect(status(a.note)).toBe("active");
+    expect([status(a.note), status(c.note)]).toEqual(["active", "active"]);
     expect(await recall("vaccination card")).toContain("The user keeps the vaccination card at the practice.");
     expect(await mo.chainVerify(client)).toMatchObject({ ok: true });
   });
 
-  // Fixed seeds: conversations that share facts, merges over merges, replacements, new wordings and undos in any order.
+  // Fixed seeds: conversations that share facts, merges over merges, replacements, new wordings, summaries and undos in any order.
   it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])("stay exactly as long as a conversation says them, in any order (%i)", async (seed) => {
     let state = seed * 7919;
     const random = () => (state = (Math.imul(state, 1103515245) + 12345) >>> 0) / 2 ** 32;
@@ -184,13 +201,19 @@ describe("notes dreaming merged", () => {
       steps.push(`say ${names}`);
     };
     for (let i = 0; i < 24; i++) {
-      const op = i < 4 ? "say" : i > 16 ? "forget" : pick(["say", "again", "merge", "merge", "merge", "merge", "replace", "reword", "reword", "echo", "echo", "undo", "forget"]);
-      const active = all("SELECT id, content FROM items WHERE kind = 'note' AND status = 'active'");
+      const op = i < 4 ? "say" : i > 16 ? "forget" : pick(["say", "again", "merge", "merge", "merge", "merge", "replace", "reword", "reword", "roll up", "echo", "echo", "undo", "forget"]);
+      const active = all("SELECT id, content FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection'");
       const [one, other] = active.length ? [pick(active), pick(active)] : [];
       now += 60_000;
       if (op === "say") await say([`thing-${i}-a`, `thing-${i}-b`]);
       else if (op === "again" && said.size) await say([pick([...said.values()].flat())]);
-      else if (op === "echo" && reworded.size) await say([pick([...reworded.keys()])]);
+      else if (op === "roll up" && one && one.id !== other!.id) {
+        // It can take the place of an earlier one, and then lists its notes and keeps what it said.
+        const [old] = all("SELECT id, content FROM items WHERE origin = 'reflection' AND status = 'active' ORDER BY id");
+        const listed = old ? all("SELECT dst FROM links WHERE src = ? AND kind = 'rolls_up'", String(old.id)).map((l) => String(l.dst)) : [];
+        rollUp([...new Set([String(one.id), String(other!.id), ...listed])], [one.content, other!.content, old?.content, `Summary ${i}.`].join(" "), old ? [String(old.id)] : []);
+        steps.push(`roll up ${one.content} ${other!.content}`);
+      } else if (op === "echo" && reworded.size) await say([pick([...reworded.keys()])]);
       else if (op === "undo") {
         const open = mo.dreams(client).filter((c) => c.can_undo);
         if (open.length) steps.push(`undo ${JSON.stringify(await mo.undoDream(client, pick(open).seq))}`);

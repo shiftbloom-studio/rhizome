@@ -162,7 +162,7 @@ export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose
                 {c.action === "kind" && <button onClick={() => onSelect(c.note)}><span className="label">note</span><span className="text">open it</span></button>}
                 <p className="foot-line">
                   <span className="label">{c.action === "import" || c.action === "move" ? c.action : (c.model ?? "dreaming")}</span>
-                  {c.undone_at ? <span className="muted">taken back on {day(c.undone_at)}</span> : c.can_undo ? <button className="link" onClick={() => onUndo(c.seq)}>Take back</button> : null}
+                  {c.undone_at ? <span className="muted">taken back on {day(c.undone_at)}</span> : c.can_undo ? <button className="link" onClick={() => onUndo(c.seq)}>Take back</button> : c.undo_blocked ? <span className="muted">cannot be taken back: {c.undo_blocked}</span> : null}
                 </p>
               </article>
             </li>
