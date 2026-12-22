@@ -218,7 +218,7 @@ export class AtomStore {
     const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session, b.read) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
     // Reasons an agent gave do not become the person's because the person said the claim.
-    const reasoned = b.producer === "extraction" && this.rows("SELECT 1 AS x FROM atom_values WHERE atom_id = ? AND field IN ('rationale', 'alternatives', 'blocked_by', 'root_cause') LIMIT 1", String(r.id)).length > 0;
+    const reasoned = this.rows("SELECT 1 AS x FROM atom_values WHERE atom_id = ? AND field IN ('rationale', 'alternatives', 'blocked_by', 'root_cause') LIMIT 1", String(r.id)).length > 0;
     const best = !reasoned && TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
     this.sql.exec(
       "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
