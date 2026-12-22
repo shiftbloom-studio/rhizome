@@ -17,7 +17,7 @@ import { listClients } from "./auth";
 import { isValidScope, type Client } from "./scopes";
 import { disconnect, listConnections } from "./oauth";
 import { CHECK_BUDGET, evaluate, ordersEnabled, parseRule, type ToolCall } from "./orders";
-import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
+import { cleanPath, FOLDER_FILE, isAssistant, type ListedMemory, MAX_ENTRY_CHARS, MAX_MEMORIES, parseMemoryList, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
 import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
 import { MARKS } from "./walk";
@@ -438,6 +438,36 @@ explorer.post("/imports", async (c) => {
   const res = await memory(c.env, client).importFiles(client, { scope: b.scope, name, files, ...(b.change === undefined ? {} : { change: b.change as number }) });
   if ("error" in res) return json(c, 409, res.error);
   return c.json({ scope: b.scope, ...res });
+});
+
+// The memories of ChatGPT or Gemini, pasted by the person. The first call reads the list and stores nothing; the second
+// saves the entries the person left ticked.
+explorer.post("/memories/preview", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; text?: unknown };
+  if (typeof b.scope !== "string" || !isValidScope(b.scope)) return json(c, 400, "scope must be profile, project:<slug> or agent:<slug>");
+  if (typeof b.text !== "string" || !b.text.trim()) return json(c, 400, "paste the list as text");
+  if (b.text.length > MAX_IMPORT_CHARS) return json(c, 413, `a list holds at most ${MAX_IMPORT_CHARS.toLocaleString("en")} characters; paste it in parts`);
+  const { entries, left } = parseMemoryList(b.text);
+  const shown = entries.slice(0, MAX_MEMORIES);
+  const known = await memory(c.env, client).knownMemories(client, b.scope, shown.map((e) => e.text));
+  return c.json({ entries: shown, left, known, over: entries.length - shown.length });
+});
+
+explorer.post("/memories", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; from?: unknown; entries?: unknown; confirmed?: unknown };
+  if (typeof b.scope !== "string" || !isValidScope(b.scope)) return json(c, 400, "scope must be profile, project:<slug> or agent:<slug>");
+  if (!isAssistant(b.from)) return json(c, 400, "from must be chatgpt or gemini");
+  if (!Array.isArray(b.entries) || !b.entries.length || b.entries.length > MAX_MEMORIES) return json(c, 400, `entries must hold 1 to ${MAX_MEMORIES} memories`);
+  const entries: ListedMemory[] = [];
+  for (const e of b.entries as { text?: unknown; at?: unknown }[]) {
+    const text = typeof e?.text === "string" ? e.text.trim() : "";
+    if (!text || text.length > MAX_ENTRY_CHARS) return json(c, 400, `every memory needs a text of at most ${MAX_ENTRY_CHARS} characters`);
+    const at = typeof e.at === "number" && e.at > 0 && e.at <= Date.now() + 86_400_000 ? e.at : null;
+    entries.push({ text, at });
+  }
+  return c.json(await memory(c.env, client).importMemories(client, { scope: b.scope, from: b.from, entries, confirmed: b.confirmed === true }), 201);
 });
 
 // The person's answer to a question of the journal (a row in state "asked"): yes or no to dreaming,

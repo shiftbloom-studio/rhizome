@@ -46,7 +46,7 @@ import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallNa
 import { agentScope, can, type Client, isOwner, readsEverything, readsProjects } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
-import { FOREIGN_FILE, parseFolderFile } from "./importers";
+import { type Assistant, FOREIGN_FILE, type ListedMemory, parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
@@ -1795,16 +1795,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       // Only the texts this page could repeat, not every note of the scope.
       const parsed = files.map((f) => parseFolderFile(f.path, f.content, f.modified, now));
-      const existing = new Set(
-        this.sql
-          .exec(
-            `SELECT lower(content) AS c FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'
-               AND lower(content) IN (SELECT value FROM json_each(?))`,
-            input.scope, JSON.stringify(parsed.flatMap((p) => p.notes.map((n) => n.toLowerCase()))),
-          )
-          .toArray()
-          .map((r) => String(r.c)),
-      );
+      const existing = this.alreadyIn(input.scope, parsed.flatMap((p) => p.notes));
       for (const [i, f] of files.entries()) {
         if (this.sql.exec("SELECT 1 FROM imported_files WHERE scope = ? AND path = ? AND hash = ?", input.scope, f.path, f.hash).toArray().length) {
           out.push({ path: f.path, added: 0, skipped: 0, unchanged: true });
@@ -1868,9 +1859,92 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "notes.import", { scope: input.scope, added, skipped, files: files.length, change });
     });
     if (added) await this.kick();
-    // Notes of imports that search finds by their words only, until their vectors are made.
-    const waiting = this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
-    return { change, added, skipped, waiting, files: out };
+    return { change, added, skipped, waiting: this.importsWaiting(), files: out };
+  }
+
+  /** Those of the texts that a note of the scope says already, in lower case. SQLite folds only ASCII letters, so it does both sides. */
+  private alreadyIn(scope: string, texts: string[]): Set<string> {
+    return new Set(
+      this.sql
+        .exec(
+          `SELECT content FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'
+             AND lower(content) IN (SELECT lower(value) FROM json_each(?))`,
+          scope, JSON.stringify(texts),
+        )
+        .toArray()
+        .map((r) => String(r.content).toLowerCase()),
+    );
+  }
+
+  /** Which entries of a pasted list of memories the scope holds already, by position. Stores nothing. */
+  knownMemories(client: Client, scope: string, texts: string[]): number[] {
+    this.userId(client);
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    const existing = this.alreadyIn(scope, texts);
+    return texts.flatMap((t, i) => (existing.has(t.toLowerCase()) ? [i] : []));
+  }
+
+  /**
+   * Memories of ChatGPT or Gemini that the person pasted into the explorer and chose to keep. The assistant wrote
+   * them down, so they stay unconfirmed (FOREIGN) unless the person says that they are true. Like a folder,
+   * they are one row in the dream journal with "Take back", and their vectors come out of the imports' share.
+   */
+  async importMemories(
+    client: Client,
+    input: { scope: string; from: Assistant; entries: ListedMemory[]; confirmed: boolean },
+  ): Promise<{ change: number | null; added: number; skipped: number; waiting: number }> {
+    this.userId(client);
+    if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
+    const now = Date.now();
+    const trust: Trust = input.confirmed ? "user_confirmed" : "tool";
+    // The same list may come again after some of it was forgotten, so its row is never "seen before".
+    const batch = newId();
+    const ids: string[] = [];
+    let change: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const existing = this.alreadyIn(input.scope, input.entries.map((e) => e.text));
+      for (const { text, at } of input.entries) {
+        if (existing.has(text.toLowerCase())) continue;
+        existing.add(text.toLowerCase());
+        const id = newId();
+        this.sql.exec(
+          `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                              origin, importance, updated_at)
+           VALUES (?, 'note', NULL, ?, ?, 'note', ?, ?, ?, ?, NULL, ?, ?, 'import', ?, ?)`,
+          id, input.scope, text, trust, client.id, input.from, input.from === "chatgpt" ? "openai" : "google", at ?? now, now,
+          importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: at ?? now }, now),
+          now,
+        );
+        this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, OUTBOX_IMPORT);
+        ids.push(id);
+      }
+      const skipped = input.entries.length - ids.length;
+      if (ids.length) {
+        change = Number(
+          this.sql
+            .exec(
+              "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, NULL, 'import', '', NULL, ?, NULL, NULL, ?, '[]') RETURNING seq",
+              now, input.scope, JSON.stringify({ import: { name: input.from, from: input.from, files: 1, added: ids.length, skipped } }),
+            )
+            .toArray()[0]!.seq,
+        );
+        // In parts, because "Take back" deletes part by part.
+        for (let i = 0; i < ids.length; i += TAKE_BACK_BATCH) {
+          this.sql.exec(
+            "INSERT INTO imported_files (scope, path, hash, change, ids, at) VALUES (?, ?, ?, ?, ?, ?)",
+            input.scope, input.from, `${batch}:${i}`, change, JSON.stringify(ids.slice(i, i + TAKE_BACK_BATCH)), now,
+          );
+        }
+      }
+      this.audit(client, "notes.import", { scope: input.scope, added: ids.length, skipped, change });
+    });
+    if (ids.length) await this.kick();
+    return { change, added: ids.length, skipped: input.entries.length - ids.length, waiting: this.importsWaiting() };
+  }
+
+  /** Notes of imports that search finds by their words only, until their vectors are made. */
+  private importsWaiting(): number {
+    return this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
   }
 
   async putBlock(
@@ -9177,7 +9251,7 @@ export class MemoryObject extends DurableObject<Env> {
     };
     const d = JSON.parse(String(c.detail)) as {
       before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string; rel?: string;
-      import?: { name: string; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
+      import?: { name: string; from?: Assistant; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
     };
     const question = c.state !== "done";
     const rewrite = c.action === "rewrite" && !question;

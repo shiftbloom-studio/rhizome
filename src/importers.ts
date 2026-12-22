@@ -4,17 +4,24 @@
 //   claude-md   CLAUDE.md and similar instruction files (AGENTS.md, GEMINI.md)
 //   hermes      Hermes Agent MEMORY.md / USER.md, entries separated by a line with "§"
 //   markdown    any other Markdown list or prose
+//   chatgpt     what ChatGPT or Gemini remembers about a person, copied out as text (parseMemoryList)
+//   gemini      the same shapes
 // Each bullet or paragraph becomes one note. A heading is kept as context, so
 // "- run npm test" under "## Testing" becomes "Testing: run npm test".
 
 import { trimEndChars } from "./text";
 
-export type ImportFormat = "claude-md" | "hermes" | "markdown";
-export const IMPORT_FORMATS: ImportFormat[] = ["claude-md", "hermes", "markdown"];
+export type ImportFormat = "claude-md" | "hermes" | "markdown" | Assistant;
+export const IMPORT_FORMATS: ImportFormat[] = ["claude-md", "hermes", "markdown", "chatgpt", "gemini"];
+/** Assistants whose list of saved memories can come in. */
+export type Assistant = "chatgpt" | "gemini";
+export const isAssistant = (v: unknown): v is Assistant => v === "chatgpt" || v === "gemini";
 
 export const MAX_IMPORT_CHARS = 200_000;
 export const MAX_IMPORT_ENTRIES = 500;
-const MAX_ENTRY_CHARS = 2000;
+/** Memories of an assistant shown and saved at once. */
+export const MAX_MEMORIES = 2000;
+export const MAX_ENTRY_CHARS = 2000;
 const MIN_ENTRY_CHARS = 8;
 
 const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/;
@@ -22,8 +29,12 @@ const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/;
 const HEADING = /^(#{1,6})\s(.*)$/;
 const FENCE = /^\s*(```|~~~)/;
 
+/** How far an imported file is believed. What an assistant wrote down about the person is not their word until they confirm it. */
+export const importTrust = (format: ImportFormat) => (isAssistant(format) ? "tool" : format === "hermes" ? "agent_inference" : "user_confirmed");
+
 /** Splits a memory file into note texts, in file order, without duplicates. */
 export function parseMemoryFile(content: string, format: ImportFormat): string[] {
+  if (isAssistant(format)) return parseMemoryList(content.slice(0, MAX_IMPORT_CHARS)).entries.slice(0, MAX_IMPORT_ENTRIES).map((e) => e.text);
   const text = content.replace(/\r\n?/g, "\n").slice(0, MAX_IMPORT_CHARS);
   const entries = format === "hermes" && text.split("\n").some(isHermesSeparator) ? hermesEntries(text) : markdownEntries(text);
   const seen = new Set<string>();
@@ -179,4 +190,88 @@ export function parseFolderFile(path: string, content: string, modified?: number
 
 function plausible(ms: number, now: number): number | null {
   return Number.isFinite(ms) && ms > 0 && ms <= now + 86_400_000 ? ms : null;
+}
+
+// ---------------------------------------------------------------- memories of an assistant
+//
+// Neither ChatGPT nor Gemini has an export for what it remembers (checked 2026-12), so people copy it: the
+// list of saved memories, one per line; the memory summary, which is prose under headings; or the answer to a question for
+// everything saved, usually a code block with "[2025-03-01] - text" lines.
+
+export interface ListedMemory {
+  text: string;
+  /** The day in front of the entry, in ms UTC, or null. */
+  at: number | null;
+  /** The entry was longer than a note of an import may be. */
+  cut?: true;
+}
+export interface MemoryList {
+  entries: ListedMemory[];
+  /** Lines that would not become a note, with the reason. */
+  left: { text: string; why: string }[];
+}
+
+const LIST_MARK = /^(?:[-*+•◦▪‣·–—]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?/;
+const NO_DATE = /^[[(](?:unknown|unknown date|date unknown|no date|undated|n\/a|not available|date not available)[\])]\s*(?:[:|–—-]\s+)?/i;
+const ISO_DAY = /^([[(]?)(\d{4})-(\d\d)-(\d\d)(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?/;
+const DOTTED_DAY = /^([[(]?)(\d{1,2})\.(\d{1,2})\.(\d{4})/;
+const MONTH = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\\.?";
+const MONTH_FIRST = new RegExp(`^([[(]?)${MONTH} (\\d{1,2}),? (\\d{4})`, "i");
+const DAY_FIRST = new RegExp(`^([[(]?)(\\d{1,2})\\.? ${MONTH},? (\\d{4})`, "i");
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** Splits a pasted list of memories into one entry per line, and names every line that is left out. */
+export function parseMemoryList(content: string): MemoryList {
+  const entries: ListedMemory[] = [];
+  const left: MemoryList["left"] = [];
+  const seen = new Set<string>();
+  for (const raw of content.replace(/^\uFEFF/, "").split(/\r\n?|\n|\u2028|\u2029/)) {
+    const line = raw.replace(/[\s\p{Cc}]+/gu, " ").trim();
+    // Blank lines, rulers and the fences of a code block hold nothing to name.
+    if (!/[\p{L}\p{N}]/u.test(line) || FENCE.test(line)) continue;
+    if (isListHeading(line)) {
+      left.push({ text: line, why: "a heading" });
+      continue;
+    }
+    const { rest, at } = takeDay(line.replace(LIST_MARK, ""));
+    const text = rest.replace(LIST_MARK, "").trim();
+    const key = text.toLowerCase();
+    if (!text) left.push({ text: line, why: "only a date" });
+    else if (text.length < MIN_ENTRY_CHARS) left.push({ text: line, why: "too short" });
+    else if (seen.has(key)) left.push({ text, why: "twice in the list" });
+    else {
+      seen.add(key);
+      entries.push(text.length > MAX_ENTRY_CHARS ? { text: `${text.slice(0, MAX_ENTRY_CHARS - 1).toWellFormed()}…`, at, cut: true } : { text: text.toWellFormed(), at });
+    }
+  }
+  return { entries, left };
+}
+
+/** "## Work", "**Work**" or "Work:" on a line of its own. */
+function isListHeading(line: string): boolean {
+  if (HEADING.test(line)) return true;
+  if (line.length > 80 || LIST_MARK.test(line)) return false;
+  return line.endsWith(":") || /^\*\*[^*]+\*\*:?$/.test(line);
+}
+
+/**
+ * Takes a day off the front of an entry. It has to stand in brackets or before a separator: in
+ * "2025-03-01 is the wedding day" it belongs to the sentence. "03/04/2025" stays too, since it names two days.
+ */
+function takeDay(line: string): { rest: string; at: number | null } {
+  const none = NO_DATE.exec(line);
+  if (none) return { rest: line.slice(none[0].length), at: null };
+  let m: RegExpExecArray | null;
+  let ymd: [number, number, number];
+  if ((m = ISO_DAY.exec(line))) ymd = [Number(m[2]), Number(m[3]), Number(m[4])];
+  else if ((m = DOTTED_DAY.exec(line))) ymd = [Number(m[4]), Number(m[3]), Number(m[2])];
+  else if ((m = MONTH_FIRST.exec(line))) ymd = [Number(m[4]), MONTHS.indexOf(m[2]!.toLowerCase()) + 1, Number(m[3])];
+  else if ((m = DAY_FIRST.exec(line))) ymd = [Number(m[4]), MONTHS.indexOf(m[3]!.toLowerCase()) + 1, Number(m[2])];
+  else return { rest: line, at: null };
+  const rest = line.slice(m[0].length);
+  const end = m[1] ? /^[\])]\s*(?:[:|–—-]\s+)?/.exec(rest) : /^\s*(?:[:|–—-]\s+|$)/.exec(rest);
+  const at = Date.UTC(ymd[0], ymd[1] - 1, ymd[2]);
+  const real = new Date(at).toISOString().startsWith(`${String(ymd[0]).padStart(4, "0")}-${String(ymd[1]).padStart(2, "0")}-${String(ymd[2]).padStart(2, "0")}`);
+  if (!end || !real) return { rest: line, at: null };
+  return { rest: rest.slice(end[0].length), at: plausible(at, Date.now()) };
 }

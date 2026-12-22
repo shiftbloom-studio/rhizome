@@ -6,7 +6,7 @@
 // the bearer token (API key or OAuth access token) belongs to.
 
 import type { DeletionNotice } from "./receipts";
-import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
+import { IMPORT_FORMATS, importTrust, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import type { AtomError, MemoryItem, NoteKind, RecordAtomsInput, RecordAtomsResult, Trust } from "./memory-object";
 import { MAX_REASONS, NOTE_KINDS } from "./memory-object";
 import { agentScope, can, isValidSlug, recallScopes, type Client } from "./scopes";
@@ -221,7 +221,7 @@ export const TOOLS = [
   {
     name: "import_memory_file",
     title: "Import a memory file",
-    description: "Imports a CLAUDE.md, AGENTS.md, Hermes MEMORY.md or USER.md, or any Markdown notes file. Each bullet or paragraph becomes one note; notes that already exist are skipped.",
+    description: "Imports a CLAUDE.md, AGENTS.md, Hermes MEMORY.md or USER.md, any Markdown notes file, or the list of memories copied out of ChatGPT or Gemini (format chatgpt or gemini; those notes count as unconfirmed until the person confirms them). Each bullet or paragraph becomes one note; notes that already exist are skipped.",
     inputSchema: {
       type: "object",
       properties: {
@@ -671,7 +671,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       const res = await memory.importNotes(client, {
         scope,
         notes,
-        trust: format === "hermes" ? "agent_inference" : "user_confirmed",
+        trust: importTrust(format),
         source: str(args.file_name, "file_name", 200) ?? format,
         track: track(args),
       });

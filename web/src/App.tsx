@@ -27,6 +27,7 @@ import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
 import { KeepBookmark } from "./Keep";
 import { FirstVisit, isBlank } from "./FirstVisit";
+import { MemoryPaste } from "./MemoryPaste";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import { paperHash } from "./paper";
@@ -114,8 +115,8 @@ export function App() {
   const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  // What the person dropped or picked, waiting to be brought in (FolderImport). Without files: the panel to pick them in.
-  const [importing, setImporting] = useState<{ name: string; files: Picked[] } | null>(null);
+  // What the person dropped or picked, waiting to be brought in (FolderImport). Without files: the panel to pick them in, or with `paste` the one for an assistant's memories.
+  const [importing, setImporting] = useState<{ name: string; files: Picked[]; paste?: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [view, setView] = useState<View>(opened.view ?? savedView);
   const [depth, setDepth] = useState(opened.depth ?? 0);
@@ -468,7 +469,7 @@ export function App() {
     setSelected(null);
     setResult(null);
   };
-  const openFolder = (picked: { name: string; files: Picked[] }) => {
+  const openFolder = (picked: { name: string; files: Picked[]; paste?: boolean }) => {
     setImporting(picked);
     setChecking(null);
     setJournal(null);
@@ -624,6 +625,7 @@ export function App() {
           sharing={me.sharing && <Sharing scopes={[]} onOpenNote={setSelected} />}
           foot={<Footer signOut={me.signOut} account={me.account} />}
           onFiles={() => openFolder({ name: "", files: [] })}
+          onPaste={() => openFolder({ name: "", files: [], paste: true })}
           onFilled={(says) => { if (says) setNotice(says); void load(); }}
           onSkip={() => setSkipped(true)}
           reducedMotion={reducedMotion}
@@ -700,7 +702,7 @@ export function App() {
           {toRead !== undefined && <button className="btn ghost narrow" onClick={() => window.location.assign(paperHash(toRead))}>Read a project</button>}
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           {me.orders && <button className="btn ghost narrow" onClick={toggleRules}>Rules for agents</button>}
-          <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page.">Bring in files</button>
+          <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page, or paste what ChatGPT or Gemini remembers.">Bring in files</button>
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label" title={me.email}>{me.email}</span>
@@ -878,12 +880,16 @@ export function App() {
         </section>
       )}
 
-      {importing && !selected && !result && !journal && !asking && (
+      {importing?.paste && !selected && !result && !journal && !asking && (
+        <MemoryPaste scopes={me.scopes ?? []} onClose={() => setImporting(null)} onDone={(added) => { if (added) void load(); }} />
+      )}
+      {importing && !importing.paste && !selected && !result && !journal && !asking && (
         <FolderImport
           key={importing.name + importing.files.length}
           name={importing.name}
           files={importing.files}
           onPick={openFolder}
+          onPaste={() => openFolder({ name: "", files: [], paste: true })}
           onClose={() => setImporting(null)}
           onDone={(added) => {
             if (added) void load();

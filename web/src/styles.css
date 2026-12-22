@@ -279,6 +279,30 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .folder-import .field { display: grid; gap: 4px; margin: 12px 0; }
 .folder-import .field input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbf8f6; }
 .folder-import .foot-line { display: flex; gap: 8px; }
+.memory-paste :is(form, fieldset) { margin: 0; padding: 0; border: 0; }
+.memory-paste fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
+.memory-paste fieldset label { padding: 6px 0; cursor: pointer; }
+.memory-paste p { font-size: 14px; line-height: 1.5; outline: none; }
+.memory-paste .finds { font-size: 16px; font-weight: 500; }
+.memory-paste .field :is(textarea, select) { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid var(--ink40); border-radius: 10px; background: #fff; }
+.memory-paste textarea { resize: vertical; line-height: 1.5; }
+.memory-paste .again { padding: 0; border: 0; background: none; color: var(--root); font: inherit; text-decoration: underline; cursor: pointer; }
+.memory-paste input:is([type="checkbox"], [type="radio"]) { accent-color: var(--root); }
+.memory-paste :is(button, input, textarea, select, summary):focus-visible { outline: 2px solid var(--root); outline-offset: 2px; }
+.would-keep { margin: 12px 0; padding: 0; list-style: none; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.45; }
+.would-keep li { border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 44px; }
+.would-keep label, .memory-paste .true { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 10px; padding: 11px 0; cursor: pointer; }
+.would-keep label:has(input:not(:checked)) span { color: var(--ink60); text-decoration: line-through; }
+.would-keep span { overflow-wrap: anywhere; }
+.would-keep small { grid-column: 2; color: var(--ink60); }
+.memory-paste input[type="checkbox"] { width: 16px; height: 16px; margin: 2px 0 0; }
+.memory-paste details { margin: 8px 0; font-size: 14px; }
+.memory-paste summary { padding: 6px 0; cursor: pointer; }
+.memory-paste details .left-out { margin: 4px 0 12px; max-height: none; }
+/* The decision stays in reach under a list of any length. */
+.memory-paste .decide { position: sticky; bottom: -20px; margin: 8px -22px -20px; padding: 4px 22px 20px; background: #fff; border-top: 1px solid var(--line); }
+.memory-paste .true { font-size: 14px; font-weight: 500; }
+.memory-paste .true small { display: block; margin-top: 4px; color: var(--ink60); font-size: 13px; font-weight: 400; }
 .left-out { margin: 12px 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; line-height: 1.45; max-height: 40vh; overflow-y: auto; }
 .left-out b { font-weight: 500; overflow-wrap: anywhere; }
 
