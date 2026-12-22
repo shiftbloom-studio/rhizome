@@ -158,6 +158,9 @@ describe("notes dreaming merged", () => {
     db.prepare("UPDATE items SET topic = 'en_w' WHERE id = ?").run(a.note);
     db.prepare("UPDATE map_cells SET top = '[\"Doctor Weber\"]' WHERE topic = 'en_w'").run();
     db.prepare("INSERT INTO dream_changes (at, action, note, scope, reason, detail, refs, state) VALUES (?, 'rewrite', ?, 'profile', 'Unclear.', '{\"content\":\"Doctor Weber keeps the card.\"}', ?, 'declined')").run(now, a.note, JSON.stringify([a.note]));
+    const about = db.prepare("INSERT INTO dream_changes (at, action, note, scope, reason, detail, refs, state) VALUES (?, ?, ?, 'profile', ?, ?, ?, ?)");
+    about.run(now, "reason", a.note, null, "{}", JSON.stringify([a.note]), "asked");
+    about.run(now, "missing", a.note, "Fine as it is.", '{"kind":"why"}', JSON.stringify([a.note]), "dismissed");
     reword(a.note, "The user keeps the vaccination card at the practice.", "It did not say what Doctor Weber keeps.");
     // The next summary keeps what the first one said, and is written after the new wording.
     rollUp([a.note, c.note], "A cat, and the card is at Doctor Weber's.", [summary]);
@@ -172,6 +175,11 @@ describe("notes dreaming merged", () => {
     await background();
     expect(holding("Weber")).toEqual([]);
     expect([status(a.note), status(c.note)]).toEqual(["active", "active"]);
+    // What is open or settled about the note itself stays with it.
+    expect(all("SELECT action, reason, state FROM dream_changes WHERE action IN ('reason', 'missing') ORDER BY action")).toEqual([
+      { action: "missing", reason: "Fine as it is.", state: "dismissed" },
+      { action: "reason", reason: null, state: "asked" },
+    ]);
     expect(await recall("vaccination card")).toContain("The user keeps the vaccination card at the practice.");
     expect(await mo.chainVerify(client)).toMatchObject({ ok: true });
   });

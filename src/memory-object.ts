@@ -4746,7 +4746,7 @@ export class MemoryObject extends DurableObject<Env> {
   private dropThoughts(): void {
     this.forgets++;
     this.sql.exec("DELETE FROM thoughts WHERE class != 'exam'");
-    // The error about an answer that could not be read quotes its first words.
+    // An error from before parseJsonObject left them out can quote the first words of an answer.
     this.sql.exec("UPDATE jobs SET last_error = 'Error: model output invalid' WHERE last_error LIKE '%model output invalid%'");
     // Jobs that waited for an answer ask again. A stuck job (see `unusable`) stays where it is:
     // it has no thought, and only another model or version lets it out.
@@ -7750,7 +7750,8 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropJournalOf(r);
     }
     this.settleReasons(reasons, now);
-    const names = "at <= ? AND EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value = ?)";
+    // A question about the reasons of a decision and a finding the person set aside are about the note, not its wording.
+    const names = "action NOT IN ('reason', 'missing') AND at <= ? AND EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value = ?)";
     this.sql.exec(`DELETE FROM dream_changes WHERE state != 'done' AND ${names}`, w.until, w.note);
     this.sql.exec(`UPDATE dream_changes SET reason = NULL, detail = json_remove(detail, '$.reworded') WHERE ${names}`, w.until, w.note);
     const texts = this.sql

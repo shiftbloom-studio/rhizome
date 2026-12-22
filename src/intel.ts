@@ -238,7 +238,13 @@ export function parseJsonObject(text: string): unknown {
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("no JSON object in model output");
-  return JSON.parse(cleaned.slice(start, end + 1));
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch (err) {
+    // The parser's message quotes the answer, which can hold memory text, and errors go to the log and to `jobs.last_error`.
+    const at = /at position \d+/.exec(String(err))?.[0];
+    throw new Error(`model output is not valid JSON${at ? ` ${at}` : ""}`);
+  }
 }
 
 /** Validates and normalises an extraction. Invalid facts are dropped, not repaired. */
