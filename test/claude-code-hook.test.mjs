@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // The Claude Code hook runs on other people's machines after every session: what it masks, whose
 // words it lets an atom claim, and that it neither waits nor fails when rhizome is not there.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -161,4 +162,69 @@ describe("starting Claude Code", () => {
     expect(failed).toContain("exited with 1: Sign in first");
     expect(failed).not.toContain("hunter22");
   });
+});
+
+describe.skipIf(process.platform === "win32")("a short decision", () => {
+  const row = (role, content) => JSON.stringify({ type: role, message: { role, content } }) + "\n";
+  const decision = row("user", "No. We stay on plain JavaScript.") + row("assistant", "Understood.");
+
+  /** A rhizome that takes atoms, a Claude that answers one and writes down what it was asked. */
+  async function machine(run) {
+    const home = mkdtempSync(join(tmpdir(), "hook-"));
+    const [transcript, claude, asked] = ["s.jsonl", "claude", "asked"].map((name) => join(home, name));
+    writeFileSync(asked, "");
+    writeFileSync(claude, `#!${process.execPath}
+      require("fs").appendFileSync(${JSON.stringify(asked)}, "CALL " + require("fs").readFileSync(0, "utf8"));
+      console.log(JSON.stringify({ structured_output: { atoms: [{ claim: "The user stays on JavaScript.", mode: "decision" }] } }));`, { mode: 0o755 });
+    const got = [];
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      if (req.url.startsWith("/v1/memory/") && req.method === "POST") got.push([req.url.split("/").at(-1), JSON.parse(body)]);
+      const tools = [{ name: "record", inputSchema: { properties: { atoms: { items: { properties: { claim: {} } } } } } }];
+      res.end(JSON.stringify(req.url === "/mcp" ? { result: { tools } } : req.url.endsWith("/me") ? { agent: "claude" } : { id: `ep${got.length}` }));
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const fire = (event, save, text = "") => {
+      appendFileSync(transcript, text);
+      const env = { PATH: process.env.PATH, HOME: home, RHIZOME_URL: `http://127.0.0.1:${server.address().port}`, RHIZOME_KEY: "x", RHIZOME_CLAUDE: claude };
+      env.RHIZOME_HOOK_JOB = JSON.stringify({ event, save, session: "s", transcript, cwd: home });
+      mkdirSync(join(home, ".claude", "rhizome-hook"), { recursive: true });
+      return new Promise((done) => execFile(process.execPath, ["hooks/claude-code/scripts/rhizome-hook.mjs"], { env }, done));
+    };
+    try {
+      await run({ fire, got, calls: () => readFileSync(asked, "utf8").split("CALL ").slice(1) });
+    } finally {
+      server.close();
+    }
+  }
+
+  it("waits at compaction and is read when the session ends, with one call", () =>
+    machine(async ({ fire, got, calls }) => {
+      await fire("PreCompact", false, decision);
+      expect([got, calls()]).toEqual([[], []]);
+      await fire("SessionEnd", true);
+      expect(calls()).toHaveLength(1);
+      expect(got.map(([to, body]) => [to, body.transcript.messages.length])).toEqual([["atoms", 2]]);
+      // Resumed and closed again without a word.
+      await fire("SessionEnd", true);
+      expect(calls()).toHaveLength(1);
+      expect(got).toHaveLength(1);
+    }));
+
+  it("is saved after its turn, read once with what follows and sent only once", () =>
+    machine(async ({ fire, got, calls }) => {
+      await fire("Stop", true, decision);
+      expect([got.map(([to]) => to), calls()]).toEqual([["episodes"], []]);
+      await fire("Stop", true, row("user", `Next: ${"x".repeat(600)}`) + row("assistant", "Done."));
+      expect(calls()).toHaveLength(1);
+      expect(calls()[0]).toContain("plain JavaScript");
+      expect(JSON.stringify(got[1])).not.toContain("plain JavaScript.");
+      await fire("Stop", true, decision);
+      await fire("SessionEnd", true);
+      expect(calls()).toHaveLength(2);
+      expect(got.map(([to]) => to)).toEqual(["episodes", "atoms", "episodes", "atoms"]);
+      expect(got[3][1]).toMatchObject({ atoms: [{ links: [{ to: "ep3", rel: "source" }] }] });
+      expect(got[3][1].transcript).toBeUndefined();
+    }), 20_000);
 });

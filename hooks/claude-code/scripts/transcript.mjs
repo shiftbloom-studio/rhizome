@@ -53,6 +53,7 @@ function readFrom(path, state) {
 /**
  * Everything after `state`. `turns` are messages ({role, content, end}) and tool lines
  * ({tool, ok, end}) in order; `end` is the offset behind each, so a run can stop in between.
+ * `start` is where the reading began.
  */
 export function readTranscript(path, state = {}) {
   const { from, buf } = readFrom(path, state);
@@ -95,7 +96,7 @@ export function readTranscript(path, state = {}) {
       }
     }
   }
-  return { turns, toolCalls, model, end };
+  return { turns, toolCalls, model, start: from, end };
 }
 
 /** The messages alone, neighbours of one role merged, as rhizome stores them. */

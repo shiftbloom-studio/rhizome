@@ -151,7 +151,7 @@ const flat = (s) => s.normalize("NFKC").replace(/\s+/g, " ").toLowerCase().trim(
 const within = (text, words) => words !== "" && ` ${text.replace(/[^\p{L}\p{N}]+/gu, " ")} `.includes(` ${words.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `);
 
 /** What the person typed themselves, without what they pasted. */
-const typed = (s) => s.replace(/<pasted_content id="(\w+)"[^>]*>[\s\S]*?(?:<\/pasted_content id="\1">|$)/g, "\n").replace(/<pasted_content(?! id=)[^>]*>[\s\S]*?(?:<\/pasted_content>|$)/g, "\n");
+export const typed = (s) => s.replace(/<pasted_content id="(\w+)"[^>]*>[\s\S]*?(?:<\/pasted_content id="\1">|$)/g, "\n").replace(/<pasted_content(?! id=)[^>]*>[\s\S]*?(?:<\/pasted_content>|$)/g, "\n");
 
 /**
  * What of the answer may be sent. Drops atoms that hold a credential, atoms said to be the
