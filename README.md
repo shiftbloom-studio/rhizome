@@ -318,7 +318,7 @@ Every admin call that passes authentication is logged: who made it (the named ad
 
 ### Deleting everything about something
 
-`scripts/forget.mjs` deletes everything about a name, some words, a project, a conversation, an agent or a stretch of time in one person's memory. It shows a dry run first, deletes exactly that list and saves a receipt. It works with an instance on Cloudflare and on your own server. [docs/deletion.md](docs/deletion.md) has the filters, the API and what a deletion does not reach. `FORGET_EQUAL` says whether a forget also takes the same words from another source.
+`scripts/forget.mjs` deletes everything about a name, some words, a project, a conversation, an agent or a stretch of time in one person's memory. It shows a dry run first, deletes exactly that list and saves a receipt. It works with an instance on Cloudflare and on your own server. People can do the same for their own memory in the explorer, with "Delete everything about something". [docs/deletion.md](docs/deletion.md) has the filters, the API and what a deletion does not reach. `FORGET_EQUAL` says whether a forget also takes the same words from another source.
 
 | Method | Path | What it does |
 | --- | --- | --- |

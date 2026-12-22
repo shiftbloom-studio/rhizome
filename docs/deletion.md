@@ -23,6 +23,17 @@ With `delete` the signed-in person and an admin reach the whole memory. The key 
 - It does not reach past a [wall](../README.md), nor into another project that is open to a colleague at that moment. What stays there and is readable for the key is named in `still`.
 - When there are scopes the key may not read, the answer says `unchecked: true`. It does not say how much is there, because that would tell the agent something about a scope that is closed to it. The number is in the activity log, as `left`.
 
+## In the explorer
+
+The link "Delete everything about something" at the end of the side panel opens a page of its own, at `#delete`. The words you type there stay out of the address.
+
+1. Pick a name, exact words or a whole project, and narrow it to a scope or some days (both days included) when you need to.
+2. Read the list: what would go, what would stay and why, and what looks related. Tick what belongs to it and make a new list.
+3. Type the words again to delete exactly this list. When something on it changed in between, nothing is deleted.
+4. Save the receipt. The page cannot find it again later.
+
+A large deletion goes in rounds, each with a list, a confirmation and a receipt of its own. When the connection breaks off, the page asks whether the round went through, and asking deletes nothing. To select by agent, provider, connection or conversation, use the script or the API.
+
 ## With the script
 
 `scripts/forget.mjs` needs Node and nothing else. It talks to the API, so it works the same for an instance on Cloudflare and on your own server, from any machine.
