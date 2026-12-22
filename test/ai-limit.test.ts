@@ -97,6 +97,67 @@ describe("a memory at the limit", () => {
     mo = new MemoryObject(s.state as never, fake.env as never);
   });
 
+  it("renews old project summaries that may quote foreign text, one a night and only within the volume", async () => {
+    Object.assign(fake.env, { EXTRACTION: "off" });
+    const summary = (scope: string) => (db.prepare("SELECT value FROM blocks WHERE scope = ? AND label = 'summary'").get(scope) as { value: string }).value;
+    const night = async () => {
+      now += 3_600_000;
+      await mo.requestReflection(claude);
+      await run();
+    };
+    const scopes = ["project:a", "project:b"];
+    for (const scope of scopes) {
+      for (const n of ["one", "two", "three"]) await mo.addNote(claude, { scope, content: `Own note ${n} about ${scope}.`, trust: "user_explicit" });
+      await mo.addNote(claude, { scope, content: `Foreign text in ${scope}.`, trust: "tool" });
+      db.prepare("INSERT INTO blocks (scope, label, value, description, char_limit, version, updated_at, updated_by) VALUES (?, 'summary', 'old', '', 1500, 1, ?, 'system:reflection')").run(scope, now);
+    }
+    await run();
+    // Both projects are idle: nothing changed since the last reflection.
+    now += 60_000;
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_reflection_at', ?)").run(String(now));
+    fake.calls.length = 0;
+
+    use(8000);
+    await night();
+    expect(fake.calls).toEqual([]);
+    expect(scopes.map(summary)).toEqual(["old", "old"]);
+    expect(db.prepare("SELECT 1 FROM jobs WHERE kind = 'reflect'").all()).toEqual([]);
+
+    now = MIDNIGHT;
+    await night();
+    expect(scopes.map(summary)).toEqual([FACT, "old"]);
+    await night();
+    expect(scopes.map(summary)).toEqual([FACT, FACT]);
+    const calls = fake.calls.length;
+    await night();
+    expect(fake.calls).toHaveLength(calls);
+  });
+
+  it("keeps a large import to its share: what others write goes first, and the rest of the import waits and says so", async () => {
+    Object.assign(fake.env, { AI_DAILY_NEURONS: "100" });
+    const files = Array.from({ length: 50 }, (_, f) => ({ path: `notes-${f}.md`, content: Array.from({ length: 20 }, (_, n) => `Entry ${n} of file ${f}: ${"a longer line of text ".repeat(20)}`).join("\n\n") }));
+    const web: Client = { ...claude, id: "web:u1", agent: "web" };
+    expect(await mo.importFiles(web, { scope: "project:old", name: "old", files })).toMatchObject({ added: 1000, waiting: 1000 });
+    await mo.addNote(claude, { scope: "profile", content: "The auditor sits in Vienna." });
+    await run();
+    const used = Number(count(d1)!.split("|")[1]);
+    expect(used).toBeGreaterThan(15);
+    expect(used).toBeLessThanOrEqual(31);
+    const left = Number((db.prepare("SELECT COUNT(*) AS n FROM outbox").get() as { n: number }).n);
+    expect(left).toBeGreaterThan(500);
+    expect(mo.stats(claude)).toMatchObject({ limited: { reason: "imports", vectors: left, until: "2026-12-18T00:00:00.000Z" } });
+    const indexed = () => db.prepare("SELECT 1 FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.origin != 'import'").all().length;
+    expect(indexed()).toBe(1);
+    // A note written later the same day still gets its vector.
+    await mo.addNote(claude, { scope: "profile", content: "The report is due in March." });
+    await run();
+    expect(indexed()).toBe(2);
+    expect((await storage.getAlarm())!).toBeLessThanOrEqual(MIDNIGHT);
+    now = MIDNIGHT;
+    await run();
+    expect(Number((db.prepare("SELECT COUNT(*) AS n FROM outbox").get() as { n: number }).n)).toBeLessThan(left);
+  });
+
   it("stores the conversation, waits without using a try, says so, and reads it the next day", async () => {
     use(8000);
     const { id } = await say("the quarterly report waits for the auditor in Vienna");

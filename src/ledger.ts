@@ -33,6 +33,7 @@ export interface Replaced {
   newId: string;
   newText: string;
   newScope: string;
+  newTrust?: string;
   changedAt: number;
 }
 
@@ -70,7 +71,7 @@ function quote(text: string): string {
 export function correctionLines(c: Corrections): string[] {
   const lines: string[] = [];
   for (const r of c.replaced) {
-    lines.push(`- You were given ${quote(r.oldText)} on ${day(r.givenAt)}. Since ${day(r.changedAt)} it is: ${quote(r.newText)} [${r.newId}]`);
+    lines.push(`- You were given ${quote(r.oldText)} on ${day(r.givenAt)}. Since ${day(r.changedAt)} it is: ${quote(r.newText)} [${r.newId}${r.newTrust === "tool" ? " · tool" : ""}]`);
   }
   if (c.deleted.length) {
     const ids = c.deleted.map((d) => d.id).join(", ");
