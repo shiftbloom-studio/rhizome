@@ -125,6 +125,8 @@ export interface Me {
   account?: string | null;
   stats?: Stats;
   scopes?: string[];
+  /** Projects can be shared here (docs/sharing.md). */
+  sharing?: boolean;
 }
 
 export interface MemoryItem {
@@ -166,6 +168,11 @@ export interface Neighbour {
   scope: string | null;
   status: string | null;
   trust: string | null;
+  /** When the two were connected. */
+  at?: string;
+  /** The reader's own notes only: whose hand the other note is in, and the agent that wrote it down. */
+  saidBy?: MemoryItem["saidBy"];
+  agent?: string;
 }
 
 /** One connector that was given a memory (only with the ledger on). */
@@ -216,7 +223,7 @@ export interface Atom {
 
 export type Detail =
   | { type: "atom"; atom: Atom; deliveredTo?: Delivery[] }
-  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[] }
+  | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[] }
   | {
       type: "episode";
       episode: { id: string; scope: string; agent: string; provider: string; model: string | null; tEvent: string; chars: number; messages: { role: string; content: string }[] | null; text: string | null };
@@ -323,6 +330,11 @@ export interface DreamChange {
   /** Changed reasons only: the text of the decision (`note`), and the id of the reason as it was (its text is `before`). Without `was` the reason was forgotten. */
   decision?: string | null;
   was?: string;
+  /** Answered with other words: the id and the text of the new decision. */
+  made?: string;
+  revised?: string | null;
+  /** Answered questions: when. */
+  answered_at?: string;
   /** A question the person can still answer here. */
   can_answer?: boolean;
 }

@@ -11,7 +11,7 @@
 // Nothing here writes: reading as a guest must not change the holder's memory. The one audit row per read
 // is written by MemoryObject.guestRead.
 
-import { buildingCell, cellNotes, mapCells, scopeCell, topicCell, type MapCell } from "./map";
+import { buildingCell, cellNotes, decodeCursor, encodeCursor, mapCells, scopeCell, topicCell, type MapCell } from "./map";
 import { ftsQuery } from "./text";
 
 export type GuestRequest =
@@ -181,15 +181,80 @@ export function guestOverview(sql: SqlStorage, view: View, opts: { loops: boolea
   };
 }
 
+interface ListRow {
+  id: string;
+  label: string;
+  kind: string;
+  trust: string;
+  status: string;
+  agent: string;
+  provider: string;
+  t: string | null;
+}
+
+/** Each listed note with its place on the map and, when somebody else than the holder wrote it, that person's name. */
+function listed(sql: SqlStorage, notes: ListRow[]) {
+  const more = new Map(
+    sql
+      .exec("SELECT i.id, i.topic, p.name FROM items i LEFT JOIN people p ON p.id = i.author WHERE i.id IN (SELECT value FROM json_each(?))", JSON.stringify(notes.map((n) => n.id)))
+      .toArray()
+      .map((r) => [String(r.id), r]),
+  );
+  return notes.map((n) => ({
+    id: n.id, label: n.label, kind: n.kind, trust: n.trust, status: n.status, agent: n.agent, provider: n.provider, t: n.t,
+    topic: text(more.get(n.id)?.topic), author: text(more.get(n.id)?.name),
+  }));
+}
+
+const LIST_PAGE = 500;
+
+/** The whole project page by page, newest first. */
+function projectNotes(sql: SqlStorage, view: View, req: { cursor?: string; limit?: number }) {
+  const limit = Math.min(Math.max(Math.floor(req.limit ?? 200), 1), LIST_PAGE);
+  const after = decodeCursor(req.cursor);
+  const rows = sql
+    .exec(
+      `SELECT id, content, note_kind, trust, status, agent, provider, t_event FROM items
+       WHERE kind = 'note' AND scope = ?1 AND status != 'archived' AND id NOT IN (SELECT value FROM json_each(?2))
+         AND (?3 IS NULL OR t_event < ?3 OR (t_event = ?3 AND id < ?4))
+       ORDER BY t_event DESC, id DESC LIMIT ?5`,
+      view.scope, JSON.stringify(view.hidden), after?.t ?? null, after?.id ?? "", limit + 1,
+    )
+    .toArray();
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return { cell: scopeCell(view.scope), notes: page.map(row), next: rows.length > limit && last ? encodeCursor({ t: Number(last.t_event), id: String(last.id) }) : null };
+}
+
+const row = (n: Row): ListRow => ({
+  id: String(n.id), label: String(n.content).slice(0, LABEL), kind: text(n.note_kind) ?? "note", trust: String(n.trust), status: String(n.status),
+  agent: String(n.agent), provider: String(n.provider), t: iso(n.t_event),
+});
+
 export function guestNotes(sql: SqlStorage, view: View, req: { cell: string; cursor?: string; limit?: number }) {
   const limit = Number.isFinite(req.limit) ? req.limit : undefined;
-  const page = cellNotes(sql, req.cell, [view.scope], { cursor: req.cursor, limit, hidden: view.hidden });
+  const page = req.cell === scopeCell(view.scope)
+    ? projectNotes(sql, view, { cursor: req.cursor, limit })
+    : cellNotes(sql, req.cell, [view.scope], { cursor: req.cursor, limit, hidden: view.hidden });
   // A cell with nothing to show is answered like one that does not exist: it may hold hidden notes only.
   if (!page || (!page.notes.length && !req.cursor)) return null;
+  return { cell: page.cell, notes: listed(sql, page.notes), next: page.next };
+}
+
+/** What stays closed when this project is shared, as counts, for the holder only. */
+export function keptPrivate(sql: SqlStorage, view: View) {
+  const n = (q: string, ...args: SqlStorageValue[]) => Number(sql.exec(q, ...args).one().n);
+  const notes = "SELECT COUNT(*) AS n FROM items WHERE kind = 'note' AND status != 'archived'";
   return {
-    cell: page.cell,
-    notes: page.notes.map((n) => ({ id: n.id, label: n.label, kind: n.kind, trust: n.trust, status: n.status, agent: n.agent, provider: n.provider, t: n.t })),
-    next: page.next,
+    profile: n(`${notes} AND scope = 'profile'`),
+    agents: n(`${notes} AND scope LIKE 'agent:%'`),
+    projects: sql
+      .exec("SELECT scope, COUNT(*) AS n FROM items WHERE kind = 'note' AND status != 'archived' AND scope LIKE 'project:%' AND scope != ? GROUP BY scope ORDER BY scope", view.scope)
+      .toArray()
+      .map((r) => ({ scope: String(r.scope), notes: Number(r.n) })),
+    conversations: n("SELECT COUNT(*) AS n FROM episodes WHERE scope = ?", view.scope),
+    held: n(`${notes} AND scope = ? AND id IN (SELECT value FROM json_each(?))`, view.scope, JSON.stringify(view.hidden)),
+    archived: n("SELECT COUNT(*) AS n FROM items WHERE kind = 'note' AND status = 'archived' AND scope = ?", view.scope),
   };
 }
 
@@ -223,19 +288,14 @@ export function guestSearch(sql: SqlStorage, view: View, req: { query: string; l
   const match = ftsQuery(req.query.slice(0, MAX_GUEST_QUERY));
   if (!match) return { notes: [] };
   const limit = Math.min(Math.max(Math.floor(Number.isFinite(req.limit) ? req.limit! : 20), 1), 50);
-  return {
-    notes: sql
-      .exec(
-        `SELECT i.id, i.content, i.note_kind, i.trust, i.status, i.agent, i.provider, i.t_event FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
-         WHERE items_fts MATCH ? AND i.kind = 'note' AND i.scope = ? AND i.status IN ('active', 'disputed')
-           AND i.id NOT IN (SELECT value FROM json_each(?))
-         ORDER BY bm25(items_fts), i.id LIMIT ?`,
-        match, view.scope, JSON.stringify(view.hidden), limit,
-      )
-      .toArray()
-      .map((n) => ({
-        id: String(n.id), label: String(n.content).slice(0, LABEL), kind: text(n.note_kind) ?? "note", trust: String(n.trust), status: String(n.status),
-        agent: String(n.agent), provider: String(n.provider), t: iso(n.t_event),
-      })),
-  };
+  const found = sql
+    .exec(
+      `SELECT i.id, i.content, i.note_kind, i.trust, i.status, i.agent, i.provider, i.t_event FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
+       WHERE items_fts MATCH ? AND i.kind = 'note' AND i.scope = ? AND i.status IN ('active', 'disputed')
+         AND i.id NOT IN (SELECT value FROM json_each(?))
+       ORDER BY bm25(items_fts), i.id LIMIT ?`,
+      match, view.scope, JSON.stringify(view.hidden), limit,
+    )
+    .toArray();
+  return { notes: listed(sql, found.map(row)) };
 }

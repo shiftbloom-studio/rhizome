@@ -137,6 +137,12 @@ describe("what a colleague can read", () => {
     for (const c of cells.filter((x) => x.level === "topic")) listed.push(...(await get(as("ben", `/shared/${id}/notes?cell=${encodeURIComponent(c.id)}`))).notes.map((n: { id: string }) => n.id));
     expect(listed.sort()).toEqual([ids.invoice, ids.dunning].sort());
 
+    // The whole project in one list, in pages.
+    const first = await get(as("ben", `/shared/${id}/notes?cell=s/project:billing&limit=1`));
+    const second = await get(as("ben", `/shared/${id}/notes?cell=s/project:billing&limit=1&cursor=${first.next}`));
+    expect([...first.notes, ...second.notes].map((n: { id: string }) => n.id).sort()).toEqual([ids.invoice, ids.dunning].sort());
+    expect(second.next).toBeNull();
+
     const note = await get(as("ben", `/shared/${id}/note?id=${ids.invoice}`));
     expect(note).toMatchObject({ content: "Invoices go out on the first of the month.", author: null, fromConversation: true });
     expect(note.links.map((l: { id: string }) => l.id)).toEqual([ids.dunning]);
@@ -148,7 +154,7 @@ describe("what a colleague can read", () => {
       expect(r.status, name).toBe(404);
       seen.push(await r.text());
     }
-    for (const cell of ["s/project:billing", "s/profile", "t/profile/~", "b/profile/~/fact", "t/project:hiring/~", "t/agent:claude/~"]) {
+    for (const cell of ["s/profile", "s/project:hiring", "t/profile/~", "b/profile/~/fact", "t/project:hiring/~", "t/agent:claude/~"]) {
       expect((await as("ben", `/shared/${id}/notes?cell=${encodeURIComponent(cell)}`)).status, cell).toBe(404);
     }
     // A cell that holds hidden notes only looks like one that does not exist.
@@ -255,6 +261,41 @@ describe("what a colleague can read", () => {
     expect(await (await as("ana", "/activity")).text()).not.toContain("guest.note");
     expect(await (await as("ana", "/audit/export")).text()).toContain("guest.search");
     expect((await mo().chainVerify(web)).problems).toEqual([]);
+  });
+});
+
+describe("what the holder sees", () => {
+  it("before sharing: the same notes a colleague will get, and what stays closed as counts", async () => {
+    const LONG = `${"Dunning goes on. ".repeat(20)}The end counts too.`;
+    const long = (await mo().addNote(web, { scope: "project:billing", content: LONG })).id;
+    const r = await as("ana", "/shares/preview?scope=project:billing");
+    const text = await r.text();
+    const p = JSON.parse(text) as { notes: number; list: { id: string; content: string }[]; loops: { content: string }[]; summary: null; kept: unknown };
+    expect(p.list.map((n) => n.id).sort()).toEqual([ids.invoice, ids.dunning, long].sort());
+    expect(p.kept).toEqual({ profile: 1, agents: 1, projects: [{ scope: "project:hiring", notes: 1 }], conversations: 1, held: 4, archived: 1 });
+    expect(text).not.toContain("SECRET");
+    const id = await share();
+    const seen = await json<{ notes: number; loops: unknown; summary: unknown }>(as("ben", `/shared/${id}`));
+    expect({ notes: p.notes, loops: p.loops, summary: p.summary }).toEqual({ notes: seen.notes, loops: seen.loops, summary: seen.summary });
+    expect((await json<{ notes: unknown }>(as("ben", `/shared/${id}/notes?cell=s/project:billing`))).notes).toEqual(p.list.map(({ content: _, ...n }) => n));
+    expect(p.list.find((n) => n.id === long)!.content).toBe(LONG);
+    for (const scope of ["profile", "agent:claude", "project:nowhere", ""]) expect((await as("ana", `/shares/preview?scope=${scope}`)).status, scope).toBe(404);
+    // Somebody else's project is not theirs to preview, shared with them or not.
+    expect((await as("ben", "/shares/preview?scope=project:billing")).status).toBe(404);
+    await expect(mo().sharePreview(agent, "project:billing")).rejects.toThrow(/only the person/);
+  });
+
+  it("the name behind an address, and afterwards what was read, also once it ended", async () => {
+    expect(await json(as("ana", "/shares/person", "POST", { email: " Ben@example.com" }))).toEqual({ name: "Ben", email: "ben@example.com" });
+    expect((await as("ana", "/shares/person", "POST", { email: "nobody@example.com" })).status).toBe(404);
+    const id = await share();
+    await reads("ben", id);
+    await as("ben", `/shared/${id}/note?id=${ids.invoice}`);
+    await as("ana", `/shares/${id}`, "DELETE");
+    const { reads: seen } = await json<{ reads: { what: string; times: number; label: string | null }[] }>(as("ana", `/shares/${id}/activity`));
+    expect(seen.find((r) => r.what === "note")).toMatchObject({ times: 2, label: "Invoices go out on the first of the month." });
+    expect(new Set(seen.map((r) => r.what))).toEqual(new Set(["overview", "notes", "note", "search"]));
+    for (const who of ["ben", "cem"]) expect((await as(who, `/shares/${id}/activity`)).status).toBe(404);
   });
 });
 
