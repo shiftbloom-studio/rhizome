@@ -12,7 +12,7 @@ It was built for Cloudflare: one Durable Object per person, Vectorize for semant
 
 The same code also runs on your own machine. `npm run local` or `docker compose up` starts it on Node with SQLite files and any OpenAI-compatible model server, such as Ollama or LM Studio. See [Run it without Cloudflare](#run-it-without-cloudflare).
 
-> Status: version 1.0. Store and find, fact extraction with conflict resolution, nightly reflection, a 3D memory explorer and a remote MCP server for Claude, ChatGPT and other MCP clients work. The evaluation harness and the bi-temporal knowledge graph come next. See [Roadmap](#roadmap).
+> Status: version 1.0. Store and find, fact extraction with conflict resolution, nightly reflection, a 3D memory explorer and a remote MCP server for Claude, ChatGPT and other MCP clients work. So do the map as of any past day, sharing a project with a colleague and receipts that check themselves offline. An outside timestamp for the daily seals comes next. See [Roadmap](#roadmap).
 
 ## Features
 
@@ -138,17 +138,17 @@ Embeddings and reranking stay on the instance's own model in every mode, because
 
 ## Memory explorer
 
-The web UI at `/` shows the memory as a 3D graph.
+The web UI at `/` shows the memory as a map: every scope is a region and every note a mark in it. A 3D graph of the same memory is one click away.
 
-* Notes are coloured by trust, and their size follows importance.
-* Conversations and the people, projects and tools they mention are nodes too.
+* In the graph, notes are coloured by trust, and their size follows importance.
+* Conversations and the people, projects and tools they mention are nodes of the graph too.
 * "Keep in rhizome" is a bookmark for text from websites. Drag it from the explorer to your bookmarks bar, mark text on a page and click it: the explorer opens with the text and the page's address in a note, and nothing is stored in your memory until you press Save. The website's tab hands the text to the explorer's tab inside the browser, so it is in no address, browser history or server log. It survives the sign-in of `password` and `stem`. Where a proxy or Cloudflare Access asks you to sign in first, click the bookmark once more afterwards. Some pages block bookmarks, among them the browser's own pages, its PDF view and sites with strict security rules. Others keep the text from being handed over; the explorer then opens with an empty note. In both cases, copy the text and paste it. Such a note has the trust `tool` until you confirm it, so agents do not take a website's words for yours. Until then, dreaming, the summaries and `get_context` leave it out, as they do with imported mail.
 * "Read a project as a page" in the explorer puts one project on a page to read, print or save as PDF: decisions with their reasons, what is still open, what is disputed, the other notes and what is no longer true, each with its date and who said it. It needs no map, agent or model. A reason from outside the project, such as your profile, is left out, and the page says so in its place. One click adds those, marked with where they come from. Notes of a project behind another wall stay out. The browser builds the page from your export, so opening it is in the activity log as a saved copy.
 * The export comes as one offline HTML file, as JSON, or as a zip of Markdown files for Obsidian. The zip has a file for every note, claim and conversation, with its properties and links to the others. Notes that were replaced or archived are in folders called `earlier`. The browser builds the zip.
 * Search runs the same hybrid recall as the agents and shows the scores and sources of every result.
 * A detail panel shows where a memory came from, what it replaced and what contradicts it. From there you can confirm or forget it, everywhere. A note of a project can also be moved to your profile.
 * You can also write notes about yourself, and start a reflection.
-* "What your agents did" lists which agent searched, wrote or deleted something, and when. It shows the latest 200 entries of the memory's log. A deleted note is listed as deleted, without its text. `GET /ui/api/activity?limit=200` answers the same rows.
+* "What your agents did" lists which agent searched, wrote or deleted something, and when. It shows the latest 200 entries of the memory's log, and beside them every start of an agent in that time: a `get_context` call with the notes it was given. A deleted note is listed as deleted, without its text, and is gone from the starts. A start that was given no note leaves no trace, and summaries, open loops and standing orders are not listed. `GET /ui/api/activity?limit=200` answers the same rows, `GET /ui/api/activity/given?client=...&at=...` the notes of one start.
 
 A memory that holds nothing yet opens with four ways to begin: write a note, bring in files, connect an assistant by its address, or look around an invented example. The example is part of the page (`web/src/exampleMemory.ts`): opening it sends no request and stores nothing.
 

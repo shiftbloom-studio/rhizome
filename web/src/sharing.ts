@@ -121,6 +121,14 @@ export interface WalkCounts {
   open: number;
   skipped: number;
 }
+/** A handover that is over, as of its end (src/walk.ts). */
+export interface HandoverRecord extends Given {
+  holder: { name: string };
+  closedAt: string;
+  counts: WalkCounts & { changed: number };
+  notes: { id: string; text: string; kind: string; t: string }[];
+  next: string | null;
+}
 export interface Walk {
   stops: Stop[];
   next: string | null;
@@ -146,6 +154,7 @@ export const sharing = {
   search: (id: string, query: string) => call<{ notes: SharedNote[] }>("POST", `${at(id)}/search`, { query, limit: 50 }),
   walk: (id: string, cursor?: string) => call<Walk>("GET", `${at(id)}/walk${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
   mark: (id: string, note: string, mark: "read" | "skipped" | null) => call<WalkWritten>("PUT", `${at(id)}/walk/mark`, { id: note, mark }),
+  record: (id: string, cursor?: string) => call<HandoverRecord>("GET", `/shares/${encodeURIComponent(id)}/record${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
   walks: () => call<{ counts: Record<string, WalkCounts> }>("GET", "/shares/walks"),
 };
 
@@ -159,6 +168,10 @@ export function sharedIn(hash: string): string | null {
   const id = new URLSearchParams(hash.replace(/^#/, "")).get("shared");
   return id && /^[\w-]{1,64}$/.test(id) ? id : null;
 }
+
+/** The page with the record of a handover that is over, for its holder. */
+export const recordHash = (id: string) => `#handover=${encodeURIComponent(id)}`;
+export const recordIn = (hash: string): string | null => new URLSearchParams(hash.replace(/^#/, "")).get("handover") || null;
 
 // ---- dates. A share ends at the end of a day where the holder is.
 

@@ -18,6 +18,16 @@ The colleague can go through the project note by note. **Walk through the notes*
 * When a note gets a new version, it is open again. A note added later joins the end of its topic. Roundups written by dreaming are not part of the walk, since they repeat the notes.
 * The holder sees how many notes were marked as read, not which ones, on the list and when they look at the project as the colleague. "What was read" names every note the colleague opened, in the walk too. The activity log and its export do hold every mark with its time, like every read. The colleague is told so before the first note.
 
+### The record once it is over
+
+When a share has ended, by its date or by hand, the holder keeps a page: **Record of this handover**, in the list of ended shares. It says what was handed over, from when to when, how many notes were marked as read, skipped, replaced after they were read, or never marked, and on which days the colleague opened the project. It prints, with or without the notes.
+
+* It is worked out as of the end, from the notes and the marks. Notes that are written, replaced, reworded or archived later change nothing in it.
+* A note that is deleted, or moved out of the project, later drops out of the record, from the counts too. A deletion is a deletion here as well.
+* What was closed to the colleague at the end is not in it.
+* It says how many notes were marked, not which ones.
+* The colleague gets no record. While the share runs, "Save your counts" gives them their own counts as a text file, made in the browser. After the end every request of theirs answers 404, as before.
+
 ### What a colleague can write
 
 This is the whole list. There is no other write for a guest.
@@ -80,6 +90,7 @@ All paths are under `/ui/api`, for the signed-in person.
 | `GET` | `/shares/:id/activity` | What was read through a share, by day, for the holder. Also after it ended |
 | `POST` | `/shares` | `scope`, `email`, `purpose` (`absence`, `role_change` or `shared_work`), `until`, optional `from`. Times carry their time zone. Ten tries a minute |
 | `GET` | `/shares/walks` | For the holder: the counts of every running walk |
+| `GET` | `/shares/:id/record?cursor=` | For the holder, once the share is over: the counts as of its end, the notes that were handed over in pages of 500, and the reads per day |
 | `PATCH` | `/shares/:id` | `until`: a new end date |
 | `DELETE` | `/shares/:id` | Ends it, from either side |
 | `GET` | `/shared/:id` | The overview: map, summary, open loops |

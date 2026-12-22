@@ -13,7 +13,7 @@ import { applyFlags } from "./flags";
 import type { GuestPass, GuestRequest } from "./guest";
 import { newId } from "./ids";
 import type { Client } from "./scopes";
-import type { GuestWrite, WalkCounts, Written } from "./walk";
+import type { GuestWrite, WalkCounts, WalkRecord, Written } from "./walk";
 import { isWallableScope } from "./walls";
 
 /** A share ends at most this far ahead, also when it is extended. */
@@ -45,6 +45,7 @@ interface ShareMemory {
   guestRead(pass: GuestPass, req: GuestRequest): Promise<Record<string, unknown> | null>;
   guestWrite(pass: GuestPass, req: GuestWrite): Promise<Written | null>;
   walks(client: Client): Promise<Record<string, WalkCounts>>;
+  shareRecord(client: Client, share: string, ended: number, cursor?: string): Promise<WalkRecord | null>;
   sharePreview(client: Client, scope: string, cursor?: string): Promise<Record<string, unknown> | null>;
   shareActivity(client: Client, share: string): Promise<Record<string, unknown>[]>;
   shareReads(client: Client, shares: string[]): Promise<Record<string, { day: string; reads: number; last: string }[]>>;
@@ -112,6 +113,18 @@ export async function shareActivity(env: Env, client: Client, id: string) {
   const mine = await env.CONTROL_DB.prepare("SELECT 1 AS n FROM shares WHERE id = ? AND holder_id = ?").bind(id, client.userId).first();
   if (!mine) throw new ShareError(404, "no such share");
   return { reads: await memory(env, client.userId).shareActivity(client, id) };
+}
+
+/** The closing record of a share that is over, for its holder and nobody else. */
+export async function shareRecord(env: Env, client: Client, id: string, cursor?: string) {
+  const now = Date.now();
+  const row = await env.CONTROL_DB.prepare(`${SELECT} WHERE s.id = ? AND s.holder_id = ?`).bind(id, client.userId).first<ShareRow>();
+  const ended = row && Math.min(row.ended_at ?? row.ends_at, row.ends_at);
+  const mo = memory(env, client.userId);
+  const record = ended && ended <= now ? await mo.shareRecord(client, id, ended, cursor) : null;
+  if (!record) throw new ShareError(404, "there is no record: this share is not over, or it never began");
+  const reads = (await mo.shareReads(client, [id]))[id] ?? [];
+  return { ...given(row!, now), holder: { name: row!.holder_name }, closedAt: iso(ended!), reads, ...record };
 }
 
 /** Opens a project to a colleague. The memory first, then this database: until both have it, nobody can read. */
