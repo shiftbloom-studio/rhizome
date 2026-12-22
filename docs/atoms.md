@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: agents can write atoms once `ATOMS=on` is set. It is off by default because recall, `get_context`, the ledger and dreaming do not read atoms yet. Walls, the touch log, the write chain and the export cover them. Notes work as before either way.
+State: agents can write atoms once `ATOMS=on` is set. It is off by default. While it is on, recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
 
 ## Fields
 
@@ -99,12 +99,25 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 
 `DELETE /v1/memory/items/:id` and the MCP tool `forget` take atom ids. What a forgotten atom had replaced becomes current again. Vectors are made in the background; with `MODELS=off` there are none, and everything else works.
 
+## Reading
+
+`recall` finds atoms in three ways: by the words of the claim, by names in their fields (a tool, a machine, a project the query mentions) and by meaning, comparing the latest 5,000 vectors exactly. Up to 12 atoms join the candidates. They take no candidate place from notes and excerpts, but they do share the token budget with them. The recall step is called `atoms`.
+
+- A result has `kind: "atom"`, the mode as `noteKind`, the bare `claim`, and `content` with the claim and the short fields it does not say itself, such as `(outcome: failure; machine: laptop)`.
+- `asOf` answers with what held then, also with atoms replaced since. `from`/`to` go by when it happened.
+- A note that rhizome split into atoms gives its place to them. When a note and an atom say the same, only the more trusted one is told. Only wording counts for that, because opposite claims are close in meaning.
+- An atom is shown only when the client may read the scope of the atom itself. Cores are never read for an answer.
+- `get_context` takes only what stands: preferences, rules, facts, decisions and the like. Events, and everything that is over, disputed or confidential, is left to recall. Atoms first get at most half of the room, so many of them do not push the notes out.
+- The ledger remembers who was given an atom and tells them once when it is replaced or deleted.
+
+When an agent records a claim after it was given another atom on the same matter in that conversation, the server links the two with `depends_on`. A claim that an agent only hands back is no confirmation, unless the person said it.
+
 ## Store
 
 - `atoms`: one row per atom, core fields as columns. `state` says whether it is current; `status` is a field of its own.
 - `atom_values`: every other field as rows, a name, a number or a text. Core fields that are names (`holder`, `machine`, `agent`) have a row here too, so all names can be joined the same way.
 - `vocab`: every name once, so spellings of one thing can be folded together.
-- `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`).
+- `atom_links`: relations (`because`, `supports`, `led_to`, `part_of`, `refines`, `contradicts`, `same_as`, `blocked_by`, `source`), and `depends_on`, which only the server sets.
 - `atom_vectors`: the claim and the frame as int8 vectors. `atoms_fts`: full text over claims.
 - `atom_registry`: every registry an atom was written under, by its version.
 - `contexts`: each combination of context slots once.

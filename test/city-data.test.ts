@@ -49,6 +49,15 @@ describe("a large memory's map", () => {
     expect(open.nodes.find((n) => n.id === "n1")?.region).toBe("scope:project:a/e1#fact");
   });
 
+  it("draws summaries on their own floor, and floors and ground together still add up", () => {
+    const part = (notes: number) => ({ notes, states: { active: notes }, sources: { agent_inference: notes }, ages: { month: notes, half: 0, year: 0, older: 0 }, from: "2026-12-01T00:00:00.000Z", to: "2026-12-10T00:00:00.000Z" });
+    const all = cells().map((c) => (c.level === "building" && c.scope === "project:a" ? { ...c, floors: { summary: part(30_000), statement: part(1) } } : c));
+    const marks = cityGraph(all, null, [], NOW).nodes;
+    const on = (floor?: string) => marks.filter((n) => n.floor === floor).reduce((s, n) => s + n.stands!, 0);
+    expect(on("summary")).toBe(120_000);
+    expect(on() + on("summary") + on("statement")).toBe(2_000_000);
+  });
+
   it("names the few notes the person typed, also where they are too few for a mark", () => {
     const all = cells().map((c) => ({ ...c, said: { user: c.level === "scope" ? 3 : 0, file: 0, agent: c.notes - (c.level === "scope" ? 3 : 0) } }));
     const marks = cityGraph(all, null, [], NOW);

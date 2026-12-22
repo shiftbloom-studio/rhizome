@@ -44,7 +44,7 @@ export function logReads(
 ): void {
   const seen = new Set<string>();
   for (const i of items) {
-    if ((i.kind && i.kind !== "note") || seen.has(i.id)) continue;
+    if (i.kind === "chunk" || seen.has(i.id)) continue;
     seen.add(i.id);
     sql.exec(
       "INSERT INTO touches (at, item_id, kind, scope, client_id, agent, provider, session, via) VALUES (?, ?, 'read', ?, ?, ?, ?, ?, ?)",

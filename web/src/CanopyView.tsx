@@ -56,6 +56,8 @@ interface Props {
   only: ReadonlySet<string>;
   /** The person's walls: a walled project says so under its name. */
   walls: Wall[];
+  /** Somebody else's project (SharedProject.tsx): the page has its own card and room, and a pointed-at note names its author. */
+  guest?: { inset: { top: number; right: number; bottom: number; left: number }; byline: (id: string) => string | undefined };
 }
 
 const NOBODY: readonly string[] = [];
@@ -78,7 +80,7 @@ function useInset(rightPanel: boolean, stacked: boolean) {
 /** How long the map has to stand still before its places are kept. */
 const SETTLED_MS = 1500;
 
-export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, reading, only, walls }: Props) {
+export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, reading, only, walls, guest }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
   const sent = useRef(new Set<string>());
   const plain = useMemo(
@@ -92,6 +94,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   useEffect(() => () => clearTimeout(settling.current), []);
   const keep = (drawn: Record<string, [number, number]>) => {
     clearTimeout(settling.current);
+    if (guest) return; // the places of somebody else's project are theirs
     settling.current = setTimeout(() => {
       const news = cells.filter((c) => c.level === "scope" && !c.placed && !sent.current.has(c.scope) && drawn[regionId(c.scope)]);
       if (news.length === 0) return;
@@ -156,7 +159,8 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   }, [city, lines]);
   const strings = useMemo(() => ({ label: "Memory map", ...linked, ...(marks ? { hits: (n: number) => `${n} changed` } : only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [marks, only, highlight, linked]);
   const classes = useMemo(() => new Map(reading.swatches.map((s) => [s.key, s.label] as const)), [reading]);
-  const inset = useInset(rightPanel, raised.length > 0);
+  const own = useInset(rightPanel, raised.length > 0);
+  const inset = guest?.inset ?? own;
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
   const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
   // What the part of the map the lens is on holds, in words (explain.ts).
@@ -268,6 +272,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
           <div className="canopy-tip">
             <span className="label">{kinds.get(hit.id) ?? hit.type}</span>
             <span>{labels.get(hit.id)}</span>
+            {guest?.byline(hit.id) && <span className="muted">{guest.byline(hit.id)}</span>}
             {reading.id !== "source" && reading.id !== "kind" && classes.get(reading.keyOf.get(hit.id) ?? "") && <span className="label">{classes.get(reading.keyOf.get(hit.id)!)}</span>}
           </div>
         );
@@ -286,7 +291,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       </aside>
     )}
     {/* An opened note has its own panel; the card would cover the place the map just flew to. */}
-    {told && !(city && selected) && (
+    {told && !guest && !(city && selected) && (
       <aside className={`explain${explained ? "" : " folded"}${stacked ? " stacked" : ""}`} style={cardAt} aria-live="polite" aria-label={`What ${told.name} holds`}>
         <button className="explain-head" onClick={() => setExplained(!explained)} aria-expanded={explained}>
           <span className="label">{told.what}</span>

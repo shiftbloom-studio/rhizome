@@ -120,6 +120,10 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .journal .text.before, .asks .text.before, .reasons .before { color: var(--ink60); text-decoration: line-through; text-decoration-color: var(--petal); }
 :is(.journal, .detail) .foot-line { margin: 0; display: flex; justify-content: space-between; align-items: center; }
 .journal .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
+.journal .change-lines { display: grid; gap: 2px; }
+.journal .change-lines button:not(.link) { border: 0; border-radius: 6px; padding: 2px 0; background: none; }
+.journal .change-lines button:hover .text { text-decoration: underline; }
+.journal .change-lines button:hover .text.before { text-decoration: line-through underline; }
 .journal li.undone article { opacity: 0.6; }
 .journal > .btn { margin-top: 12px; }
 :is(.journal, .detail) .asks { margin-bottom: 16px; }
@@ -196,7 +200,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .empty { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: 420px; text-align: center; padding-left: 280px; }
 .center-message { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 24px; max-width: 560px; margin: 0 auto; }
 .past-day { display: none; position: absolute; top: 204px; left: 50%; transform: translateX(-50%); z-index: 10; margin: 0; white-space: nowrap; }
-.truncated { position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 10; }
+.truncated { position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 10; width: max-content; padding: 1px 8px; border-radius: 6px; background: rgba(246, 241, 238, 0.85); }
 .toast { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 50; animation: unfurl 600ms var(--ease); }
 
 @media (max-width: 900px) {
@@ -205,7 +209,8 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
   .side { display: none; }
   .who { flex-wrap: wrap; }
   .who .narrow { display: inline-block; }
-  .past-day { display: block; }
+  /* Above the names of the floors: the header wraps to any height and would lie over it. */
+  .past-day { display: block; top: auto; bottom: 176px; }
   .truncated { bottom: 14px; width: calc(100vw - 32px); margin: 0; text-align: center; }
   /* The header wraps to a height of its own here, so an open panel lies over it: its close button is never covered. */
   .results, .detail { left: 16px; width: auto; top: 16px; z-index: 40; }
@@ -237,7 +242,7 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .explain-head .muted { font-size: 12px; text-decoration: underline; }
 .explain ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; line-height: 1.45; }
 .explain li:first-child { font-weight: 500; }
-@media (max-width: 900px) { .explain { left: 16px !important; bottom: 16px !important; } .explain.stacked { bottom: 160px !important; } }
+@media (max-width: 900px) { .explain { left: 16px !important; bottom: 16px !important; } .explain.stacked { bottom: 204px !important; } }
 .explain .folded-scopes { max-height: 40vh; overflow-y: auto; }
 .explain .folded-scopes button { font: inherit; color: var(--ink); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 .canopy-tip { max-width: 280px; background: #fbf8f6; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; box-shadow: 0 6px 20px rgba(26, 18, 22, 0.08); }

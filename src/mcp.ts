@@ -483,7 +483,7 @@ function writeScope(client: Client, scope: unknown, proj: string | undefined): s
 }
 
 function line(i: MemoryItem): string {
-  const what = i.kind === "note" ? i.noteKind : "conversation";
+  const what = i.kind === "chunk" ? "conversation" : i.noteKind;
   const flag = i.status === "disputed" ? " · disputed" : "";
   const head = `- [${i.id}] (${i.scope} · ${what} · ${i.trust} · ${i.agent} · ${i.tEvent.slice(0, 10)}${flag}) ${i.content}`;
   return i.evidence ? `${head}\n  source (${i.evidence.tEvent.slice(0, 10)}): ${i.evidence.content}` : head;

@@ -19,8 +19,9 @@ import { chunk, estimateTokens, trimChars } from "./text";
  *   conversations are scored one by one and the best of them fill the budget.
  * - records: when the query asks for a kind of thing ("how many weddings"), every note
  *   filed under it (src/records.ts) comes along as a list, not only the most similar ones.
+ * - atoms: claims with typed fields (docs/atoms.md) join the notes. Only runs with ATOMS=on.
  */
-export const RECALL_FEATURES = ["abstain", "diversity", "evidence", "time", "keys", "turns", "records"] as const;
+export const RECALL_FEATURES = ["abstain", "diversity", "evidence", "time", "keys", "turns", "records", "atoms"] as const;
 export type RecallFeature = (typeof RECALL_FEATURES)[number];
 
 /**
@@ -124,7 +125,7 @@ export function shouldAbstain(candidates: { similarity: number | null; coverage:
 
 export interface DiversityCandidate {
   id: string;
-  kind: "chunk" | "note";
+  kind: "chunk" | "note" | "atom";
   episodeId: string | null;
   score?: number;
   vec?: ArrayLike<number> | null;
