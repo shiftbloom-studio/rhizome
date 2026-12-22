@@ -32,6 +32,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- On your own server, a reverse proxy that passes on the inner address as `Host`, as nginx does by default, no longer puts rhizome's inner port into the OAuth addresses. No MCP client could connect that way.
 - On your own server, records are filed by `EXTRACTION_MODEL` (or `RECORDS_MODEL`). They asked the model server for a Workers AI model, so every batch failed. Batches that failed are tried again a day later.
 - On your own server, `qwen3:8b` and other reasoning models no longer think before every extraction, record and dreaming answer. That used up the answer's length and took minutes without a GPU. Answers that have to be JSON are asked for in JSON mode, which small models need for records. A server that refuses `reasoning_effort` or `response_format` is asked again without it.
 - `/v1/health` and the MCP server report the version of the release instead of 0.3.0.
