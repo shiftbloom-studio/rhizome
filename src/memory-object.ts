@@ -6192,6 +6192,7 @@ export class MemoryObject extends DurableObject<Env> {
     // 5. distilled profile and project summaries
     const model = this.env.REFLECTION_MODEL ?? DEFAULT_REFLECTION_MODEL;
     const fallback = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
+    let asks = 0;
     const write = async (scope: string, label: string, prompt: string, description: string, charLimit: number) => {
       // A digest that was asked of a dreamer is the digest of the notes as they were then (see
       // `asked`): notes written since do not make its answer useless, they are in the next one. It
@@ -6230,6 +6231,7 @@ export class MemoryObject extends DurableObject<Env> {
       const ids = held ? held.refs.map(([id]) => id) : notes.map((n) => String(n.id));
       const refs: PinRef[] = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(ids);
       let text = "";
+      asks++;
       for (const m of [model, fallback]) {
         try {
           text = (await this.asked(name, refs, () => this.generate(m, prompt, input, 1500), fingerprint)).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
@@ -6273,6 +6275,31 @@ export class MemoryObject extends DurableObject<Env> {
       if (await write(scope, "summary", PROJECT_PROMPT, "Written by nightly reflection from the project notes.", 1500)) summarised.push(scope);
       looked.push(scope);
     }
+    // Summaries from before foreign text was left out may still quote it, and a project nobody
+    // writes to would keep such a summary. Each is written again once, one a night: what the
+    // models may do in a day is for new notes first, so a used-up day only means a later night.
+    if (!this.meta("summaries_own_since")) this.setMeta("summaries_own_since", String(now));
+    const old = memo.renewed ? [] : this.sql
+      .exec(
+        `SELECT scope FROM blocks b WHERE label = 'summary' AND scope LIKE 'project:%' AND updated_by = ? AND updated_at < ?
+           AND EXISTS (SELECT 1 FROM items i WHERE i.kind = 'note' AND i.scope = b.scope AND i.trust = 'tool') ORDER BY updated_at, scope`,
+        SYSTEM_REFLECTION, Number(this.meta("summaries_own_since")),
+      )
+      .toArray()
+      .map((r) => String(r.scope));
+    for (const scope of old) {
+      if (looked.includes(scope)) continue;
+      const before = asks;
+      try {
+        if (await write(scope, "summary", PROJECT_PROMPT, "Written by nightly reflection from the project notes.", 1500)) summarised.push(scope);
+      } catch (err) {
+        if (!(err instanceof AiLimit)) throw err;
+        break;
+      }
+      looked.push(scope);
+      if (asks > before) break;
+    }
+    memo.renewed = true;
     report.projects = summarised;
 
     this.setMeta("last_reflection_at", String(now));
