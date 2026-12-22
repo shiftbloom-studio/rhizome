@@ -16,6 +16,7 @@ import { fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry
 import { newId } from "./ids";
 import { closeValidity, importance, TRUST_RANK } from "./intel";
 import type { Client } from "./scopes";
+import { WINDOW_MS } from "./walls";
 
 /** Atom ids carry a prefix, so forget can tell them from notes, loops and episodes. */
 export const ATOM_PREFIX = "atom_";
@@ -57,6 +58,8 @@ export interface AtomBatch {
   session?: string;
   model?: string;
   episode?: string;
+  /** The conversation it is written from, when the caller has a handle for it. */
+  conversation?: string;
   now: number;
 }
 
@@ -65,12 +68,22 @@ type Row = Record<string, SqlStorageValue>;
 /** Modes that say how things stand, so a later one can replace an earlier one. The others happened, or are open. */
 const STANCES = new Set(["fact", "opinion", "feeling", "preference", "rule"]);
 const DAY = 86_400_000;
+const SALIENCE_LIFT: Record<string, number> = { low: -0.1, high: 0.1 };
 
-const claimForm = (claim: string) => {
+/** Comparison form of a claim: the same words, whatever the case, the spacing and the full stop. */
+export const claimForm = (claim: string) => {
   const s = fold(claim);
   let end = s.length;
   while (end > 0 && ".!?".includes(s[end - 1]!)) end--;
   return s.slice(0, end);
+};
+/**
+ * The forms under which a note and an atom say the same: the same words anywhere, or, inside one scope,
+ * the same words but for the subject that notes leave out ("Likes tabs." and "The user likes tabs.").
+ */
+export const tellings = (i: { scope: string; content: string; claim?: string }): string[] => {
+  const form = claimForm(i.claim ?? i.content);
+  return [form, `${i.scope}\n${form.replace(/^(the )?user /, "")}`];
 };
 const claimKey = (claim: string) => createHash("sha256").update(claimForm(claim)).digest("hex").slice(0, 32);
 const num = (v: SqlStorageValue | undefined): number | null => (v === null || v === undefined ? null : Number(v));
@@ -153,7 +166,7 @@ export class AtomStore {
     const stand: Stand = { id, mode: c.mode, pole: poleOf(c.mode, a.values), object: vocabOf("object"), at: c.valid_from ?? occurredAt, rank: TRUST_RANK[trust]! };
 
     const salience = a.values.find((v) => v.field === "salience");
-    const lift = salience?.kind === "name" ? ({ low: -0.1, high: 0.1 }[salience.text] ?? 0) : 0;
+    const lift = salience?.kind === "name" ? (SALIENCE_LIFT[salience.text] ?? 0) : 0;
     const weight = importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: occurredAt }, now) + lift;
     this.sql.exec(
       `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, machine, occurred_at, precision, valid_from, valid_to,
@@ -168,6 +181,8 @@ export class AtomStore {
       this.sql.exec("INSERT INTO atom_values (atom_id, field, pos, vocab_id, num, text) VALUES (?, ?, ?, ?, ?, ?)", id, v.field, v.pos, v.vocab, v.num, v.text);
     }
     if (core === null) return { ...ref, id, scope, outcome: "new" };
+    // The writer had been given atoms about the same thing: what it says now is not independent of them.
+    for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
     const settled = this.settle(stand, core, scope, now);
     this.foldCore(core, stand);
     return { ...ref, id, scope, ...settled };
@@ -179,7 +194,8 @@ export class AtomStore {
    * later ones are known by the transcripts it names as sources.
    */
   private confirm(r: Row, trust: string, b: AtomBatch): void {
-    const again = b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session) : r.client_id === b.client.id;
+    // Neither does an agent that was given the claim and only hands it back.
+    const again = (b.session !== undefined ? r.session === b.session || this.sourceSession(String(r.id), b.session) : r.client_id === b.client.id) || (trust !== "user_explicit" && this.givenBefore(b, "a.id = ?", String(r.id)).length > 0);
     const confirmations = Number(r.confirmations) + (again ? 0 : 1);
     const best = TRUST_RANK[trust]! > (TRUST_RANK[String(r.trust)] ?? 0) ? trust : String(r.trust);
     this.sql.exec(
@@ -232,7 +248,20 @@ export class AtomStore {
     return replaced.length ? { outcome: "update", others: replaced } : { outcome: "new" };
   }
 
-  private link(src: string, dst: string, rel: Relation, by: "agent" | "server", now: number): void {
+  /**
+   * Atoms that match and that recall or get_context had given to this conversation before (touch log). Reads
+   * without a handle count for the connection within WINDOW_MS, as with walls.
+   */
+  private givenBefore(b: AtomBatch, match: string, ...args: SqlStorageValue[]): string[] {
+    const handles = JSON.stringify([b.session, b.conversation].filter((s) => s !== undefined));
+    return this.rows(
+      `SELECT DISTINCT a.id FROM atoms a JOIN touches t ON t.item_id = a.id AND t.kind = 'read'
+       WHERE ${match} AND (t.session IN (SELECT value FROM json_each(?)) OR (t.client_id = ? AND t.at > ? AND (t.session IS NULL OR ? = '[]')))`,
+      ...args, handles, b.client.id, b.now - WINDOW_MS, handles,
+    ).map((r) => String(r.id));
+  }
+
+  private link(src: string, dst: string, rel: Relation | "depends_on", by: "agent" | "server", now: number): void {
     this.sql.exec("INSERT OR IGNORE INTO atom_links (src, dst, rel, set_by, created_at) VALUES (?, ?, ?, ?, ?)", src, dst, rel, by, now);
   }
 
@@ -272,6 +301,11 @@ export class AtomStore {
       { id, mode: String(a.mode), pole: a.pole === null ? null : String(a.pole), object: num(object?.vocab_id), at: Number(a.at), rank: TRUST_RANK[String(a.trust)] ?? 0 },
       String(a.core_id), scope, now,
     );
+  }
+
+  /** Whether two atoms carry the same claim, so that one took the other's place without anything having changed. */
+  saysTheSame(one: string, other: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atoms a JOIN atoms b ON b.claim_key = a.claim_key WHERE a.id = ? AND b.id = ?", one, other).length > 0;
   }
 
   /** The current atom of a scope that says the same. What happened on another day is another event, however it is worded. */
@@ -334,6 +368,18 @@ export class AtomStore {
   }
 
   // -------------------------------------------------------------- forget
+
+  /** Decay, as reflection does it for notes: writes an importance only when it moved by `lag`. */
+  decay(now: number, lag: number): void {
+    for (const r of this.rows(
+      `SELECT a.id, a.trust, a.confirmations, a.access_count, a.occurred_at, a.recorded_at, a.last_accessed, a.importance, v.key AS salience FROM atoms a
+       LEFT JOIN atom_values x ON x.atom_id = a.id AND x.field = 'salience' AND x.pos = 0 LEFT JOIN vocab v ON v.id = x.vocab_id WHERE a.state = 'active'`,
+    )) {
+      const input = { trust: String(r.trust), kind: "note" as const, confirmations: Number(r.confirmations), accessCount: Number(r.access_count), lastTouched: Math.max(Number(r.occurred_at), Number(r.last_accessed ?? 0)) };
+      const value = Math.min(1, Math.max(0, importance(input, now) + (r.salience === null ? 0 : (SALIENCE_LIFT[String(r.salience)] ?? 0))));
+      if (Math.abs(value - Number(r.importance)) >= lag) this.sql.exec("UPDATE atoms SET importance = ? WHERE id = ?", Math.round(value * 1000) / 1000, String(r.id));
+    }
+  }
 
   scopeOf(id: string): string | null {
     const row = this.rows("SELECT scope FROM atoms WHERE id = ?", id)[0];
@@ -419,7 +465,31 @@ export class AtomStore {
   /** One page of atoms with their fields and links, for the export. `mayRead` decides on scopes, also for the far end of a link. */
   page(after: number, limit: number, mayRead: (scope: string) => boolean) {
     const rows = this.rows("SELECT * FROM atoms WHERE seq > ? ORDER BY seq LIMIT ?", after, limit);
-    const readable = rows.filter((a) => mayRead(String(a.scope)));
+    return { atoms: this.whole(rows.filter((a) => mayRead(String(a.scope))), mayRead), next: rows.length ? String(rows[rows.length - 1]!.seq) : null };
+  }
+
+  /** One atom with everything it is linked to in both directions, or null when it is not there for this reader. */
+  detail(id: string, mayRead: (scope: string) => boolean) {
+    const row = this.rows("SELECT * FROM atoms WHERE id = ?", id)[0];
+    if (!row || !mayRead(String(row.scope))) return null;
+    const linked = this.rows(
+      `SELECT x.src, x.rel, x.id, COALESCE(a.scope, i.scope, e.scope) AS scope, COALESCE(a.claim, i.content, e.preview) AS label, COALESCE(a.state, i.status) AS status,
+              CASE WHEN a.id IS NOT NULL THEN 'atom' WHEN i.id IS NOT NULL THEN 'note' ELSE 'episode' END AS type
+       FROM (SELECT src, rel, created_at AS at, CASE WHEN src = ?1 THEN dst ELSE src END AS id FROM atom_links WHERE src = ?1 OR dst = ?1
+             UNION SELECT ?1, 'source', recorded_at, episode_id FROM atoms WHERE id = ?1 AND episode_id IS NOT NULL
+             UNION SELECT ?1, 'replaced_by', expired_at, superseded_by FROM atoms WHERE id = ?1 AND superseded_by IS NOT NULL
+             UNION SELECT ?1, 'replaces', expired_at, id FROM atoms WHERE superseded_by = ?1) x
+       LEFT JOIN atoms a ON a.id = x.id LEFT JOIN items i ON i.id = x.id LEFT JOIN episodes e ON e.id = x.id ORDER BY x.at, x.id LIMIT 60`,
+      id,
+    )
+      // What this reader may not see is left out, not hinted at.
+      .filter((l) => l.scope !== null && mayRead(String(l.scope)))
+      .map((l) => ({ id: String(l.id), rel: String(l.rel), direction: l.src === id ? "out" : "in", type: String(l.type), label: String(l.label ?? "").slice(0, 240), scope: String(l.scope), status: l.status === null ? null : String(l.status) }));
+    return { ...this.whole([row], mayRead)[0]!, linked };
+  }
+
+  /** Atoms with their fields and links. */
+  private whole(readable: Row[], mayRead: (scope: string) => boolean) {
     const ids = JSON.stringify(readable.map((a) => String(a.id)));
     const fields = new Map<string, Record<string, unknown[]>>();
     for (const v of this.rows(
@@ -444,16 +514,13 @@ export class AtomStore {
     }
     const when = (v: SqlStorageValue | undefined) => (v === null || v === undefined ? null : new Date(Number(v)).toISOString());
     const text = (v: SqlStorageValue | undefined) => (v === null || v === undefined ? null : String(v));
-    return {
-      atoms: readable.map((a) => ({
-        id: String(a.id), scope: String(a.scope), claim: String(a.claim), mode: String(a.mode), holder: String(a.holder), saidBy: String(a.said_by), sourceKind: String(a.source_kind),
-        trust: String(a.trust), sensitivity: String(a.sensitivity), sphere: String(a.sphere), machine: text(a.machine), state: String(a.state), supersededBy: text(a.superseded_by),
-        occurredAt: when(a.occurred_at), precision: String(a.precision), validFrom: when(a.valid_from), validTo: when(a.valid_to), recordedAt: when(a.recorded_at), expiredAt: when(a.expired_at),
-        episode: text(a.episode_id), session: text(a.session), client: String(a.client_id), agent: String(a.agent), provider: String(a.provider), producer: String(a.producer), model: text(a.model),
-        confirmations: Number(a.confirmations), registry: String(a.registry), fields: fields.get(String(a.id)) ?? {}, links: links.get(String(a.id)) ?? [],
-      })),
-      next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
-    };
+    return readable.map((a) => ({
+      id: String(a.id), scope: String(a.scope), claim: String(a.claim), mode: String(a.mode), holder: String(a.holder), saidBy: String(a.said_by), sourceKind: String(a.source_kind),
+      trust: String(a.trust), sensitivity: String(a.sensitivity), sphere: String(a.sphere), machine: text(a.machine), state: String(a.state), supersededBy: text(a.superseded_by),
+      occurredAt: when(a.occurred_at), precision: String(a.precision), validFrom: when(a.valid_from), validTo: when(a.valid_to), recordedAt: when(a.recorded_at), expiredAt: when(a.expired_at),
+      episode: text(a.episode_id), session: text(a.session), client: String(a.client_id), agent: String(a.agent), provider: String(a.provider), producer: String(a.producer), model: text(a.model),
+      confirmations: Number(a.confirmations), accessCount: Number(a.access_count), importance: Number(a.importance), registry: String(a.registry), fields: fields.get(String(a.id)) ?? {}, links: links.get(String(a.id)) ?? [],
+    }));
   }
 
   /**

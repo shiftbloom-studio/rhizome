@@ -178,7 +178,7 @@ With `OPEN_LOOPS=on` it also lists `open_loop` (something to come back to, with 
 
 With `RECORDS=on` (the default) it also lists `query_records`: every note filed under a kind of thing, with date, amount and source episodes. Give a `category` or a `query` (the categories it asks for are picked), an optional `type` and `from`/`to`, and `op` `list`, `count`, `sum` (per unit, saying how many rows have no amount) or `latest`. The rows always come along, so an agent can check what a total is made of.
 
-With `ATOMS=on` (off by default) it also lists `record`: single claims with typed fields, such as who said it, what it is about and how it turned out, linked to their causes. Recall does not read them yet ([docs/atoms.md](docs/atoms.md)).
+With `ATOMS=on` (off by default) it also lists `record`: single claims with typed fields, such as who said it, what it is about and how it turned out, linked to their causes. `recall` and `get_context` then return atoms beside the notes ([docs/atoms.md](docs/atoms.md)).
 
 With `STANDING_ORDERS=on` there are three more: `standing_orders` lists the active orders, `check_tool_call` checks a call an agent is about to make, and `add_standing_order` stores a rule the person gave ([docs/standing-orders.md](docs/standing-orders.md)).
 
@@ -236,6 +236,7 @@ Recall runs the steps below. The `RECALL_FEATURES` variable (comma separated, `a
 * `time`: English and German time words in the query ("last week", "letzten Monat", "im März", "vor 3 Tagen", "since Monday") become a time window. When nothing falls inside it, recall runs without it.
 * `records`: when the query asks for a kind of thing ("how many weddings did I go to", "what instruments do I own"), every note filed under it comes along as a list, oldest first, with its date and amount, not only the few most similar ones. A category or tag counts as asked for when its embedding is at least 0.6 similar to the query's and within 0.05 of the best label, and a category also when the query names it and it is at least 0.45 similar; at most three labels. A time window limits the list by when things happened. The list takes at most 35 % of the token budget and 25 rows, and says how many rows are on file. It costs no model call: the labels' embeddings are stored when they are first used.
 * `turns`: conversations come back as turn cards. The ten best conversations (the conversation of an excerpt found, and the conversations a note found was extracted from) are split into turns, and the turns and the notes found are scored one by one, so the best of them fill the token budget, with no cap per conversation. Each conversation is one result with its picked turns in order (`parts`, joined in `content`), and results come in the order things happened. `limit` caps the conversations; notes are one line each and only count against the budget. A user turn shows up to 1,500 characters; of a reply, up to three windows of two sentences compete, the ones that share the most words with the query. It costs one more reranker call per recall (up to 200 turns). `cards: false` returns plain excerpts instead.
+* `atoms`: with `ATOMS=on`, up to 12 atoms join the notes and excerpts found. They are also found by names in their fields, such as a tool or a machine ([docs/atoms.md](docs/atoms.md)).
 
 ```sh
 # remember something about yourself
