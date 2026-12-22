@@ -6,7 +6,7 @@
 
 import { type CanopyHit, Voronoi3D, type Voronoi3DHandle } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { describeBuilding, plural, regionId, toCanopy } from "./canopyData";
+import { describeBuilding, plural, regionId, standing, toCanopy } from "./canopyData";
 import { toCity } from "./cityData";
 import { explain, explainCell, scopeKind } from "./explain";
 import { CHANGED_COLOR } from "./colors";
@@ -147,6 +147,11 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   // its district has opened. A note picked on the map is already in view.
   const picked = useRef<string | null>(null);
   const at = useMemo(() => (selected ? graph.nodes.find((n) => n.id === selected && n.type !== "entity") : undefined), [graph, selected]);
+  // A replaced note lies below ground, far from its district. Opened from elsewhere while the map is above ground,
+  // the map shows the note that stands in its place now, and the panel keeps the one that was opened.
+  const instead = at && picked.current !== at.id && depth <= 0.5 && at.status === "superseded";
+  const shownAt = useMemo(() => (instead ? standing(graph, at.id) : selected), [instead, graph, at, selected]);
+  const flying = useRef(false);
   // One flight per note: closing its district afterwards does not open it again.
   const flown = useRef<string | null>(null);
   useEffect(() => {
@@ -154,8 +159,13 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     if (!at || picked.current === at.id || flown.current === at.id) return;
     if (city && opened !== at.scope) return onFocus(regionId(at.scope!));
     flown.current = at.id;
-    canopy.current?.flyTo(at.id);
-  }, [selected, at, city, opened, onFocus]);
+    if (!shownAt) return onFocus(regionId(at.scope!));
+    // The flight reports what it lands on; only a pick by hand may open another note.
+    picked.current = null;
+    flying.current = true;
+    canopy.current?.flyTo(shownAt);
+    flying.current = false;
+  }, [selected, at, shownAt, city, opened, onFocus]);
   const [, again] = useState(0);
 
   return (
@@ -170,8 +180,9 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       links={drawn.links}
       params={PARAMS}
       highlight={shown}
-      selected={selected}
+      selected={shownAt}
       onSelect={(hit: CanopyHit | null) => {
+        if (flying.current) return;
         // Regions and buildings open the lens inside the view; only notes, conversations and entities open the detail panel.
         const mark = hit?.type === "node" ? marksOf.get(hit.id) : undefined;
         if (mark) {
