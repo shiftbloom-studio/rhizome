@@ -20,6 +20,7 @@ import { Orders } from "./Orders";
 import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
+import { type ColleagueQuestion, sharing } from "./sharing";
 import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
@@ -134,12 +135,17 @@ export function App() {
     }
   };
 
+  /** What colleagues asked in a handover walk (docs/sharing.md). */
+  const [colleagues, setColleagues] = useState<ColleagueQuestion[]>([]);
+  const loadColleagues = useCallback(() => sharing.walks().then((w) => setColleagues(w.questions), () => undefined), []);
+
   const load = useCallback(async () => {
     try {
       // Walls are an extra on the map: without them (off, or an older server) it shows as before.
       const m = await api.me();
       setMe(m);
       if (!m.linked) return;
+      if (m.sharing) void loadColleagues();
       setWalls((await api.walls().catch(() => ({ walls: [] as Wall[] }))).walls ?? []);
       setVersion((v) => v + 1);
     } catch (e) {
@@ -406,6 +412,7 @@ export function App() {
   // A note or a search lies over an open list: its button then brings the list back instead of closing it unseen.
   const covered = Boolean(selected || result);
   const openQuestions = async () => {
+    if (me?.sharing) void loadColleagues();
     try {
       setAsking((await api.questions()).changes);
       setJournal(null);
@@ -416,6 +423,14 @@ export function App() {
       setNotice(String((err as Error).message));
     }
   };
+  const askedOfMe = colleagues.filter((q) => q.answer === null);
+  const acts = {
+    onSelect: setSelected,
+    onAnswer: (id: string, answer: string) =>
+      sharing.answer(id, answer).then(() => setNotice("Sent. Your colleague finds the answer next to the note."), (err) => setNotice(`Not sent: ${(err as Error).message}.`)).then(loadColleagues),
+    onRemove: (id: string) => sharing.removeQuestion(id).then(() => setNotice("Removed for both of you."), (err) => setNotice(`Not removed: ${(err as Error).message}.`)).then(loadColleagues),
+  };
+  const forYou = (me?.stats?.questions ?? 0) + askedOfMe.length;
   const earlierDreams = async () => {
     const oldest = journal?.changes.at(-1);
     if (!journal || !oldest) return;
@@ -652,9 +667,9 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
-          {(stats?.questions || asking) && (
-            <button className="btn ghost waiting" onClick={() => (asking && !covered ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking) && !covered} title="Decisions whose reason changed, and what dreaming would not decide without you">
-              {stats?.questions ? `${stats.questions} ${stats.questions === 1 ? "question" : "questions"} for you` : "Questions"}
+          {(forYou > 0 || asking) && (
+            <button className="btn ghost waiting" onClick={() => (asking && !covered ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking) && !covered} title="What colleagues ask about a project you shared, decisions whose reason changed, and what dreaming would not decide without you">
+              {forYou > 0 ? `${forYou} ${forYou === 1 ? "question" : "questions"} for you` : "Questions"}
             </button>
           )}
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
@@ -854,9 +869,9 @@ export function App() {
         />
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} colleagues={colleagues.filter((q) => q.answer !== null)} acts={acts} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
 
-      {asking && !selected && !result && <Questions asked={asking} onSelect={setSelected} onAnswer={answerDream} onAnswerReason={answerReason} onJournal={() => void openJournal()} onClose={() => setAsking(null)} />}
+      {asking && !selected && !result && <Questions asked={asking} colleagues={askedOfMe} acts={acts} onSelect={setSelected} onAnswer={answerDream} onAnswerReason={answerReason} onJournal={() => void openJournal()} onClose={() => setAsking(null)} />}
 
       {checking && !selected && !result && !journal && !asking && (
         <Checklist
@@ -876,6 +891,8 @@ export function App() {
         <DetailPanel
           id={selected}
           past={past}
+          colleagues={colleagues}
+          acts={acts}
           onClose={() => setSelected(null)}
           onSelect={setSelected}
           onChanged={(msg) => {

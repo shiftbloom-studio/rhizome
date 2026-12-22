@@ -99,6 +99,32 @@
 .shared-by { margin: 0 36px 0 0; outline: none; }
 .shared-state { padding: 10px 14px; border-radius: 12px; background: var(--blush); font-size: 14px; }
 
+/* ---- the walk: the list keeps the place, the note gets the room */
+.walk-sum { margin: 0 0 10px; }
+.walk-start { margin: 0 0 18px; padding: 0 0 18px; border-bottom: 1px solid var(--line); }
+.walk-list section { margin: 0; }
+.walk-list .state { font-size: 13px; color: var(--ink60); }
+.walk-list .is-read .text { color: var(--ink60); }
+.walk-list .is-answered .state { color: var(--root); font-weight: 500; }
+.walk-stop { grid-area: map; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #fff; }
+.walk-note { overflow-y: auto; padding: 40px clamp(20px, 6vw, 88px) 32px; }
+.walk-note > * { max-width: 640px; }
+.walk-where { margin: 0 0 20px; font-size: 14px; }
+.walk-note .content { margin: 12px 0 18px; font: 500 24px/1.42 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+.walk-note .muted { font-size: 14px; }
+.shared .walk-done { margin: 0 0 12px; font: 600 32px/1.15 var(--display); letter-spacing: -0.01em; outline: none; }
+.walk-note .share-actions { margin-top: 20px; }
+.walk-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 14px clamp(20px, 6vw, 88px); border-top: 1px solid var(--line); }
+.walk-actions p { margin: 0; }
+.exchange { margin: 24px 0 0; padding: 16px 0 0; border-top: 1px solid var(--line); }
+.exchange p { margin: 0 0 4px; }
+.exchange .words { margin-bottom: 14px; font-size: 17px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.walk-ask { display: grid; gap: 8px; margin-top: 24px; }
+.walk-ask label { font-weight: 500; }
+.walk-ask textarea { width: 100%; resize: vertical; padding: 12px 14px; border: 1px solid var(--ink40); border-radius: 10px; background: #fff; font: 16px/1.5 var(--sans); }
+.walk-ask p { margin: 0; }
+.shared textarea:focus-visible { outline: 2px solid var(--root); outline-offset: 2px; }
+
 .shared-over { max-width: 560px; margin: 0 auto; padding: 18vh 24px 24px; }
 .shared-over h1 { margin: 0 0 12px; font: 600 32px/1.15 var(--display); letter-spacing: -0.01em; }
 .shared-over .share-actions { margin-top: 20px; }
@@ -117,10 +143,12 @@
   .shared-tabs { grid-area: tabs; display: flex; background: #fbf8f6; border-bottom: 1px solid var(--line); }
   .shared-tabs button { flex: 1; min-height: 44px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--ink60); font-weight: 500; }
   .shared-tabs button[aria-pressed="true"] { border-bottom-color: var(--root); color: var(--ink); }
-  .shared-list, .shared-map, .shared-note { grid-area: view; }
+  .shared-list, .shared-map, .shared-note, .walk-stop { grid-area: view; }
   .shared-list { border: 0; }
   .shared.show-map .shared-list { visibility: hidden; }
-  .shared.show-notes .shared-map { visibility: hidden; }
+  .shared.show-notes :is(.shared-map, .walk-stop) { visibility: hidden; }
+  .walk-note { padding-top: 24px; }
+  .walk-note .content { font-size: 20px; }
   .shared-note { width: 100%; margin: 0; height: 100%; max-height: none; border: 0; border-radius: 0; }
 }
 @media (max-width: 480px) {

@@ -485,6 +485,8 @@ describe("the handover walk", () => {
     await is({ handedOver: 2, takenIn: 0, open: 2 });
     await mark("ben", id, ids.dunning!);
     await ask("ben", id, ids.invoice!);
+    // Looking at it as Ben does, Ana learns what he asked, not which notes he has read.
+    expect((await json<Walk>(as("ana", `/shared/${id}/walk`))).stops.map((s) => s.state).sort()).toEqual(["asked", "open"]);
     await is({ handedOver: 2, takenIn: 1, open: 1, asked: 1 });
     // Ana puts a new version in place of the note: the question goes along, and so does her answer.
     const { note: newer } = await json<{ note: string }>(as("ana", `/items/${ids.invoice}/revise`, "POST", { content: "Invoices go out on the second of the month." }));

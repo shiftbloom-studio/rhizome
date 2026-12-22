@@ -145,6 +145,14 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 :is(.journal, .detail) .answer .btn:not(.ghost) { background: var(--root); border: 0; }
 :is(.journal, .detail) .revise { display: grid; gap: 8px; }
 .detail .revise { margin: 10px 0 16px; }
+/* A colleague's words: larger than what rhizome says around them, and in quotation marks, never like a note. */
+.colleague blockquote { margin: 0; font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.colleague blockquote::before { content: "“"; }
+.colleague blockquote::after { content: "”"; }
+.colleague .said { margin: 0; display: grid; gap: 4px; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.colleague .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
+.colleague .revise { margin: 0; }
+.colleague .small { margin: 0; }
 .decision { margin: 0 0 18px; }
 .decision .asks { margin-bottom: 14px; }
 .detail .asks article > button { width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fbf8f6; cursor: pointer; display: grid; gap: 4px; font-size: 14px; }

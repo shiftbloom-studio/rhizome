@@ -1,6 +1,6 @@
 # Sharing a project
 
-Someone goes on leave, and a colleague needs what they know about one project. In rhizome the person opens that project of their memory to the colleague until a date. The colleague reads it, and cannot change anything.
+Someone goes on leave, and a colleague needs what they know about one project. In rhizome the person opens that project of their memory to the colleague until a date. The colleague reads it, marks what they have read and asks about it. They cannot change a note.
 
 ## In the explorer
 
@@ -9,6 +9,30 @@ Someone goes on leave, and a colleague needs what they know about one project. I
 * To share, pick the project, the colleague's address and the last day. The next page names the person and shows every note they will read, the summary and the open tasks, beside a count of what stays private. It comes from the same code that answers the colleague. Nothing is open until you confirm there. The share ends at the end of the last day, in your time zone.
 * The list says who can read what and until when, and whether they opened it. "What was read" names the notes they opened. "End access" closes it at once. "See it as ..." shows the project the way the colleague sees it.
 * The colleague finds the project in the same window, or through the link you copy for them. The link names the share and opens nothing by itself. The page has a dark bar with the holder's name, the map, a list and a word search, and says on every note who wrote it. When the share ends while the page is open, the notes are taken off it within half a minute.
+
+## The handover walk
+
+The colleague can go through the project note by note. **Walk through the notes** on the shared page opens one note at a time, topic by topic, from the oldest note to the newest. Each one is marked as read, skipped for now, or asked about. The walk can stop anywhere and goes on at the same place, on another device too.
+
+* A question goes to the holder with the colleague's name. It waits under "questions for you", and once it is answered it stands in the journal and on the note. The colleague finds the answer on the same note.
+* Both sides see the same counts: the notes handed over, the ones read, and the ones still open. The open ones are named when they were skipped, wait for an answer, or have an answer the colleague has not read. The counts are worked out from the notes as they are now, so read and open always add up to all.
+* When a note gets a new version, its questions go along, and the new version is open again. A note added later joins the end of its topic. Roundups written by dreaming are not part of the walk, since they repeat the notes.
+* The holder sees how many notes were read, not which ones, on the list and when they look at the project as the colleague. The activity log and its export do hold every mark with its time, like every read.
+
+### What a colleague can write
+
+This is the whole list. There is no other write for a guest.
+
+| What | Limits |
+| --- | --- |
+| A mark on a note of the walk: read, skipped, or none | One per note |
+| A question about a note of the walk | 1 to 1,000 characters, one waiting question per note, 20 an hour, 200 per share. Control characters are taken out |
+
+* Both work only for the colleague the share names, only on notes they can read, and only while the share stands. After the end date, or once the share is ended, every write answers 404, as reads do.
+* Marks and questions are kept in two tables of their own, apart from the notes. Recall, `get_context`, dreaming, summaries, the map and the write chain of notes do not read them, and an agent's export does not contain them. The holder's own export does.
+* A question is always shown as the colleague's words. An answer is kept beside its question and does not become a note. What agents should know goes into the note itself.
+* The holder can remove a question with its answer at any time. Forgetting a note deletes its marks and questions. Questions stay with the holder after the share has ended, until they are removed.
+* Sharing the project again starts a new walk. Changing the end date does not.
 
 ## Rules
 
@@ -37,7 +61,7 @@ Before opening a project, look through it. Whatever an agent filed there is part
 
 ## Two checks on every read
 
-The control database holds a row for each share (`shares`). The holder's memory keeps its own guest list (`guests`). A read needs both to agree on the share, the two people, the project and the dates, and the earlier end date counts. A row added to one of them alone opens nothing. All reads go through one method of the memory, `guestRead`, which can only read.
+The control database holds a row for each share (`shares`). The holder's memory keeps its own guest list (`guests`). A read needs both to agree on the share, the two people, the project and the dates, and the earlier end date counts. A row added to one of them alone opens nothing. All reads go through one method of the memory, `guestRead`, which can only read, and the marks and questions of the walk through another, `guestWrite`, which can write nothing else.
 
 These checks are about access through rhizome. Whoever runs the server can read its files.
 
@@ -58,12 +82,18 @@ All paths are under `/ui/api`, for the signed-in person.
 | `GET` | `/shares/preview?scope=` | What a share of this project would show, and counts of what stays closed. Opens nothing |
 | `GET` | `/shares/:id/activity` | What was read through a share, by day, for the holder. Also after it ended |
 | `POST` | `/shares` | `scope`, `email`, `purpose` (`absence`, `role_change` or `shared_work`), `until`, optional `from`. Times carry their time zone. Ten tries a minute |
+| `GET` | `/shares/walks` | For the holder: the counts of every running walk, and the questions of colleagues |
+| `POST` | `/shares/questions/:id/answer` | `answer`, up to 4,000 characters. Refused when the colleague could not read it |
+| `DELETE` | `/shares/questions/:id` | Removes a question and its answer |
 | `PATCH` | `/shares/:id` | `until`: a new end date |
 | `DELETE` | `/shares/:id` | Ends it, from either side |
 | `GET` | `/shared/:id` | The overview: map, summary, open loops |
 | `GET` | `/shared/:id/notes?cell=` | The notes of one place on the map, in pages. `s/<scope>` lists the whole project |
 | `GET` | `/shared/:id/note?id=` | One note with its versions and links |
 | `POST` | `/shared/:id/search` | `query`, optional `limit` |
+| `GET` | `/shared/:id/walk?cursor=` | The stops in order, where each stands, the counts, and the questions with their answers |
+| `PUT` | `/shared/:id/walk/mark` | `id`, `mark` (`read`, `skipped` or `null`). The colleague only |
+| `POST` | `/shared/:id/walk/questions` | `id`, `question`. The colleague only |
 
 The holder can call the `/shared` paths too, to see what the colleague will see. That is not logged as a read. A share that ended, one that belongs to others and one that never existed all answer 404.
 

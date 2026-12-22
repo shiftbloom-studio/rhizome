@@ -143,21 +143,26 @@ function place(sql: SqlStorage, view: View, share: string): Place {
 export const walkCounts = (sql: SqlStorage, view: View, share: string): WalkCounts => place(sql, view, share).counts;
 
 /**
- * The walk in its order: topic by topic, the topic with the oldest note first, and inside a topic from the oldest
- * note to the newest. A new note joins the end of its topic, so what was walked keeps its place.
+ * The walk in its order: topic by topic, the topic with the oldest note first and notes without a topic last, and
+ * inside a topic from the oldest note to the newest. For the holder (`own`) a stop only says what was asked: how much
+ * was read is in the counts, and which notes is the colleague's business. A new note joins the end of its topic, so what was walked keeps its place.
  */
-export function guestWalk(sql: SqlStorage, view: View, share: string, req: { cursor?: string }) {
+export function guestWalk(sql: SqlStorage, view: View, share: string, req: { cursor?: string }, own = false) {
   const from = /^\d{1,9}$/.test(req.cursor ?? "") ? Number(req.cursor) : 0;
   const at = place(sql, view, share);
+  const stateOf = (id: string): StopState => {
+    const state = at.state(id);
+    return own && state !== "asked" && state !== "answered" ? "open" : state;
+  };
   const rows = sql
     .exec(
       `SELECT i.id, i.content, i.topic, COALESCE(i.note_kind, 'note') AS kind, MIN(i.t_event) OVER (PARTITION BY i.topic) AS first ${STOPS}
-       ORDER BY first, i.topic, i.t_event, i.id LIMIT ?3 OFFSET ?4`,
+       ORDER BY i.topic = '~', first, i.topic, i.t_event, i.id LIMIT ?3 OFFSET ?4`,
       view.scope, JSON.stringify(view.hidden), PAGE + 1, from,
     )
     .toArray();
   return {
-    stops: rows.slice(0, PAGE).map((r) => ({ id: String(r.id), label: String(r.content).slice(0, LABEL), kind: String(r.kind), topic: String(r.topic), state: at.state(String(r.id)) })),
+    stops: rows.slice(0, PAGE).map((r) => ({ id: String(r.id), label: String(r.content).slice(0, LABEL), kind: String(r.kind), topic: String(r.topic), state: stateOf(String(r.id)) })),
     next: rows.length > PAGE ? String(from + PAGE) : null,
     counts: at.counts,
     questions: at.questions,

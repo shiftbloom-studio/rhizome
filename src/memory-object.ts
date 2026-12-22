@@ -8293,7 +8293,7 @@ export class MemoryObject extends DurableObject<Env> {
       res = f;
       seen = { n: f.notes.length };
     } else if (req.kind === "walk") {
-      const w = guestWalk(this.sql, view, e.share, req);
+      const w = guestWalk(this.sql, view, e.share, req, pass.reader === pass.holder);
       res = w;
       seen = { n: w.stops.length };
     } else return null;

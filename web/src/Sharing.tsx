@@ -3,13 +3,14 @@
 // Sharing, the holder's side (docs/sharing.md): the button in the bar and its window. One project goes to one
 // named colleague until a date. Before it opens, the window shows the notes the colleague will get, from the
 // same code that answers the colleague, beside what stays closed. Afterwards it shows who has access and what
-// they read, and ends it.
+// they read and how far they are, and ends it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { plural, scopeLabel } from "./canopyData";
 import {
-  type Activity, clock, dayFrom, endOfDay, type Given, isGone, left, longDay, MAX_DAYS, type Preview, type Purpose, PURPOSES, purposeOf, type Received, sharedHash, sharing, shortDay, writtenBy,
+  type Activity, clock, dayFrom, endOfDay, type Given, isGone, left, longDay, MAX_DAYS, type Preview, type Purpose, PURPOSES, purposeOf, type Received, sharedHash, sharing, shortDay, type WalkCounts, writtenBy,
 } from "./sharing";
+import { WalkSum } from "./Walk";
 import "./sharing.css";
 
 type Page = "list" | "form" | "review";
@@ -23,13 +24,18 @@ export function Sharing({ scopes, onOpenNote }: { scopes: string[]; onOpenNote: 
   const heading = useRef<HTMLHeadingElement>(null);
   const [page, setPage] = useState<Page>("list");
   const [shares, setShares] = useState<{ given: Given[]; received: Received[] } | null>(null);
+  const [walks, setWalks] = useState<Record<string, WalkCounts>>({});
   const [status, setStatus] = useState<{ text: string; bad?: boolean; again?: Given } | null>(null);
   const [draft, setDraft] = useState(() => ({ scope: "", email: "", day: dayFrom(new Date(), 14), purpose: "absence" as Purpose }));
   const [review, setReview] = useState<{ person: { name: string; email: string }; preview: Preview } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(
-    () => sharing.list().then(setShares, (e) => setStatus({ text: `The list of shared projects did not load. ${say(e)}`, bad: true })),
+    () => {
+      // How far each colleague is comes beside the list; without it the list shows as before.
+      void sharing.walks().then((w) => setWalks(w.counts), () => {});
+      return sharing.list().then(setShares, (e) => setStatus({ text: `The list of shared projects did not load. ${say(e)}`, bad: true }));
+    },
     [],
   );
   useEffect(() => void load(), [load]);
@@ -131,7 +137,7 @@ export function Sharing({ scopes, onOpenNote }: { scopes: string[]; onOpenNote: 
                   {received.map((r) => (
                     <li key={r.id} className="theirs">
                       <p className="share-what"><strong>{scopeLabel(r.scope)}</strong> from {r.holder.name}</p>
-                      <p className="muted">You can read it until {longDay(r.until)}.</p>
+                      <p className="muted">You can read it and ask about it until {longDay(r.until)}.</p>
                       <div className="share-actions">
                         <a className="btn" href={sharedHash(r.id)}>Open {r.holder.name}'s project</a>
                       </div>
@@ -144,9 +150,9 @@ export function Sharing({ scopes, onOpenNote }: { scopes: string[]; onOpenNote: 
               <section>
                 {(received.length > 0 || running.length > 0) && <h3>Opened by you</h3>}
                 {running.length === 0 ? (
-                  <p>None of your projects is open to anybody. Before a holiday, for example, you can let one colleague read one project until a date. They cannot change anything.</p>
+                  <p>None of your projects is open to anybody. Before a holiday, for example, you can let one colleague read one project until a date and ask you about it. They cannot change your notes.</p>
                 ) : (
-                  <ul className="shares">{running.map((g) => <Share key={g.id} g={g} busy={busy} onEnd={() => void end(g)} onChanged={(text) => { setStatus({ text }); void load(); }} onError={(e) => setStatus({ text: say(e), bad: true })} />)}</ul>
+                  <ul className="shares">{running.map((g) => <Share key={g.id} g={g} walk={walks[g.id]} busy={busy} onEnd={() => void end(g)} onChanged={(text) => { setStatus({ text }); void load(); }} onError={(e) => setStatus({ text: say(e), bad: true })} />)}</ul>
                 )}
                 {projects.length === 0 ? <p className="muted">You have no project yet. Notes that agents file under a project show up here to share.</p> : <button className="btn" onClick={() => start()}>Share a project</button>}
               </section>
@@ -285,7 +291,7 @@ function Review({ person, preview, until, busy, onOpen, onBack, onNote, onError 
             {kept.held > 0 && <li>{plural(kept.held, "note", "notes")} in this project that may belong in your profile</li>}
             {kept.archived > 0 && <li>{plural(kept.archived, "archived note", "archived notes")} of this project</li>}
           </ul>
-          <p>{name} cannot change, add or delete anything, and {name}'s agents get nothing from it. What {name} reads, they can copy.</p>
+          <p>{name} can mark notes as read and ask you about them. They cannot change, add or delete a note, and {name}'s agents get nothing from it. What {name} reads, they can copy.</p>
         </section>
       </div>
       <div className="share-actions">
@@ -299,7 +305,7 @@ function Review({ person, preview, until, busy, onOpen, onBack, onNote, onError 
 const ENDED = { you: "You ended it", guest: "They gave it back", admin: "An admin ended it" };
 
 /** One project the person opened. Without `onEnd` it is over. */
-function Share({ g, busy, onEnd, onChanged, onError }: { g: Given; busy: boolean; onEnd?: () => void; onChanged?: (text: string) => void; onError: (e: unknown) => void }) {
+function Share({ g, walk, busy, onEnd, onChanged, onError }: { g: Given; walk?: WalkCounts; busy: boolean; onEnd?: () => void; onChanged?: (text: string) => void; onError: (e: unknown) => void }) {
   const [moving, setMoving] = useState<string | null>(null);
   const [reads, setReads] = useState<Activity[] | null>(null);
   const [copied, setCopied] = useState(false);
@@ -336,6 +342,7 @@ function Share({ g, busy, onEnd, onChanged, onError }: { g: Given; busy: boolean
               : g.endedBy ? `${ENDED[g.endedBy]} on ${shortDay(g.endedAt!)}.` : `Closed by itself on ${shortDay(g.until)}.`}
           </p>
           <p>{read}</p>
+          {onEnd && walk && days > 0 && walk.handedOver > 0 && <WalkSum counts={walk} holder="your" reader={name} />}
         </div>
         {onEnd && <button className="btn danger" onClick={onEnd} disabled={busy} aria-label={`End access to ${scopeLabel(g.scope)} for ${name}`}>End access</button>}
       </div>
@@ -373,6 +380,7 @@ function Reads({ list }: { list: Activity[] }) {
     r.what === "note" ? (r.label ? `Opened “${r.label}”` : "Opened a note that is gone since")
     : r.what === "notes" ? `Went through the list of notes${r.label ? ` on ${r.label}` : ""}, which shows how each one begins`
     : r.what === "search" ? `Searched, ${plural(r.notes, "note", "notes")} found`
+    : r.what === "walk" ? "Went on with the walk through the notes"
     : "Opened the project";
   return (
     <div className="reads">
