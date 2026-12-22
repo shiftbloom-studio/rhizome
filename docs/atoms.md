@@ -110,7 +110,7 @@ A conversation that comes without atoms (what `remember` wrote does not count as
 - **Beside the note.** `producer` is `extraction`, `prompt` the version of the prompt, `episode_id` the conversation that was read, and a `source` link names the note that says the same. The atom holds as long as that note does: when the note is replaced, reworded, merged or archived, recall stops showing the atom, and a disputed note makes it disputed. The atom takes the note's place in recall, and use of it counts for the note.
 - **Forgetting.** The note and its atom go together, whichever is forgotten. Forgetting the conversation takes the atom along, also when another conversation keeps the note.
 - **Read by a dreamer.** A dreamer that passed the exam question about fields gets the same request and writes notes and atoms in one answer, checked by the same rules; the instance's own model is not asked. If no such dreamer was there lately, or the conversation is too long for its context, a dreamer is asked for facts alone and the conversation gets no atoms. See [dreamers.md](dreamers.md).
-- With `MODELS=off` or `EXTRACTION=off` nothing is extracted. Conversations read before this existed are not read again.
+- With `MODELS=off` or `EXTRACTION=off` nothing is extracted.
 
 ## From `remember`
 
@@ -120,6 +120,16 @@ A note written with `remember` or `POST /v1/memory/notes` gets an atom in the sa
 - Without fields the atom only repeats its note. Recall then tells the note, and the atom gets no vectors. When a conversation that is read later says the same, the extraction adds the fields that are missing instead of writing a second atom.
 - The atom holds as long as its note does, and both are forgotten together. Fields that came from a conversation go with it: forgetting the conversation takes the atom and leaves the note.
 - A note written by somebody other than the holder of the memory gets no atom.
+
+## Older notes
+
+Notes from before there were atoms get theirs in the background. The facts of older conversations are notes already, so those are not read again: a model gets up to 10 notes of one scope at a time, newest first, and adds the fields.
+
+- **Nothing counts twice.** The claim is the note as it stands. Trust, scope, date and `said_by` come from the note. Where an atom with the same claim exists, no second one is written, and it gains no confirmation and no trust. The usual rules for opposite claims hold. Reasons, alternatives and obstacles count only in words the note has.
+- **A dreamer goes first**, when it passed the exam question about fields and has nothing else to do. As long as such a dreamer came within `DREAMER_PATIENCE_HOURS`, the instance's own model is not asked.
+- **A small share of the day.** The instance's own model gets 4 questions per person and UTC day (`ATOM_BACKFILL_DAILY`), after 10 minutes without use, 10 minutes apart. It is not asked once 30 % of `AI_DAILY_NEURONS` are used. `ATOM_BACKFILL_DAILY=0` leaves the work to dreamers, `off` turns it off.
+- **It can stop anywhere.** The place is kept after every group. A group without a usable answer is passed over after three tries. When all notes were looked at, the pass is over for good.
+- Left out: notes of colleagues, imported mail and documents, Dreaming's summaries, notes over 1,000 characters, and notes in which the model finds no field. Forgetting the note takes the atom along.
 
 ## Reading
 

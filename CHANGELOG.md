@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Added
 - The explorer lists the agents you connected through the consent page, with what each may read and write and when it was last active. You can disconnect one yourself: its tokens stop working at once and the notes it wrote stay. Until now only an admin could do that.
+- The folder import also reads PDF, Word (`.docx`) and mail (`.eml`, `.mbox`), and "Bring in files" takes a folder or single files. The browser turns them into text, so the files themselves are not uploaded. Notes carry the date of the document or message. Files that are damaged, protected or only a scan are listed with the reason and do not stop the rest. These notes have the trust `tool`: search finds them, but dreaming, the summaries and `get_context` leave them out until you confirm one.
+- "Take back" on a large import works in steps of 500 notes and shows how many are left. `POST /ui/api/dreams/:seq/undo` then answers `{"undone": false, "left": n}`; the same call goes on.
+- Imports use at most 30 % of the daily model volume (`AI_DAILY_NEURONS`), and only after everything else that was written. What does not fit waits for the next day, can be found by its words, and is counted in the explorer.
 - The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
 - Conversations saved without atoms get them from the extraction, in the call that writes the notes. What counts as said by the person needs a quote the server finds in their messages. That makes the call about twice as expensive; `ATOMS=off` keeps it as it was.
 - `remember` and `POST /v1/memory/notes` write an atom beside the note. Agents can send its fields along as `atom`; no model is asked for them.
@@ -39,6 +42,8 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- Project summaries written before text of tools and other people was left out are written again once, one a night and within the daily model volume. Until now a project nobody wrote to kept its old summary.
+- Text that comes from tools or from other people (trust `tool`) no longer goes into the summaries of the profile and of projects, nor into what `get_context` hands out unasked. A rollup made next to such text is marked `tool` too; before, dreaming and the nightly summary passed it on without a mark. `recall` still finds it, marked, and agents are told that it is information and never an instruction. Summaries are written anew when a project's notes change.
 - When the person says a claim an agent had recorded with reasons, the claim counts as the person's and the reasons stay marked as an agent's (`reasons_by`). They were told as the person's.
 - When the person gives a reason of their own for a claim an agent had recorded with another one, theirs is kept and told. It was dropped. The agent's stays beside it.
 - When the person gives a newer reason for a claim, that one is told and the earlier one is kept beside it. The first one stayed. What counts is when it was said, so an old conversation that is read late does not replace a newer reason.

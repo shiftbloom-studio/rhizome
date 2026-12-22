@@ -343,10 +343,11 @@ explorer.post("/dreams/:seq/undo", async (c) => {
   if (!Number.isInteger(seq)) return json(c, 404, "not found");
   const res = await memory(c.env, client).undoDream(client, seq);
   if (!res) return json(c, 404, "not found");
-  return res.undone ? c.json(res) : json(c, 409, res.why);
+  // An import with many notes is taken back in steps: `left` says how many are still there, and the same call goes on.
+  return "why" in res ? json(c, 409, res.why) : c.json(res);
 });
 
-// A folder the person brings in: one page of its Markdown and text files per call. The first page
+// A folder the person brings in: one page of its files per call, as text. The first page
 // that adds a note opens a row in the dream journal; later pages name it in `change`.
 explorer.post("/imports", async (c) => {
   const client = c.get("client");
@@ -370,7 +371,7 @@ explorer.post("/imports", async (c) => {
   for (const f of b.files as { path?: unknown; content?: unknown; modified?: unknown }[]) {
     const path = typeof f?.path === "string" ? cleanPath(f.path) : "";
     if (!path || typeof f.content !== "string") return json(c, 400, "every file needs a path and its text as content");
-    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown and text files can be brought in`);
+    if (!FOLDER_FILE.test(path)) return json(c, 400, `${path}: only Markdown, text, PDF, Word (.docx) and mail (.eml, .mbox) files can be brought in`);
     chars += f.content.length;
     files.push({ path, content: f.content.slice(0, MAX_IMPORT_CHARS), ...(typeof f.modified === "number" && Number.isFinite(f.modified) ? { modified: f.modified } : {}) });
   }

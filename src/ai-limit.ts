@@ -15,12 +15,13 @@ import { Waiting } from "./thoughts";
 export const DEFAULT_DAILY_NEURONS = 8_000;
 
 /**
- * Who asks, and how much of the limit they may use up. Chat models stop first, so vectors can still be
- * made for what was written, and the last part is for search alone. Work on older notes ("backfill",
- * src/atom-backfill.ts) only starts while half of the day's volume is left.
+ * Who asks, and how much of the limit they may use up. Imports stop first of all: a mailbox
+ * can hold more than a day's volume, and it can wait. So can fields for older notes ("backfill",
+ * src/atom-backfill.ts). Then chat models, so vectors can still be made for
+ * what was written, and the last part is for search alone.
  */
-export type AiLane = "backfill" | "chat" | "index" | "search";
-const SHARE: Record<AiLane, number> = { backfill: 0.5, chat: 0.85, index: 0.95, search: 1 };
+export type AiLane = "import" | "backfill" | "chat" | "index" | "search";
+const SHARE: Record<AiLane, number> = { import: 0.3, backfill: 0.3, chat: 0.85, index: 0.95, search: 1 };
 
 /** Search takes neurons in small lots, so that most searches do not wait for the control database. */
 export const SEARCH_LOT = 40;
@@ -144,7 +145,7 @@ export async function takeNeurons(env: Pick<Env, "CONTROL_DB">, limit: number, l
     console.error("model volume: count not readable, no call is made", String(err));
     throw new AiLimit(now + UNREADABLE_WAIT_MS, "the count of today's model volume could not be read");
   }
-  if (!row) throw new AiLimit(midnight);
+  if (!row) throw new AiLimit(midnight, lane === "import" ? "today's share for imports is used up" : undefined);
   return { day, neurons: cost };
 }
 

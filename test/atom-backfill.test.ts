@@ -33,7 +33,7 @@ async function old(notes: [string, ("user_explicit" | "agent_inference")?, strin
   now = START;
   asked = [];
   reply = about;
-  w = world((system, user) => (system.startsWith(BACKFILL_HEAD) ? (asked.push(user), reply(user)) : "{}"), { ATOMS: "off", DREAMING: "off", RECORDS: "off", DREAMERS: "off", ...env });
+  w = world((system, user) => (system.startsWith(BACKFILL_HEAD) ? (asked.push(user), reply(user)) : "{}"), { ATOMS: "off", DREAMING: "off", RECORDS: "off", DREAMERS: "off", ATOM_BACKFILL_DAILY: "", ...env });
   w.env.CONTROL_DB = fakeD1().binding;
   mo = w.mo;
   const ids: string[] = [];
@@ -54,7 +54,7 @@ async function quiet(hours: number): Promise<void> {
 describe("the instance's own model", () => {
   it("adds fields and nothing else: no confirmation, no higher trust, no invented reason", async () => {
     await old([["Deploys moved to Friday because Mondays are busy.", "user_explicit"], ["The shop uses tabs."]]);
-    await mo.recordAtoms(agent, { atoms: [{ claim: "The shop uses tabs.", mode: "fact", holder: "user", topics: ["code"] }], sessionId: "s1", scope: "profile" });
+    await mo.recordAtoms(agent, { atoms: [{ claim: "The shop uses tabs.", mode: "fact", topics: ["code"] }], sessionId: "s1", scope: "profile" });
     await mo.alarm();
     expect(asked).toEqual([]); // somebody was here a minute ago
     await quiet(3);
@@ -81,10 +81,10 @@ describe("the instance's own model", () => {
     expect(asked).toHaveLength(4);
   });
 
-  it("stops at half of the day's volume and holds up nothing else", async () => {
+  it("stops at its share of the day's volume and holds up nothing else", async () => {
     await old([["The shop uses tabs."]], { AI_DAILY_NEURONS: "8000" });
-    const day = (n: number) => w.env.CONTROL_DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('ai_neurons', ?1, 0) ON CONFLICT (key) DO UPDATE SET value = ?1").bind(`2026-12-20|${n}`).run();
-    await day(3_900);
+    const day = (n: number) => (w.env.CONTROL_DB as ReturnType<typeof fakeD1>["binding"]).prepare("INSERT INTO settings (key, value, updated_at) VALUES ('ai_neurons', ?1, 0) ON CONFLICT (key) DO UPDATE SET value = ?1").bind(`2026-12-20|${n}`).run();
+    await day(2_300);
     await quiet(6);
     expect([asked, all("SELECT kind FROM jobs WHERE kind = 'backfill'"), all("SELECT 1 FROM meta WHERE key = 'ai_chat_wait'")]).toEqual([[], [], []]);
     await quiet(20);
@@ -104,7 +104,7 @@ describe("the instance's own model", () => {
     expect(atoms()).toHaveLength(1);
     await mo.forget(web, id!);
     expect([atoms(), all("SELECT * FROM atom_values"), all("SELECT * FROM atom_links")]).toEqual([[], [], []]);
-    for (const env of [{ EXTRACTION: "off" }, { ATOM_BACKFILL_DAILY: "off" }, { ATOM_BACKFILL_DAILY: "0" }, { MODELS: "off" }]) {
+    for (const env of [{ EXTRACTION: "off" }, { ATOM_BACKFILL_DAILY: "off" }, { ATOM_BACKFILL_DAILY: "0" }, { EXTRACTION_DAILY_LIMIT: "0" }, { MODELS: "off" }]) {
       await old([["The shop uses tabs."]], env as unknown as Record<string, string>);
       await quiet(3);
       expect([asked, atoms()]).toEqual([[], []]);
