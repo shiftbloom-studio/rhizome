@@ -85,7 +85,7 @@ export function FirstVisit({ mark, sharing, foot, onFiles, onFilled, onSkip, red
             <div key={r.id}>
               <h2>{r.holder.name} opened {scopeLabel(r.scope)} to you</h2>
               <p>You can read this project until {longDay(r.until)}.</p>
-              <a className="btn" href={sharedHash(r.id)}>Open {r.holder.name}'s project</a>
+              <a className="btn" href={sharedHash(r.id)}>Open {scopeLabel(r.scope)}</a>
             </div>
           ))}
         </section>
