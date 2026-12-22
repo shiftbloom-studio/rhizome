@@ -9,13 +9,6 @@ import { exampleMemory, QUESTIONS } from "./exampleMemory";
 import { readGraph } from "./readings";
 import { shortDay } from "./sharing";
 
-/** The map in rhizome's dark green, and its leaves at a glance. */
-const THEME = {
-  paper: "#0A211C", tones: ["#1A4238", "#1D483D", "#173B32", "#205244"] as [string, string, string, string], skirt: "#0D2721", plate: "#12302A", heart: "#245848",
-  ink: "#F2F7F4", accent: "#FF2E52", runner: "#7FD1B9", trunk: "#7FA898", ground: "#0F2B25", footprint: "#14362E", hubFaint: "#3F6055", leaf: "#CC8497",
-  light: { sky: "#bfe3d6", ground: "#0a211c", skyIntensity: 1.1, sun: "#d8ecff", sunIntensity: 1.3, shadow: 0.35 },
-};
-const LEAF: Record<string, string> = { disputed: "#FFC145", new: "#FF2E52", ordinary: "#B07F8B", superseded: "#5C8073", old: "#7F9A8F" };
 const NONE: ReadonlySet<string> = new Set();
 
 const wide = () => window.innerWidth > 900;
@@ -23,10 +16,7 @@ const wide = () => window.innerWidth > 900;
 export function Example({ onClose, reducedMotion }: { onClose: () => void; reducedMotion: boolean }) {
   const [now] = useState(() => Date.now());
   const { graph, notes } = useMemo(() => exampleMemory(now), [now]);
-  const reading = useMemo(() => {
-    const r = readGraph(graph, "glance", now);
-    return { ...r, swatches: r.swatches.map((s) => ({ ...s, color: LEAF[s.key] ?? s.color })) };
-  }, [graph, now]);
+  const reading = useMemo(() => readGraph(graph, "glance", now), [graph, now]);
   const [selected, setSelected] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [depth, setDepth] = useState(0);
@@ -35,7 +25,7 @@ export function Example({ onClose, reducedMotion }: { onClose: () => void; reduc
   const opener = useRef<HTMLElement | null>(null);
   const note = selected ? notes.get(selected) : undefined;
   const guest = useMemo(
-    () => ({ inset: { top: 16, right: note && wide() ? 420 : 16, bottom: 44, left: 16 }, byline: (id: string) => notes.get(id)?.source, theme: THEME }),
+    () => ({ inset: { top: 16, right: note && wide() ? 420 : 16, bottom: 44, left: 16 }, byline: (id: string) => notes.get(id)?.source }),
     [note, notes],
   );
 
