@@ -58,4 +58,23 @@ describe("folder import", () => {
     const back = await mo.importFiles(web, { scope, name: "notes", files: files.slice(0, 1) });
     expect(back).toMatchObject({ added: 2 });
   });
+
+  it("takes a mailbox as one file of many dated messages that never outrank the person", async () => {
+    const s = fakeState();
+    const mo = new MemoryObject(s.state as never, fakeEnv(() => "{}").env as never);
+    const scope = "project:mail";
+    const mail = (n: number) => ({ path: "export 2026-11-30.mbox", content: `---\ndate: ${new Date(Date.UTC(2025, 0, 1 + n, 9)).toISOString()}\n---\n\nMail from Anna, "Report ${n}": The report number ${n} is done.\n` });
+    const all = Array.from({ length: 60 }, (_, n) => mail(n));
+    const first = await mo.importFiles(web, { scope, name: "mail", files: all.slice(0, 50) });
+    if ("error" in first) throw new Error(first.error);
+    await mo.importFiles(web, { scope, name: "mail", files: all.slice(50), change: first.change! });
+    expect(mo.dreams(web)[0]).toMatchObject({ import: { files: 1, added: 60 } });
+    // Its own date, not the one in the name of the mailbox.
+    expect(s.db.prepare("SELECT t_event, trust FROM items WHERE content LIKE '%Report 7\"%'").get()).toEqual({ t_event: Date.UTC(2025, 0, 8, 9), trust: "tool" });
+    // A later export holds the old messages and a new one, in another order.
+    expect(await mo.importFiles(web, { scope, name: "mail", files: [mail(60), ...all.slice(0, 49)] })).toMatchObject({ added: 1 });
+    await mo.undoDream(web, first.change!);
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM items WHERE scope = ?").get(scope)).toEqual({ n: 1 });
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert'").get()).toEqual({ n: 1 });
+  });
 });

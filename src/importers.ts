@@ -127,8 +127,14 @@ function headingText(raw: string): string {
 // A folder of Markdown and text files, brought in by a person (explorer). Every entry of a file
 // becomes a note that names the file it came from and carries the file's date.
 
-/** File types a folder import reads. Everything else in the folder is left out. */
-export const FOLDER_FILE = /\.(md|markdown|mdx|txt|text)$/i;
+/**
+ * File types a folder import takes. Everything else in the folder is left out. PDF, Word and mail
+ * files arrive as the text the browser read out of them (web/src/documents.ts), a long document in
+ * several parts and a mailbox message by message, all under the path of their file.
+ */
+export const FOLDER_FILE = /\.(md|markdown|mdx|txt|text|pdf|docx|eml|mbox)$/i;
+/** Files that hold mail. */
+export const MAIL_FILE = /\.(eml|mbox)$/i;
 /** Files per page of a folder import: a larger folder arrives in several pages. */
 export const MAX_FOLDER_FILES = 50;
 /** Characters per page of a folder import, all files together. */

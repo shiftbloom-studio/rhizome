@@ -90,7 +90,7 @@ export interface Stats {
   /** MODELS=off on this instance: no model is called. */
   modelsOff?: boolean;
   /** Only while work waits for a daily limit of the instance's own models. */
-  limited?: { reason: "volume" | "conversations"; conversations: number; other: number; vectors: number; until: string };
+  limited?: { reason: "volume" | "imports" | "conversations"; conversations: number; other: number; vectors: number; until: string };
   /** Only with dreamers on: background work that waits for the person's own machine. */
   compute?: {
     mode: "on" | "only";
