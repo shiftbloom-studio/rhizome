@@ -3970,15 +3970,18 @@ export class MemoryObject extends DurableObject<Env> {
       if ((JSON.parse(String(t.extra ?? "{}")) as Partial<ThoughtExtra>).atoms !== true) return false;
       if (t.state !== "pending") return true;
     }
-    const lately = Date.now() - EXAM_PRESENT_MS;
-    const chars = promptForDreamer(system).length + user.length;
-    const able = this.sql
-      .exec("SELECT model, version, exam, context FROM dreamers WHERE model IS NOT NULL AND last_seen >= ?", lately)
-      .toArray()
-      .some((d) => examOf(d).atoms === true && fitsContext(chars, ATOM_EXTRACTION_TOKENS, d.context == null ? null : Number(d.context)));
+    const able = this.atomReaderAround(promptForDreamer(system).length + user.length);
     // It left before it took the question: the next one is put anew, for facts alone.
     if (t && !able) delete pins!.extract;
     return able;
+  }
+
+  /** Whether a dreamer that passed the exam question about atoms and has room for this prompt was here lately. */
+  private atomReaderAround(chars: number): boolean {
+    return this.sql
+      .exec("SELECT model, version, exam, context FROM dreamers WHERE model IS NOT NULL AND last_seen >= ?", Date.now() - EXAM_PRESENT_MS)
+      .toArray()
+      .some((d) => examOf(d).atoms === true && fitsContext(chars, ATOM_EXTRACTION_TOKENS, d.context == null ? null : Number(d.context)));
   }
 
   /** The same for the job that is running. An exchange never calls the instance's own model. */
@@ -4375,6 +4378,17 @@ export class MemoryObject extends DurableObject<Env> {
         me.id, JSON.stringify(req.working), req.want,
       )
       .toArray();
+    // A question about atoms that was put for a dreamer that has left since: nobody else is given it,
+    // and it would hold the later conversations of its scope too.
+    if (req.want > 0) {
+      const open = this.sql
+        .exec(
+          `SELECT j.seq, j.memo, length(t.system) + length(t.user) AS chars FROM jobs j JOIN thoughts t ON t.job_seq = j.seq
+           WHERE j.kind = 'extract' AND j.waiting = 1 AND t.state = 'pending' AND t.dreamer IS NULL AND json_extract(t.extra, '$.atoms') = 1`,
+        )
+        .toArray();
+      back.push(...open.filter((j) => !this.atomReaderAround(Number(j.chars))));
+    }
     for (const j of back) {
       let memo: Record<string, unknown> = {};
       try {

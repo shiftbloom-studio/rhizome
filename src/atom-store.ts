@@ -293,7 +293,8 @@ export class AtomStore {
     );
     for (const r of known) {
       this.confirm(r, trust, b);
-      if (r.prompt === null) this.fill(r, atom, b);
+      // What is trusted less than the atom adds nothing to it: an agent's reason would read as the person's.
+      if (r.prompt === null && (TRUST_RANK[trust] ?? 0) >= (TRUST_RANK[String(r.trust)] ?? 0)) this.fill(r, atom, b);
     }
     return known.length > 0;
   }

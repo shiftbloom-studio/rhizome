@@ -7,7 +7,7 @@ import { MemoryObject } from "../src/memory-object";
 import { EXAM_CASES } from "../src/thoughts";
 import type { Client } from "../src/scopes";
 import { fakeD1 } from "./support/fake-d1";
-import { ask, examined } from "./support/dreamers";
+import { ask, DREAMER, examined } from "./support/dreamers";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
 let now = Date.UTC(2026, 11, 20, 9);
@@ -263,6 +263,16 @@ describe("atoms beside a note that is remembered", () => {
   });
 });
 
+describe("fields a conversation adds to a remembered atom", () => {
+  it("are never an agent's reason for what the person said", async () => {
+    await mo.addNote(client, { scope: "profile", content: "The user moved the shop's deploys to Friday.", kind: "decision", trust: "user_explicit" });
+    answers.Friday = [fact("The user moved the shop's deploys to Friday.", { mode: "decision", rationale: "Mondays carry more risk" }, { trust: "agent_inference", relation: "same", related: 0 })];
+    await say();
+    expect(atoms()).toHaveLength(1);
+    expect(all("SELECT text FROM atom_values WHERE field = 'rationale'")).toEqual([]);
+  });
+});
+
 describe("a dreamer that reads the conversation", () => {
   const answer = () => JSON.stringify({ facts: answers.Friday, entities: [] });
   const dream = async (text: (system: string) => string) => {
@@ -299,6 +309,19 @@ describe("a dreamer that reads the conversation", () => {
     expect(await dream((system) => (system.includes('Every fact also gets "atom"') ? '{"facts":[{"sta' : answer()))).toEqual([true, false]);
     expect(all("SELECT id FROM items WHERE kind = 'note'")).toHaveLength(2);
     expect([atoms(), systems]).toEqual([[], []]);
+  });
+
+  it("does not wait for one that can write atoms and has left", async () => {
+    env.DREAMERS = "only";
+    const away = { ...DREAMER, id: "dr_away", name: "away" };
+    examined(db, away, {}, true);
+    examined(db);
+    await mo.exchange({ ...client, id: "c9", grants: { ...client.grants, compute: true } } as never, ask({ want: 0 }, away));
+    await saved();
+    expect(await dream(answer)).toEqual([]);
+    now += 3_600_000;
+    expect(await dream(answer)).toEqual([false]);
+    expect(all("SELECT id FROM items WHERE kind = 'note'")).toHaveLength(1);
   });
 
   it("has to quote the person in the exam, and not to give them the assistant's idea", () => {
