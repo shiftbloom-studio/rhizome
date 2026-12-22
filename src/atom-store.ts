@@ -287,7 +287,9 @@ export class AtomStore {
     let changed = false;
     for (const field of new Set(given.map((v) => v.field))) {
       const now: Said = { field, from, at, rows: rows.filter((v) => v.field === field).map(({ field: _, ...v }) => v) };
-      const same = said.find((x) => x.field === field && x.from === from && JSON.stringify(x.rows) === JSON.stringify(now.rows));
+      // Without a stored conversation it may be a reason handed back from recall: it stays with the conversation it is known from.
+      const same = said.findLast((x) => x.field === field && (from === null || x.from === from) && JSON.stringify(x.rows) === JSON.stringify(now.rows));
+      if (same) now.from = same.from;
       if (same && same.at >= at) continue;
       if (same) said.splice(said.indexOf(same), 1);
       said.push(now);

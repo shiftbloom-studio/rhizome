@@ -175,6 +175,8 @@ describe("record", () => {
     await mo.forget(client, first);
     await mo.forget(client, newer);
     expect(reasons()).toEqual(["earlier_rationale: Customers are quiet", "rationale: The team is complete"]);
+    // Handed back without a conversation it is no source of its own.
+    await record({ atoms: [{ ...claim, rationale: "The team is complete" }] });
     await mo.forget(client, again);
     expect(reasons()).toEqual(["rationale: Customers are quiet"]);
     expect((await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] })).items.map((i) => i.content).join()).toContain("why: Customers are quiet");
