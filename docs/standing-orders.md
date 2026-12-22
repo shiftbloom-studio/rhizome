@@ -83,7 +83,8 @@ stop its calls: the answer then says that an order applies, without its words. P
 "Your rules for agents" in the memory explorer has a form for a rule: your words, what
 the rule is about (a command, a file or another tool) and what happens then. Plain words
 are enough. A command matches when all words of one line are in it, in any order, and
-only as whole words: `git push --force` also finds `git push origin main --force`.
+only as whole words: `git push --force` also finds `git push origin main --force`,
+and leaves `--force-with-lease` alone. In a path, `/` and `\` are the same.
 
 Try the rule on a few calls before you save it. The answer says for each call whether it
 is stopped, and nothing about the try-out is stored. Once saved, the rule is on. "Turn

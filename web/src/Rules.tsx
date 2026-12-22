@@ -251,6 +251,7 @@ function RuleForm({ projects, onSaved }: { projects: string[]; onSaved: () => vo
           </ul>
         )}
         {fresh && tried.lines.every((t) => !t.action) && <p>The rule applies to none of these calls. Check its words before you save it.</p>}
+        {fresh && tried.lines.every((t) => t.action) && <p>The rule applies to all of these calls. Add one that should go through and try again.</p>}
         {tried && !fresh && !problem && <p className="muted">You changed the rule. Try it again before you save it.</p>}
       </div>
       <div className="acts">

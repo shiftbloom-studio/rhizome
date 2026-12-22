@@ -15,7 +15,7 @@ export interface RuleDraft {
   action: RuleAction;
 }
 
-interface Condition { path: string; op: "contains" | "regex"; value: string }
+interface Condition { path: string; op: "regex"; value: string }
 export interface OwnRule { says: string; action: RuleAction; when: { tool: string; all: Condition[] }[] }
 export interface SampleCall { tool_name: string; tool_input: Record<string, string> }
 
@@ -28,14 +28,24 @@ export const MAX_SAMPLES = 10;
 const linesOf = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 const plain = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A pattern in an order can have this many characters (src/orders.ts). */
+const MAX_PATTERN = 300;
+/** Below this many letters or digits in a row, a line or a tool's name is found in nearly every call. */
+const MIN_RUN: Record<RuleKind, number> = { command: 2, file: 2, tool: 3 };
+const longestRun = (text: string) => Math.max(0, ...(text.match(/[\p{L}\p{N}]+/gu) ?? []).map((r) => r.length));
+
 /**
- * A whole word anywhere in the text: "rm" is not found in "format", and "-f" is not found in "--force".
- * In JSON a line break is written \n, so a word right after one counts as whole too.
+ * A whole word anywhere in the text, where "-" belongs to a word: "rm" is not found in "format" or "rm-old",
+ * and "--force" is not found in "--force-with-lease". In JSON a line break is written \n, so a word right
+ * after one counts as whole too.
  */
 function word(w: string, json: boolean): string {
-  const start = /^\w/.test(w) ? (json ? "(\\b|\\\\[nrt])" : "\\b") : w.startsWith("-") ? (json ? "(^|[^\\w-]|\\\\[nrt])" : "(^|[^\\w-])") : "";
-  return `${start}${plain(w)}${/\w$/.test(w) ? "\\b" : ""}`;
+  const start = /^[\w-]/.test(w) ? `(^|[^\\w-]${json ? "|\\\\[nrt]" : ""})` : "";
+  return `${start}${plain(w)}${/[\w-]$/.test(w) ? "([^\\w-]|$)" : ""}`;
 }
+
+/** Part of a path. Agents on Windows write it with backslashes, whichever way the person wrote it. */
+const pathPart = (line: string) => line.split(/[\\/]/).map(plain).join("[\\\\/]");
 
 const words = (line: string, path: string): Condition[] =>
   [...new Set(line.split(/\s+/))].map((w) => ({ path, op: "regex", value: word(w, path !== "text") }));
@@ -51,18 +61,22 @@ export function ruleOf(draft: RuleDraft): OwnRule | string {
   if (lines.some((l) => l.length > MAX_LINE)) return `A line can have ${MAX_LINE} characters.`;
   if (draft.kind !== "file" && lines.some((l) => words(l, "text").length > MAX_WORDS)) return `A line can have ${MAX_WORDS} different words.`;
 
-  const rule = (when: OwnRule["when"]): OwnRule => ({ says, action: draft.action, when });
+  if (lines.some((l) => longestRun(l) < MIN_RUN[draft.kind]) && draft.kind !== "tool") return "A line is so short that it would stop nearly everything. Write more of it.";
+
+  const rule = (when: OwnRule["when"]): OwnRule | string =>
+    when.some((c) => c.all.some((x) => x.value.length > MAX_PATTERN)) ? "A line is too long. Write less of it." : { says, action: draft.action, when };
   if (draft.kind === "command") return rule(lines.map((l) => ({ tool: "@shell", all: words(l, "text") })));
   if (draft.kind === "file") {
     return rule(lines.flatMap((l) => [
-      { tool: "@write", all: [{ path: "file", op: "contains" as const, value: l }] },
+      { tool: "@write", all: [{ path: "file", op: "regex" as const, value: pathPart(l) }] },
       // Codex writes files with a patch that names them in its text.
-      { tool: "apply_patch", all: [{ path: "text", op: "regex" as const, value: `\\*\\*\\* (Add File|Update File|Delete File|Move to): [^\\n\\\\]*${plain(l)}` }] },
+      { tool: "apply_patch", all: [{ path: "text", op: "regex" as const, value: `\\*\\*\\* (Add File|Update File|Delete File|Move to): [^\\n]*${pathPart(l)}` }] },
     ]));
   }
   const name = draft.tool.trim();
   if (!name) return "Say which tool the rule is about.";
-  if (!/^[A-Za-z0-9_:. -]+$/.test(name) || !/[A-Za-z0-9]/.test(name) || name.length > MAX_LINE) return "A tool's name has only letters, digits and _ - : . in it.";
+  if (!/^[A-Za-z0-9_:. -]+$/.test(name) || name.length > MAX_LINE) return "A tool's name has only letters, digits and _ - : . in it.";
+  if (longestRun(name) < MIN_RUN.tool) return "The tool's name is so short that it would stop nearly everything. Write more of it.";
   const tool = `*${name.replace(/\s+/g, "*")}*`;
   return rule(lines.length ? lines.map((l) => ({ tool, all: words(l, "tool_input") })) : [{ tool, all: [] }]);
 }

@@ -226,7 +226,7 @@ export function textOf(call: ToolCall): string {
 
 function field(call: ToolCall, path: string): unknown {
   if (path === "text") return textOf(call);
-  if (path === "file") return call.tool_input?.file_path ?? call.tool_input?.path ?? call.tool_input?.absolute_path;
+  if (path === "file") return call.tool_input?.file_path ?? call.tool_input?.path ?? call.tool_input?.absolute_path ?? call.tool_input?.notebook_path;
   let cur: unknown = call;
   for (const key of path.split(".")) {
     if (cur === null || typeof cur !== "object") return undefined;

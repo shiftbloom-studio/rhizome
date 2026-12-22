@@ -153,10 +153,12 @@ describe("a rule from the explorer's form", () => {
     const push = { cases: "git push --force\ngit push -f" };
     expect(["git push --force", "git push origin main --force", "git push -f"].map((l) => stops(push, l))).toEqual([true, true, true]);
     expect(["git push origin main", "git push --follow-tags", "git fetch --force"].map((l) => stops(push, l))).toEqual([false, false, false]);
-    expect(stops({ cases: "rm" }, "npm run format")).toBe(false);
+    expect(stops(push, "git push --force-with-lease")).toBe(false);
+    expect(["rm x", "a && rm"].map((l) => stops({ cases: "rm" }, l))).toEqual([true, true]);
+    expect(["npm run format", "cat rm-old", "cat old-rm"].map((l) => stops({ cases: "rm" }, l))).toEqual([false, false, false]);
     expect(stops({ cases: "rm -rf" }, "rm -rf dist")).toBe(true);
-    expect(stops({ cases: "a.b (x) [y] $z" }, "a.b (x) [y] $z")).toBe(true);
-    expect(stops({ cases: "a.b" }, "aXb")).toBe(false);
+    expect(stops({ cases: "aa.b (x) [y] $z" }, "aa.b (x) [y] $z")).toBe(true);
+    expect(stops({ cases: "aa.b" }, "aaXb")).toBe(false);
   });
 
   it("covers files, also in a Codex patch, and other tools by a part of their name", () => {
@@ -166,9 +168,19 @@ describe("a rule from the explorer's form", () => {
     const patch = (command: string) => evaluate([files], { tool_name: "apply_patch", tool_input: { command } }) !== null;
     expect(patch("*** Begin Patch\n*** Update File: app/.env\n+A=1")).toBe(true);
     expect(patch("*** Begin Patch\n*** Update File: README.md\n+see .env")).toBe(false);
+    const win = "C:\\app\\db\\migrations\\4.sql";
+    for (const cases of ["migrations/", "db/migrations", "db\\migrations"]) {
+      expect(stops({ kind: "file", cases }, win)).toBe(true);
+      expect(stops({ kind: "file", cases }, "/app/db/migrations/4.sql")).toBe(true);
+      const o = order(ruleOf({ ...draft, kind: "file", cases }) as OrderRule, "o1");
+      expect(evaluate([o], { tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Add File: ${win}\n+x` } })).not.toBeNull();
+      expect(evaluate([o], { tool_name: "NotebookEdit", tool_input: { notebook_path: win, new_source: "" } })).not.toBeNull();
+    }
     const merge = { kind: "tool" as const, tool: "merge pull request", cases: "production" };
     expect(stops(merge, "mcp__github__merge_pull_request production")).toBe(true);
     expect(stops(merge, "mcp__github__merge_pull_request staging")).toBe(false);
+    const lines = order(ruleOf({ ...draft, ...merge }) as OrderRule, "o1");
+    expect(evaluate([lines], { tool_name: "merge_pull_request", tool_input: { text: "to\nproduction\nnow" } })).not.toBeNull();
     expect(stops({ ...merge, cases: "" }, "mcp__github__merge_pull_request")).toBe(true);
     expect(stops({ ...merge, cases: "" }, "mcp__github__list_pull_requests")).toBe(false);
   });
@@ -176,7 +188,11 @@ describe("a rule from the explorer's form", () => {
   it("never becomes a rule about every call", () => {
     expect(ruleOf(draft)).toBeTypeOf("string");
     expect(ruleOf({ ...draft, kind: "file" })).toBeTypeOf("string");
-    expect(ruleOf({ ...draft, kind: "tool", tool: " _ " })).toBeTypeOf("string");
+    for (const tool of [" _ ", "e", "e e e"]) expect(ruleOf({ ...draft, kind: "tool", tool })).toBeTypeOf("string");
+    for (const cases of ["/", "-", "a", "rm\n-"]) for (const kind of ["command", "file"] as const) expect(ruleOf({ ...draft, kind, cases })).toBeTypeOf("string");
+    expect(ruleOf({ ...draft, cases: "rm" })).toBeTypeOf("object");
+    expect(ruleOf({ ...draft, kind: "file", cases: ".env" })).toBeTypeOf("object");
+    expect(ruleOf({ ...draft, kind: "file", cases: "/a.".repeat(50) })).toBeTypeOf("string");
   });
 
   it("matches a tool name with many wildcards without backtracking", () => {
