@@ -4,15 +4,18 @@
 // person (see identity.ts); their session selects the person's memory.
 // The explorer acts as the owner and sees every scope, including agents' private ones.
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { mapTime } from "./as-of";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
-import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject } from "./memory-object";
+import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
 import { MAX_NODES } from "./map";
+import { FINDINGS, isFindingKind } from "./checklist";
 import { isValidScope, type Client } from "./scopes";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
+import { changeShare, endShare, listShares, openShare, readShare, sharingEnabled } from "./shares";
+import type { GuestRequest } from "./guest";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
 
@@ -80,7 +83,8 @@ explorer.get("/me", async (c) => {
   const account = issuer ? `${issuer}/account` : null;
   const stub = memory(c.env, client);
   const [stats, scopes] = await Promise.all([stub.stats(client), stub.scopes(client)]);
-  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut });
+  // With a password there is one person, so nobody to share with.
+  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut, sharing: sharingEnabled(c.env) && mode !== "password" });
 });
 
 explorer.use("*", async (c, next) => {
@@ -394,6 +398,35 @@ explorer.post("/dreams/:seq/answer", async (c) => {
   return res.answered ? c.json(res) : json(c, 409, res.why);
 });
 
+// The person's own checklist before they hand a project over (src/checklist.ts). Only here: no agent
+// and no API key reads it.
+explorer.get("/checklist", async (c) => {
+  const client = c.get("client");
+  const res = await memory(c.env, client).checklist(client, c.req.query("scope") || undefined, Number(c.req.query("limit") ?? FINDINGS));
+  return res ? c.json(res) : json(c, 404, "no such project");
+});
+
+explorer.post("/checklist", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; kind?: unknown; ref?: unknown; do?: unknown; text?: unknown };
+  const text = typeof b.text === "string" ? b.text.trim() : "";
+  if (typeof b.scope !== "string" || !isValidScope(b.scope) || !b.scope.startsWith("project:")) return json(c, 400, "scope must be project:<slug>");
+  if (!isFindingKind(b.kind)) return json(c, 400, "kind must be a kind of finding");
+  if (typeof b.ref !== "string" || !b.ref.trim() || b.ref.length > 100) return json(c, 400, "ref is required");
+  let settle: Settle;
+  if (b.do === "answer") {
+    if (!text || text.length > 7000) return json(c, 400, "text must be 1 to 7000 characters");
+    settle = { do: "answer", text };
+  } else if (b.do === "dismiss") {
+    if (!text || text.length > 300) return json(c, 400, "say why in 1 to 300 characters");
+    settle = { do: "dismiss", why: text };
+  } else if (b.do === "hand" || b.do === "reopen") settle = { do: b.do };
+  else return json(c, 400, "do must be answer, hand, dismiss or reopen");
+  const res = await memory(c.env, client).settleFinding(client, b.scope, b.kind, b.ref, settle);
+  if (!res) return json(c, 404, "no such project");
+  return res.settled ? c.json(res) : json(c, 409, res.why);
+});
+
 explorer.get("/walls", async (c) => {
   const client = c.get("client");
   return c.json({ walls: await memory(c.env, client).listWalls(client) });
@@ -476,4 +509,61 @@ explorer.delete("/orders/:id", async (c) => {
   const client = c.get("client");
   const res = await memory(c.env, client).deleteOrder(client, c.req.param("id"));
   return res.deleted ? c.json(res) : json(c, 404, "not found");
+});
+
+// Sharing (src/shares.ts, docs/sharing.md): one project, one named colleague, read-only, until a date. Only here,
+// for signed-in people: no API key and no MCP tool opens or reads a share.
+for (const path of ["/shares", "/shares/*", "/shared/*"]) {
+  explorer.use(path, async (c, next) => {
+    if (!sharingEnabled(c.env)) return json(c, 404, "sharing is off");
+    await next();
+  });
+}
+
+explorer.get("/shares", async (c) => c.json(await listShares(c.env, c.get("client"))));
+
+explorer.post("/shares", async (c) => {
+  // Every try answers whether an address belongs to somebody here, so there are few tries.
+  const limiter = c.env.LOGIN_RATE_LIMITER ?? c.env.RATE_LIMITER;
+  if (limiter && !(await limiter.limit({ key: `share:${c.get("client").userId}` })).success) return json(c, 429, "too many tries; wait a minute");
+  const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  return c.json(await openShare(c.env, c.get("client"), b ?? {}), 201);
+});
+
+explorer.patch("/shares/:id", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { until?: unknown } | null;
+  return c.json(await changeShare(c.env, c.get("client"), c.req.param("id"), b?.until));
+});
+
+explorer.delete("/shares/:id", async (c) => {
+  await endShare(c.env, c.get("client").userId, c.req.param("id"));
+  return c.json({ ended: true });
+});
+
+async function shared(c: Context<Explorer>, req: GuestRequest): Promise<Response> {
+  const reader = c.get("client").userId;
+  if (c.env.RATE_LIMITER && !(await c.env.RATE_LIMITER.limit({ key: `guest:${reader}` })).success) return json(c, 429, "too many requests; wait a minute");
+  const res = await readShare(c.env, reader, c.req.param("id") ?? "", req);
+  return res ? c.json(res) : json(c, 404, "not found");
+}
+
+explorer.get("/shared/:id", (c) => shared(c, { kind: "overview" }));
+
+explorer.get("/shared/:id/notes", (c) => {
+  const cell = c.req.query("cell") ?? "";
+  if (!cell || cell.length > 400) return json(c, 400, "cell is required");
+  return shared(c, { kind: "notes", cell, cursor: c.req.query("cursor"), limit: Number(c.req.query("limit") ?? 200) });
+});
+
+explorer.get("/shared/:id/note", (c) => {
+  const id = c.req.query("id") ?? "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
+  return shared(c, { kind: "note", id });
+});
+
+explorer.post("/shared/:id/search", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as { query?: unknown; limit?: unknown } | null;
+  const query = typeof b?.query === "string" ? b.query.trim() : "";
+  if (!query) return json(c, 400, "query is required");
+  return shared(c, { kind: "search", query, limit: typeof b?.limit === "number" ? b.limit : undefined });
 });

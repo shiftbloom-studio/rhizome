@@ -11,6 +11,8 @@
 // One row per touch, append-only, ordered by `seq`:
 // - read: a note was handed to a connector by get_context, recall, or a ledger
 //   correction (`via` says which), with the conversation handle when there is one.
+// Atoms (docs/atoms.md) are logged like notes, by triggers of their own.
+//
 // - write: a note was created (trigger on items; `via` is the note's origin).
 // - update: a note's text, status, scope or validity changed (trigger on items;
 //   `via` is the status after the change). The actor is not known here; dreaming's
