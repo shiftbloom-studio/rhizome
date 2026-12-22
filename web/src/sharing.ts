@@ -98,11 +98,37 @@ export interface SharedDetail {
 export interface Activity {
   day: string;
   at: string;
-  what: "overview" | "notes" | "note" | "search";
+  what: "overview" | "notes" | "note" | "search" | "walk";
   times: number;
   notes: number;
   id: string | null;
   label: string | null;
+}
+
+/** Where a stop of the handover walk stands for the colleague (src/walk.ts). */
+export type StopState = "open" | "changed" | "read" | "skipped";
+export interface Stop {
+  id: string;
+  label: string;
+  kind: string;
+  topic: string;
+  state: StopState;
+}
+/** `handedOver` = `takenIn` + `open`; `skipped` is part of `open`. */
+export interface WalkCounts {
+  handedOver: number;
+  takenIn: number;
+  open: number;
+  skipped: number;
+}
+export interface Walk {
+  stops: Stop[];
+  next: string | null;
+  counts: WalkCounts;
+}
+export interface WalkWritten {
+  counts: WalkCounts;
+  stop: { id: string; state: StopState };
 }
 
 const at = (id: string) => `/shared/${encodeURIComponent(id)}`;
@@ -118,6 +144,9 @@ export const sharing = {
   notes: (id: string, cell: string, cursor?: string) => call<{ notes: SharedNote[]; next: string | null }>("GET", `${at(id)}/notes?${new URLSearchParams({ cell, limit: "500", ...(cursor ? { cursor } : {}) })}`),
   note: (id: string, note: string) => call<SharedDetail>("GET", `${at(id)}/note?${new URLSearchParams({ id: note })}`),
   search: (id: string, query: string) => call<{ notes: SharedNote[] }>("POST", `${at(id)}/search`, { query, limit: 50 }),
+  walk: (id: string, cursor?: string) => call<Walk>("GET", `${at(id)}/walk${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+  mark: (id: string, note: string, mark: "read" | "skipped" | null) => call<WalkWritten>("PUT", `${at(id)}/walk/mark`, { id: note, mark }),
+  walks: () => call<{ counts: Record<string, WalkCounts> }>("GET", "/shares/walks"),
 };
 
 /** Whether the server said that something is not there (or no longer). */

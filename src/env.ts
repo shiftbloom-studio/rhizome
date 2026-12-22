@@ -101,7 +101,7 @@ export interface Env {
    */
   RECORDS?: string;
   /**
-   * "on": a person can open one project of their memory to one named colleague until a date, read-only
+   * "on": a person can open one project of their memory to one named colleague until a date, to read and to mark what they read
    * (src/shares.ts, docs/sharing.md). Default: on (unset follows the flag in stem, src/flags.ts); "off"
    * closes every share and hides the feature.
    */

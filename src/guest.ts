@@ -9,7 +9,7 @@
 // summary or in the names on the map, those are left out too.
 //
 // Nothing here writes: reading as a guest must not change the holder's memory. The one audit row per read
-// is written by MemoryObject.guestRead.
+// is written by MemoryObject.guestRead. What a guest may write is in src/walk.ts.
 
 import { buildingCell, cellNotes, decodeCursor, encodeCursor, mapCells, scopeCell, topicCell, type MapCell } from "./map";
 import { ftsQuery } from "./text";
@@ -18,7 +18,8 @@ export type GuestRequest =
   | { kind: "overview" }
   | { kind: "notes"; cell: string; cursor?: string; limit?: number }
   | { kind: "note"; id: string }
-  | { kind: "search"; query: string; limit?: number };
+  | { kind: "search"; query: string; limit?: number }
+  | { kind: "walk"; cursor?: string };
 
 /** Who asks for what: the row of the control database, checked there first. The memory checks its own entry again. */
 export interface GuestPass {

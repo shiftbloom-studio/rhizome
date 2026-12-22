@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Cover (src/shares.ts, src/guest.ts): one project, one named colleague, read-only, until a date. Three people
+// Cover (src/shares.ts, src/guest.ts, src/walk.ts): one project, one named colleague, until a date. Three people
 // on the Node stand-ins with a sign-in proxy and no stem, over HTTP. A mistake here shows private notes to
 // somebody else, so the tests look at whole answers for texts that must never be in one.
 import { mkdtempSync, rmSync } from "node:fs";
@@ -413,5 +413,89 @@ describe("when a share opens and ends", () => {
     expect(await reads("ben", id)).toEqual(SHUT);
     expect((await as("ana", "/shares")).status).toBe(404);
     expect((await json<{ sharing: boolean }>(as("ana", "/me"))).sharing).toBe(false);
+  });
+});
+
+describe("the handover walk", () => {
+  type Walk = { stops: { id: string; state: string }[]; counts: Record<string, number> };
+  const walk = (id: string, who = "ben") => json<Walk>(as(who, `/shared/${id}/walk`));
+  const mark = (who: string, id: string, note: string, m: unknown = "read") => as(who, `/shared/${id}/walk/mark`, "PUT", { id: note, mark: m });
+  const counts = async () => (await json<{ counts: Record<string, Record<string, number>> }>(as("ana", "/shares/walks"))).counts;
+
+  it("lets a guest mark visible notes, and write nothing else in the holder's memory", async () => {
+    const id = await share();
+    const dump = () => {
+      const out: Record<string, string> = {};
+      for (const { name } of db().prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'").all() as { name: string }[]) {
+        if (!/^(audit|chain|sqlite_sequence|items_fts|_node_alarm|walk_)/.test(name)) out[name] = JSON.stringify(db().prepare(`SELECT * FROM "${name}"`).all());
+      }
+      return out;
+    };
+    const before = dump();
+    expect((await walk(id)).stops.map((s) => s.id).sort()).toEqual([ids.invoice, ids.dunning].sort());
+    expect((await mark("ben", id, ids.dunning!, "skipped")).status).toBe(200);
+    // Notes that are closed to the colleague answer like notes that do not exist.
+    for (const closed of [ids.profile, ids.agent, ids.other, ids.archived, ids.held, ids.wording, ids.double, ids.rollup, ids.chunk, ids.conversation, ids.atom, "nothing"]) {
+      expect((await mark("ben", id, closed!)).status).toBe(404);
+    }
+    for (const bad of ["deleted", "WORDS-of-ben", 1, ""]) expect((await mark("ben", id, ids.invoice!, bad)).status).toBe(400);
+    // The holder and third people mark nothing through the share.
+    for (const who of ["ana", "cem"]) expect((await mark(who, id, ids.invoice!)).status).toBe(404);
+    expect(dump()).toEqual(before);
+    expect(db().prepare("SELECT item_id, mark FROM walk_marks").all()).toEqual([{ item_id: ids.dunning, mark: "skipped" }]);
+    expect(await (await as("ana", "/audit/export")).text()).toContain("walk.mark");
+    expect((await mo().chainVerify(web)).problems).toEqual([]);
+  });
+
+  it("counts right after a mark, a new version, a new note and a forgotten one", async () => {
+    const id = await share();
+    const is = async (handedOver: number, takenIn: number, skipped = 0) => {
+      expect((await walk(id)).counts).toEqual({ handedOver, takenIn, open: handedOver - takenIn, skipped });
+      expect((await counts())[id]).toEqual({ handedOver, takenIn, open: handedOver - takenIn, skipped });
+    };
+    const stateOf = async (note: string) => (await walk(id)).stops.find((s) => s.id === note)?.state;
+    await is(2, 0);
+    await mark("ben", id, ids.dunning!);
+    await mark("ben", id, ids.invoice!, "skipped");
+    await is(2, 1, 1);
+    // Looking at it as Ben does, Ana does not learn which notes he has read.
+    expect((await walk(id, "ana")).stops.map((s) => s.state)).toEqual(["open", "open"]);
+    await mark("ben", id, ids.invoice!, null);
+    await is(2, 1);
+    // A note that was read and then replaced is open again, and says so.
+    const { note: newer } = await json<{ note: string }>(as("ana", `/items/${ids.dunning}/revise`, "POST", { content: "Dunning letters follow after 21 days." }));
+    expect(await stateOf(newer)).toBe("changed");
+    await is(2, 0);
+    await mark("ben", id, newer);
+    await mo().addNote(web, { scope: "project:billing", content: "The bank is closed on Fridays.", kind: "fact" });
+    await is(3, 1);
+    // Forgetting a note forgets its marks.
+    await as("ana", `/items/${newer}`, "DELETE");
+    await as("ana", `/items/${ids.dunning}`, "DELETE");
+    expect(db().prepare("SELECT COUNT(*) AS n FROM walk_marks").get()).toEqual({ n: 0 });
+    await is(2, 0);
+  });
+
+  it("takes nothing any more once the share is over, on both sides", async () => {
+    const id = await share();
+    const shut = async () => {
+      expect((await as("ben", `/shared/${id}/walk`)).status).toBe(404);
+      expect((await mark("ben", id, ids.dunning!)).status).toBe(404);
+    };
+    await control.prepare("UPDATE users SET suspended_at = 1 WHERE id = 'ben'").run();
+    expect((await mark("ben", id, ids.dunning!)).status).not.toBe(200);
+    await control.prepare("UPDATE users SET suspended_at = NULL WHERE id = 'ben'").run();
+    env.SHARING = "off";
+    await shut();
+    env.SHARING = "on";
+    // Each of the two places alone closes it: the memory's own date first, then the control database's row.
+    const { ends_at: ends } = db().prepare("SELECT ends_at FROM guests").get() as { ends_at: number };
+    db().prepare("UPDATE guests SET ends_at = ?").run(Date.now());
+    await shut();
+    db().prepare("UPDATE guests SET ends_at = ?").run(ends);
+    expect((await mark("ben", id, ids.dunning!)).status).toBe(200);
+    expect((await as("ana", `/shares/${id}`, "DELETE")).status).toBe(200);
+    await shut();
+    expect(await counts()).toEqual({});
   });
 });
