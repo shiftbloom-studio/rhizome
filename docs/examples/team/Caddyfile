@@ -1,0 +1,14 @@
+# Every person has their own password here. The name is the email address of their account in rhizome.
+# Passwords travel with every request: beyond localhost, put your hostname in place of :8080, so Caddy serves HTTPS.
+:8080 {
+	basic_auth {
+		ana@example.com {env.ANA_HASH}
+		ben@example.com {env.BEN_HASH}
+	}
+	reverse_proxy rhizome:8787 {
+		# Both overwrite whatever the browser sent.
+		header_up Remote-Email {http.auth.user.id}
+		header_up x-rhizome-proxy-secret {env.PROXY_AUTH_SECRET}
+		header_up -Authorization
+	}
+}
