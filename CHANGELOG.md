@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- Write your own rules for agents in the explorer: say the rule in your words, try it on a few calls, save it and turn it off with one click. The try-out stores nothing. The explorer also lists the calls your rules stopped, with the agent, the tool and the time. See docs/standing-orders.md.
 - The handover walk: a colleague goes through a shared project note by note and marks each note as read or skipped. Both sides see how many notes are read and still open. A guest can write these marks and nothing else, and they stop with the share. See docs/sharing.md.
 - The card of a claim in the explorer shows why it is there and what followed from it, over several steps: the deploy failed because the login had expired, because the laptop was set up again. Links that dreaming found are marked. No model is asked.
 - "Claims by field" in the explorer counts claims by any field, such as their outcome, a tool or who said it, and shows on the map where each value stands. The claims behind a number can be opened. It asks no model and stores nothing.

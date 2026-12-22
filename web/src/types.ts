@@ -131,6 +131,8 @@ export interface Me {
   scopes?: string[];
   /** Projects can be shared here (docs/sharing.md). */
   sharing?: boolean;
+  /** Standing orders are on (docs/standing-orders.md). */
+  orders?: boolean;
 }
 
 export interface MemoryItem {
@@ -319,8 +321,10 @@ export interface Strike {
   order: string;
   at: string;
   client: string;
+  /** The agent's name; null when its connector is gone. */
+  agent: string | null;
   tool: string;
-  action: string;
+  action: "deny" | "ask" | "warn";
 }
 
 /** One change dreaming made to the memory (the dream journal). */
