@@ -507,8 +507,8 @@ explorer.use("/orders", async (c, next) => {
 explorer.get("/orders", async (c) => {
   const client = c.get("client");
   const stub = memory(c.env, client);
-  const scopes = ["profile", ...(await allScopes(c.env, client)).filter((s) => s.startsWith("project:"))];
-  const [list, strikes, clients] = await Promise.all([stub.listOrders(client, scopes), stub.listStrikes(client, 50), listClients(c.env, client.userId)]);
+  // Not by the scopes that hold notes: a rule of an empty project stops calls too, so the person has to see it.
+  const [list, strikes, clients] = await Promise.all([stub.listOrders(client, null), stub.listStrikes(client, 50), listClients(c.env, client.userId)]);
   const names = new Map(clients.map((k) => [k.id, k.name]));
   return c.json({ orders: list.orders, strikes: strikes.map((s) => ({ ...s, agent: names.get(s.client) ?? null })) });
 });

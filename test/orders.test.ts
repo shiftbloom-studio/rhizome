@@ -419,5 +419,16 @@ describe("REST and the hook endpoint", () => {
     expect((await ui("/orders")).body.strikes).toMatchObject([{ order: saved.body.id, agent: "Claude Code", tool: "Bash", action: "deny" }]);
     await ui(`/orders/${saved.body.id}/disabled`, {});
     expect(await check()).toEqual({});
+
+    // A project without a single note, behind a wall: its rule stops calls, so the person sees it and can turn it off.
+    const quiet = await ui("/orders", { scope: "project:quiet", ...rule });
+    const walled = await call("/ui/api/walls/acme", { method: "PUT", headers: { "remote-email": "ana@example.com", "x-rhizome-proxy-secret": "p".repeat(32), "x-rhizome": "1" }, body: JSON.stringify({ scopes: ["project:quiet"] }) });
+    expect(walled.status).toBe(200);
+    const inQuiet = async () => (await post("/v1/memory/orders/check?project=quiet", { ...calls[0], session_id: "s2" })).json();
+    expect(await inQuiet()).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect((await ui("/me")).body.scopes).not.toContain("project:quiet");
+    expect((await ui("/orders")).body.orders).toContainEqual(expect.objectContaining({ id: quiet.body.id, scope: "project:quiet", says: "Never force-push.", state: "active" }));
+    await ui(`/orders/${quiet.body.id}/disabled`, {});
+    expect(await inQuiet()).toEqual({});
   });
 });

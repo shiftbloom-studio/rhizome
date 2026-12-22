@@ -126,13 +126,7 @@ export function Rules({ hidden, scopes, onNotice, onClose }: { hidden: boolean; 
                   <li key={`${s.at}/${i}`}>
                     <span>{s.agent ?? "An agent"} {ACTIONS[s.action].happened}: <code>{s.tool}</code></span>
                     <span className="muted">{when(s.at)}</span>
-                    {says.has(s.order) ? <span className="muted">{says.get(s.order)}</span> : (
-                      // A project without notes is not among the person's projects, but its rules still hold.
-                      <span className="muted">
-                        A rule of a project that holds no notes.{" "}
-                        <button type="button" className="link" onClick={() => void run(api.setOrderState(s.order, "disabled"), "The rule is off.")}>Turn it off</button>
-                      </span>
-                    )}
+                    <span className="muted">{says.get(s.order)}</span>
                   </li>
                 ))}
               </ul>
