@@ -1049,4 +1049,8 @@ export const MIGRATIONS: string[] = [
     DELETE FROM walk_marks WHERE item_id = old.id;
   END;
   `,
+  // 29: the summaries of dreaming, few among many notes, so the map finds the floors above the ground (src/floors.ts).
+  `
+  CREATE INDEX items_rollups ON items (scope, topic) WHERE kind = 'note' AND origin = 'reflection';
+  `,
 ];

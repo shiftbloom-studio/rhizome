@@ -18,6 +18,7 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matc
 /** Notes loaded for the map and the list at once; the map shows the rest as counts, the list on request. */
 const FIRST_NOTES = 2000;
 const NONE: ReadonlySet<string> = new Set();
+const NO_FLOORS: [] = [];
 const INSET = { top: 16, right: 16, bottom: 44, left: 16 };
 /** With a note open beside the map; on a small screen the note covers the map instead. */
 const BESIDE = { ...INSET, right: 432 };
@@ -331,10 +332,15 @@ export function SharedProject({ id }: { id: string }) {
             onSelect={choose}
             reducedMotion={reducedMotion}
             rightPanel={false}
+            raised={NO_FLOORS}
+            floor={null}
+            onFloorChange={() => {}}
+            lines={null}
             depth={depth}
             onDepthChange={setDepth}
             marking={false}
             past={false}
+            whole={false}
             reading={map.reading}
             only={NONE}
             walls={[]}

@@ -38,7 +38,8 @@ import { guestWalk, walkCounts, walkRecord, writeAsGuest, type GuestWrite, type 
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
-import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
+import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, placeScopes, placeSummaries, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
+import { addFloors, floorsOf, mapLines, type Floor } from "./floors";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
@@ -383,6 +384,8 @@ export interface GraphNode {
   weight: number;
   /** Notes only: when dreaming last read the note, or null when it never has. */
   dreamed_at?: string | null;
+  /** Notes only: the floor above the ground it stands on (src/floors.ts); absent on single notes. */
+  floor?: Floor;
   /** The topic it stands on (src/map.ts), in answers for one district or for named ids. */
   topic?: string;
   /** Notes only: whose hand it is in, see saidBy. */
@@ -3738,23 +3741,31 @@ export class MemoryObject extends DurableObject<Env> {
     return this.graphOf(notes.slice(0, noteLimit), episodes, truncated, at);
   }
 
+  /** A row of `noteColumns` as a node of the explorer. */
+  private noteNode(n: Record<string, SqlStorageValue>, { asOf, since }: MapTime, floor?: Floor): GraphNode {
+    return {
+      id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
+      trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
+      provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
+      dreamed_at: n.dreamed_at == null || (asOf && Number(n.dreamed_at) > asOf.at) ? null : iso(n.dreamed_at),
+      ...(n.topic == null ? {} : { topic: String(n.topic) }),
+      ...(floor ? { floor } : {}),
+      said_by: saidBy(n),
+      ...(since === undefined ? {} : { changed: Number(n.changed) === 1 }),
+    };
+  }
+
   /**
    * The graph of these notes and conversations: them, the things they mention, and the links between all of it.
    * For a past day a thing weighs as much as these notes mention it, and links found later are left out.
    */
   private graphOf(notes: Record<string, SqlStorageValue>[], episodes: Record<string, SqlStorageValue>[], truncated: boolean, { asOf, since }: MapTime = {}): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
-    const nodes: GraphNode[] = [];
-    for (const n of notes) {
-      nodes.push({
-        id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
-        trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
-        provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
-        dreamed_at: n.dreamed_at == null || (asOf && Number(n.dreamed_at) > asOf.at) ? null : iso(n.dreamed_at),
-        ...(n.topic == null ? {} : { topic: String(n.topic) }),
-        said_by: saidBy(n),
-        ...(since === undefined ? {} : { changed: Number(n.changed) === 1 }),
-      });
-    }
+    // Only the scopes and topics with a summary among these notes are read for their floors.
+    const rolled = notes.filter((n) => n.origin === "reflection");
+    const floors = rolled.length
+      ? floorsOf(this.sql, [...new Set(rolled.map((n) => String(n.scope)))], { asOf, since }, rolled.some((n) => n.topic == null) ? undefined : [...new Set(rolled.map((n) => String(n.topic)))])
+      : new Map<string, Floor>();
+    const nodes = notes.map((n) => this.noteNode(n, { asOf, since }, floors.get(String(n.id))));
     for (const e of episodes) {
       nodes.push({
         id: String(e.id), type: "episode", label: String(e.preview).slice(0, 220), scope: String(e.scope), kind: "episode",
@@ -3814,11 +3825,40 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     const readable = scopes.filter((s) => can(client, "read", s));
     const first = { known: firstDay(this.sql, readable, "known"), true: firstDay(this.sql, readable, "true") };
-    if (at.asOf) return { cells: mapCellsAsOf(this.sql, readable, at.asOf), first, asOf: iso(at.asOf.at), clock: at.asOf.clock };
-    const cells = mapCells(this.sql, readable);
-    if (at.since === undefined) return { cells, first };
-    markChanged(this.sql, cells, readable, at.since);
-    return { cells, first, since: iso(at.since) };
+    const cells = at.asOf ? mapCellsAsOf(this.sql, readable, at.asOf) : mapCells(this.sql, readable);
+    if (at.since !== undefined) markChanged(this.sql, cells, readable, at.since);
+    const named = addFloors(this.sql, cells, readable, at);
+    const statements = named.length
+      ? this.sql
+          .exec(`SELECT ${noteColumns(at, "?2")} FROM items WHERE id IN (SELECT value FROM json_each(?1))`, JSON.stringify(named), ...timeArg(at))
+          .toArray()
+          .map((n) => this.noteNode(n, at, "statement"))
+      : [];
+    return {
+      cells, statements, first,
+      ...(at.asOf ? { asOf: iso(at.asOf.at), clock: at.asOf.clock } : {}),
+      ...(at.since === undefined ? {} : { since: iso(at.since) }),
+    };
+  }
+
+  /**
+   * What runs below ground: things that notes on several topics mention, with their stops (src/floors.ts).
+   * On a very large memory that takes about half a second, so other requests get their turn between its parts.
+   */
+  async mapLines(client: Client, scopes: string[], at: MapTime = {}) {
+    this.userId(client);
+    const work = mapLines(this.sql, scopes.filter((s) => can(client, "read", s)), at);
+    for (;;) {
+      const part = work.next();
+      if (part.done) return part.value;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  /** Keeps where the explorer drew the scopes the first time (src/map.ts). */
+  mapPlace(client: Client, scopes: string[], sites: Record<string, unknown>): number {
+    this.userId(client);
+    return placeScopes(this.sql, scopes.filter((s) => can(client, "write", s)), sites);
   }
 
   /** What the map draws of one opened scope: a share of every topic's notes, with their links (src/map.ts). */
@@ -8323,6 +8363,7 @@ export class MemoryObject extends DurableObject<Env> {
         );
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
         for (const m of members) this.link(id, m, "rolls_up", 1, now);
+        placeSummaries(this.sql, id);
         for (const old of replaces) this.supersede(old, id, now, false);
         const change = journal("rollup", id, null, u.why, { members, replaces: [...replaces] }, [...members, ...replaces]);
         log("dream.rollup", { id, members, replaces: [...replaces], change });

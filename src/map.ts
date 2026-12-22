@@ -12,6 +12,7 @@
 // both, also while it is empty. The hierarchy is a parent chain with a level, so deeper levels (floors,
 // sub-topics) can be added without changing the answer's shape.
 
+import { type Floor, type FloorPart, raised } from "./floors";
 import { disputedAt, isLive, knownSince, mapCellsAsOf, type MapTime } from "./as-of";
 
 /** A thing becomes a topic of a scope from this many notes that mention it. */
@@ -56,8 +57,10 @@ export interface MapCell {
   label: string;
   /** Position among its siblings, in order of creation. */
   ord: number;
-  /** Stored place in the parent's frame. Never changes once set. */
+  /** Stored place in the parent's frame. It stays, except that `placeScopes` replaces a scope's first one once. */
   site: [number, number];
+  /** Only on scopes: the site is where the explorer drew it, in the units of its bed, and no longer the first one. */
+  placed?: boolean;
   /** Notes that are not archived. */
   notes: number;
   states: Record<string, number>;
@@ -76,6 +79,8 @@ export interface MapCell {
   to: string;
   /** Only when asked for changes since a time: current notes that are new or reworded since then. */
   changed?: number;
+  /** Only on buildings with summaries: what of it stands above the ground floor (src/floors.ts). Absent in a guest's view. */
+  floors?: Partial<Record<Floor, FloorPart>>;
   /** Up to three names the newest notes of the cell mention most, set by reflection. */
   top: string[];
 }
@@ -98,10 +103,13 @@ export function readCells(sql: SqlStorage, scopes: string[], write = true): Map<
     .exec("SELECT id, parent, level, scope, topic, kind, label, ord, site_x, site_y, top FROM map_cells WHERE scope IN (SELECT value FROM json_each(?))", scopeJson)
     .toArray()) {
     const level = LEVELS[Number(r.level)] ?? "building";
+    const site: [number, number] = [Number(r.site_x), Number(r.site_y)];
+    const first = siteOf(Number(r.ord));
+    const written = sites.get(String(r.id));
     cells.set(String(r.id), {
       id: String(r.id), parent: r.parent == null ? null : String(r.parent), level, scope: String(r.scope),
       ...(r.topic == null ? {} : { topic: String(r.topic) }), ...(r.kind == null ? {} : { kind: String(r.kind) }),
-      label: String(r.label), ord: Number(r.ord), site: sites.get(String(r.id)) ?? [Number(r.site_x), Number(r.site_y)],
+      label: String(r.label), ord: Number(r.ord), site: written ?? site, ...(level === "scope" && !written && (site[0] !== first[0] || site[1] !== first[1]) ? { placed: true } : {}),
       notes: 0, states: {}, sources: {}, ...(level === "building" ? {} : { kinds: {} }), ages: { month: 0, half: 0, year: 0, older: 0 },
       from: "", to: "", top: parseTop(r.top),
     });
@@ -305,6 +313,8 @@ export const MAX_DISTRICT = 2000;
 export const MAX_NODES = 100;
 /** Disputed notes an opened scope draws before the others: they are what needs a look. */
 const DISPUTED_FIRST = 100;
+/** Summaries and key statements an opened scope draws besides: the floors above the ground (src/floors.ts). */
+const RAISED_FIRST = 200;
 export const noteColumns = (time: MapTime, at: string) =>
   `id, scope, topic, content, note_kind, trust, ${stateThen(time, at)}, importance, confirmations, agent, provider, t_event, dreamed_at, origin, client_id`;
 /** The largest kept topic a conversation mentions, or null: it stands on the scope itself. */
@@ -313,7 +323,7 @@ const EPISODE_COLUMNS = `id, scope, agent, provider, t_event, preview, chars,
    WHERE m.ref = episodes.id ORDER BY k.n DESC, k.topic LIMIT 1) AS topic`;
 
 /**
- * The notes an opened scope draws: disputed ones first, then the newest of every topic, each topic with its
+ * The notes an opened scope draws: disputed ones and summaries first, then the newest of every topic, each topic with its
  * share of the scope, so the district keeps the proportions it has on the overview. A topic is read in index
  * order, so this costs about the rows it returns, whatever the scope holds; for a past day it skips over the
  * notes that came later. Conversations: the newest third as many.
@@ -337,6 +347,7 @@ export function districtRows(sql: SqlStorage, scope: string, wanted = 1200, time
       : "items WHERE status = 'disputed' AND kind = 'note'";
     take(sql.exec(`SELECT ${noteColumns(time, "?3")} FROM ${from} AND scope = ?1 ORDER BY t_event DESC LIMIT ?2`, scope, DISPUTED_FIRST, ...timeArg(time)).toArray());
   }
+  if (total > limit) take(sql.exec(`SELECT ${noteColumns(time, "?2")} FROM items WHERE id IN (SELECT value FROM json_each(?1))`, JSON.stringify(raised(sql, scope, Math.min(RAISED_FIRST, limit), time)), ...timeArg(time)).toArray());
   for (const r of topics) {
     const share = total <= limit ? r.n : Math.max(1, Math.floor((limit * r.n) / total));
     take(
@@ -369,6 +380,28 @@ export function nodeRows(sql: SqlStorage, scopes: string[], ids: string[], time:
   };
 }
 
+/** Further out than any bed the explorer draws: such a place is not one it sent. */
+const MAX_SITE = 1000;
+
+/**
+ * Keeps where the explorer drew each scope, so the next visit starts from the map someone learnt, on any
+ * device. The first place wins and stays: later drawings start from it and must not let it drift.
+ */
+export function placeScopes(sql: SqlStorage, scopes: string[], sites: Record<string, unknown>): number {
+  let placed = 0;
+  for (const scope of scopes) {
+    const at = Object.hasOwn(sites, scope) ? sites[scope] : undefined;
+    if (!Array.isArray(at) || at.length !== 2 || !at.every((v) => typeof v === "number" && Math.abs(v) <= MAX_SITE)) continue;
+    const cell = sql.exec("SELECT ord, site_x, site_y FROM map_cells WHERE id = ?", scopeCell(scope)).toArray()[0];
+    if (!cell) continue;
+    const [x, y] = siteOf(Number(cell.ord));
+    if (cell.site_x != null && (Number(cell.site_x) !== x || Number(cell.site_y) !== y)) continue;
+    sql.exec("UPDATE map_cells SET site_x = ?, site_y = ? WHERE id = ?", round(at[0]), round(at[1]), scopeCell(scope));
+    placed++;
+  }
+  return placed;
+}
+
 /** Cells whose names reflection refreshes per run, those refreshed longest ago first. */
 export const TOP_PER_RUN = 200;
 /** Names are counted over this many of a cell's newest notes. */
@@ -381,6 +414,22 @@ const TOP_SAMPLE = 500;
 export const FOLLOWS = (t: string) => `(${t}.status = 'superseded' AND EXISTS (SELECT 1 FROM items n WHERE n.id = ${t}.superseded_by AND n.scope = ${t}.scope
   AND (EXISTS (SELECT 1 FROM links l WHERE l.src = n.id AND l.dst = ${t}.id AND l.kind = 'reworded_from')
     OR EXISTS (SELECT 1 FROM links l WHERE l.src = ${t}.id AND l.dst = n.id AND l.kind = 'merged_into'))))`;
+
+/** SQL: the note `t` is a summary of dreaming, written from other notes. */
+const ROLLED = (t: string) => `(${t}.origin = 'reflection' AND EXISTS (SELECT 1 FROM links l WHERE l.src = ${t}.id AND l.kind = 'rolls_up'))`;
+
+/** Puts summaries on the topic most of their notes stand on: all of them, or one. Returns how many moved. */
+export function placeSummaries(sql: SqlStorage, id?: string): number {
+  sql.exec(
+    `UPDATE items SET topic = placed.topic FROM (
+       SELECT i.id, (SELECT n.topic FROM links l JOIN items n ON n.id = l.dst WHERE l.src = i.id AND l.kind = 'rolls_up' AND n.scope = i.scope
+                     GROUP BY n.topic ORDER BY COUNT(*) DESC, n.topic = ?1, n.topic LIMIT 1) AS topic
+       FROM items i ${id === undefined ? "INDEXED BY items_rollups" : ""} WHERE i.kind = 'note' AND i.origin = 'reflection' ${id === undefined ? "" : "AND i.id = ?2"} AND NOT ${FOLLOWS("i")}
+     ) AS placed WHERE items.id = placed.id AND placed.topic IS NOT NULL AND items.topic != placed.topic`,
+    OTHER, ...(id === undefined ? [] : [id]),
+  );
+  return Number(sql.exec("SELECT changes() AS n").toArray()[0]?.n ?? 0);
+}
 
 /**
  * Reflection's part: choose each scope's topics and place the notes on them.
@@ -433,7 +482,7 @@ export function rebuildMap(sql: SqlStorage, now = Date.now()): number {
        WHERE i.kind = 'note' AND (i.topic = ?1
          OR NOT EXISTS (SELECT 1 FROM map_topics k WHERE k.scope = i.scope AND k.topic = i.topic)
          OR NOT EXISTS (SELECT 1 FROM mentions m WHERE m.ref = i.id AND m.entity_id = i.topic))
-         AND NOT ${FOLLOWS("i")}
+         AND NOT ${FOLLOWS("i")} AND NOT ${ROLLED("i")}
      ) AS placed
      WHERE items.id = placed.id AND items.topic != placed.topic`,
     OTHER,
@@ -445,6 +494,8 @@ export function rebuildMap(sql: SqlStorage, now = Date.now()): number {
      ) AS s WHERE items.id = s.id AND items.topic != s.topic`,
   );
   moved += Number(sql.exec("SELECT changes() AS n").toArray()[0]?.n ?? 0);
+  // A summary stands where its notes stand.
+  moved += placeSummaries(sql);
   // A renamed thing renames its topic.
   sql.exec("UPDATE map_cells SET label = e.name FROM entities e WHERE map_cells.level = 1 AND map_cells.topic = e.id AND map_cells.label != e.name");
   // Names on topics and buildings: what their newest notes mention most, a bounded number of cells per run.

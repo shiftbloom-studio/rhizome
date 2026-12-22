@@ -41,14 +41,16 @@ export function mapTime(asOf: string | undefined, clock: string | undefined, sin
 }
 
 const BUCKET = 2 ** 31;
-const bucketOf = (t: number) => Math.floor(t / BUCKET);
+export const bucketOf = (t: number) => Math.floor(t / BUCKET);
 const NO_END = 2 ** 30;
 const DAY = 86_400_000;
+/** The bucket that many days before a time. */
+export const daysBack = (at: number, days: number) => bucketOf(at - days * DAY);
 /** A bucket is read from its other side when fewer notes than this stand there (an import puts very many into one). */
 const PROBE = 5000;
 
 /** NULL = unknown, so before every day. */
-const START = {
+export const START = {
   known: (t: string) => `COALESCE(${t}.known_from, ${t}.created_at)`,
   true: (t: string) => `COALESCE(${t}.valid_from, CASE WHEN ${t}.valid_to IS NULL THEN ${t}.t_event END)`,
 };
@@ -135,7 +137,7 @@ export function mapCellsAsOf(sql: SqlStorage, scopes: string[], { at, clock }: A
   const scopeJson = JSON.stringify(scopes);
   const cells = readCells(sql, scopes);
   const b = bucketOf(at);
-  const month = bucketOf(at - 30 * DAY), half = bucketOf(at - 182 * DAY), year = bucketOf(at - 365 * DAY);
+  const month = daysBack(at, 30), half = daysBack(at, 182), year = daysBack(at, 365);
   const spans = new Map<string, [number, number]>();
   for (const c of cells.values()) c.top = [];
 

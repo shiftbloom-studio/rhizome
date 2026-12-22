@@ -21,11 +21,8 @@ export interface Building {
   conversations: number;
 }
 
-/** A region with the place the server keeps for it. A package version that does not know `site` lays it out by size. */
-export type SitedRegion = RegionInput & { site?: [number, number] };
-
 export interface CanopyData {
-  regions: SitedRegion[];
+  regions: RegionInput[];
   nodes: NodeInput[];
   hubs: HubInput[];
   links: LinkInput[];
@@ -218,6 +215,7 @@ export function leafOf(n: GraphNode, region: string): NodeInput {
     rank,
     t: time(n),
     state: n.status === "superseded" ? "fallen" : "normal",
+    ...(n.floor ? { floor: n.floor } : {}),
   };
 }
 
@@ -238,8 +236,7 @@ export function standing(graph: Pick<Graph, "nodes" | "edges">, id: string): str
   return null;
 }
 
-/** `sites`: the place the server keeps for each scope (src/map.ts), so a scope stays where it was when notes arrive. */
-export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, number]>): CanopyData {
+export function toCanopy(graph: Graph): CanopyData {
   const notes = graph.nodes.filter((n) => n.type !== "entity");
   const entities = graph.nodes.filter((n) => n.type === "entity");
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -257,7 +254,7 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
 
   const byScope = groupBy(notes, scopeOf);
   const scopes = [...byScope.keys()].sort(byCodeUnit);
-  const regions: SitedRegion[] = [];
+  const regions: RegionInput[] = [];
   const buildings = new Map<string, Building>();
   /** scope -> territory id -> child region id */
   const topicOf = new Map<string, Map<number, string>>();
@@ -269,7 +266,7 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
     const mine = byScope.get(scope)!;
     const count = mine.filter((n) => n.type === "note").length;
     const label = scopeLabel(scope);
-    regions.push({ id: regionId(scope), parent: null, label, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: scope === "profile", ...(sites?.has(scope) ? { site: sites.get(scope)! } : {}) });
+    regions.push({ id: regionId(scope), parent: null, label, caption: `${count} ${count === 1 ? "note" : "notes"}`, pin: scope === "profile" });
     const sizes = new Map<number, number>();
     for (const n of mine) {
       const t = territoryOf.get(n.id);
@@ -336,7 +333,9 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
 
   const nodes: NodeInput[] = notes.map((n) => leafOf(n, place(scopeOf(n), n.id)));
 
-  // Entities: shared by several scopes, a hub below ground; mentioned in one, a seed in its tuft.
+  // Entities: mentioned on several topics, a line below ground; on one, a seed in its tuft.
+  const topicAt = (scope: string, id: string) => topicOf.get(scope)?.get(territoryOf.get(id) ?? -1) ?? regionId(scope);
+  const stops = new Map<string, Set<string>>();
   const mentions = new Map<string, Map<string, number>>();
   for (const e of graph.edges) {
     for (const [ent, other] of [
@@ -348,6 +347,7 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
       if (a?.type !== "entity" || !b || b.type === "entity") continue;
       const m = mentions.get(ent) ?? mentions.set(ent, new Map()).get(ent)!;
       m.set(scopeOf(b), (m.get(scopeOf(b)) ?? 0) + 1);
+      (stops.get(ent) ?? stops.set(ent, new Set()).get(ent)!).add(topicAt(scopeOf(b), b.id));
     }
   }
   const hubs: HubInput[] = [];
@@ -355,7 +355,9 @@ export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, numb
     const m = mentions.get(n.id);
     if (!m?.size) continue;
     const inScopes = [...m.keys()].sort(byCodeUnit);
-    if (inScopes.length >= 2) hubs.push({ id: n.id, label: n.label, weight: Math.max(1, n.weight), regions: inScopes.map(regionId) });
+    // In a single scope its own loose notes are no stop: a line needs two topics.
+    const at = [...stops.get(n.id)!].filter((id) => inScopes.length >= 2 || id !== regionId(inScopes[0]!)).sort(byCodeUnit);
+    if (at.length >= 2) hubs.push({ id: n.id, label: n.label, weight: Math.max(1, n.weight), regions: inScopes.length >= 2 ? inScopes.map(regionId) : at });
     else nodes.push(leafOf(n, placeSeed(inScopes[0]!, n.id)));
   }
 

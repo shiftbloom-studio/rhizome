@@ -9,12 +9,13 @@ import { DetailPanel } from "./DetailPanel";
 import { dreamingLine, Journal, limitedLine, touched } from "./Journal";
 import { cityGraph, isCity, notesIn, unitOf } from "./cityData";
 import { Dial } from "./Dial";
+import { FLOORS, onFloor } from "./look";
 import { forceGraphSlice } from "./forceGraphSlice";
 import { GRAPH_LIMIT } from "./graphPath";
 import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere } from "./moment";
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
-import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, MemoryItem, SearchResult, Wall } from "./types";
+import type { DreamChange, Floor, Graph, GraphNode, MapAnswer, MapCell, MapLines, Me, MemoryItem, SearchResult, Wall } from "./types";
 import { Activity } from "./Activity";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
@@ -71,8 +72,14 @@ interface Shown extends Asked {
   graph: Graph | null;
   /** Too many notes today to draw one by one. A past day is drawn the same way, so the map keeps its shape while the dial turns. */
   city: boolean;
+  /** The key statements with their words, for the top floor of a large memory. */
+  statements: GraphNode[];
+  /** The floors above the ground today's memory has. A past day keeps them, empty or not, so the stack does not jump. */
+  raised: Floor[];
   first: MapAnswer["first"];
 }
+const NO_FLOORS: Floor[] = [];
+
 /** An opened district's own notes, and the picture they belong to. */
 interface District {
   scope: string;
@@ -128,6 +135,9 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [view, setView] = useState<View>(opened.view ?? savedView);
   const [depth, setDepth] = useState(opened.depth ?? 0);
+  const [floor, setFloor] = useState<Floor | null>(opened.floor ?? null);
+  /** What runs below ground on a large memory, and the picture it belongs to. */
+  const [lines, setLines] = useState<{ of: readonly MapCell[]; answer: MapLines } | null>(null);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
   /** An empty memory shows the first steps (FirstVisit.tsx) until the person asks for the map. */
@@ -219,7 +229,8 @@ export function App() {
       ]);
       if (!live) return;
       today.current = { version, scopes, map: now };
-      setShown({ ...asked, cells, graph, city, first });
+      const raised = (["summary", "statement"] as const).filter((f) => now.cells.some((c) => c.floors?.[f]));
+      setShown({ ...asked, cells, graph, city, first, statements: (then ?? now).statements ?? [], raised });
       setDistrict(own && { scope: open!, graph: own, of: cells });
       setAsked(new Map());
     };
@@ -233,6 +244,16 @@ export function App() {
       live = false;
     };
   }, [version, scopes, moment, since, whole]);
+
+  // The lines below ground are counted after the map is there: on a very large memory that takes a moment longer.
+  useEffect(() => {
+    if (!shown?.city) return;
+    let live = true;
+    api.lines(scopes ?? undefined, shown).then((answer) => live && setLines({ of: shown.cells, answer }), () => {});
+    return () => {
+      live = false;
+    };
+  }, [shown?.cells]);
 
   // The graph view of a large memory draws its most important part, loaded when someone looks at it.
   useEffect(() => {
@@ -372,10 +393,10 @@ export function App() {
   const [arrived] = useState(() => Date.now());
   /** The moment the map stands at: ages count back from it. */
   const now = past ? endOfDay(past.day) : arrived;
-  const marks = useMemo(() => (cells && city ? cityGraph(cells, null, [], now) : null), [city, cells, now]);
+  const marks = useMemo(() => (cells && city ? cityGraph(cells, null, [], now, shown?.statements) : null), [city, cells, now]);
   /** What the current view draws from: the notes, or on a large memory's map its marks and what is opened or asked for. */
   const base = useMemo(
-    () => (cells && city && view === "grove" ? cityGraph(cells, district, named.flatMap((id) => asked.get(id) ?? []), now) : graph),
+    () => (cells && city && view === "grove" ? cityGraph(cells, district, named.flatMap((id) => asked.get(id) ?? []), now, shown?.statements) : graph),
     [city, view, cells, district, named, asked, graph, now],
   );
 
@@ -561,6 +582,7 @@ export function App() {
     reading: readingId,
     only: [...only],
     scopes,
+    floor,
     depth,
     past: moment,
     review: reviewOnly,
@@ -615,6 +637,12 @@ export function App() {
   }
 
   const stats = me.stats;
+  /** What the floor being read holds, and how many of it a leaf stands for on a large memory. */
+  const standing = (() => {
+    const at = FLOORS.find((f) => f.id === (floor ?? "note"))!;
+    const notes = (cells ?? []).reduce((n, c) => n + (c.level === "building" ? onFloor(c, at.id).notes : 0), 0);
+    return { ...at, notes, unit: at.id === "statement" ? 1 : unitOf(notes) };
+  })();
   const inScopes = (count: (c: MapCell) => number) => (cells ?? []).reduce((n, c) => n + (c.level === "scope" ? count(c) : 0), 0);
   const disputed = past ? inScopes((c) => c.states.disputed ?? 0) : (stats?.disputed ?? 0);
   const waiting = Boolean(shown) && (moment?.day !== past?.day || moment?.clock !== past?.clock);
@@ -681,10 +709,15 @@ export function App() {
             onSelect={setSelected}
             reducedMotion={reducedMotion}
             rightPanel={Boolean(selected || result || journal || asking || checking || ruling)}
+            raised={shown?.raised ?? NO_FLOORS}
+            floor={floor}
+            onFloorChange={setFloor}
+            lines={lines && lines.of === cells ? lines.answer : null}
             depth={depth}
             onDepthChange={setDepth}
             marking={Boolean(shown?.since)}
             past={past !== null}
+            whole={scopes === null}
             reading={reading}
             only={only}
           />
@@ -971,9 +1004,10 @@ export function App() {
 
       {ruling && <Rules hidden={covered} scopes={me.scopes ?? []} onNotice={setNotice} onClose={() => setRuling(false)} />}
 
-      {cells && city && view === "grove" && !district && <p className="truncated label">{notesIn(cells).toLocaleString()} notes{past ? ` ${clockSays} on ${sayDay(past.day)}` : ""}{unitOf(notesIn(cells)) > 1 ? ` · one leaf stands for about ${unitOf(notesIn(cells)).toLocaleString()} · open a district to see its own` : ""}</p>}
-      {past && !city && cells && !empty && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
-      {(!city || view === "graph") && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
+      {cells && city && view === "grove" && depth <= 0.5 && !district && <p className="truncated label">{standing.notes.toLocaleString()} {standing.notes === 1 ? standing.one : standing.many}{past ? ` ${clockSays} on ${sayDay(past.day)}` : ""}{standing.unit > 1 ? ` · one leaf stands for about ${standing.unit.toLocaleString()} · open a district to see its own` : ""}</p>}
+      {cells && view === "grove" && depth > 0.5 && <p className="truncated label">a line joins the topics whose notes mention the same thing · the more notes, the wider</p>}
+      {past && !city && cells && !empty && (view === "graph" || depth <= 0.5) && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
+      {(view === "graph" || (!city && depth <= 0.5)) && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
       {past && (
         // On a small screen the dial is in the menu: the map says itself which day it shows.
         <p className="past-day label" inert={menu !== null}>

@@ -121,6 +121,23 @@ explorer.get("/map", async (c) => {
   return c.json(await memory(c.env, client).map(client, scopes, at));
 });
 
+// What runs below ground: the things that notes on several topics mention, and how often on each.
+explorer.get("/map/lines", async (c) => {
+  const client = c.get("client");
+  const scopes = requested(c.req.query("scopes"), await allScopes(c.env, client));
+  const at = timeOf(c);
+  if (typeof at === "string") return json(c, 400, at);
+  return c.json(await memory(c.env, client).mapLines(client, scopes, at));
+});
+
+// Where the explorer drew the scopes, kept once per scope so the map looks the same on the next visit.
+explorer.post("/map/sites", async (c) => {
+  const client = c.get("client");
+  const body = await c.req.json<{ sites?: Record<string, unknown> }>().catch(() => null);
+  if (!body?.sites || typeof body.sites !== "object") return json(c, 400, "sites is required");
+  return c.json({ placed: await memory(c.env, client).mapPlace(client, await allScopes(c.env, client), body.sites) });
+});
+
 explorer.get("/map/notes", async (c) => {
   const client = c.get("client");
   const cell = c.req.query("cell") ?? "";

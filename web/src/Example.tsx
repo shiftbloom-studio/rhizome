@@ -79,6 +79,11 @@ export function Example({ onClose, reducedMotion }: { onClose: () => void; reduc
           onDepthChange={setDepth}
           marking={false}
           past={false}
+          whole={false}
+          raised={[]}
+          floor={null}
+          onFloorChange={() => {}}
+          lines={null}
           reading={reading}
           only={NONE}
           walls={[]}

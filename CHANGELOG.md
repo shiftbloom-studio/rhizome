@@ -41,6 +41,8 @@ All notable changes to this project are listed here.
 - Back after a while, the explorer marks what is new or reworded since the last visit: a rim on each note and a count on each district.
 - The export holds everything a person can take with them: besides notes, summaries, loops, walls, standing orders, raw conversations and the activity log, it now pages through the links between notes and conversations, the dream journal and the ledger of which connector was given which memory (`?section=links|dreams|ledger`). Every row follows the client's read grants; a link needs both ends.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
+- Floors on the memory map: single notes on the ground, the summaries dreaming wrote above them, and the key statement of every topic on top. A summary now stands on the topic its notes stand on.
+- Below ground the map draws what topics share as a metro map: one line for each thing that notes on several topics mention, wider the more notes do. Floors and lines follow the time dial and the chosen scopes, and `GET /ui/api/map/lines` returns the lines.
 
 ### Changed
 - Extraction and dreaming on Workers AI use DeepSeek V4.1 Flash 1214 instead of 1017, at the same price. Cloudflare answers requests for 1017 with 1214 from 2026-12-28, so a setting that names 1017 keeps working.
@@ -52,6 +54,7 @@ All notable changes to this project are listed here.
 - Atoms are on by default. Agents see the `record` tool, and recall and `get_context` read atoms beside the notes. `ATOMS=off` turns it off and keeps what is stored.
 - The time dial replaces the slider that faded notes by their date. It moves by whole days, where the slider also moved within one. Links with the old `time` value open the map of today.
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
+- Projects keep their place on the memory map from one visit to the next, also when new notes arrive.
 - The reading "typed or reported" counts every note of a large memory, not only those of the opened district.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
