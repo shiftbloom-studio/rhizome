@@ -130,6 +130,41 @@ describe("a deletion run", () => {
     expect(await run(again)).toMatchObject({ repeated: false });
   });
 
+  it("deletes nothing that was changed after the dry run, and a summary written again is a new one", async () => {
+    await note("The user keeps bees.");
+    const summary = (value: string) => {
+      now += 1_000;
+      db.prepare("INSERT OR REPLACE INTO blocks (scope, label, value, char_limit, updated_at, updated_by) VALUES ('project:falcon', 'summary', ?, 2000, ?, 'c1')").run(value, now);
+    };
+    summary("Falcon is a boat.");
+    const old = await preview({ scope: "project:falcon" });
+    summary("Falcon is sold, keep the contract.");
+    expect(await run(old)).toMatchObject({ status: 409 });
+    expect(all("SELECT value FROM blocks")).toEqual([{ value: "Falcon is sold, keep the contract." }]);
+    expect(await run(await preview({ scope: "project:falcon" }))).toMatchObject({ repeated: false });
+    summary("Falcon is sold, keep the contract.");
+    expect(await run(await preview({ scope: "project:falcon" }))).toMatchObject({ repeated: false });
+    expect(all("SELECT value FROM blocks")).toEqual([]);
+
+    const id = await note("The user has a cat.");
+    const d = await preview({ text: "cat" });
+    // Dreaming rewords a note in its place.
+    db.prepare("UPDATE items SET content = 'The user has a dog.' WHERE id = ?").run(id);
+    expect(await run(d)).toMatchObject({ status: 409 });
+    expect(ids()).toContain(id);
+  });
+
+  it("lists the summary reflection wrote, which goes with any note of its project", async () => {
+    await note("The user has a cat.");
+    db.prepare("INSERT INTO blocks (scope, label, value, char_limit, updated_at, updated_by) VALUES ('profile', 'summary', 'Has a cat.', 2000, 1, 'system:reflection')").run();
+    const before = ids();
+    const d = await preview({ text: "a cat" });
+    expect(d.goes).toContainEqual(expect.objectContaining({ kind: "summary", why: "goes_along" }));
+    await run(d);
+    const after = ids();
+    expect([...before].filter((id) => !after.has(id)).sort()).toEqual(d.goes.map((g) => g.id).sort());
+  });
+
   it("empties a whole project, and names summaries and orders otherwise", async () => {
     await note("The Falcon budget is fixed.", "project:falcon");
     const other = await note("The user likes falcons.", "profile");

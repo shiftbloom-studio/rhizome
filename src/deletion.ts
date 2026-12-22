@@ -77,7 +77,7 @@ export type Why =
   | "longer_word";
 
 export interface DryRun {
-  /** Names exactly this outcome. The run refuses when it would delete anything else. */
+  /** Names exactly this outcome. The run refuses when it would delete anything else, or something that reads differently by now. */
   hash: string;
   equal: ForgetEqual;
   targets: Target[];
@@ -173,10 +173,12 @@ export function parseTargets(v: unknown): Target[] {
 
 const equalOf = (v: unknown): ForgetEqual | undefined => (v === undefined || isForgetEqual(v) ? v : bad("equal must be keep or delete"));
 
-/** The body of a dry run: `{select, equal?}`. */
-export function previewInput(v: unknown): { select: Selection; equal?: ForgetEqual } {
-  const b = (v ?? {}) as { select?: unknown; equal?: unknown };
-  return { select: parseSelection(b.select), equal: equalOf(b.equal) };
+/** The body of a dry run: `{select, equal?, limit?}`. A smaller `limit` makes a run lighter for the server. */
+export function previewInput(v: unknown): { select: Selection; equal?: ForgetEqual; limit?: number } {
+  const b = (v ?? {}) as { select?: unknown; equal?: unknown; limit?: unknown };
+  const limit = b.limit;
+  if (limit !== undefined && !(Number.isInteger(limit) && Number(limit) >= 1 && Number(limit) <= RUN_TARGETS)) return bad(`limit must be a whole number from 1 to ${RUN_TARGETS}`);
+  return { select: parseSelection(b.select), equal: equalOf(b.equal), limit: limit as number | undefined };
 }
 
 /** The body of a run, all three from the dry run: `{targets, equal, hash}`. */
@@ -318,10 +320,10 @@ function kindOf(sql: SqlStorage, id: string): TargetKind | null {
 }
 
 /** As many targets as one run takes, always at least one. */
-export function batch(sql: SqlStorage, targets: Target[]): Target[] {
+export function batch(sql: SqlStorage, targets: Target[], limit = RUN_TARGETS): Target[] {
   let size = 0;
   let n = 0;
-  for (const t of targets.slice(0, RUN_TARGETS)) {
+  for (const t of targets.slice(0, limit)) {
     size += t.kind === "conversation" ? 1 + Number(rows(sql, "SELECT COUNT(*) AS n FROM items WHERE episode_id = ?", t.id)[0]!.n) : 1;
     if (n > 0 && size > RUN_ROWS) break;
     n++;
@@ -355,7 +357,19 @@ export function describe(sql: SqlStorage, target: Target, why: Why): Listed | nu
   };
 }
 
-/** Names one outcome: what was asked for, what goes and what stays. */
+/** How a loop, a summary or an order reads, as a hash. The other kinds have their entry in the write chain. */
+export function stateOf(sql: SqlStorage, { kind, id }: Target): string {
+  const [scope, label] = id.split("\n");
+  const r =
+    kind === "loop" ? rows(sql, "SELECT scope, content, outcome, closed_at FROM loops WHERE id = ?", id)[0]
+    // With its time: a summary written again under the same label is another one, also with the same words.
+    : kind === "summary" ? rows(sql, "SELECT value, description, version, updated_at FROM blocks WHERE scope = ? AND label = ?", scope!, label ?? "")[0]
+    : kind === "order" ? rows(sql, "SELECT scope, says, rule, updated_at FROM orders WHERE id = ?", id)[0]
+    : undefined;
+  return r ? sha256(JSON.stringify(Object.values(r))) : "";
+}
+
+/** Names one outcome: what was asked for, what goes as it reads, and what stays. */
 export function outcomeHash(targets: Target[], equal: ForgetEqual, goes: string[], stays: string[]): string {
   return sha256(JSON.stringify(["rhizome.deletion.v1", equal, targets.map((t) => `${t.kind}:${t.id}`).sort(), [...goes].sort(), [...stays].sort()]));
 }

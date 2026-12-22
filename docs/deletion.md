@@ -53,16 +53,18 @@ Filters are combined: all of them have to match. `--keep-conversations` deletes 
 
 **What the dry run shows**
 
-- **Would go**: what matches, and what goes along with it, such as the notes taken from a conversation, summaries of several notes that quote it, and claims beside a note.
+- **Would go**: what matches, and what goes along with it, such as the notes taken from a conversation, summaries of several notes that quote it, claims beside a note, and the project summary reflection wrote, which it writes again from what is left.
 - **Would stay**: the same words from another source, notes that also come from a conversation that stays, the other wording of a note dreaming had merged, and summaries and standing orders that hold the words among others. The last two are yours to edit in the explorer. They go only when a whole project goes (`--scope` alone).
 - **Look at them**: matches by meaning and longer forms of the word ("Webers" for "Weber"). A search by words cannot find a paraphrase, so read this list, and add what belongs to it with `--id`. Nothing on it is deleted by itself.
 - Notes left over from forgets of an earlier version, as a number. A run does not touch them unless they match.
 
-The dry run carries the deletion out and rolls it back, so its list is exact. The list has a hash. When the memory changed since, and something else would go or stay, the run deletes nothing and asks for a new dry run.
+The dry run carries the deletion out and rolls it back, so its list is exact. The list has a hash. When the memory changed since, and something else would go or stay or something on the list reads differently, the run deletes nothing and asks for a new dry run.
 
-**After a break-off** run the same plan again. One run is one transaction: it happened as a whole or not at all. A list that is gone already answers the result of the first time. One run takes up to 200 matches; the script goes on with the next round and asks again.
+**After a break-off** run the same plan again. One run is one transaction: it happened as a whole or not at all. A list that is gone already answers the result of the first time.
 
-**The files.** The plan, the result and the receipt hold ids, not text. An admin's dry run shows no text at all, only ids, dates and scopes, so the person can look the matches up in their explorer. To run it as the person, set `RHIZOME_COOKIE` to the cookie header of your own signed-in session instead of `ADMIN_TOKEN` and `--user`; then the terminal shows the texts.
+**Large deletions** go in rounds of up to 200 matches, or fewer with `--limit`. Every round has its own list and its own confirmation, and the script says how many matches are deleted and how many are left. Cloudflare stops a memory that computes for more than 30 seconds at once. The round is rolled back then, and the script looks again with half as many matches.
+
+**The files.** The plan, the result and the receipt hold ids, not text. An admin's dry run shows no text at all, only ids, dates and scopes, so the person can look the matches up in their explorer. An admin who selects by words can still tell whether they occur in the memory, and where. To run it as the person, set `RHIZOME_COOKIE` to the cookie header of your own signed-in session instead of `ADMIN_TOKEN` and `--user`; then the terminal shows the texts.
 
 ## The API
 
@@ -73,7 +75,7 @@ No agent key can start a run. There are two ways in:
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| `POST` | `…/preview` | The dry run: `{"select": {…}, "equal": "keep"}`. `select` takes `conversations`, `agent`, `provider`, `connection`, `scope`, `from`, `to`, `text`, `name`, `keepConversations` and `ids`. An unknown filter is refused. Answers `hash`, `equal`, `targets`, `goes`, `stays`, `similar`, `byMeaning` (false when the search by meaning did not answer), `left`, `counts` and `leftovers` |
+| `POST` | `…/preview` | The dry run: `{"select": {…}, "equal": "keep", "limit": 200}`, where `equal` and `limit` can be left out. `select` takes `conversations`, `agent`, `provider`, `connection`, `scope`, `from`, `to`, `text`, `name`, `keepConversations` and `ids`. An unknown filter is refused. Answers `hash`, `equal`, `targets`, `goes`, `stays`, `similar`, `byMeaning` (false when the search by meaning did not answer), `left`, `counts` and `leftovers` |
 | `POST` | `…` | The run: `{"targets": […], "equal": "keep", "hash": "…"}`, all three from the dry run. Answers `counts`, `deletedAt`, `recoveryEnds` and `pending`. `409` when the outcome would differ; nothing is deleted then |
 | `GET` | `…/:hash/receipt` | The deletion receipt, as in [write-chain.md](write-chain.md#receipts). `/check.html` checks it |
 

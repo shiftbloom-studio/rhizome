@@ -28,6 +28,7 @@ Options:
   --equal keep|delete      whether the same words from another source go too (default: as the instance is set)
   --keep-conversations     delete notes and claims, list the conversations
   --dry-run                show and save the list, then stop
+  --limit <n>              at most this many matches a round, 1 to 200 (default: 200)
   --plan <file>            delete the list of an earlier dry run
   --confirm <text>         the confirmation, for a run without a terminal; only with --plan
   --out <folder>           where the plan and the receipt go (default: here)
@@ -62,7 +63,7 @@ try {
     options: {
       user: { type: "string" }, text: { type: "string" }, name: { type: "string" }, scope: { type: "string" }, conversation: { type: "string", multiple: true },
       agent: { type: "string" }, provider: { type: "string" }, connection: { type: "string" }, from: { type: "string" }, to: { type: "string" }, id: { type: "string", multiple: true },
-      equal: { type: "string" }, "keep-conversations": { type: "boolean" }, "dry-run": { type: "boolean" }, plan: { type: "string" }, confirm: { type: "string" },
+      equal: { type: "string" }, "keep-conversations": { type: "boolean" }, "dry-run": { type: "boolean" }, limit: { type: "string" }, plan: { type: "string" }, confirm: { type: "string" },
       out: { type: "string", default: "." }, help: { type: "boolean", short: "h" },
     },
   }).values;
@@ -86,8 +87,11 @@ if (saved && saved.site !== site.origin) fail(`This plan was made for ${saved.si
 const base = new URL(RHIZOME_COOKIE ? "/ui/api/deletions" : `/v1/admin/users/${encodeURIComponent(user)}/deletions`, site).href;
 const headers = { "content-type": "application/json", ...(RHIZOME_COOKIE ? { cookie: RHIZOME_COOKIE, "x-rhizome": "1" } : { authorization: `Bearer ${ADMIN_TOKEN}` }) };
 
+let limit = args.limit === undefined ? 200 : Number(args.limit);
+if (!Number.isInteger(limit) || limit < 1 || limit > 200) fail("--limit must be a whole number from 1 to 200.");
+
 /** Calls the API. Every call can be repeated: a list that is gone answers its earlier result. */
-async function call(path, body) {
+async function call(path, body, tries = 4) {
   for (let attempt = 1; ; attempt++) {
     let res;
     let problem;
@@ -101,9 +105,10 @@ async function call(path, body) {
     } catch (e) {
       problem = e.cause?.message ?? e.message;
     }
-    if ((res && res.status < 500 && res.status !== 429) || attempt === 4) {
+    if ((res && res.status < 500 && res.status !== 429) || attempt === tries) {
       const e = new Error(problem);
-      e.status = res?.status;
+      // No answer, or the server gave up: a smaller round may get through.
+      e.brokeOff = !res || (res.status >= 500 && res.status !== 501);
       throw e;
     }
     console.error(`${problem}. Trying again.`);
@@ -112,7 +117,9 @@ async function call(path, body) {
 }
 
 const sum = (counts) => Object.entries(counts).map(([k, n]) => `${n} ${k === "summary" && n > 1 ? "summaries" : n === 1 ? k.replace(/s$/, "") : k.replace(/s?$/, "s")}`).join(", ") || "nothing";
-const line = (x) => `  ${x.kind.padEnd(12)} ${x.id.replace("\n", " / ")}  ${x.at?.slice(0, 10) ?? ""}  ${x.scope}  (${WHY[x.why] ?? x.why})${x.text ? `\n      ${x.text.replace(/\s+/g, " ")}` : ""}`;
+/** Memory text is foreign text: a control character in it could hide or rewrite lines of the list on the terminal. */
+const plain = (text) => text.replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "");
+const line = (x) => `  ${x.kind.padEnd(12)} ${plain(x.id.replace("\n", " / "))}  ${x.at?.slice(0, 10) ?? ""}  ${plain(x.scope)}  (${WHY[x.why] ?? x.why})${x.text ? `\n      ${plain(x.text)}` : ""}`;
 const show = (title, list) => list.length && console.log(`\n${title}\n${list.map(line).join("\n")}`);
 const phrase = (plan) => `delete ${plan.goes}`;
 const file = (name) => `${args.out.replace(/\/$/, "")}/${name}`;
@@ -122,8 +129,26 @@ const save = (name, data) => {
   return file(name);
 };
 
+/** Halves the round after a break-off. False when it is as small as it gets. */
+function smaller() {
+  if (limit === 1) return false;
+  limit = Math.floor(limit / 2);
+  return true;
+}
+
+let done = 0;
 async function dryRun(select) {
-  const d = await call("/preview", { select, ...(args.equal ? { equal: args.equal } : {}) });
+  let d;
+  while (!d) {
+    try {
+      d = await call("/preview", { select, limit, ...(args.equal ? { equal: args.equal } : {}) }, 2);
+    } catch (e) {
+      if (!e.brokeOff || !smaller()) throw e;
+      console.error(`The dry run broke off: ${e.message}. It changes nothing. Trying with at most ${limit} matches.`);
+    }
+  }
+  const all = done + d.targets.length + d.left;
+  if (d.targets.length && all > d.targets.length) console.log(`\nMatches ${done + 1} to ${done + d.targets.length} of ${all}${done ? `, ${done} are deleted` : ""}.`);
   show("Would go:", d.goes);
   show("Would stay:", d.stays);
   if (!d.byMeaning) console.log("\nThe search by meaning did not answer, so there may be more in other words.");
@@ -152,6 +177,7 @@ async function run(plan) {
   console.log(r.repeated ? `This list was deleted at ${r.deletedAt} already: ${sum(r.counts)}.` : `Deleted: ${sum(r.counts)}.`);
   // Raw copies and search vectors go in the background. Asking again changes nothing.
   for (let i = 0; i < 6 && r.pending.raw + r.pending.vectors > 0; i++) {
+    console.log(`  in the background: ${r.pending.raw} raw copies and ${r.pending.vectors} search vectors to go`);
     await new Promise((s) => setTimeout(s, 5_000));
     r = await call("", body);
   }
@@ -176,6 +202,7 @@ const select = Object.fromEntries(
 
 try {
   if (saved) {
+    if (args.limit) fail("--limit is for the dry run. A saved plan is deleted as a whole.");
     if (Object.keys(select).length || args.equal) fail("--plan already says what to delete; leave the filters out.");
     if (!(await confirmed(saved))) fail("Not confirmed. Nothing was deleted.");
     await run(saved);
@@ -188,7 +215,16 @@ try {
         break;
       }
       if (!(await confirmed(d.plan))) fail("Not confirmed. Nothing was deleted in this round.");
-      await run(d.plan);
+      try {
+        await run(d.plan);
+      } catch (e) {
+        if (!e.brokeOff || !smaller()) throw e;
+        // A round is one transaction: gone as a whole or not at all. The next dry run shows which.
+        console.error(`The round broke off: ${e.message}. Looking again, with at most ${limit} matches.`);
+        continue;
+      }
+      done += d.plan.targets.length;
+      if (d.left) console.log(`\n${done} of ${done + d.left} matches are deleted.`);
       more = d.left > 0;
     }
   }

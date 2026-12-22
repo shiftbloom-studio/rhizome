@@ -60,6 +60,8 @@ app.onError((err, c) => {
   if (/block changed:/.test(message)) return c.json({ error: message }, 409);
   if (/empty|limit is|must be|unknown user|invalid grant/.test(message)) return c.json({ error: message }, 400);
   console.error(err);
+  // Cloudflare stops a memory that computes too long. What it was writing in that moment is rolled back.
+  if (/exceeded its CPU time limit/i.test(message)) return c.json({ error: "this took the server too long and was broken off" }, 503);
   return c.json({ error: "internal error" }, 500);
 });
 
@@ -357,7 +359,7 @@ async function deletionTarget(c: Context<App>): Promise<{ memory: ReturnType<typ
 admin.post("/users/:id/deletions/preview", async (c) => {
   const input = previewInput(await body(c));
   const { memory, client } = await deletionTarget(c);
-  return deletionAnswer(await memory.deletionPreview(client, input.select, input.equal, false));
+  return deletionAnswer(await memory.deletionPreview(client, input.select, input.equal, false, input.limit));
 });
 
 admin.post("/users/:id/deletions", async (c) => {

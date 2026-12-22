@@ -30,7 +30,7 @@ import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typed
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
-import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, type RunResult, type Selection, SIMILAR_SHOWN, type Target, type Why } from "./deletion";
+import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, RUN_TARGETS, type RunResult, type Selection, SIMILAR_SHOWN, stateOf, type Target, type Why } from "./deletion";
 import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
@@ -441,6 +441,8 @@ interface RunOutcome {
   also: string[];
   stays: { target: Target; why: Why }[];
   chain: [number, number] | null;
+  /** Names the outcome: what goes, as it read before, and what stays. */
+  hash: string;
 }
 
 /** Nothing was deleted, and the message says why. */
@@ -3004,14 +3006,15 @@ export class MemoryObject extends DurableObject<Env> {
    * What a deletion run would do. The run is carried out and rolled back, so the lists are exact.
    * `texts: false` leaves every text out, for an admin.
    */
-  async deletionPreview(client: Client, select: Selection, equal: ForgetEqual = forgetEqual(this.env.FORGET_EQUAL), texts = true): Promise<DryRun | { status: 409; error: string }> {
+  async deletionPreview(client: Client, select: Selection, equal: ForgetEqual = forgetEqual(this.env.FORGET_EQUAL), texts = true, limit = RUN_TARGETS): Promise<DryRun | { status: 409; error: string }> {
     this.requireOwner(client);
     const { targets, kept } = find(this.sql, select);
-    const now = batch(this.sql, targets);
+    const now = batch(this.sql, targets, limit);
     let out: RunOutcome | null = null;
     if (now.length) {
       const undo = new Error("dry run");
       try {
+        this.chainBeforeRun();
         this.ctx.storage.transactionSync(() => {
           out = this.runTargets(client, now, equal);
           throw undo;
@@ -3021,7 +3024,7 @@ export class MemoryObject extends DurableObject<Env> {
         if (e !== undo) throw e;
       }
     }
-    const { gone, stays, also } = (out as RunOutcome | null) ?? { gone: [], stays: [], also: [] };
+    const { gone, stays, also, hash } = (out as RunOutcome | null) ?? { gone: [], stays: [], also: [], hash: outcomeHash([], equal, [], []) };
     const show = (t: Target, why: Why): Listed[] => {
       const l = describe(this.sql, t, why);
       if (l && !texts) delete l.text;
@@ -3035,7 +3038,7 @@ export class MemoryObject extends DurableObject<Env> {
     const left = leftovers(this.sql);
     this.audit(client, "forget.preview", { goes: goes.length });
     return {
-      hash: outcomeHash(now, equal, refsOf(gone), refsOf(stays.map((s) => s.target))),
+      hash,
       equal,
       targets: now,
       goes,
@@ -3050,7 +3053,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * Deletes the list of a dry run, in one transaction. `hash` says what it may delete: when anything else
-   * would go or stay by now, nothing is deleted. A list that is gone already answers its earlier result.
+   * would go or stay by now, or something on the list reads differently, nothing is deleted. A list that is gone already answers its earlier result.
    */
   async deletionRun(client: Client, targets: Target[], equal: ForgetEqual, hash: string): Promise<RunResult | { status: 409; error: string }> {
     this.requireOwner(client);
@@ -3058,10 +3061,11 @@ export class MemoryObject extends DurableObject<Env> {
     if (before) return { ...before, repeated: true };
     let out: RunOutcome;
     try {
+      this.chainBeforeRun();
       out = this.ctx.storage.transactionSync(() => {
         const counts = countsOf(targets.flatMap((t) => describe(this.sql, t, "selected") ?? []));
         const o = this.runTargets(client, targets, equal);
-        if (outcomeHash(targets, equal, refsOf(o.gone), refsOf(o.stays.map((s) => s.target))) !== hash) throw new RunRefused("the memory changed since the dry run, so this would delete something else; make a new dry run");
+        if (o.hash !== hash) throw new RunRefused("the memory changed since the dry run, so this would delete something else; make a new dry run");
         for (const t of o.gone) if (t.kind !== "conversation" && !targets.some((x) => x.id === t.id)) counts[t.kind] = (counts[t.kind] ?? 0) + 1;
         this.audit(client, "forget.run", { hash, equal, counts, chain: o.chain });
         if (o.gone.some((t) => t.kind === "order")) this.bumpOrders();
@@ -3129,8 +3133,11 @@ export class MemoryObject extends DurableObject<Env> {
     const gone: Target[] = [];
     const scopes = new Set<string>();
     let also: string[] = [];
-    if (!this.chainCatchUp(CHAIN_RUN_BUDGET)) throw new RunRefused("earlier writes are still being written to the chain; try again in a minute");
-    const chain = this.chainedForget(() => {
+    // How the ones that are not in the chain read before they go. Of the others the chain has it.
+    const states = new Map(targets.map((t) => [`${t.kind}:${t.id}`, stateOf(this.sql, t)]));
+    const summaries = () => this.sql.exec("SELECT scope, label FROM blocks").toArray().map((b): Target => ({ kind: "summary", id: `${b.scope}\n${b.label}` }));
+    const written = summaries().map((t) => ({ t, state: stateOf(this.sql, t) }));
+    const act = () => {
       for (const id of conversations) {
         const e = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
         if (!e) continue;
@@ -3141,12 +3148,23 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropExactly(client, of("note"), of("claim"), now, dropped);
       for (const kind of ["loop", "summary", "order"] as const) for (const id of of(kind)) if (this.dropPlain(kind, id)) gone.push({ kind, id });
       if (equal === "delete") also = this.dropEqual(client, [...scopes], now, dropped);
-    }, CHAIN_RUN_BUDGET);
+    };
+    const chain = this.chainedForget(() => this.keepWithheld(act), CHAIN_RUN_BUDGET);
+    // What reflection had written about a project goes with any note of it, and is written again from what is left.
+    const leftOver = new Set(summaries().map((t) => t.id));
+    for (const { t, state } of written) {
+      if (leftOver.has(t.id) || gone.some((g) => g.kind === "summary" && g.id === t.id)) continue;
+      gone.push(t);
+      states.set(`summary:${t.id}`, state);
+    }
     if (this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length) throw new RunRefused("this is too much for one run; select less");
     if (chain) {
       for (const r of this.sql.exec("SELECT ref FROM chain WHERE seq BETWEEN ? AND ? AND op = 'delete' ORDER BY seq", chain[0], chain[1]).toArray()) {
         const ref = String(r.ref);
         const id = ref.slice(ref.indexOf(":") + 1);
+        // Its last entry before the run changes with every change of the row.
+        const read = this.sql.exec("SELECT leaf FROM chain WHERE ref = ? AND seq < ? ORDER BY seq DESC LIMIT 1", ref, chain[0]).toArray()[0];
+        states.set(ref, String(read?.leaf ?? ""));
         if (ref.startsWith("episode:")) gone.push({ kind: "conversation", id });
         else if (ref.startsWith("atom:")) gone.push({ kind: "claim", id });
         // An excerpt is one row of its conversation, which is listed itself.
@@ -3160,7 +3178,14 @@ export class MemoryObject extends DurableObject<Env> {
     const went = new Set(gone.map((g) => g.id));
     for (const id of here(taken)) stay(id, "also_from_elsewhere");
     for (const tree of near) if (tree.some((id) => went.has(id))) for (const id of here(tree)) stay(id, "other_words");
-    return { dropped, raw, gone, also, stays: [...stays.values()], chain };
+    const all = [...stays.values()];
+    const goes = [...refsOf(gone), ...[...states].map(([ref, state]) => `${ref}=${state}`)];
+    return { dropped, raw, gone, also, stays: all, chain, hash: outcomeHash(targets, equal, goes, refsOf(all.map((x) => x.target))) };
+  }
+
+  /** Brings the chain up to date and keeps that, so a dry run and its run see the same entries. */
+  private chainBeforeRun(): void {
+    if (!this.ctx.storage.transactionSync(() => this.chainCatchUp(CHAIN_RUN_BUDGET))) throw new RunRefused("earlier writes are still being written to the chain; try again in a minute");
   }
 
   /** The notes merged with each of these, one list per tree. */
@@ -4752,6 +4777,8 @@ export class MemoryObject extends DurableObject<Env> {
   private busy = false;
   /** Counts forgets, so a running job can tell that memory was cut while it awaited something. */
   private forgets = 0;
+  /** Set while keepWithheld runs. */
+  private keeping = false;
 
   private get dreamers(): DreamersMode {
     return dreamersMode(this.env);
@@ -6395,7 +6422,7 @@ export class MemoryObject extends DurableObject<Env> {
   private rebuildFactKeys(episodeId: string, atomic = true): boolean {
     const notes = this.sql
       .exec(
-        `SELECT n.content, e.vec FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' AND n.status != 'superseded'
+        `SELECT n.content, e.vec FROM links l JOIN items n ON n.id = l.src AND +n.kind = 'note' AND n.status != 'superseded'
          LEFT JOIN embeddings e ON e.item_id = n.id AND e.model = ?
          WHERE l.dst = ? AND l.kind = 'derived_from' LIMIT 50`,
         this.embeddingModel,
@@ -9440,15 +9467,22 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Runs a write that can cut a note loose from a held one: forgetting the held note, or undoing a merge or
    * a replacement. What was closed to guests because of that tie stays closed. Inside the caller's transaction.
+   * A write inside another one is covered by the outer one: a deletion run would look once per conversation otherwise.
    */
   private keepWithheld(write: () => void): void {
+    if (this.keeping) return write();
     const hidden = () =>
       this.sql
         .exec("SELECT DISTINCT from_scope AS scope FROM promotions WHERE state IN ('held', 'released') UNION SELECT DISTINCT i.scope FROM withheld w CROSS JOIN items i ON i.id = w.item_id")
         .toArray()
         .flatMap((r) => guestView(this.sql, String(r.scope)).hidden);
     const before = hidden();
-    write();
+    this.keeping = true;
+    try {
+      write();
+    } finally {
+      this.keeping = false;
+    }
     if (!before.length) return;
     const after = new Set(hidden());
     for (const id of before) if (!after.has(id)) this.sql.exec("INSERT OR IGNORE INTO withheld (item_id) SELECT id FROM items WHERE id = ?", id);

@@ -249,7 +249,7 @@ explorer.delete("/items/:id", async (c) => {
 explorer.post("/deletions/preview", async (c) => {
   const client = c.get("client");
   const input = previewInput(await c.req.json().catch(() => null));
-  return deletionAnswer(await memory(c.env, client).deletionPreview(client, input.select, input.equal));
+  return deletionAnswer(await memory(c.env, client).deletionPreview(client, input.select, input.equal, true, input.limit));
 });
 
 explorer.post("/deletions", async (c) => {
