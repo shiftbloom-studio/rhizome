@@ -74,3 +74,31 @@ For admins: `GET /v1/admin/shares` and `DELETE /v1/admin/shares/:id`, see the [R
 Sharing needs at least two people, so a sign-in for several: `AUTH_MODE=stem`, `access` or `proxy`. With `password` there is one person, and sharing stays hidden. Apply the control database's migration (`npm run migrate`; the Node server does it on start).
 
 `SHARING=off` closes every share at once and hides the feature. Shares that have not reached their date work again when it is switched back on.
+
+### Try it with two people
+
+[docs/examples/team](examples/team) starts rhizome behind a small sign-in proxy on your own machine: Caddy asks for a password and tells rhizome who is there. It needs no model server.
+
+```sh
+cd docs/examples/team
+cp .env.example .env          # fill in the secrets and the two password hashes
+docker compose up -d --build
+```
+
+Create the two people. The admin API is not reachable through this proxy, so the call runs inside the container:
+
+```sh
+docker compose exec -T rhizome node --input-type=module - Ana ana@example.com < add-person.mjs
+docker compose exec -T rhizome node --input-type=module - Ben ben@example.com < add-person.mjs
+```
+
+Open http://localhost:8080 as `ana@example.com` and write a note in `project:billing`. Then open the project to Ben and read it as Ben (curl asks for the password):
+
+```sh
+curl -u ana@example.com http://localhost:8080/ui/api/shares -H 'x-rhizome: 1' -H 'content-type: application/json' \
+  -d '{"scope": "project:billing", "email": "ben@example.com", "purpose": "absence", "until": "<date, e.g. 2027-01-14T18:00:00+01:00>"}'
+curl -u ben@example.com http://localhost:8080/ui/api/shares -H 'x-rhizome: 1'
+curl -u ben@example.com http://localhost:8080/ui/api/shared/<id> -H 'x-rhizome: 1'
+```
+
+For daily use, replace the password list with the sign-in you already have (Authelia, oauth2-proxy, Tailscale Serve, or a stem). What rhizome needs from it is in the README under [Signing in](../README.md#signing-in).
