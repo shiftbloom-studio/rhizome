@@ -10,7 +10,11 @@ export function fakeD1() {
   const dir = fileURLToPath(new URL("../../migrations/", import.meta.url).href);
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) db.exec(readFileSync(join(dir, f), "utf8"));
   const statement = (query: string, params: unknown[] = []) => ({
-    bind: (...p: unknown[]) => statement(query, p),
+    bind: (...p: unknown[]) => {
+      // D1 refuses more; node:sqlite would take them.
+      if (p.length > 100) throw new Error(`too many SQL variables: ${p.length}, the limit is 100: ${query.slice(0, 120)}`);
+      return statement(query, p);
+    },
     first: async <T>() => ((db.prepare(query).all(...(params as never[]))[0] as T | undefined) ?? null),
     all: async <T>() => ({ results: db.prepare(query).all(...(params as never[])) as T[] }),
     run: async () => {

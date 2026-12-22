@@ -110,6 +110,7 @@ import {
   unitPriority,
   unitScore,
   type CardUnit,
+  scopeGroups,
 } from "./recall";
 import { parseTimeWindow } from "./timewindow";
 import {
@@ -1841,9 +1842,8 @@ export class MemoryObject extends DurableObject<Env> {
   listBlocks(client: Client, scopes: string[]): Block[] {
     this.userId(client);
     if (scopes.length === 0) return [];
-    const marks = scopes.map(() => "?").join(", ");
     return this.sql
-      .exec(`SELECT * FROM blocks WHERE scope IN (${marks}) ORDER BY scope, label`, ...scopes)
+      .exec("SELECT * FROM blocks WHERE scope IN (SELECT value FROM json_each(?)) ORDER BY scope, label", JSON.stringify(scopes))
       .toArray()
       .map(toBlock);
   }
@@ -1886,15 +1886,14 @@ export class MemoryObject extends DurableObject<Env> {
     const due = loopsEnabled(this.flagEnv()) ? this.dueLoops(scopes, now) : { loops: [], total: 0 };
     const dueText = dueSection(due.loops, due.total);
     let used = blocks.reduce((n, b) => n + estimateTokens(b.value) + 8, 0) + (dueText ? estimateTokens(dueText) : 0);
-    const marks = scopes.map(() => "?").join(", ");
     const candidates = scopes.length
       ? this.sql
           .exec(
-            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (${marks}) AND ${OWN_WORDS}
+            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?)) AND ${OWN_WORDS}
              ORDER BY CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END,
                       importance DESC, t_event DESC
              LIMIT 200`,
-            ...scopes,
+            JSON.stringify(scopes),
           )
           .toArray()
           .map((r) => this.item(r))
@@ -1965,7 +1964,8 @@ export class MemoryObject extends DurableObject<Env> {
     const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
     const budget = input.budgetTokens ?? 2000;
     const features = parseFeatures(input.features ?? this.env.RECALL_FEATURES);
-    const marks = scopes.map(() => "?").join(", ");
+    // One JSON parameter for all scopes: Cloudflare allows 100 parameters per query.
+    const scopeList = JSON.stringify(scopes);
     // Sub-queries from the calling agent (other wordings, parts of a question) widen the candidate pool.
     const queries = [input.query, ...(input.queries ?? [])].map((q) => q.trim()).filter(Boolean).slice(0, 5);
     const terms = queries.map(keywordTerms);
@@ -1994,10 +1994,10 @@ export class MemoryObject extends DurableObject<Env> {
           ? this.sql
               .exec(
                 `SELECT items.id AS id FROM items_fts JOIN items ON items.rowid = items_fts.rowid
-                 WHERE items_fts MATCH ? AND items.scope IN (${marks}) AND ${cond.sql}
+                 WHERE items_fts MATCH ? AND items.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
                  ORDER BY bm25(items_fts) LIMIT 50`,
                 match,
-                ...scopes,
+                scopeList,
                 ...cond.args,
               )
               .toArray()
@@ -2012,10 +2012,10 @@ export class MemoryObject extends DurableObject<Env> {
               ? this.sql
                   .exec(
                     `SELECT items.id AS id FROM chunk_keys JOIN items ON items.rowid = chunk_keys.rowid
-                     WHERE chunk_keys MATCH ? AND items.kind = 'chunk' AND items.scope IN (${marks}) AND ${cond.sql}
+                     WHERE chunk_keys MATCH ? AND items.kind = 'chunk' AND items.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
                      ORDER BY bm25(chunk_keys) LIMIT 50`,
                     match,
-                    ...scopes,
+                    scopeList,
                     ...cond.args,
                   )
                   .toArray()
@@ -2024,7 +2024,7 @@ export class MemoryObject extends DurableObject<Env> {
           })
         : [];
       const recent = this.sql
-        .exec(`SELECT id FROM items WHERE scope IN (${marks}) AND ${recallCondition("items", w, asOf).sql} ORDER BY t_event DESC LIMIT 10`, ...scopes, ...cond.args)
+        .exec(`SELECT id FROM items WHERE scope IN (SELECT value FROM json_each(?)) AND ${recallCondition("items", w, asOf).sql} ORDER BY t_event DESC LIMIT 10`, scopeList, ...cond.args)
         .toArray()
         .map((r) => String(r.id));
       return { fts: [...fts, ...keys], recent };
@@ -2079,14 +2079,13 @@ export class MemoryObject extends DurableObject<Env> {
       return { items: [], text: "", tookMs: Date.now() - started, sources, ...(features.has("abstain") ? { abstained: true } : {}), ...(windowOut ? { window: windowOut } : {}), ...asOfOut, ...notices };
     }
 
-    const idMarks = ranked.map(() => "?").join(", ");
     const cond = recallCondition("items", window, asOf);
     const rows = new Map(
       this.sql
         .exec(
-          `SELECT * FROM items WHERE id IN (${idMarks}) AND scope IN (${marks}) AND ${cond.sql}`,
-          ...ranked.map(([id]) => id),
-          ...scopes,
+          `SELECT * FROM items WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}`,
+          JSON.stringify(ranked.map(([id]) => id)),
+          scopeList,
           ...cond.args,
         )
         .toArray()
@@ -2309,7 +2308,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
     }
     if (wanted.length === 0) return null;
-    const marks = scopes.map(() => "?").join(", ");
+    const scopeList = JSON.stringify(scopes);
     // The whole conversation is rebuilt, also from excerpts that left recall on their own
     // (archived): a card with holes would join turns that never stood next to each other.
     // The time rules of recallCondition still hold.
@@ -2323,17 +2322,17 @@ export class MemoryObject extends DurableObject<Env> {
       when.push("t_event >= ? AND t_event < ?");
       whenArgs.push(window.from, window.to);
     }
-    const stored = `FROM items WHERE kind = 'chunk' AND scope IN (${marks})${when.map((w) => ` AND ${w}`).join("")} AND episode_id IN`;
+    const stored = `FROM items WHERE kind = 'chunk' AND +scope IN (SELECT value FROM json_each(?))${when.map((w) => ` AND ${w}`).join("")} AND episode_id IN (SELECT value FROM json_each(?))`;
     const found = new Set(
       this.sql
-        .exec(`SELECT DISTINCT episode_id ${stored} (${wanted.map(() => "?").join(", ")})`, ...scopes, ...whenArgs, ...wanted)
+        .exec(`SELECT DISTINCT episode_id ${stored}`, scopeList, ...whenArgs, JSON.stringify(wanted))
         .toArray()
         .map((r) => String(r.episode_id)),
     );
     const episodes = wanted.filter((ep) => found.has(ep)).slice(0, CARD_EPISODES);
     if (episodes.length === 0) return null;
     const excerpts = new Map<string, string[]>();
-    for (const r of this.sql.exec(`SELECT * ${stored} (${episodes.map(() => "?").join(", ")}) ORDER BY rowid`, ...scopes, ...whenArgs, ...episodes).toArray()) {
+    for (const r of this.sql.exec(`SELECT * ${stored} ORDER BY rowid`, scopeList, ...whenArgs, JSON.stringify(episodes)).toArray()) {
       const key = String(r.episode_id);
       excerpts.set(key, [...(excerpts.get(key) ?? []), String(r.content)]);
       // A conversation that came in through a note is carried by its first excerpt.
@@ -2392,11 +2391,17 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private async vectorSearch(userId: string, vector: number[], scopes: string[], window?: { from: number; to: number }): Promise<string[]> {
-    const filter: VectorizeVectorMetadataFilter = scopes.length === 1 ? { scope: scopes[0]! } : { scope: { $in: scopes } };
     // Days the window touches; recall checks the exact times on the rows afterwards.
-    if (window) filter.day = { $gte: Math.floor(window.from / DAY_MS), $lte: Math.floor(Math.max(window.from, window.to - 1) / DAY_MS) };
-    const res = await this.env.VECTORS.query(vector, { topK: 50, namespace: userId, filter });
-    return res.matches.map((m) => m.id);
+    const day = window && { $gte: Math.floor(window.from / DAY_MS), $lte: Math.floor(Math.max(window.from, window.to - 1) / DAY_MS) };
+    const found = await Promise.all(
+      scopeGroups(scopes).map((group) => {
+        const filter: VectorizeVectorMetadataFilter = { scope: group.length === 1 ? group[0]! : { $in: group }, ...(day ? { day } : {}) };
+        return this.env.VECTORS.query(vector, { topK: 50, namespace: userId, filter });
+      }),
+    );
+    const matches = found.flatMap((r) => r.matches);
+    if (found.length > 1) matches.sort((a, b) => b.score - a.score);
+    return matches.slice(0, 50).map((m) => m.id);
   }
 
   /** Top 50 by exact cosine over the stored embeddings of the items that pass `cond` (on alias i). */
@@ -2439,16 +2444,15 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private bestEvidence(noteId: string, noteVec: Float32Array | null, qvecs: number[][], skip: Set<string>, scopes: string[]): RecallEvidence | null {
     if (scopes.length === 0) return null;
-    const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
         `SELECT c.id, c.content, c.episode_id, c.t_event, e.vec FROM links l
          JOIN items c ON c.episode_id = l.dst AND c.kind = 'chunk'
          LEFT JOIN embeddings e ON e.item_id = c.id AND e.model = ?
-         WHERE l.src = ? AND l.kind = 'derived_from' AND c.scope IN (${marks}) LIMIT 200`,
+         WHERE l.src = ? AND l.kind = 'derived_from' AND +c.scope IN (SELECT value FROM json_each(?)) LIMIT 200`,
         this.embeddingModel,
         noteId,
-        ...scopes,
+        JSON.stringify(scopes),
       )
       .toArray()
       .filter((r) => !skip.has(String(r.id)));
@@ -2474,12 +2478,11 @@ export class MemoryObject extends DurableObject<Env> {
 
   listEpisodes(client: Client, scopes: string[], cursor?: number, limit = 50) {
     this.userId(client);
-    const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
         `SELECT id, scope, session_id, agent, provider, model, t_event, chars, preview FROM episodes
-         WHERE scope IN (${marks}) AND t_event < ? ORDER BY t_event DESC LIMIT ?`,
-        ...scopes,
+         WHERE scope IN (SELECT value FROM json_each(?)) AND t_event < ? ORDER BY t_event DESC LIMIT ?`,
+        JSON.stringify(scopes),
         cursor ?? Number.MAX_SAFE_INTEGER,
         Math.min(limit, 200),
       )
@@ -3496,17 +3499,16 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private takeCorrections(client: Client, scopes: string[], now: number, session?: string): { lines: string[]; scopes: string[] } {
     if (scopes.length === 0) return { lines: [], scopes: [] };
-    const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
         `SELECT d.item_id, d.last_at, d.scope, COALESCE(i.id, a.id) AS present, COALESCE(i.content, a.claim) AS content, i.updated_at,
                 COALESCE(i.expired_at, a.expired_at, (SELECT n.expired_at FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')) AS expired_at
          FROM deliveries d LEFT JOIN items i ON i.id = d.item_id LEFT JOIN atoms a ON a.id = d.item_id
-         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (${marks})
+         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (SELECT value FROM json_each(?))
            AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded'
              OR (EXISTS (SELECT 1 FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')))
          ORDER BY d.last_at LIMIT 100`,
-        client.id, ...scopes,
+        client.id, JSON.stringify(scopes),
       )
       .toArray();
     if (rows.length === 0) return { lines: [], scopes: [] };
@@ -3663,8 +3665,8 @@ export class MemoryObject extends DurableObject<Env> {
     const rows = this.sql
       .exec(
         `SELECT o.*, (SELECT COUNT(*) FROM order_strikes s WHERE s.order_id = o.id) AS strikes FROM orders o
-         WHERE o.scope IN (${readable.map(() => "?").join(", ")}) ORDER BY o.created_at, o.id`,
-        ...readable,
+         WHERE o.scope IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.id`,
+        JSON.stringify(readable),
       )
       .toArray();
     return { version: this.ordersVersion(), orders: rows.map((r) => ({ ...toOrder(r), strikes: Number(r.strikes) })) };
@@ -3735,7 +3737,7 @@ export class MemoryObject extends DurableObject<Env> {
     const readable = scopes.filter((s) => can(client, "read", s));
     if (!readable.length) return null;
     const orders = this.sql
-      .exec(`SELECT * FROM orders WHERE state = 'active' AND scope IN (${readable.map(() => "?").join(", ")}) ORDER BY created_at, id`, ...readable)
+      .exec("SELECT * FROM orders WHERE state = 'active' AND scope IN (SELECT value FROM json_each(?)) ORDER BY created_at, id", JSON.stringify(readable))
       .toArray()
       .map(toOrder);
     const decision = evaluate(orders, call);
@@ -3875,12 +3877,12 @@ export class MemoryObject extends DurableObject<Env> {
   /** Open loops of these scopes that are due now, soonest first, and how many there are. */
   private dueLoops(scopes: string[], now: number): { loops: DueLoop[]; total: number } {
     if (!scopes.length) return { loops: [], total: 0 };
-    const marks = scopes.map(() => "?").join(", ");
-    const where = `closed_at IS NULL AND scope IN (${marks}) AND (due_at IS NULL OR due_at <= ?)`;
-    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM loops WHERE ${where}`, ...scopes, now).toArray()[0]?.n ?? 0);
+    const list = JSON.stringify(scopes);
+    const where = "closed_at IS NULL AND scope IN (SELECT value FROM json_each(?)) AND (due_at IS NULL OR due_at <= ?)";
+    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM loops WHERE ${where}`, list, now).toArray()[0]?.n ?? 0);
     if (!total) return { loops: [], total: 0 };
     const loops = this.sql
-      .exec(`SELECT id, scope, content, due_at FROM loops WHERE ${where} ORDER BY COALESCE(due_at, created_at), id LIMIT ?`, ...scopes, now, DUE_SHOWN)
+      .exec(`SELECT id, scope, content, due_at FROM loops WHERE ${where} ORDER BY COALESCE(due_at, created_at), id LIMIT ?`, list, now, DUE_SHOWN)
       .toArray()
       .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), dueAt: r.due_at == null ? null : Number(r.due_at) }));
     return { loops, total };
