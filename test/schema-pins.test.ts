@@ -34,6 +34,8 @@ const RELEASED = [
   "3e35516e5644a19d", // 23: map as of any day
   "7770d70ea0488b44", // 24: author
   "59836d551cd432d0", // 25: notes in the person's own hand
+  "07596667eae1182f", // 26: guest list
+  "427ebcef3ff6dd8a", // 27: atoms in the touch log and the write chain
 ];
 
 const hash = (sql: string) => createHash("sha256").update(sql).digest("hex").slice(0, 16);
