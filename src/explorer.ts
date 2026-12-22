@@ -18,7 +18,7 @@ import { isValidScope, type Client } from "./scopes";
 import { disconnect, listConnections } from "./oauth";
 import { CHECK_BUDGET, evaluate, ordersEnabled, parseRule, type ToolCall } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
-import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
+import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, shareRecord, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
 import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
@@ -624,6 +624,9 @@ explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.
 explorer.get("/shares/walks", async (c) => c.json(await listWalks(c.env, c.get("client"))));
 
 explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
+
+// What is left of a handover once it is over (src/walk.ts), for the holder.
+explorer.get("/shares/:id/record", async (c) => c.json(await shareRecord(c.env, c.get("client"), c.req.param("id"), c.req.query("cursor"))));
 
 explorer.post("/shares", async (c) => {
   if (!(await triesLeft(c))) return json(c, 429, "too many tries; wait a minute");
