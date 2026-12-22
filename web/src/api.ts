@@ -84,6 +84,8 @@ export const api = {
   previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
   moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string, reasons?: string[]) => call<{ id: string }>("POST", "/notes", { content, scope, kind, reasons }),
+  /** A note with text from another website: it is kept as something read, not as the person's own word. */
+  keep: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind, quoted: true }),
   blocks: () => call<{ blocks: Block[] }>("GET", "/blocks"),
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),
   /** Every question that still waits for an answer, however long ago it was asked. */
