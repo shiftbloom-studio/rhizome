@@ -58,7 +58,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
   }, [id]);
 
   const forget = async () => {
-    const { receipt, note, still } = await api.forget(id);
+    const { receipt, note, still, also } = await api.forget(id);
     if (note) {
       onChanged("Fields removed. This is the note they were added to.");
       return onSelect(note);
@@ -67,7 +67,8 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
       onChanged(`Forgotten. ${still.length > 1 ? `${still.length} other memories say` : "Another memory says"} the same, from another source.`);
       // Without a receipt to show, open what still says it, so it can be forgotten too.
       if (!receipt) return onSelect(still[0]!);
-    } else onChanged(detail?.type === "atom" ? "Forgotten, with its fields, links and vectors." : "Forgotten everywhere, including its vectors and the raw conversation.");
+    } else if (also?.length) onChanged(`Forgotten, with ${also.length > 1 ? `${also.length} other memories` : "another memory"} in the same words.`);
+    else onChanged(detail?.type === "atom" ? "Forgotten, with its fields, links and vectors." : "Forgotten everywhere, including its vectors and the raw conversation.");
     // Without an entry in the write chain there is nothing to give a receipt for.
     if (!receipt) return onClose();
     setDetail(null);

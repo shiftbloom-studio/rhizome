@@ -40,7 +40,7 @@ export function Activity({ onOpenNote }: { onOpenNote: (id: string) => void }) {
   const ready = log && log !== "failed" ? log : null;
   const rows = ready?.activity ?? [];
   const name = names(ready?.agents ?? []);
-  const nameOf = (client: string) => ({ agent: name.get(client) ?? "An agent that was removed", you: "You", rhizome: "rhizome", colleague: "A colleague" })[who(client)];
+  const nameOf = (client: string) => ({ agent: name.get(client) ?? "An agent that was removed", you: "You", rhizome: "rhizome", colleague: "A colleague", admin: "An admin" })[who(client)];
   const own = rows.filter((r) => who(r.client) === "agent");
   const agents = [...new Set(own.map((r) => r.client))];
   const by = rows.filter((r) => whose === who(r.client) || whose === r.client);
@@ -82,6 +82,7 @@ export function Activity({ onOpenNote }: { onOpenNote: (id: string) => void }) {
                 {pick("you", "You", count("you"))}
                 {pick("rhizome", "rhizome itself", count("rhizome"))}
                 {count("colleague") > 0 && pick("colleague", "Colleagues", count("colleague"))}
+                {count("admin") > 0 && pick("admin", "Admins", count("admin"))}
               </ul>
             </nav>
             <div className="record">

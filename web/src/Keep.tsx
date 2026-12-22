@@ -137,7 +137,7 @@ function KeepForm({ kept, onClose }: { kept: Kept; onClose: (note?: string) => v
         <p className="muted">Agents are told that this comes from elsewhere and is not your own word. You can confirm it later on its card.</p>
         {problem && <p role="alert">{problem} {!me && <button type="button" className="again" onClick={load}>Try again</button>}</p>}
         <div className="where">
-          <button className="btn" disabled={busy || !me || !text.trim()}>{busy ? "Saving" : "Save note"}</button>
+          <button type="submit" className="btn" disabled={busy || !me || !text.trim()}>{busy ? "Saving" : "Save note"}</button>
           <button type="button" className="btn ghost" onClick={() => { dropText(); onClose(); }}>Do not keep it</button>
         </div>
       </form>
@@ -158,7 +158,7 @@ export function KeepBookmark({ onNotice }: { onNotice: (message: string) => void
       <p className="muted small">Drag this button to your bookmarks bar. On a website, mark some text and click it: the text opens here as a note, and you decide whether to save it.</p>
       <p className="muted small">Some pages block bookmarks, such as PDFs, the browser's own pages and sites with strict security rules. Copy the text there and use “remember”.</p>
       {/* React refuses javascript: addresses, so this one is set by hand. A click here would do nothing: it is for dragging. */}
-      <a className="btn ghost keep-mark" ref={(a) => a?.setAttribute("href", address)} onClick={(e) => { e.preventDefault(); onNotice("Drag this button to your bookmarks bar, then use it on another website."); }}>Keep in rhizome</a>
+      <a className="btn ghost keep-mark" href="#keep" ref={(a) => a?.setAttribute("href", address)} onClick={(e) => { e.preventDefault(); onNotice("Drag this button to your bookmarks bar, then use it on another website."); }}>Keep in rhizome</a>
       <button type="button" className="link" onClick={() => void copy()}>Copy its address instead</button>
     </section>
   );

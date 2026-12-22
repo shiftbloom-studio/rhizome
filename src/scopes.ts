@@ -57,6 +57,14 @@ export function readsEverything(client: Client): boolean {
   return ["profile", "project:*", "agent:*"].every((p) => client.grants.read.includes(p));
 }
 
+/**
+ * The signed-in person, or an admin of the instance (src/index.ts), for what no agent key may do. The ids
+ * are set by the server: a connection's own id is random letters and digits (src/ids.ts).
+ */
+export function isOwner(client: Pick<Client, "id" | "userId">): boolean {
+  return client.id === `web:${client.userId}` || client.id.startsWith("admin:");
+}
+
 /** True when no project (nor the profile) is closed to the client. Other agents' private notes may be. */
 export function readsProjects(client: Client): boolean {
   return ["profile", "project:*"].every((p) => client.grants.read.includes(p));
