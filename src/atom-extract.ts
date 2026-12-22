@@ -63,7 +63,7 @@ const within = (text: string, words: string) => wordsOf(words) !== "" && ` ${wor
 
 /** The person's own messages without what they pasted, for `Said.words`. */
 export function typedWords(messages: { role: string; content: string }[]): string[] {
-  const pasted = /<pasted_content id="(\w+)"[^>]*>[\s\S]*?(?:<\/pasted_content id="\1">|$)|<pasted_content(?! id=)[^>]*>[\s\S]*?(?:<\/pasted_content>|$)/g;
+  const pasted = /<pasted_content id="(\w+)"[^<>]*>[\s\S]*?(?:<\/pasted_content id="\1">|$)|<pasted_content(?! id=)[^<>]*>[\s\S]*?(?:<\/pasted_content>|$)/g;
   return messages.filter((m) => m.role === "user").map((m) => flat(m.content.replace(pasted, "\n"))).filter(Boolean);
 }
 
