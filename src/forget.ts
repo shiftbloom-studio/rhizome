@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+//
+// What a forget has to look at besides the row it was asked for. Reads only.
+//
+// When Dreaming merges a note into another one, the sources of the merged note move to the note that
+// stays, and the merged wording is kept so the merge can be undone. So the links alone no longer say
+// which conversation a wording came from. The dream journal does: a merge row lists what it moved.
+
+type Row = Record<string, SqlStorageValue>;
+
+export type MergeRow = Row;
+
+/** One note among those merged with it, directly or over others. */
+interface Merged {
+  id: string;
+  parent: Merged | null;
+  /** The journal row of the merge into `parent`. Null at the top, and for a merge nobody journalled: those join equal wording. */
+  row: MergeRow | null;
+  children: Merged[];
+  origin: string;
+  scope: string;
+  content: string;
+  /** The conversations its own wording came from, as far as they are still stored. */
+  own: Set<string>;
+}
+
+/** Dreaming's merge of `child`, to be taken apart because only one of the two notes goes. */
+export interface Split {
+  row: MergeRow;
+  child: string;
+  /** The current note at the top, which holds what the merges moved. */
+  top: string;
+  /** The merged note is the one that stays. */
+  stays: boolean;
+}
+
+const rows = (sql: SqlStorage, query: string, ...args: SqlStorageValue[]) => sql.exec(query, ...args).toArray() as Row[];
+
+const MERGED = "l.kind = 'merged_into' AND i.status = 'superseded' AND i.superseded_by = l.dst";
+
+/** The note a merged one lives on in, over any number of merges. */
+export function topOf(sql: SqlStorage, id: string): string {
+  const seen = new Set([id]);
+  for (let at = id; ; ) {
+    const up = rows(sql, `SELECT l.dst FROM links l JOIN items i ON i.id = l.src WHERE l.src = ? AND ${MERGED}`, at)[0];
+    if (!up || seen.has(String(up.dst))) return at;
+    seen.add((at = String(up.dst)));
+  }
+}
+
+function movedBy(row: MergeRow): string[] | null {
+  const { links } = JSON.parse(String(row.detail)) as { links?: [string, string][] };
+  return links ? links.filter(([, kind]) => kind === "derived_from").map(([dst]) => dst) : null;
+}
+
+/** The note `top` with everything merged into it, children before their parent. */
+function mergedInto(sql: SqlStorage, top: string): Merged[] {
+  const out: Merged[] = [];
+  const seen = new Set<string>();
+  /** Adds the note and answers which conversations reached its parent through it by a journalled merge. */
+  const walk = (id: string, parent: Merged | null, row: MergeRow | null): { node: Merged; through: Set<string> } | null => {
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const item = rows(sql, "SELECT origin, scope, content FROM items WHERE id = ? AND kind = 'note'", id)[0];
+    if (!item) return null;
+    const node: Merged = { id, parent, row, children: [], origin: String(item.origin), scope: String(item.scope), content: String(item.content), own: new Set() };
+    const through = new Set<string>();
+    for (const c of rows(sql, `SELECT i.id FROM links l JOIN items i ON i.id = l.src WHERE l.dst = ? AND ${MERGED}`, id)) {
+      const merge = rows(sql, "SELECT * FROM dream_changes WHERE note = ? AND other = ? AND action = 'merge' AND state = 'done' AND undone_at IS NULL ORDER BY seq DESC LIMIT 1", String(c.id), id)[0];
+      const moved = merge ? movedBy(merge) : null;
+      const child = walk(String(c.id), node, moved ? merge! : null);
+      if (!child) continue;
+      node.children.push(child.node);
+      for (const e of moved ?? child.through) through.add(e);
+    }
+    const all = rows(
+      sql,
+      "SELECT id FROM episodes WHERE id IN (SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' UNION SELECT value FROM json_each(?))",
+      id, JSON.stringify(row ? movedBy(row) : []),
+    );
+    for (const e of all) if (!through.has(String(e.id))) node.own.add(String(e.id));
+    out.push(node);
+    return { node, through };
+  };
+  walk(top, null, null);
+  return out;
+}
+
+/** Whether a note of the person or an agent was joined to it for its equal wording: then they say it too. */
+const saidDirectly = (n: Merged): boolean => n.children.some((c) => c.row === null && (c.origin !== "extracted" || saidDirectly(c)));
+
+/** Whether the journal, or being current, tells where its wording came from. */
+const known = (n: Merged): boolean => n.origin === "extracted" && (n.parent === null || n.row !== null) && !saidDirectly(n);
+
+/**
+ * The extracted notes whose wording came from this conversation alone, also when Dreaming merged them
+ * into another note or another one into them, and the merges to take apart so that the rest stays.
+ */
+export function wordedOnlyIn(sql: SqlStorage, episode: string, mayWrite: (scope: string) => boolean): { notes: string[]; splits: Split[] } {
+  const tops = new Set(rows(sql, "SELECT l.src FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' WHERE l.dst = ? AND l.kind = 'derived_from'", episode).map((r) => topOf(sql, String(r.src))));
+  const notes: string[] = [];
+  const splits: Split[] = [];
+  for (const top of tops) {
+    const tree = mergedInto(sql, top);
+    const goes = new Set(tree.filter((n) => known(n) && n.own.size === 1 && n.own.has(episode) && mayWrite(n.scope)));
+    // From the top down, so that a note takes what was merged into it along.
+    for (const n of tree.toReversed()) if (goes.has(n)) notes.push(n.id);
+    for (const n of tree) {
+      if (n.row && goes.has(n) !== goes.has(n.parent!)) splits.push({ row: n.row, child: n.id, top, stays: !goes.has(n) });
+    }
+  }
+  return { notes, splits };
+}
+
+/** Merged notes that have no conversation of their own any more. Ids only, nothing is changed. */
+export interface Leftovers {
+  /** Merged into another note, which has conversations of its own or not. */
+  merged: string[];
+  /** Current, with another note merged into them. */
+  current: string[];
+  /** Merged notes in other words than the note they went into, from before the journal: where they came from is not known. */
+  unknown: string[];
+}
+
+export function leftovers(sql: SqlStorage): Leftovers {
+  const out: Leftovers = { merged: [], current: [], unknown: [] };
+  const tops = new Set(rows(sql, `SELECT i.id FROM links l JOIN items i ON i.id = l.src WHERE ${MERGED} ORDER BY i.id`).map((r) => topOf(sql, String(r.id))));
+  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  for (const top of tops) {
+    for (const n of mergedInto(sql, top)) {
+      if (known(n) && n.own.size === 0) (n.parent ? out.merged : out.current).push(n.id);
+      else if (n.parent && !n.row && n.origin === "extracted" && norm(n.content) !== norm(n.parent.content)) out.unknown.push(n.id);
+    }
+  }
+  return out;
+}
