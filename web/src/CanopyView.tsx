@@ -7,7 +7,7 @@
 import { type CanopyHit, Voronoi3D, type Voronoi3DHandle } from "@shiftbloom-studio/webgl-voronoi3d/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { describeBuilding, plural, regionId, toCanopy } from "./canopyData";
+import { describeBuilding, plural, regionId, standing, toCanopy } from "./canopyData";
 import { toCity } from "./cityData";
 import { explain, explainCell, scopeKind, withFloors } from "./explain";
 import { CHANGED_COLOR } from "./colors";
@@ -164,11 +164,11 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
   const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
   // What the part of the map the lens is on holds, in words (explain.ts).
-  // Open at first, except where the names of the floors stand: open, it would lie over them.
+  // Open at first, except where the names of the floors stand: open, it would lie over them. They stand beside the map or in a row below it.
   const [explainedByHand, setExplained] = useState<boolean | null>(null);
   const stacked = raised.length > 0;
   const explained = explainedByHand ?? !stacked;
-  const cardAt = { left: inset.left + 16, bottom: inset.bottom + (stacked && depth > 0.5 ? 72 : 16) };
+  const cardAt = { left: inset.left + 16, bottom: inset.bottom + (stacked ? 72 : 16) };
   const told = useMemo(() => {
     const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" });
     const sinceThen = (n: number) => (marking ? [n ? `${plural(n, "note is", "notes are")} new or reworded since your last visit.` : "Nothing here changed since your last visit."] : []);
@@ -206,6 +206,11 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   // its district has opened. A note picked on the map is already in view.
   const picked = useRef<string | null>(null);
   const at = useMemo(() => (selected ? graph.nodes.find((n) => n.id === selected && n.type !== "entity") : undefined), [graph, selected]);
+  // A replaced note lies below ground, far from its district. Opened from elsewhere while the map is above ground,
+  // the map shows the note that stands in its place now, and the panel keeps the one that was opened.
+  const instead = at && picked.current !== at.id && depth <= 0.5 && at.status === "superseded";
+  const shownAt = useMemo(() => (instead ? standing(graph, at.id) : selected), [instead, graph, at, selected]);
+  const flying = useRef(false);
   // One flight per note: closing its district afterwards does not open it again.
   const flown = useRef<string | null>(null);
   useEffect(() => {
@@ -213,8 +218,13 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     if (!at || picked.current === at.id || flown.current === at.id) return;
     if (city && opened !== at.scope) return onFocus(regionId(at.scope!));
     flown.current = at.id;
-    canopy.current?.flyTo(at.id);
-  }, [selected, at, city, opened, onFocus]);
+    if (!shownAt) return onFocus(regionId(at.scope!));
+    // The flight reports what it lands on; only a pick by hand may open another note.
+    picked.current = null;
+    flying.current = true;
+    canopy.current?.flyTo(shownAt);
+    flying.current = false;
+  }, [selected, at, shownAt, city, opened, onFocus]);
   const [, again] = useState(0);
 
   return (
@@ -237,8 +247,9 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       sites={sites}
       onSitesChange={keep}
       highlight={shown}
-      selected={selected}
+      selected={shownAt}
       onSelect={(hit: CanopyHit | null) => {
+        if (flying.current) return;
         // Regions and buildings open the lens inside the view; only notes, conversations and entities open the detail panel.
         const mark = hit?.type === "node" ? marksOf.get(hit.id) : undefined;
         if (mark) {

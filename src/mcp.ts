@@ -409,7 +409,7 @@ export function recordTool(registry: Registry) {
     const inside = fields.filter((f) => f.group === g);
     if (inside.length) properties[g] = { type: "object", properties: Object.fromEntries(inside.map((f) => [f.key, fieldSchema(f)])), additionalProperties: false };
   }
-  properties.said_by_user = { type: "boolean", default: false, description: "true only when the person said this explicitly in their own words." };
+  properties.said_by_user = { type: "boolean", default: false, description: "true only when the person said this explicitly in their own words. Then rationale, alternatives and blocked_by hold only what the person said too; your own reasons go into an atom of their own, linked with supports." };
   properties.scope = { ...scopeProp, description: `Where it belongs. ${scopeProp.description} Left out: the project when the call names one, else profile.` };
   properties.links = {
     type: "array",
