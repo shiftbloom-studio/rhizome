@@ -27,7 +27,7 @@ export interface ActivityLog {
 }
 
 export type Did = "read" | "wrote" | "deleted";
-export type Who = "agent" | "you" | "rhizome" | "colleague";
+export type Who = "agent" | "you" | "rhizome" | "colleague" | "admin";
 
 type Detail = Record<string, unknown>;
 const fields = (d: unknown): Detail => (d && typeof d === "object" && !Array.isArray(d) ? (d as Detail) : {});
@@ -46,10 +46,11 @@ export function who(client: string): Who {
   if (client.startsWith("web:")) return "you";
   if (client.startsWith("system:")) return "rhizome";
   if (client.startsWith("guest:")) return "colleague";
+  if (client.startsWith("admin:")) return "admin";
   return "agent";
 }
 
-const READS = new Set(["recall", "records.query", "export", "ledger.correct", "receipt", "chain.verify", "extract.none"]);
+const READS = new Set(["recall", "records.query", "export", "ledger.correct", "receipt", "chain.verify", "extract.none", "forget.preview"]);
 
 export function did(action: string): Did {
   if (READS.has(action)) return "read";
@@ -97,6 +98,8 @@ export function says(e: Entry, times = 1): string {
     case "forget.item": return "deleted a memory";
     case "forget.episode": return `deleted a conversation${num(d.notes) ? ` and ${count(num(d.notes), "note")} taken from it` : ""}`;
     case "forget.loop": return "deleted something left to do";
+    case "forget.preview": return "looked at what a deletion would take, and deleted nothing";
+    case "forget.run": return "deleted everything on a confirmed list";
     case "atoms.backfill.remove": return `deleted ${count(num(d.removed), "fact")} drawn from older notes`;
     case "wall": return "changed a wall between projects";
     case "held.release": return "let a note out from behind a wall";
