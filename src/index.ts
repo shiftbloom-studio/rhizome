@@ -16,7 +16,7 @@ import { parseRangeBound } from "./timewindow";
 import { explorer } from "./explorer";
 import { FAVICON, fontCss, fontFile } from "./fonts";
 import { LEGAL_PATHS, legalPage } from "./legal";
-import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
+import { IMPORT_FORMATS, importTrust, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
 import { atomErrorText, mcpResponse, rpcError } from "./mcp";
@@ -799,7 +799,7 @@ mem.post("/import", async (c) => {
     scope,
     notes,
     kind: b.kind as NoteKind | undefined,
-    trust: (b.trust as Trust | undefined) ?? (format === "hermes" ? "agent_inference" : "user_confirmed"),
+    trust: (b.trust as Trust | undefined) ?? importTrust(format),
     source: str(b.fileName, "fileName", 200) ?? format,
   });
   return c.json({ scope, added: res.added, skipped: res.skipped }, 201);

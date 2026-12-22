@@ -21,13 +21,14 @@ interface Props {
   sharing: ReactNode;
   foot: ReactNode;
   onFiles: () => void;
+  onPaste: () => void;
   /** Something is in the memory now. With `says`, the person did it here. */
   onFilled: (says?: string) => void;
   onSkip: () => void;
   reducedMotion: boolean;
 }
 
-export function FirstVisit({ mark, sharing, foot, onFiles, onFilled, onSkip, reducedMotion }: Props) {
+export function FirstVisit({ mark, sharing, foot, onFiles, onPaste, onFilled, onSkip, reducedMotion }: Props) {
   const [example, setExample] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -103,6 +104,11 @@ export function FirstVisit({ mark, sharing, foot, onFiles, onFilled, onSkip, red
             <h2>Bring in files</h2>
             <p>Markdown, text, PDF, Word and mail become notes. You can also drop them on this page.</p>
             <button className="btn ghost" onClick={onFiles}>Choose files</button>
+          </section>
+          <section>
+            <h2>Bring in what ChatGPT or Gemini knows</h2>
+            <p>Copy the memories they saved about you and paste them here. You see what would be kept before anything is saved.</p>
+            <button className="btn ghost" onClick={onPaste}>Paste memories</button>
           </section>
           <section>
             <h2>Connect an AI assistant</h2>

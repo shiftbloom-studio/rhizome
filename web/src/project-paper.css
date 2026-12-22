@@ -13,10 +13,10 @@ body:has(.paper) { overflow: auto; background: #fbf8f6; }
 
 .paper-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 20px 0; font-size: 15px; }
 .paper-bar label { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.paper-bar select { min-width: 0; max-width: 260px; padding: 7px 10px; border: 1px solid var(--ink60); border-radius: 6px; background: #fbf8f6; }
+.paper-bar select, .paper-bar input[type="date"] { min-width: 0; max-width: 260px; padding: 7px 10px; border: 1px solid var(--ink60); border-radius: 6px; background: #fbf8f6; }
 .paper-bar .btn { margin-left: auto; }
 .paper-bar .outside { flex-basis: 100%; }
-.paper-bar input { width: 18px; height: 18px; accent-color: var(--root); }
+.paper-bar input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--root); }
 .paper-back { padding: 8px 0; }
 .paper a:focus-visible, .paper input:focus-visible { outline: 2px solid var(--bloom); outline-offset: 3px; }
 .paper-projects a { display: inline-block; padding: 9px 0; font-size: 20px; }

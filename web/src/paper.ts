@@ -3,6 +3,7 @@
 // One project of the memory, sorted for reading from top to bottom (ProjectPaper.tsx): what was decided and why, what
 // is open, what contradicts each other, what else is noted, and what no longer holds. Built from the export, no model.
 
+import { importedFrom } from "./assistants";
 import type { DreamChange, Wall } from "./types";
 
 /** A note as the export holds it (toItem in src/memory-object.ts). */
@@ -21,9 +22,11 @@ export interface PaperNote {
   supersededBy: string | null;
   validFrom: string | null;
   validTo: string | null;
+  /** When it was replaced. */
+  expiredAt?: string | null;
 }
 interface PaperLink { src: string; dst: string; kind: string; at: string }
-interface PaperLoop { id: string; scope: string; content: string; agent: string; createdAt: string; dueAt: string | null; closedAt: string | null }
+export interface PaperLoop { id: string; scope: string; content: string; agent: string; createdAt: string; dueAt: string | null; closedAt: string | null; outcome?: string | null }
 /** What the paper needs of the memory: two sections of the export and the open questions. */
 export interface PaperData {
   items: PaperNote[];
@@ -75,10 +78,10 @@ export interface Paper {
 
 const newestFirst = (a: PaperNote, b: PaperNote) => b.tEvent.localeCompare(a.tEvent) || a.id.localeCompare(b.id);
 /** The order the kinds are read in; any other kind follows. */
-const KINDS = ["fact", "preference", "learning"];
+export const KINDS = ["fact", "preference", "learning"];
 
-/** `outside`: whether notes of other scopes are shown where this project's notes point to them. What stands behind another wall never is. */
-export function paperOf(data: PaperData, scope: string, outside: boolean, today: number): Paper {
+/** One project's notes and how to follow them. `outside`: whether notes of other scopes are shown where this project's notes point to them. What stands behind another wall never is. */
+export function readerOf(data: PaperData, scope: string, outside: boolean, today: number) {
   const byId = new Map(data.items.filter((i) => i.kind === "note").map((i) => [i.id, i]));
   const own = [...byId.values()].filter((n) => n.scope === scope).sort(newestFirst);
   const replaced = (n: PaperNote) => n.status === "superseded";
@@ -105,7 +108,11 @@ export function paperOf(data: PaperData, scope: string, outside: boolean, today:
     }
     return at;
   };
+  return { byId, own, replaced, holds, foreign, shown, into, from, latest };
+}
 
+export function paperOf(data: PaperData, scope: string, outside: boolean, today: number): Paper {
+  const { byId, own, replaced, holds, foreign, shown, into, from, latest } = readerOf(data, scope, outside, today);
   const waiting = new Set(data.questions.filter((q) => q.action === "reason").map((q) => q.note));
   const decisions = own.filter((n) => holds(n) && n.noteKind === "decision").map((note): Decision => {
     const all = (into.get(note.id) ?? []).filter((l) => l.kind === "supports").flatMap((l) => byId.get(l.src) ?? []);
@@ -174,7 +181,7 @@ export function whoSaid(n: PaperNote, owner: string): string {
   if (n.author) return `${n.author.name || "a colleague"} wrote it`;
   if (n.saidBy === "user") return `${owner} typed it`;
   const confirmed = n.trust === "user_confirmed" ? `, ${owner} confirmed it` : "";
-  if (n.saidBy === "file") return `from a file ${owner} brought in${confirmed}`;
+  if (n.saidBy === "file") return `${importedFrom(n.agent, `from a file ${owner} brought in`)}${confirmed}`;
   if (n.saidBy === "website") return `${owner} kept it from a website${confirmed}`;
   if (n.trust === "user_explicit") return `${owner}'s words, reported by ${n.agent}`;
   if (confirmed) return `${n.agent} noted it${confirmed}`;

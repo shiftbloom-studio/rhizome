@@ -85,12 +85,14 @@ interface Props {
   /** None yet: the panel offers the two pickers. */
   files: Picked[];
   onPick: (picked: { name: string; files: Picked[] }) => void;
+  /** To the panel for what an assistant remembers (MemoryPaste.tsx). */
+  onPaste: () => void;
   onClose: () => void;
   /** The import finished; `added` notes arrived. */
   onDone: (added: number) => void;
 }
 
-export function FolderImport({ name, files: all, onPick, onClose, onDone }: Props) {
+export function FolderImport({ name, files: all, onPick, onPaste, onClose, onDone }: Props) {
   const files = readable(all);
   const [scope, setScope] = useState(() => scopeFor(name));
   const [progress, setProgress] = useState<{ done: number; added: number } | null>(null);
@@ -178,7 +180,7 @@ export function FolderImport({ name, files: all, onPick, onClose, onDone }: Prop
         <button className="close" onClick={onClose} aria-label="Close">×</button>
       </header>
       {all.length === 0 ? (
-        <Pickers onPick={onPick} />
+        <Pickers onPick={onPick} onPaste={onPaste} />
       ) : files.length === 0 ? (
         <p className="muted">Nothing here can be brought in. rhizome reads Markdown, text, PDF, Word (.docx) and mail files (.eml, .mbox). Hidden folders and node_modules are left out.</p>
       ) : (
@@ -223,7 +225,7 @@ export function FolderImport({ name, files: all, onPick, onClose, onDone }: Prop
 }
 
 /** Browsers pick either a folder or files, never both, so there are two buttons. */
-function Pickers({ onPick }: Pick<Props, "onPick">) {
+function Pickers({ onPick, onPaste }: Pick<Props, "onPick" | "onPaste">) {
   const folder = useRef<HTMLInputElement>(null);
   const single = useRef<HTMLInputElement>(null);
   // React does not know the folder picker's attribute; set it on the element.
@@ -239,6 +241,8 @@ function Pickers({ onPick }: Pick<Props, "onPick">) {
         <button className="btn" onClick={() => folder.current?.click()}>Pick a folder</button>
         <button className="btn ghost" onClick={() => single.current?.click()}>Pick files</button>
       </p>
+      <p className="muted">If ChatGPT or Gemini already knows things about you, copy its list and see what would be kept.</p>
+      <p className="foot-line answer"><button className="btn ghost" onClick={onPaste}>Paste from ChatGPT or Gemini</button></p>
       <input ref={folder} type="file" multiple hidden onChange={picked} />
       <input ref={single} type="file" multiple hidden accept={ACCEPT} onChange={picked} />
     </>
