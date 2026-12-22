@@ -20,6 +20,7 @@ import { Orders } from "./Orders";
 import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
+import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
@@ -812,6 +813,7 @@ export function App() {
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
+        <Connections onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
