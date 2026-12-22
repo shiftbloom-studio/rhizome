@@ -61,10 +61,31 @@ const flat = (s: string) => s.normalize("NFKC").replace(/\s+/g, " ").toLowerCase
 const wordsOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const within = (text: string, words: string) => wordsOf(words) !== "" && ` ${wordsOf(text)} `.includes(` ${wordsOf(words)} `);
 
+/**
+ * What a person typed in a message, in pieces: a paste ends a piece, so no quote reaches across it.
+ * The end of a paste carries its id. Without a matching end everything after it counts as pasted.
+ */
+function typedPieces(message: string): string[] {
+  const text = message.toLowerCase();
+  const out: string[] = [];
+  let at = 0;
+  for (;;) {
+    const start = text.indexOf("<pasted_content", at);
+    if (start < 0) return [...out, text.slice(at)];
+    out.push(text.slice(at, start));
+    const open = text.indexOf(">", start);
+    if (open < 0) return out;
+    const id = /\sid=("[^"]*"|'[^']*'|[^\s>]+)/.exec(text.slice(start, open))?.[1];
+    const close = id === undefined ? "</pasted_content>" : `</pasted_content id=${id}>`;
+    const end = text.indexOf(close, open);
+    if (end < 0) return out;
+    at = end + close.length;
+  }
+}
+
 /** The person's own messages without what they pasted, for `Said.words`. */
 export function typedWords(messages: { role: string; content: string }[]): string[] {
-  const pasted = /<pasted_content id="(\w+)"[^<>]*>[\s\S]*?(?:<\/pasted_content id="\1">|$)|<pasted_content(?! id=)[^<>]*>[\s\S]*?(?:<\/pasted_content>|$)/g;
-  return messages.filter((m) => m.role === "user").map((m) => flat(m.content.replace(pasted, "\n"))).filter(Boolean);
+  return messages.filter((m) => m.role === "user").flatMap((m) => typedPieces(m.content)).map(flat).filter(Boolean);
 }
 
 const object = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {});
@@ -91,7 +112,7 @@ export function atomOf(fact: Pick<ExtractedFact, "statement" | "kind" | "trust" 
   }
   // Whose view it is: the person's only with their words.
   if (typeof raw.holder !== "string" || /^(the )?user$/.test(fold(raw.holder))) delete raw.holder;
-  if (theirs || (raw.source_kind === "told" && fact.trust !== "user_confirmed")) delete raw.source_kind;
+  if (theirs || (typeof raw.source_kind === "string" && fold(raw.source_kind) === "told" && fact.trust !== "user_confirmed")) delete raw.source_kind;
   if (theirs) {
     for (const [k, f] of byName) {
       if (!REASONS.includes(f.key) || raw[k] === undefined) continue;

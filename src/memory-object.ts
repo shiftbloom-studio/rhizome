@@ -3867,10 +3867,11 @@ export class MemoryObject extends DurableObject<Env> {
     validate: (raw: unknown) => T,
     maxTokens = 3000,
     extra?: Record<string, unknown>,
+    tries = 2,
   ): Promise<T> {
     let prompt = user;
     let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < tries; attempt++) {
       const text = await this.generate(model, system, prompt, maxTokens, extra, true);
       try {
         return validate(parseJsonObject(text));
@@ -3879,7 +3880,7 @@ export class MemoryObject extends DurableObject<Env> {
         prompt = `${user}\n\nYour previous answer could not be used (${lastError}). Answer again with only the JSON object.`;
       }
     }
-    throw new Error(`model output invalid twice: ${lastError}`);
+    throw new Error(`model output invalid ${tries === 1 ? "once" : "twice"}: ${lastError}`);
   }
 
   // -------------------------------------------------------------- dreamers
@@ -4982,13 +4983,16 @@ export class MemoryObject extends DurableObject<Env> {
     if (!extraction) {
       const refs = pin ? pin.refs : this.dreamers === "off" ? [] : this.pinRefs(related.map((r) => r!.id));
       const plain = () => this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
-      if (atomPrompt === null) extraction = await plain();
+      // The longer call failed twice (a server that refuses its length, a timeout): facts alone may still work.
+      const failed = Number(this.sql.exec("SELECT MAX(attempts) AS n FROM jobs WHERE kind = 'extract' AND ref = ?", episodeId).toArray()[0]?.n ?? 0) >= 2;
+      if (atomPrompt === null || failed) extraction = await plain();
       else {
         try {
-          extraction = await this.generateJson<Extraction>(model, atomPrompt, user, validateExtraction, ATOM_EXTRACTION_TOKENS, { reasoning_effort: "none" });
+          // Asked once: a cut off answer comes out cut off again, and a long conversation is dear to read twice.
+          extraction = await this.generateJson<Extraction>(model, atomPrompt, user, validateExtraction, ATOM_EXTRACTION_TOKENS, { reasoning_effort: "none" }, 1);
         } catch (err) {
           // Too much for the model: the notes matter more than their fields.
-          if (!UNUSABLE_ANSWER.test(String(err))) throw err;
+          if (!String(err).includes("model output invalid")) throw err;
           console.error("extraction with atoms not usable, asking for facts alone", String(err));
           extraction = await plain();
         }

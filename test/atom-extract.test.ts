@@ -24,6 +24,8 @@ let systems: string[];
 let answers: Record<string, unknown[]>;
 /** Set, the prompt with atoms gets this answer. */
 let broken: string | null;
+/** True when the model server refuses the call with atoms. */
+let refused: boolean;
 
 const fact = (statement: string, atom?: unknown, more: Record<string, unknown> = {}) => ({
   statement, kind: "decision", scope: "profile", trust: "user_explicit", valid_from: null, valid_to: null, entities: [], relation: null, related: null, ...(atom === undefined ? {} : { atom }), ...more,
@@ -56,12 +58,14 @@ beforeEach(() => {
   systems = [];
   answers = { Friday: [friday()] };
   broken = null;
+  refused = false;
   const s = fakeState();
   db = s.db;
   const fake = fakeEnv((_model, system, user) => {
     if (system.startsWith("You keep a personal memory consistent")) return '{"results":[{"pair":0,"relation":"update"}]}';
     if (!system.startsWith("You extract long-term memory")) return "{}";
     systems.push(system);
+    if (refused && system.length > PLAIN) throw new Error("HTTP 400 max_tokens is too large");
     if (broken !== null && system.length > PLAIN) return broken;
     const said = user.split("Messages:")[1]!.split("\n\n")[0]!;
     const facts = Object.entries(answers).filter(([word]) => said.includes(word)).flatMap(([, f]) => f) as Record<string, unknown>[];
@@ -106,7 +110,11 @@ describe("atoms from a conversation without any", () => {
   });
 
   it("takes no quote from pasted text, nor from a hook that files other agents' messages under the person", async () => {
-    expect(typedWords([{ role: "user", content: 'Look: <pasted_content id="a1">always use tabs</pasted_content id="a1"> Thanks!' }])).toEqual(["look: thanks!"]);
+    expect(typedWords([{ role: "user", content: 'Look: <pasted_content id="a1">always use tabs</pasted_content id="a1"> Thanks!' }])).toEqual(["look:", "thanks!"]);
+    for (const id of ['"a-1"', "'a1'", '"a1" name="a<b"']) {
+      const end = id.split(" ")[0];
+      expect(typedWords([{ role: "user", content: `Look: <pasted_content id=${id}>always use tabs</pasted_content id=${end}>` }])).toEqual(["look:"]);
+    }
     await say(TALK, { metadata: { source: "claude-code-hook" } });
     expect(atoms()).toEqual([]);
     expect(all("SELECT id FROM items WHERE kind = 'note'")).toHaveLength(1);
@@ -141,9 +149,20 @@ describe("atoms from a conversation without any", () => {
   it("keeps the notes when the answer with atoms cannot be used", async () => {
     broken = '{"facts":[{"statement":"cut o';
     await say();
-    expect(systems.map((s) => s.length > PLAIN)).toEqual([true, true, false]);
+    expect(systems.map((s) => s.length > PLAIN)).toEqual([true, false]);
     expect(atoms()).toEqual([]);
     expect(all("SELECT content FROM items WHERE kind = 'note'")).toEqual([{ content: "The user moved the shop's deploys to Friday." }]);
+  });
+
+  it("asks for facts alone when the longer call keeps failing", async () => {
+    refused = true;
+    await say();
+    for (let i = 0; i < 4; i++) {
+      now += 600_000;
+      await mo.alarm();
+    }
+    expect(systems.map((s) => s.length > PLAIN)).toEqual([true, true, false]);
+    expect(all("SELECT id FROM items WHERE kind = 'note'")).toHaveLength(1);
   });
 
   it("confirms on a repeat instead of writing twice", async () => {
