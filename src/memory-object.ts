@@ -47,7 +47,7 @@ import { agentScope, can, type Client, isOwner, readsEverything, readsProjects }
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { FOREIGN_FILE, parseFolderFile } from "./importers";
-import { logReads, pruneTouches } from "./touches";
+import { givenAt, logReads, pruneTouches, starts } from "./touches";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -4383,6 +4383,18 @@ export class MemoryObject extends DurableObject<Env> {
       .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' AND action != 'walk.mark' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
+  }
+
+  /** The get_context calls since a time (src/touches.ts). They are not in the log above. */
+  starts(client: Client, from: number) {
+    this.userId(client);
+    return starts(this.sql, from);
+  }
+
+  /** The notes one of them was given, by the connector's id and the time of the call. */
+  givenAt(client: Client, by: string, at: number) {
+    this.userId(client);
+    return givenAt(this.sql, by, at, (s) => can(client, "read", s));
   }
 
   /**

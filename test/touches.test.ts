@@ -2,7 +2,7 @@
 // Touch log: reads, writes and changes of notes in order, with their context; forget takes them along.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXTRACTION_PROMPT, RESOLVER_PROMPT } from "../src/intel";
-import { pruneTouches, TOUCH_MAX_ROWS, TOUCH_TTL_MS } from "../src/touches";
+import { pruneTouches, starts, TOUCH_MAX_ROWS, TOUCH_TTL_MS } from "../src/touches";
 import { mcpResponse, type MemoryApi } from "../src/mcp";
 import { MemoryObject } from "../src/memory-object";
 import { DEFAULT_GRANTS, type Client } from "../src/scopes";
@@ -99,6 +99,43 @@ describe("touch log", () => {
     await tool(mo, claudeCode, "forget", { id: bun.id });
     expect(db.prepare("SELECT COUNT(*) AS n FROM touches WHERE item_id = ?").get(bun.id)).toEqual({ n: 0 });
     expect((db.prepare("SELECT COUNT(*) AS n FROM touches WHERE item_id = ?").get(pnpm.id) as { n: number }).n).toBeGreaterThan(0);
+  });
+
+  it("lists each get_context call once with the notes it was given, without recall and without what was forgotten", async () => {
+    const { mo } = setup(undefined);
+    const me: Client = { ...claudeCode, id: "web:u1", agent: "web", provider: "rhizome" };
+    const { id: pnpm } = await mo.addNote(claudeCode, { scope: "profile", content: PNPM, trust: "user_explicit" });
+    const { id: acme } = await mo.addNote(claudeCode, { scope: "project:acme", content: "Acme deploys on Fridays.", trust: "user_explicit" });
+    now += 1000;
+    const at = now;
+    await tool(mo, chatgpt, "get_context", { project: "acme" });
+    now += 1000;
+    await tool(mo, chatgpt, "recall", { query: "which package manager pnpm" });
+
+    const { starts: [start], back } = mo.starts(me, 0);
+    expect(back).toBeNull();
+    expect(mo.starts(me, 0).starts).toHaveLength(1);
+    expect(start).toMatchObject({ at, client: chatgpt.id });
+    const given = () => mo.givenAt(me, chatgpt.id, at).map((n) => n.id);
+    expect(given()).toHaveLength(start!.notes);
+    expect(given()).toEqual(expect.arrayContaining([pnpm, acme]));
+    // Read rights decide, and another connector was given nothing.
+    expect(mo.givenAt({ ...me, grants: { read: ["profile"], write: [] } }, chatgpt.id, at).map((n) => n.scope)).not.toContain("project:acme");
+    expect(mo.givenAt(me, cursor.id, at)).toEqual([]);
+
+    await tool(mo, claudeCode, "forget", { id: pnpm });
+    expect(given()).not.toContain(pnpm);
+    expect(JSON.stringify(mo.givenAt(me, chatgpt.id, at))).not.toContain("pnpm");
+  });
+
+  it("says how far back the starts go when the log is too long to look through", () => {
+    const { db } = setup(undefined);
+    const sql = { exec: (q: string, ...a: unknown[]) => ({ toArray: () => db.prepare(q).all(...(a as never[])) }) } as never;
+    const add = db.prepare("INSERT INTO touches (at, item_id, kind, scope, client_id, via) VALUES (?, ?, 'read', 'profile', 'c', 'context')");
+    for (const at of [10, 20, 30]) for (const n of ["a", "b"]) add.run(at, n);
+    // The fourth row back is half of the call at 20: that call is left out, not listed with one note.
+    expect(starts(sql, 0, 3)).toEqual({ starts: [{ at: 30, client: "c", notes: 2 }], back: 21 });
+    expect(starts(sql, 0).starts.map((s) => s.at)).toEqual([30, 20, 10]);
   });
 
   it("keeps the log bounded by age and by count", () => {

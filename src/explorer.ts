@@ -312,7 +312,13 @@ explorer.get("/blocks", async (c) => {
 explorer.get("/activity", async (c) => {
   const client = c.get("client");
   const mo = memory(c.env, client);
-  const activity: Entry[] = await mo.activity(client, Number(c.req.query("limit") ?? 50));
+  const log: Entry[] = await mo.activity(client, Number(c.req.query("limit") ?? 50));
+  // What agents were given when they asked for the overview is in the touch log. It joins the rows for the time they cover.
+  const from = log.length ? Date.parse(log.at(-1)!.at) : 0;
+  const full = log.length >= Math.min(Number(c.req.query("limit") ?? 50) || 50, 200);
+  const given = await mo.starts(client, full ? from : 0);
+  const activity = [...log, ...given.starts.map((s): Entry => ({ at: new Date(s.at).toISOString(), client: s.client, action: "context", detail: { notes: s.notes } }))]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const seen = new Set(activity.map((r) => r.client));
   const agents = (await listClients(c.env, client.userId)).filter((a) => seen.has(a.id)).map((a) => ({ id: a.id, name: a.name, connectedAt: a.created_at }));
   // The log holds no text. The words of a note are read from the memory now, so a forgotten one has none.
@@ -322,7 +328,19 @@ explorer.get("/activity", async (c) => {
   for (let i = 0; i < ids.length; i += MAX_NODES) {
     for (const n of (await mo.mapNodes(client, scopes, ids.slice(i, i + MAX_NODES))).nodes) if (n.type !== "entity") texts[n.id] = n.label;
   }
-  return c.json({ activity, agents, texts });
+  return c.json({
+    activity, agents, texts,
+    ...(full ? { back: log.at(-1)!.at } : {}),
+    ...(given.back === null ? {} : { startsBack: new Date(given.back).toISOString() }),
+  });
+});
+
+/** The notes behind one "context" row of the activity page. */
+explorer.get("/activity/given", async (c) => {
+  const client = c.get("client");
+  const by = c.req.query("client") ?? "", at = Date.parse(c.req.query("at") ?? "");
+  if (!by || !Number.isFinite(at)) return json(c, 400, "client and at are needed");
+  return c.json({ notes: await memory(c.env, client).givenAt(client, by, at) });
 });
 
 /** One page of the person's own export (README, "Export"). The explorer pages through all three sections and saves one file. */
