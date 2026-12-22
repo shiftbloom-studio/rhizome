@@ -25,6 +25,7 @@ import { Sharing } from "./Sharing";
 import { ClaimCounts, type Counted } from "./ClaimCounts";
 import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
+import { FirstVisit, isBlank } from "./FirstVisit";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
 import { vaultZip } from "./vault";
@@ -118,6 +119,8 @@ export function App() {
   const [depth, setDepth] = useState(opened.depth ?? 0);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** An empty memory shows the first steps (FirstVisit.tsx) until the person asks for the map. */
+  const [skipped, setSkipped] = useState(false);
   /** The questions that wait for the person, while their panel is open. */
   const [asking, setAsking] = useState<DreamChange[] | null>(null);
   /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
@@ -610,6 +613,17 @@ export function App() {
           <p>Drop a folder or files to bring them in: Markdown, text, PDF, Word, mail</p>
         </div>
       )}
+      {isBlank(me) && !skipped && !moment && (
+        <FirstVisit
+          mark={<Wordmark />}
+          sharing={me.sharing && <Sharing scopes={[]} onOpenNote={setSelected} />}
+          foot={<Footer signOut={me.signOut} account={me.account} />}
+          onFiles={() => openFolder({ name: "", files: [] })}
+          onFilled={(says) => { if (says) setNotice(says); void load(); }}
+          onSkip={() => setSkipped(true)}
+          reducedMotion={reducedMotion}
+        />
+      )}
       <div className="stage">
         {cells && visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
@@ -650,8 +664,8 @@ export function App() {
         )}
         {empty && !past && (
           <div className="empty">
-            <p className="label">nothing remembered yet</p>
-            <p>Give an agent an API key and let it write its first episode, or note something about yourself on the left.</p>
+            <p>{isBlank(me) ? "Your map grows with your first note." : "There is no note in the scopes you picked."}</p>
+            {isBlank(me) && <button className="btn" onClick={() => setSkipped(false)}>Show the first steps</button>}
           </div>
         )}
       </div>

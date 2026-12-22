@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: MIT */
+/* The first visit and its example memory, in the explorer's own colours: the page stands on the paper the map is drawn on. */
+.first { position: absolute; inset: 0; z-index: 22; overflow-y: auto; background: var(--paper); }
+/* The page takes the place of the map and its panels. */
+.app:has(> .first) > :is(.stage, .bar, .side) { display: none; }
+.first :is(h1, h2, p) { margin: 0; }
+.first p { text-wrap: pretty; }
+.first :is(button, a, textarea):focus-visible { outline: 2px solid var(--root); outline-offset: 3px; }
+.first h1 { outline: none; }
+.first .btn { min-height: 44px; padding: 8px 20px; }
+.first .btn.ghost { box-shadow: inset 0 0 0 1px var(--ink40); }
+.first .btn.ghost:hover { box-shadow: inset 0 0 0 1px var(--root); }
+
+.first-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; min-height: 44px; padding: 20px clamp(20px, 5vw, 72px); }
+.first-shared { margin: 8px clamp(20px, 5vw, 72px) 24px; padding-bottom: 36px; border-bottom: 1px solid var(--line); display: grid; gap: 32px; }
+.first-shared > div { display: grid; gap: 14px; justify-items: start; }
+.first-shared h2 { font: 600 clamp(30px, 3.4vw, 48px)/1.08 var(--display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+/* Several projects stand side by side, smaller. */
+.first-shared:has(> div + div) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+.first-shared:has(> div + div) h2 { font-size: 28px; line-height: 1.15; }
+.first-shared p { font-size: 17px; }
+.first-shared .btn { display: inline-flex; align-items: center; text-decoration: none; white-space: normal; }
+/* The project comes first, so the question below it speaks more quietly. */
+.first-shared + .first-page { align-items: start; }
+.first-shared + .first-page h1 { font-size: 28px; line-height: 1.15; }
+.first-page { display: grid; grid-template-columns: minmax(0, 540px) minmax(0, 1fr); gap: clamp(32px, 6vw, 104px); align-items: center; padding: 24px clamp(20px, 5vw, 72px) 40px; }
+.first-ways { display: grid; gap: 32px; }
+.first-ways form { display: grid; gap: 16px; justify-items: start; }
+.first-ways h1 { font: 600 clamp(34px, 3.6vw, 52px)/1.05 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+.first-ways h2 { font: 600 18px/1.3 var(--sans); }
+.first-ways textarea { width: 100%; padding: 14px 16px; border: 1px solid var(--ink40); border-radius: 12px; background: #fbf8f6; font-size: 17px; resize: vertical; }
+.first-ways textarea::placeholder { color: var(--ink60); }
+.first-ways section { display: grid; gap: 10px; justify-items: start; }
+.first-ways section > p { max-width: 52ch; }
+.first-address { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.first-address code { padding: 0; background: none; font-size: 15px; overflow-wrap: anywhere; }
+.first-connected { font-weight: 500; }
+.first-problem { color: var(--root); }
+
+.first-example { display: grid; gap: 10px; }
+.first-example button { display: grid; gap: 14px; padding: 0; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.first-example img { display: block; width: 100%; height: auto; }
+.first-example span { font: 600 clamp(20px, 1.8vw, 26px)/1.2 var(--display); text-decoration: underline; text-decoration-color: var(--bloom); text-decoration-thickness: 2px; text-underline-offset: 6px; }
+.first-example button:hover span { text-decoration-thickness: 4px; }
+.first-example p { max-width: 48ch; }
+
+.first-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; padding: 0 clamp(20px, 5vw, 72px) 28px; }
+.first-foot .foot { margin: 0; font-size: 13px; }
+.first-foot :is(.link, .foot a, .foot .link) { padding: 6px 0; border: 0; background: none; color: var(--ink60); font-size: 13px; text-decoration: underline; cursor: pointer; }
+.first-foot > .link { color: var(--ink); font-size: 15px; }
+
+.first.example { display: grid; grid-template: auto minmax(0, 1fr) / 300px minmax(0, 1fr); grid-template-areas: "bar bar" "asks map"; overflow: hidden; }
+.example-bar { grid-area: bar; display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+.example-bar h1 { font: 600 24px/1.2 var(--display); }
+.example-bar .btn { flex-shrink: 0; }
+.example-asks { grid-area: asks; padding: 24px; overflow-y: auto; }
+.example-asks p { margin-bottom: 12px; }
+.example-asks button { display: block; width: 100%; min-height: 44px; padding: 12px 0; border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink); font-size: 17px; line-height: 1.35; text-align: left; cursor: pointer; }
+.example-asks button:is(:hover, [aria-pressed="true"]) { text-decoration: underline; text-decoration-color: var(--bloom); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.example-map { grid-area: map; position: relative; min-width: 0; overflow: hidden; }
+.example-legend { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 16px 12px; background: var(--paper); display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; list-style: none; font-size: 13px; pointer-events: none; }
+.example-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; }
+/* On a small screen the card lies where the list of smaller scopes stands. */
+.example:has(.example-note) .explain { display: none; }
+.example-note { grid-area: map; position: relative; z-index: 2; justify-self: end; align-self: start; width: min(388px, 100%); max-height: calc(100% - 32px); margin: 16px; padding: 24px; overflow-y: auto; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
+.example-note .close { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; color: var(--ink); }
+.example-note .text { margin: 0 32px 12px 0; color: var(--ink); font: 500 20px/1.4 var(--sans); outline: none; }
+.example-note .muted { font-size: 14px; }
+.example-note ul { margin: 0; padding: 0; list-style: none; }
+.example-note h2 { margin: 20px 0 4px; font: 600 15px/1.3 var(--sans); }
+.example-note li button { width: 100%; padding: 10px 0; border: 0; background: none; text-align: left; text-decoration: underline; text-decoration-color: var(--petal); text-underline-offset: 4px; cursor: pointer; }
+.example-note li button:hover { color: var(--root); }
+
+@media (max-width: 900px) {
+  .first-page { grid-template-columns: minmax(0, 1fr); gap: 40px; padding-top: 8px; }
+  .first.example { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "bar" "asks" "map"; }
+  .example-bar { padding: 12px 20px; }
+  .example-bar h1 { font-size: 20px; }
+  .example-bar p { font-size: 14px; }
+  .example-asks { padding: 12px 20px 4px; }
+  .example-asks p { margin-bottom: 6px; }
+  .example-asks button { padding: 8px 0; font-size: 16px; }
+  .example-note { align-self: end; width: calc(100% - 24px); max-height: 75%; margin: 12px; }
+}
