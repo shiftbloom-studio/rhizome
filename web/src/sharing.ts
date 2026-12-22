@@ -174,6 +174,7 @@ export const sharing = {
   walk: (id: string, cursor?: string) => call<Walk>("GET", `${at(id)}/walk${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
   mark: (id: string, note: string, mark: "read" | "skipped" | null) => call<WalkWritten>("PUT", `${at(id)}/walk/mark`, { id: note, mark }),
   ask: (id: string, note: string, question: string) => call<WalkWritten>("POST", `${at(id)}/walk/questions`, { id: note, question }),
+  withdraw: (id: string, question: string) => call<WalkWritten>("DELETE", `${at(id)}/walk/questions/${encodeURIComponent(question)}`),
   walks: () => call<Walks>("GET", "/shares/walks"),
   answer: (question: string, answer: string) => call<{ answered: true }>("POST", `/shares/questions/${encodeURIComponent(question)}/answer`, { answer }),
   removeQuestion: (question: string) => call<{ removed: true }>("DELETE", `/shares/questions/${encodeURIComponent(question)}`),

@@ -380,7 +380,7 @@ function Reads({ list }: { list: Activity[] }) {
     r.what === "note" ? (r.label ? `Opened “${r.label}”` : "Opened a note that is gone since")
     : r.what === "notes" ? `Went through the list of notes${r.label ? ` on ${r.label}` : ""}, which shows how each one begins`
     : r.what === "search" ? `Searched, ${plural(r.notes, "note", "notes")} found`
-    : r.what === "walk" ? "Went on with the walk through the notes"
+    : r.what === "walk" ? "Loaded the walk, which shows how each note begins"
     : "Opened the project";
   return (
     <div className="reads">

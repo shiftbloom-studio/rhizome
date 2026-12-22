@@ -122,8 +122,8 @@ export function WalkPage({ id, holder, as, walk, onWalk, topic, show, problem, o
     list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }, [detail]);
 
-  /** Sends one mark or question and takes over what the server says about the stop and the counts. */
-  const write = async (send: () => Promise<WalkWritten>, what: string, forward: boolean) => {
+  /** Sends one mark or question, or takes the question `gone` back, and takes over what the server says about the stop and the counts. */
+  const write = async (send: () => Promise<WalkWritten>, what: string, forward: boolean, gone?: string) => {
     setBusy(true);
     onStop();
     try {
@@ -131,12 +131,14 @@ export function WalkPage({ id, holder, as, walk, onWalk, topic, show, problem, o
       const now: Walk = {
         ...latest.current, counts: w.counts,
         stops: latest.current.stops.map((s) => (s.id === w.stop.id ? { ...s, state: w.stop.state } : s)),
-        questions: w.question ? [...latest.current.questions, w.question] : latest.current.questions,
+        questions: [...latest.current.questions.filter((q) => q.id !== gone), ...(w.question ? [w.question] : [])],
       };
       onWalk(now);
       setAsking(false);
       setDraft("");
       if (forward) go(nextStop(now.stops, w.stop.id));
+      // The button that was pressed is gone with the question.
+      if (gone) head.current?.focus();
     } catch (e) {
       onFailed(e, what);
     } finally {
@@ -144,6 +146,7 @@ export function WalkPage({ id, holder, as, walk, onWalk, topic, show, problem, o
     }
   };
   const mark = (m: "read" | "skipped" | null) => write(() => sharing.mark(id, at!, m), "That was not saved.", m !== null);
+  const withdraw = (question: string) => void write(() => sharing.withdraw(id, question), "Your question was not taken back.", false, question);
   const ask = (e: React.FormEvent) => {
     e.preventDefault();
     void write(() => sharing.ask(id, at!, draft.trim()), "Your question was not sent.", false);
@@ -188,7 +191,7 @@ export function WalkPage({ id, holder, as, walk, onWalk, topic, show, problem, o
       <section className="walk-stop" aria-label="This stop">
         {!stop ? (
           <div className="walk-note">
-            <h2 className="walk-done" ref={done} tabIndex={-1}>{counts.handedOver === 0 ? "There is nothing to walk through yet" : left ? "This note is gone since" : counts.open === 0 ? "You have been through everything" : "You have seen every note"}</h2>
+            <h2 className="walk-done" ref={done} tabIndex={-1}>{counts.handedOver === 0 ? "There is nothing to walk through yet" : left ? "This note is no longer here" : counts.open === 0 ? "You have been through everything" : "You have seen every note"}</h2>
             {counts.handedOver > 0 && <WalkSum counts={counts} holder={holder} reader={as} />}
             {counts.asked > 0 && <p>{holder} finds your questions in their own memory. The answers show up here, on the note you asked about.</p>}
             <p className="share-actions">
@@ -203,12 +206,12 @@ export function WalkPage({ id, holder, as, walk, onWalk, topic, show, problem, o
               {!detail && <p className="muted" role="status">Opening the note.</p>}
               {detail && show(detail, head)}
               {problem && <p className="bad" role="alert">{problem}</p>}
-              {here.map((q) => <Exchange key={q.id} q={q} holder={holder} reader={as} />)}
+              {here.map((q) => <Exchange key={q.id} q={q} holder={holder} reader={as} busy={busy} onWithdraw={withdraw} />)}
               {detail && asking && (
                 <form className="walk-ask" onSubmit={ask}>
                   <label htmlFor="walk-question">Your question to {holder}</label>
                   <textarea id="walk-question" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} maxLength={MAX_QUESTION} autoFocus />
-                  <p className="muted">{holder} reads it with your name, next to this note. It cannot be changed once it is sent.</p>
+                  <p className="muted">{holder} reads it with your name, next to this note. Once sent it cannot be changed, but you can take it back.</p>
                   <p className="share-actions">
                     <button type="submit" className="btn" disabled={busy || !draft.trim()}>Send the question</button>
                     <button type="button" className="btn ghost" onClick={() => setAsking(false)}>Cancel</button>
@@ -245,7 +248,8 @@ export function WalkPage({ id, holder, as, walk, onWalk, topic, show, problem, o
 }
 
 /** A question and its answer, both under the name of who wrote them. */
-function Exchange({ q, holder, reader }: { q: WalkQuestion; holder: string; reader: string | null }) {
+function Exchange({ q, holder, reader, busy, onWithdraw }: { q: WalkQuestion; holder: string; reader: string | null; busy: boolean; onWithdraw: (id: string) => void }) {
+  const [sure, setSure] = useState(false);
   return (
     <div className="exchange">
       <p><strong>{reader ?? "You"}</strong> <span className="muted">asked on {longDay(q.askedAt)}</span></p>
@@ -255,6 +259,11 @@ function Exchange({ q, holder, reader }: { q: WalkQuestion; holder: string; read
           <p><strong>{holder}</strong> <span className="muted">answered on {shortDay(q.answeredAt!)}</span></p>
           <p className="words">{q.answer}</p>
         </>
+      )}
+      {!reader && (
+        <button className="link" disabled={busy} onClick={() => (sure ? onWithdraw(q.id) : setSure(true))} onBlur={() => setSure(false)}>
+          {!sure ? "Take the question back" : q.answer === null ? `Delete it here and for ${holder}` : `Delete question and answer here and for ${holder}`}
+        </button>
       )}
     </div>
   );

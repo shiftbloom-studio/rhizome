@@ -8314,7 +8314,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const res = writeAsGuest(this.sql, guestView(this.sql, e.scope), e, req, newId(), now);
       if (res && !("refused" in res)) {
-        this.audit({ id: `guest:${e.guest}` }, `walk.${req.kind}`, { share: e.share, id: req.id, ...(req.kind === "mark" ? { mark: req.mark } : { question: res.question?.id }) });
+        this.audit({ id: `guest:${e.guest}` }, `walk.${req.kind}`, { share: e.share, id: res.stop.id, ...(req.kind === "mark" ? { mark: req.mark } : { question: req.kind === "ask" ? res.question?.id : req.id }) });
       }
       return res;
     });
@@ -8331,7 +8331,7 @@ export class MemoryObject extends DurableObject<Env> {
     const view = (share: string) => byScope.get(views.get(share) ?? "");
     return {
       counts: Object.fromEntries([...views].map(([share, scope]) => [share, walkCounts(this.sql, byScope.get(scope)!, share)])),
-      questions: questionsForHolder(this.sql).map((q) => ({ ...q, open: view(q.share) !== undefined && reaches(this.sql, view(q.share)!, q.note) })),
+      questions: questionsForHolder(this.sql).map((q) => ({ ...q, open: view(q.share) !== undefined && reaches(this.sql, view(q.share)!, q.note) !== null })),
     };
   }
 
@@ -8342,9 +8342,11 @@ export class MemoryObject extends DurableObject<Env> {
     const q = this.sql.exec("SELECT share, item_id FROM walk_questions WHERE id = ? AND answer IS NULL", id).toArray()[0];
     const e = q && this.guestEntry(String(q.share));
     const now = Date.now();
-    if (!text || !q || !e || e.endedAt !== null || now >= e.endsAt || !reaches(this.sql, guestView(this.sql, e.scope), String(q.item_id))) return false;
+    if (!text || !q || !e || e.endedAt !== null || now >= e.endsAt) return false;
+    const note = reaches(this.sql, guestView(this.sql, e.scope), String(q.item_id));
+    if (note === null) return false;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE walk_questions SET answer = ?, answered_at = ? WHERE id = ?", text, now, id);
+      this.sql.exec("UPDATE walk_questions SET answer = ?, answered_at = ?, answered_on = ? WHERE id = ?", text, now, note, id);
       this.audit(client, "walk.answer", { share: e.share, question: id });
     });
     return true;

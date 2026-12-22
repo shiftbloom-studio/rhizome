@@ -581,7 +581,7 @@ async function shared(c: Context<Explorer>, req: GuestRequest): Promise<Response
   return res ? c.json(res) : json(c, 404, "not found");
 }
 
-/** The two things a colleague can write: a mark on a note of the walk, and a question about it. */
+/** What a colleague can write: a mark on a note of the walk, and a question about it, which they can take back. */
 async function sharedWrite(c: Context<Explorer>, req: GuestWrite): Promise<Response> {
   if (!req.id || req.id.length > 100) return json(c, 400, "id is required");
   if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
@@ -624,6 +624,8 @@ explorer.post("/shared/:id/walk/questions", async (c) => {
   if (typeof b?.question !== "string") return json(c, 400, "question is required");
   return sharedWrite(c, { kind: "ask", id: typeof b.id === "string" ? b.id : "", question: b.question });
 });
+
+explorer.delete("/shared/:id/walk/questions/:question", (c) => sharedWrite(c, { kind: "withdraw", id: c.req.param("question") }));
 
 // The agents this person allowed on the consent page. They can disconnect their own; nobody else's exists here.
 explorer.get("/connections", async (c) => c.json({ connections: await listConnections(c.env, c.get("client").userId) }));

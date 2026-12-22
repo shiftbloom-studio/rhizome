@@ -17,7 +17,7 @@ The colleague can go through the project note by note. **Walk through the notes*
 * A question goes to the holder with the colleague's name. It waits under "questions for you", and once it is answered it stands in the journal and on the note. The colleague finds the answer on the same note.
 * Both sides see the same counts: the notes handed over, the ones read, and the ones still open. The open ones are named when they were skipped, wait for an answer, or have an answer the colleague has not read. The counts are worked out from the notes as they are now, so read and open always add up to all.
 * When a note gets a new version, its questions go along, and the new version is open again. A note added later joins the end of its topic. Roundups written by dreaming are not part of the walk, since they repeat the notes.
-* The holder sees how many notes were read, not which ones, on the list and when they look at the project as the colleague. The activity log and its export do hold every mark with its time, like every read.
+* The holder sees how many notes were read, not which ones, on the list and when they look at the project as the colleague. The activity log and its export do hold every mark with its time, like every read. The colleague is told so before the first note.
 
 ### What a colleague can write
 
@@ -27,11 +27,12 @@ This is the whole list. There is no other write for a guest.
 | --- | --- |
 | A mark on a note of the walk: read, skipped, or none | One per note |
 | A question about a note of the walk | 1 to 1,000 characters, one waiting question per note, 20 an hour, 200 per share. Control characters are taken out |
+| Taking back a question of their own | Deletes it with its answer, for both sides. It still counts towards the 20 an hour |
 
-* Both work only for the colleague the share names, only on notes they can read, and only while the share stands. After the end date, or once the share is ended, every write answers 404, as reads do.
-* Marks and questions are kept in two tables of their own, apart from the notes. Recall, `get_context`, dreaming, summaries, the map and the write chain of notes do not read them, and an agent's export does not contain them. The holder's own export does.
+* All three work only for the colleague the share names, only on notes they can read, and only while the share stands. After the end date, or once the share is ended, every write answers 404, as reads do.
+* Marks and questions are kept in two tables of their own, apart from the notes. Recall, `get_context`, dreaming, summaries, the map and the write chain of notes do not read them, and an agent's export does not contain a question or an answer. The holder's own export does. The activity log names the marked note, without words; an agent that may read every scope can export that log.
 * A question is always shown as the colleague's words. An answer is kept beside its question and does not become a note. What agents should know goes into the note itself.
-* The holder can remove a question with its answer at any time. Forgetting a note deletes its marks and questions. Questions stay with the holder after the share has ended, until they are removed.
+* The holder can remove a question with its answer at any time. The colleague can take their own back while the share stands. Forgetting a note deletes its marks and questions, also a question from an earlier version that was answered on this one. Questions stay with the holder after the share has ended, until they are removed.
 * Sharing the project again starts a new walk. Changing the end date does not.
 
 ## Rules

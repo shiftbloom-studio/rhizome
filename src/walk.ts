@@ -14,14 +14,16 @@ import type { View } from "./guest";
 /** What a guest may ask this memory to write. There is no other kind. */
 export type GuestWrite =
   | { kind: "mark"; id: string; mark: Mark | null }
-  | { kind: "ask"; id: string; question: string };
+  | { kind: "ask"; id: string; question: string }
+  /** `id` is the question here: the colleague takes back what they asked, and the answer goes with it. */
+  | { kind: "withdraw"; id: string };
 
 export const MARKS = ["read", "skipped"] as const;
 export type Mark = (typeof MARKS)[number];
 
 export const MAX_QUESTION = 1000;
 export const MAX_ANSWER = 4000;
-/** Questions of one share: at most this many in an hour, and altogether. */
+/** Questions of one share: asked in an hour, also when taken back since, and kept altogether. */
 export const QUESTIONS_AN_HOUR = 20;
 export const MAX_QUESTIONS = 200;
 
@@ -171,10 +173,18 @@ export function guestWalk(sql: SqlStorage, view: View, share: string, req: { cur
 
 export type Written = { counts: WalkCounts; stop: { id: string; state: StopState }; question?: WalkQuestion };
 
-/** Writes a mark or a question. Null when the note is no stop of this walk; `refused` says why a question was not taken. Inside the caller's transaction. */
+/** Writes a mark or a question, or takes a question back. Null when the note is no stop of this walk; `refused` says why a question was not taken. Inside the caller's transaction. */
 export function writeAsGuest(sql: SqlStorage, view: View, who: { share: string; guest: string }, req: GuestWrite, id: string, now: number): Written | { refused: string } | null {
-  if (!isStop(sql, view, req.id)) return null;
-  if (req.kind === "mark") {
+  let note = req.id;
+  if (req.kind === "withdraw") {
+    const q = sql.exec("SELECT item_id FROM walk_questions WHERE id = ? AND share = ? AND guest = ?", req.id, who.share, who.guest).toArray()[0];
+    if (!q) return null;
+    note = heads(sql, [String(q.item_id)]).get(String(q.item_id))!;
+  }
+  if (!isStop(sql, view, note)) return null;
+  if (req.kind === "withdraw") {
+    sql.exec("DELETE FROM walk_questions WHERE id = ?", req.id);
+  } else if (req.kind === "mark") {
     if (req.mark === null) sql.exec("DELETE FROM walk_marks WHERE share = ? AND item_id = ?", who.share, req.id);
     else if (!MARKS.includes(req.mark)) return null;
     else sql.exec("INSERT INTO walk_marks (share, item_id, mark, at) VALUES (?, ?, ?, ?) ON CONFLICT (share, item_id) DO UPDATE SET mark = excluded.mark, at = excluded.at", who.share, req.id, req.mark, now);
@@ -182,14 +192,17 @@ export function writeAsGuest(sql: SqlStorage, view: View, who: { share: string; 
     const question = cleanWords(req.question, MAX_QUESTION);
     if (question === null) return { refused: `a question needs 1 to ${MAX_QUESTION} characters` };
     if (place(sql, view, who.share).state(req.id) === "asked") return { refused: "your earlier question about this note still waits for its answer" };
-    const n = sql.exec("SELECT COUNT(*) AS n, COUNT(CASE WHEN asked_at > ? THEN 1 END) AS lately FROM walk_questions WHERE share = ?", now - 3_600_000, who.share).one();
-    if (Number(n.lately) >= QUESTIONS_AN_HOUR) return { refused: `that were ${QUESTIONS_AN_HOUR} questions within an hour; go on later` };
-    if (Number(n.n) >= MAX_QUESTIONS) return { refused: `a walk has room for ${MAX_QUESTIONS} questions, and they are used up` };
+    // Counted in the log: a question that was taken back or removed has still been asked.
+    const lately = sql
+      .exec("SELECT COUNT(*) AS n FROM audit WHERE at > ? AND substr(client_id, 1, 6) = 'guest:' AND action = 'walk.ask' AND json_extract(detail, '$.share') = ?", now - 3_600_000, who.share)
+      .one();
+    if (Number(lately.n) >= QUESTIONS_AN_HOUR) return { refused: `${QUESTIONS_AN_HOUR} questions an hour is the limit; ask again later` };
+    if (Number(sql.exec("SELECT COUNT(*) AS n FROM walk_questions WHERE share = ?", who.share).one().n) >= MAX_QUESTIONS) return { refused: `a walk has room for ${MAX_QUESTIONS} questions, and they are used up` };
     sql.exec("INSERT INTO walk_questions (id, share, guest, item_id, question, asked_at) VALUES (?, ?, ?, ?, ?, ?)", id, who.share, who.guest, req.id, question, now);
   }
   const at = place(sql, view, who.share);
   const question = req.kind === "ask" ? at.questions.find((q) => q.id === id) : undefined;
-  return { counts: at.counts, stop: { id: req.id, state: at.state(req.id) }, ...(question ? { question } : {}) };
+  return { counts: at.counts, stop: { id: note, state: at.state(note) }, ...(question ? { question } : {}) };
 }
 
 /** A question as the holder sees it, with the note as it reads now. */
@@ -222,7 +235,8 @@ export function questionsForHolder(sql: SqlStorage, limit = 500): AskedOfHolder[
   });
 }
 
-/** Whether the colleague would get to see an answer: the note, as it is now, is still a stop of their walk. */
-export function reaches(sql: SqlStorage, view: View, item: string): boolean {
-  return isStop(sql, view, heads(sql, [item]).get(item)!);
+/** The note a question stands on now, if the colleague would get to see an answer there: it is still a stop of their walk. */
+export function reaches(sql: SqlStorage, view: View, item: string): string | null {
+  const note = heads(sql, [item]).get(item)!;
+  return isStop(sql, view, note) ? note : null;
 }

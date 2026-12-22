@@ -502,6 +502,12 @@ describe("the handover walk", () => {
     expect(await stateOf(third)).toBe("changed");
     await mo().addNote(web, { scope: "project:billing", content: "The bank is closed on Fridays.", kind: "fact" });
     await is({ handedOver: 3, takenIn: 1, open: 2 });
+    // An answer given on a newer version may quote it, so it goes with that version. A waiting question stays.
+    const ask2 = await json<{ question: { id: string } }>(ask("ben", id, third));
+    const { note: fourth } = await json<{ note: string }>(as("ana", `/items/${third}/revise`, "POST", { content: "Dunning letters follow after 30 days." }));
+    await answer(ask2.question.id, "It is 30 days now.");
+    await as("ana", `/items/${fourth}`, "DELETE");
+    expect((await walk(id)).questions.map((q) => q.id)).not.toContain(ask2.question.id);
     // Forgetting a note forgets what was asked about it.
     await as("ana", `/items/${newer}`, "DELETE");
     await as("ana", `/items/${ids.invoice}`, "DELETE");
@@ -539,6 +545,29 @@ describe("the handover walk", () => {
     expect((await inbox()).questions).toEqual([]);
   });
 
+  it("lets the colleague take back their own question, and the answer with it", async () => {
+    const id = await share();
+    const back = async (who: string, question: string, over = id) => (await as(who, `/shared/${over}/walk/questions/${question}`, "DELETE")).status;
+    const asked = async () => (await json<{ question: { id: string } }>(ask("ben", id, ids.invoice!))).question.id;
+    const waiting = await asked();
+    for (const who of ["ana", "cem"]) expect(await back(who, waiting)).toBe(404);
+    expect(await back("ben", "nothing")).toBe(404);
+    expect(await back("ben", waiting)).toBe(200);
+    expect((await answer(waiting)).status).toBe(409);
+    const answered = await asked();
+    await answer(answered);
+    // It follows its note to a new version, and can be taken back there.
+    await as("ana", `/items/${ids.invoice}/revise`, "POST", { content: "Invoices go out on the third of the month." });
+    expect((await json<{ stop: { state: string } }>(as("ben", `/shared/${id}/walk/questions/${answered}`, "DELETE"))).stop.state).toBe("open");
+    expect(await inbox()).toMatchObject({ counts: { [id]: { asked: 0, answered: 0 } }, questions: [] });
+    // Not through another share, and not after the end.
+    const last = (await json<{ question: { id: string } }>(ask("ben", id, ids.dunning!))).question.id;
+    await as("ana", `/shares/${id}`, "DELETE");
+    expect(await back("ben", last)).toBe(404);
+    expect(await back("ben", last, await share())).toBe(404);
+    expect((await inbox()).questions).toHaveLength(1);
+  });
+
   it("limits what a guest can leave behind", async () => {
     const id = await share();
     for (const bad of ["", "  \u202e\u0007 ", "x".repeat(1001)]) expect((await ask("ben", id, ids.invoice!, bad)).status).toBe(409);
@@ -547,13 +576,15 @@ describe("the handover walk", () => {
     expect((await walk(id)).questions[0]!.question).toBe("Turned round?");
     // One at a time per note.
     expect((await ask("ben", id, ids.invoice!)).status).toBe(409);
+    // Taking questions back does not make room for more of them within the hour.
+    const back = async () => (await as("ben", `/shared/${id}/walk/questions/${(await walk(id)).questions[0]!.id}`, "DELETE")).status;
+    for (let i = 0; i < 19; i++) expect([await back(), (await ask("ben", id, ids.invoice!)).status]).toEqual([200, 200]);
+    expect([await back(), (await ask("ben", id, ids.invoice!)).status]).toEqual([200, 409]);
+    db().prepare("UPDATE audit SET at = 1 WHERE action = 'walk.ask'").run();
     const add = db().prepare("INSERT INTO walk_questions (id, share, guest, item_id, question, asked_at, answer, answered_at) VALUES (?, ?, 'ben', ?, 'q', ?, 'a', 1)");
-    for (let i = 0; i < 19; i++) add.run(`now${i}`, id, ids.dunning!, Date.now());
-    expect((await ask("ben", id, ids.dunning!)).status).toBe(409);
-    db().prepare("UPDATE walk_questions SET asked_at = 1").run();
     expect((await ask("ben", id, ids.dunning!)).status).toBe(200);
     db().prepare("DELETE FROM walk_questions WHERE answer IS NULL").run();
-    for (let i = 0; i < 181; i++) add.run(`old${i}`, id, ids.dunning!, 1);
+    for (let i = 0; i < 200; i++) add.run(`old${i}`, id, ids.dunning!, 1);
     expect((await ask("ben", id, ids.dunning!)).status).toBe(409);
   });
 });

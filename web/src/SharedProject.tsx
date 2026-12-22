@@ -289,6 +289,7 @@ export function SharedProject({ id }: { id: string }) {
         {walk && walk.counts.handedOver > 0 && !found && (
           <div className="walk-start">
             <WalkSum counts={walk.counts} holder={holder} reader={as} />
+            {!as && <p className="muted">{holder} sees your questions and how far you are, and the activity log records which notes you mark.</p>}
             <button className="btn" onClick={walkOn}>{as ? "See the walk" : walk.stops.every((s) => s.state === "open") ? "Walk through the notes" : "Go on with the walk"}</button>
           </div>
         )}
