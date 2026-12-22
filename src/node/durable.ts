@@ -82,6 +82,9 @@ class LocalStorage {
     }
   }
 
+  /** Every statement is on disk when it returns. */
+  async sync(): Promise<void> {}
+
   async getAlarm(): Promise<number | null> {
     return this.storedAlarm();
   }

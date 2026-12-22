@@ -53,9 +53,9 @@ export interface MemoryApi {
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
   closeLoop?(client: Client, id: string, outcome?: string): Promise<{ id: string; scope: string } | null> | { id: string; scope: string } | null;
   /** Standing orders (src/orders.ts). Only called when they are on. */
-  listOrders?(client: Client, scopes: string[]): Promise<{ version: string; orders: Order[] }> | { version: string; orders: Order[] };
+  listOrders?(client: Client, scopes: string[], track?: Tracked): Promise<{ version: string; orders: Order[]; notices?: string[] }> | { version: string; orders: Order[]; notices?: string[] };
   addOrder?(client: Client, input: { scope: string; rule: unknown; state?: OrderState }): Promise<Order> | Order;
-  checkToolCall?(client: Client, scopes: string[], call: ToolCall, session?: string): Promise<Decision | null> | Decision | null;
+  checkToolCall?(client: Client, scopes: string[], call: ToolCall, session?: string, track?: Tracked): Promise<Decision | null> | Decision | null;
   /** Atoms (ATOMS=on, src/atoms.ts). */
   recordAtoms?(client: Client, input: RecordAtomsInput): Promise<RecordAtomsResult>;
   /** Records (RECORDS=on, src/records.ts). */
@@ -273,7 +273,7 @@ export const ORDER_TOOLS = [
     name: "standing_orders",
     title: "List standing orders",
     description: "Lists the person's standing orders: rules they gave once that apply to every agent, such as never closing GitHub issues. Follow them.",
-    inputSchema: { type: "object", properties: { project: projectProp }, additionalProperties: false },
+    inputSchema: { type: "object", properties: { project: projectProp, conversation: conversationProp }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -286,6 +286,7 @@ export const ORDER_TOOLS = [
         tool_name: { type: "string", maxLength: 200, description: "The tool's name as your harness calls it, e.g. Bash or mcp__github__issue_write." },
         tool_input: { type: "object", description: "The arguments you would pass." },
         project: projectProp,
+        conversation: conversationProp,
       },
       required: ["tool_name"],
       additionalProperties: false,
@@ -549,7 +550,9 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (res.conversation) parts.push(`Conversation handle: ${res.conversation}. Pass it as conversation on every memory call in this conversation.`);
       // Standing orders lead nothing and change nothing else in the context: they are added after it.
       if (opts.orders && memory.listOrders) {
-        const orders = ordersText((await memory.listOrders(client, orderScopes(client, proj))).orders);
+        // A project the context left out for its wall keeps its orders to itself too; res.notices says so.
+        const own = res.conversation ? { conversation: res.conversation } : track(args);
+        const orders = ordersText((await memory.listOrders(client, orderScopes(client, proj), own)).orders);
         if (orders) parts.push(orders);
       }
       if (opts.atoms) parts.push(`This connection is called "${connectionName(client)}". record files atoms under that machine unless you name another one.`);
@@ -713,19 +716,19 @@ async function orderTool(memory: MemoryApi, client: Client, name: string, args: 
   const proj = project(args.project);
   switch (name) {
     case "standing_orders": {
-      const { orders } = await memory.listOrders(client, orderScopes(client, proj));
+      const { orders, notices } = await memory.listOrders(client, orderScopes(client, proj), track(args));
+      const told = notices?.length ? { notices } : {};
       const shown = orders.filter((o) => o.state === "active");
-      if (!shown.length) return text("No standing orders.", { orders: [] });
-      return text(ordersText(shown), { orders: shown.map((o) => ({ id: o.id, scope: o.scope, says: o.says, action: o.action, when: o.when })) });
+      return text([...(notices ?? []), ordersText(shown) || "No standing orders."].join("\n\n"), { ...told, orders: shown.map((o) => ({ id: o.id, scope: o.scope, says: o.says, action: o.action, when: o.when })) });
     }
     case "check_tool_call": {
       const tool = str(args.tool_name, "tool_name", 200, true)!;
       const input = args.tool_input;
       if (input !== undefined && (input === null || typeof input !== "object" || Array.isArray(input))) throw new ToolError("tool_input must be an object");
       if (input !== undefined && JSON.stringify(input).length > 200_000) throw new ToolError("tool_input is longer than 200000 characters");
-      const decision = await memory.checkToolCall(client, orderScopes(client, proj), { tool_name: tool, tool_input: (input ?? {}) as Record<string, unknown> }, str(args.conversation, "conversation", 200));
+      const decision = await memory.checkToolCall(client, orderScopes(client, proj), { tool_name: tool, tool_input: (input ?? {}) as Record<string, unknown> }, str(args.conversation, "conversation", 200), track(args));
       if (!decision) return text("ok: no standing order applies to this call.", { action: "ok" });
-      return text(`${decision.action}: ${decision.reason}`, { action: decision.action, order: decision.order, reason: decision.reason });
+      return text(`${decision.action}: ${decision.reason}`, { action: decision.action, ...(decision.order === null ? {} : { order: decision.order }), reason: decision.reason });
     }
     case "add_standing_order": {
       const scope = proj ? `project:${proj}` : "profile";

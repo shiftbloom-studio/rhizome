@@ -65,6 +65,11 @@ export function isOwner(client: Pick<Client, "id" | "userId">): boolean {
   return client.id === `web:${client.userId}` || client.id.startsWith("admin:");
 }
 
+/** True when no project (nor the profile) is closed to the client. Other agents' private notes may be. */
+export function readsProjects(client: Client): boolean {
+  return ["profile", "project:*"].every((p) => client.grants.read.includes(p));
+}
+
 export function can(client: Client, access: Access, scope: string): boolean {
   if (!isValidScope(scope)) return false;
   const patterns = access === "read" ? client.grants.read : client.grants.write;

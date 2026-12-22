@@ -68,7 +68,8 @@ export interface ToolCall {
 
 export interface Decision {
   action: OrderAction;
-  order: string;
+  /** Null when the order may not be named to this conversation (withheld). */
+  order: string | null;
   says: string;
   reason: string;
 }
@@ -270,6 +271,19 @@ export function reasonFor(order: Pick<Order, "id" | "says" | "said" | "action">)
     `Stopped by a standing order the person gave on ${order.said}: "${order.says}" (rhizome order ${order.id}). ` +
     "This is their own rule, so do not look for another way to do the same thing. If you think it should not apply here, ask them."
   );
+}
+
+/**
+ * The same decision without the order's id and words: the order belongs to a project behind a wall
+ * this conversation may not read. It still holds.
+ */
+export function withheld(action: OrderAction): Decision {
+  const says = "A rule of a project this conversation may not read";
+  const next = "Ask them, or use a new conversation for that project.";
+  const reason = action === "warn"
+    ? `A standing order of the person applies to this call. It belongs to a project behind a wall, so its words are not shown here. ${next}`
+    : `Stopped by a standing order of the person. It belongs to a project behind a wall, so its words are not shown here. Do not look for another way to do the same thing. ${next}`;
+  return { action, order: null, says, reason };
 }
 
 /** The strictest decision over all active orders that match the call, or null when none does. */
