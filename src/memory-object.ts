@@ -3742,6 +3742,8 @@ export class MemoryObject extends DurableObject<Env> {
       ],
       max_tokens: maxTokens,
       temperature: 0,
+      // Only the AI client of the Node server says so (src/node/ai.ts). Workers AI is asked as before.
+      ...(json && (this.env.AI as { jsonMode?: unknown }).jsonMode === true ? { response_format: { type: "json_object" } } : {}),
       ...extra,
     });
     const text = aiText(res);
@@ -5403,6 +5405,8 @@ export class MemoryObject extends DurableObject<Env> {
       .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }));
     if (!fixed && notes.length === 0) return;
     const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
+    // Filing needs no thinking. The default model has none to switch off, and a dreamer decides for itself.
+    const extra = model === DEFAULT_RECORDS_MODEL || this.dreamers !== "off" ? undefined : { reasoning_effort: "none" };
     // Walls: a batch holds notes of one wall (or none), and the model only sees categories used there.
     const walls = this.walls();
     const wallKey = (scope: string) => wallOf(scope, walls) ?? "";
@@ -5447,7 +5451,7 @@ export class MemoryObject extends DurableObject<Env> {
     const total = batches.reduce((k, b) => k + b.notes.length, 0);
     const asked = await Promise.all(
       batches.map(({ notes: b, prompt, refs }, n) =>
-        this.asked(`type:${n}`, refs, () => this.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
+        this.asked(`type:${n}`, refs, () => this.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000, extra)).catch((err) => {
           // A batch that waits for a dreamer: the others still ask for theirs before the job is parked.
           if (err instanceof Waiting) return err;
           console.error("records batch failed", String(err));
@@ -6050,7 +6054,6 @@ export class MemoryObject extends DurableObject<Env> {
       let entities: Extraction["entities"][];
       try {
         // Tagging needs no thinking: with reasoning on, the flash model spends the whole budget before it answers.
-        // Workers AI understands reasoning_effort; the self-hosted AI client only forwards the fields it knows.
         entities = await this.asked(name, refs, () => this.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" }));
       } catch (err) {
         if (err instanceof Waiting) throw err;
