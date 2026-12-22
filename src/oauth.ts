@@ -257,8 +257,8 @@ oauth.get("/oauth/authorize", async (c) => {
     `<p><b>${esc(client.name)}</b> wants to read and write your memory as <b>${esc(user.email)}</b>. It gets the same access as an agent with a key: your profile, every project and its own private notes.</p>
 <p class="${known ? "muted" : "warn"}">After you allow it, you go back to <b>${esc(where)}</b>.${known ? "" : " rhizome does not know this address. Allow it only if you started this connection yourself."}</p>
 <form method="post" action="/oauth/authorize">${hidden}
-<div class="row"><label>agent<input name="agent" value="${esc(guess.agent)}" pattern="[a-z0-9][a-z0-9._\\-]{0,47}" required></label>
-<label>provider<input name="provider" value="${esc(guess.provider)}" pattern="[a-z0-9][a-z0-9._\\-]{0,47}" required></label></div>
+<div class="row"><label>agent<input name="agent" value="${esc(guess.agent)}" pattern="[a-z0-9][a-z0-9._-]{0,47}" required></label>
+<label>provider<input name="provider" value="${esc(guess.provider)}" pattern="[a-z0-9][a-z0-9._-]{0,47}" required></label></div>
 <p class="muted small">Notes it writes are signed with these names. An app that uses the same names as an existing key shares that client's private notes.</p>
 <div class="actions"><button name="decision" value="allow" class="btn">Allow</button><button name="decision" value="deny" class="btn ghost">Cancel</button></div>
 </form>`,
