@@ -13,6 +13,7 @@ import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typed
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
+import { cleanWords, guestWalk, MAX_ANSWER, questionsForHolder, reaches, walkCounts, writeAsGuest, type AskedOfHolder, type GuestWrite, type WalkCounts, type Written } from "./walk";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -2786,6 +2787,8 @@ export class MemoryObject extends DurableObject<Env> {
     // sections of their own (exportSection), since they grow without bound.
     const walls = after === "" ? Object.entries(this.walls()).map(([name, scopes]) => ({ name, scopes: scopes.filter((s) => can(client, "read", s)) })).filter((w) => w.scopes.length) : [];
     const orders = after === "" ? this.sql.exec("SELECT * FROM orders ORDER BY created_at").toArray().map(toOrder).filter((o) => can(client, "read", o.scope)) : [];
+    // What colleagues asked is for the person alone: no agent reads a guest's words, in an export either.
+    const asked = after === "" && client.id === `web:${client.userId}` ? questionsForHolder(this.sql, -1) : [];
     if (after === "") this.audit(client, "export", { section: "memory" });
     return {
       items: items.filter((i) => can(client, "read", i.scope)),
@@ -2794,6 +2797,7 @@ export class MemoryObject extends DurableObject<Env> {
       ...(readableLoops.length ? { loops: readableLoops } : {}),
       ...(walls.length ? { walls } : {}),
       ...(orders.length ? { orders } : {}),
+      ...(asked.length ? { colleagueQuestions: asked } : {}),
       next,
     };
   }
@@ -3661,11 +3665,11 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((s) => can(client, "read", s));
   }
 
-  /** The latest entries of the log. What guests read is not listed here, only counted per day (shareReads); the audit export has every row. */
+  /** The latest entries of the log. What guests read and mark is not listed here, only counted per day (shareReads); the audit export has every row. */
   activity(client: Client, limit = 50) {
     this.userId(client);
     return this.sql
-      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
+      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' AND action != 'walk.mark' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
   }
@@ -8261,7 +8265,7 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * The one way into this memory for somebody else. The gateway has found the share in the control database;
    * here this memory's own entry has to say the same, for this reader, right now. Null for everything else.
-   * Every read of a guest writes one audit row and changes nothing besides. Runs without a pause, so a share
+   * Every read of a guest writes one audit row and changes nothing besides (writing is guestWrite). Runs without a pause, so a share
    * that ends cannot end in the middle of it.
    */
   guestRead(pass: GuestPass, req: GuestRequest): Record<string, unknown> | null {
@@ -8288,9 +8292,74 @@ export class MemoryObject extends DurableObject<Env> {
       const f = guestSearch(this.sql, view, req);
       res = f;
       seen = { n: f.notes.length };
+    } else if (req.kind === "walk") {
+      const w = guestWalk(this.sql, view, e.share, req);
+      res = w;
+      seen = { n: w.stops.length };
     } else return null;
     if (pass.reader !== pass.holder) this.audit({ id: `guest:${e.guest}` }, `guest.${req.kind}`, { share: e.share, ...seen });
     return res;
+  }
+
+  /**
+   * The one way for somebody else to write here, and only the marks and questions of the handover walk (src/walk.ts):
+   * the colleague the share names, while it stands. The holder looking at their own share writes nothing.
+   * The log gets ids, never the words.
+   */
+  guestWrite(pass: GuestPass, req: GuestWrite): Written | { refused: string } | null {
+    if (this.flagEnv().SHARING !== "on" || this.wiping || this.meta("user_id") !== pass.holder || pass.reader === pass.holder) return null;
+    const now = Date.now();
+    const e = this.guestEntry(pass.share);
+    if (!e || !isWallableScope(e.scope) || !entryAdmits(e, pass, now)) return null;
+    return this.ctx.storage.transactionSync(() => {
+      const res = writeAsGuest(this.sql, guestView(this.sql, e.scope), e, req, newId(), now);
+      if (res && !("refused" in res)) {
+        this.audit({ id: `guest:${e.guest}` }, `walk.${req.kind}`, { share: e.share, id: req.id, ...(req.kind === "mark" ? { mark: req.mark } : { question: res.question?.id }) });
+      }
+      return res;
+    });
+  }
+
+  /** For the holder: how far each running handover is, and what colleagues asked. `open`: an answer would reach them. */
+  walks(client: Client): { counts: Record<string, WalkCounts>; questions: (AskedOfHolder & { open: boolean })[] } {
+    this.requirePerson(client);
+    const now = Date.now();
+    const views = new Map(
+      this.sql.exec("SELECT share, scope FROM guests WHERE ended_at IS NULL AND ends_at > ?", now).toArray().map((r) => [String(r.share), String(r.scope)] as const),
+    );
+    const byScope = new Map([...new Set(views.values())].map((s) => [s, guestView(this.sql, s)] as const));
+    const view = (share: string) => byScope.get(views.get(share) ?? "");
+    return {
+      counts: Object.fromEntries([...views].map(([share, scope]) => [share, walkCounts(this.sql, byScope.get(scope)!, share)])),
+      questions: questionsForHolder(this.sql).map((q) => ({ ...q, open: view(q.share) !== undefined && reaches(this.sql, view(q.share)!, q.note) })),
+    };
+  }
+
+  /** The holder's answer. It stands beside the question and is no note. False when the question is gone, answered, or the colleague could not read the answer. */
+  answerColleague(client: Client, id: string, answer: string): boolean {
+    this.requirePerson(client);
+    const text = cleanWords(answer, MAX_ANSWER);
+    const q = this.sql.exec("SELECT share, item_id FROM walk_questions WHERE id = ? AND answer IS NULL", id).toArray()[0];
+    const e = q && this.guestEntry(String(q.share));
+    const now = Date.now();
+    if (!text || !q || !e || e.endedAt !== null || now >= e.endsAt || !reaches(this.sql, guestView(this.sql, e.scope), String(q.item_id))) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE walk_questions SET answer = ?, answered_at = ? WHERE id = ?", text, now, id);
+      this.audit(client, "walk.answer", { share: e.share, question: id });
+    });
+    return true;
+  }
+
+  /** The holder takes a question out of their memory, with its answer. */
+  removeQuestion(client: Client, id: string): boolean {
+    this.requirePerson(client);
+    const q = this.sql.exec("SELECT share FROM walk_questions WHERE id = ?", id).toArray()[0];
+    if (!q) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM walk_questions WHERE id = ?", id);
+      this.audit(client, "walk.remove", { share: String(q.share), question: id });
+    });
+    return true;
   }
 
   /**
