@@ -262,6 +262,9 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .drop-zone p { font-size: 18px; margin: 0; }
 .folder-import .field { display: grid; gap: 4px; margin: 12px 0; }
 .folder-import .field input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbf8f6; }
+.folder-import .foot-line { display: flex; gap: 8px; }
+.left-out { margin: 12px 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; line-height: 1.45; max-height: 40vh; overflow-y: auto; }
+.left-out b { font-weight: 500; overflow-wrap: anywhere; }
 
 /* The checklist before a handover: the journal's cards, with one button each and two quiet ways out. */
 .checklist select, .checklist .revise input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: #fff; font-size: 14px; }
