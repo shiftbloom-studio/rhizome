@@ -1003,6 +1003,8 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
           <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
           {" or "}
           <a href="/ui/api/audit/export?format=jsonl" download title="The same audit trail, one JSON object per line">JSON Lines</a>
+          {" · "}
+          <a href="#delete">Delete everything about something</a>
         </>
       )}
       {signOut && (
