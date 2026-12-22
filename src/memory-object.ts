@@ -22,7 +22,7 @@ import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrect
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, readsEverything } from "./scopes";
-import { byCodeUnit, chunk, estimateTokens, ftsQuery, roundChunks, rrf, transcript } from "./text";
+import { byCodeUnit, chunk, estimateTokens, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { MAIL_FILE, parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
@@ -426,6 +426,12 @@ const MAX_CANDIDATES = 5000;
 const MAX_DISPUTES = 20;
 const DAY_MS = 86_400_000;
 const RECALLABLE = "('active', 'disputed')";
+/**
+ * Notes that may shape what agents are told unasked. Text marked `tool` comes from tool output, files or
+ * other people, and a summary shows no trust level, so neither such a note nor a rollup of one goes in.
+ */
+const OWN_WORDS = `items.trust != 'tool' AND NOT EXISTS (
+  SELECT 1 FROM links l JOIN items m ON m.id = l.dst WHERE l.src = items.id AND l.kind = 'rolls_up' AND m.trust = 'tool')`;
 const SYSTEM_EXTRACTION = "system:extraction";
 /** Whether role "user" means the person typed it. The Claude Code hook also files messages of other agents under it. */
 const whoTyped = (metadata: { source?: unknown } | null | undefined) => metadata?.source !== "claude-code-hook";
@@ -1796,7 +1802,8 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The cache-friendly core for a system prompt: blocks of the given scopes plus
-   * the most trusted recent notes. Changes only when memory changes, so agents
+   * the most trusted recent notes, without text of tools and other people (recall finds that
+   * when it is asked for). Changes only when memory changes, so agents
    * keep their prompt cache.
    */
   context(
@@ -1835,7 +1842,7 @@ export class MemoryObject extends DurableObject<Env> {
     const candidates = scopes.length
       ? this.sql
           .exec(
-            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (${marks})
+            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (${marks}) AND ${OWN_WORDS}
              ORDER BY CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END,
                       importance DESC, t_event DESC
              LIMIT 200`,
@@ -2191,7 +2198,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     const lines = items
       .map((i) => {
-        const head = `- [${i.scope} · ${i.kind === "chunk" ? "episode" : i.noteKind} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}] ${i.content}`;
+        const head = `- [${i.scope} · ${i.kind === "chunk" ? "episode" : i.noteKind} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}${i.trust === "tool" ? " · tool" : ""}] ${quoted(i.content, i.trust)}`;
         return i.evidence ? `${head}\n  source (${i.evidence.tEvent.slice(0, 10)}): ${i.evidence.content}` : head;
       })
       .join("\n");
@@ -3459,7 +3466,7 @@ export class MemoryObject extends DurableObject<Env> {
         steps.push({ merged });
         current = String(next);
       }
-      const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, content FROM items WHERE id = ?", current).toArray()[0];
+      const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, trust, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, trust, content FROM items WHERE id = ?", current).toArray()[0];
       if (current === start) {
         // Superseded without a successor: nothing to tell.
         told.push(id);
@@ -3472,7 +3479,7 @@ export class MemoryObject extends DurableObject<Env> {
         if (out.replaced.length >= MAX_REPLACED) continue;
         out.replaced.push({
           id, oldText: String(r.content), givenAt: Number(r.last_at),
-          newId: current, newText: String(cur.content), newScope: curScope,
+          newId: current, newText: String(cur.content), newScope: curScope, newTrust: String(cur.trust),
           changedAt: Number(r.expired_at ?? r.updated_at ?? now),
         });
         touched.add(String(r.scope));
@@ -5406,6 +5413,11 @@ export class MemoryObject extends DurableObject<Env> {
             earlier = false;
           }
         }
+        // The person says what a tool or somebody else's text said: their words stand from now on, not the foreign ones with their trust.
+        if (relation === "same" && target?.trust === "tool" && (TRUST_RANK[p.fact.trust] ?? 1) >= TRUST_RANK.user_confirmed!) {
+          relation = "update";
+          earlier = false;
+        }
         counts[relation] = (counts[relation] ?? 0) + 1;
         if (relation === "same" && target) {
           this.sql.exec(
@@ -5740,12 +5752,15 @@ export class MemoryObject extends DurableObject<Env> {
     });
   }
 
-  /** Merges `loser` into `survivor`: confirmations add up, the higher trust wins, edges move over. */
+  /** Merges `loser` into `survivor`: confirmations add up, the higher trust wins (between rollups the lower), edges move over. */
   private merge(survivor: string, loser: string, now: number): void {
-    const s = this.sql.exec("SELECT trust, confirmations FROM items WHERE id = ?", survivor).toArray()[0];
-    const l = this.sql.exec("SELECT trust, confirmations FROM items WHERE id = ?", loser).toArray()[0];
+    const s = this.sql.exec("SELECT trust, confirmations, content, origin FROM items WHERE id = ?", survivor).toArray()[0];
+    const l = this.sql.exec("SELECT trust, confirmations, content, origin FROM items WHERE id = ?", loser).toArray()[0];
     if (!s || !l) return;
-    const trust = (TRUST_RANK[String(l.trust)] ?? 0) > (TRUST_RANK[String(s.trust)] ?? 0) ? String(l.trust) : String(s.trust);
+    // Rollups merge when they are close, not equal: the one that stays must not be trusted for words it did not come from.
+    const rollups = s.origin === "reflection" && l.origin === "reflection" && !sameText(String(s.content), String(l.content));
+    const higher = (TRUST_RANK[String(l.trust)] ?? 0) > (TRUST_RANK[String(s.trust)] ?? 0);
+    const trust = String(higher !== rollups ? l.trust : s.trust);
     this.sql.exec(
       "UPDATE items SET trust = ?, confirmations = confirmations + ?, updated_at = ? WHERE id = ?",
       trust, Number(l.confirmations), now, survivor,
@@ -6020,7 +6035,7 @@ export class MemoryObject extends DurableObject<Env> {
     const total = Number(this.sql.exec(`SELECT COUNT(*) AS n ${where}`, ...args).toArray()[0]?.n ?? 0);
     if (total === 0) return { rows: [], total };
     const rows = this.sql
-      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.status, ${when} AS at ${where} ORDER BY at, i.rowid LIMIT ?`, ...args, opts.limit)
+      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY at, i.rowid LIMIT ?`, ...args, opts.limit)
       .toArray()
       .map((r) => this.recordRow(r));
     return { rows, total };
@@ -6041,6 +6056,7 @@ export class MemoryObject extends DurableObject<Env> {
       unit: r.unit === null || r.unit === undefined ? null : String(r.unit),
       date: iso(Number(r.at)),
       content: String(r.content),
+      trust: String(r.trust),
       status: String(r.status),
       sources,
     };
@@ -6237,11 +6253,15 @@ export class MemoryObject extends DurableObject<Env> {
       const notes = held ? [] : this.sql
         .exec(
           `SELECT id, content, note_kind, trust, confirmations, t_event FROM items
-           WHERE kind = 'note' AND status = 'active' AND scope = ? ORDER BY importance DESC LIMIT 200`,
+           WHERE kind = 'note' AND status = 'active' AND scope = ? AND ${OWN_WORDS} ORDER BY importance DESC LIMIT 200`,
           scope,
         )
         .toArray();
-      if (!held && notes.length < 3) return false;
+      if (!held && notes.length < 3) {
+        // A digest from before foreign text was left out may still quote it.
+        if (this.sql.exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND trust = 'tool' LIMIT 1", scope).toArray().length) this.dropDigestsIn([scope]);
+        return false;
+      }
       // A block under this label that a person or an agent wrote is theirs: reflection only
       // replaces what reflection wrote.
       const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
@@ -7237,13 +7257,18 @@ export class MemoryObject extends DurableObject<Env> {
           const size = Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE src = ? AND kind = 'rolls_up'", r.id).toArray()[0]?.n ?? 0);
           if (Number(r.shared) === size && keepsEntries(String(r.content), u.content)) replaces.add(String(r.id));
         }
+        // The model read the whole neighbourhood, so foreign text in any of it can be in the rollup.
+        const foreign = this.sql
+          .exec("SELECT 1 FROM items WHERE trust = 'tool' AND id IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify([...group, ...u.members, ...members, ...replaces]))
+          .toArray().length;
+        const trust: Trust = foreign ? "tool" : "agent_inference";
         const id = newId();
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, updated_at)
-           VALUES (?, 'note', NULL, ?, ?, 'fact', 'agent_inference', ?, 'rhizome', 'dreaming', ?, ?, ?, 'reflection', ?, ?)`,
-          id, scope, u.content, SYSTEM_DREAMING, model, u.t, Date.now(),
-          importance({ trust: "agent_inference", kind: "note", confirmations: members.length, accessCount: 0, lastTouched: u.t }, now),
+           VALUES (?, 'note', NULL, ?, ?, 'fact', ?, ?, 'rhizome', 'dreaming', ?, ?, ?, 'reflection', ?, ?)`,
+          id, scope, u.content, trust, SYSTEM_DREAMING, model, u.t, Date.now(),
+          importance({ trust, kind: "note", confirmations: members.length, accessCount: 0, lastTouched: u.t }, now),
           now,
         );
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
