@@ -174,6 +174,15 @@ describe("atoms from a conversation without any", () => {
     expect(all("SELECT confirmations FROM atoms")).toEqual([{ confirmations: 2 }]);
   });
 
+  it("keeps an agent's reason the agent's when the person says the claim later", async () => {
+    answers.Friday = [fact("The user moved the shop's deploys to Friday.", { mode: "decision", rationale: "Mondays carry more risk" }, { trust: "agent_inference" })];
+    await say(TALK, { sessionId: "s1" });
+    answers.Friday = [{ ...friday(), relation: "same", related: 0 }];
+    await say([...TALK, { role: "user", content: "As I said." }], { sessionId: "s2" });
+    expect(all("SELECT trust, confirmations FROM atoms")).toEqual([{ trust: "agent_inference", confirmations: 2 }]);
+    expect(all("SELECT trust FROM items WHERE kind = 'note'")).toEqual([{ trust: "user_explicit" }]);
+  });
+
   it("is replaced with its note, and the connector that was given it is told", async () => {
     await say(TALK, { sessionId: "s1" });
     expect((await recall("shop deploys Friday", "k1"))[0]?.kind).toBe("atom");
