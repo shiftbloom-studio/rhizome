@@ -13,10 +13,11 @@ import { GRAPH_LIMIT } from "./graphPath";
 import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere } from "./moment";
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
-import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, SearchResult, Wall } from "./types";
+import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, MemoryItem, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
 import { Checklist } from "./Checklist";
@@ -806,7 +807,7 @@ export function App() {
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
-        <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
+        <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 
@@ -964,10 +965,11 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
   );
 }
 
-function Remember({ scopes, onSaved }: { scopes: string[]; onSaved: () => void }) {
+function Remember({ scopes, onSaved, onError }: { scopes: string[]; onSaved: (id: string, kind: string) => void; onError: (message: string) => void }) {
   const [text, setText] = useState("");
   const [scope, setScope] = useState("profile");
   const [kind, setKind] = useState("preference");
+  const [reasons, setReasons] = useState<MemoryItem[]>([]);
   const [busy, setBusy] = useState(false);
   const options = scopes.includes("profile") ? scopes : ["profile", ...scopes];
   const save = async (e: React.FormEvent) => {
@@ -975,9 +977,12 @@ function Remember({ scopes, onSaved }: { scopes: string[]; onSaved: () => void }
     if (!text.trim()) return;
     setBusy(true);
     try {
-      await api.remember(text.trim(), scope, kind);
+      const { id } = await api.remember(text.trim(), scope, kind, kind === "decision" && reasons.length ? reasons.map((r) => r.id) : undefined);
       setText("");
-      onSaved();
+      setReasons([]);
+      onSaved(id, kind);
+    } catch (err) {
+      onError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -994,8 +999,9 @@ function Remember({ scopes, onSaved }: { scopes: string[]; onSaved: () => void }
           <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind">
             {["preference", "decision", "fact", "learning", "note"].map((k) => <option key={k}>{k}</option>)}
           </select>
-          <button type="submit" className="btn" disabled={busy || !text.trim()}>Save note</button>
         </div>
+        {kind === "decision" && <ReasonDraft reasons={reasons} onChange={setReasons} />}
+        <button type="submit" className="btn" disabled={busy || !text.trim()}>{kind === "decision" ? "Save decision" : "Save note"}</button>
       </form>
     </section>
   );
