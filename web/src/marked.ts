@@ -40,7 +40,7 @@ export function keptFrom(data: unknown, origin: string): Kept | null {
   const title = (typeof m.title === "string" ? m.title : "").replace(/[\s\p{C}]+/gu, " ").trim().slice(0, 200).toWellFormed();
   const source = from && `From: ${title ? `${title}, ` : ""}${from}`;
   const room = roomFor(source);
-  const marked = Math.max(m.text.length, Number(m.length) || 0);
+  const marked = Math.max(m.text.length, Number.isFinite(m.length) ? Number(m.length) : 0);
   return { text: m.text.slice(0, room).toWellFormed(), source, cutFrom: marked > room ? marked : null };
 }
 

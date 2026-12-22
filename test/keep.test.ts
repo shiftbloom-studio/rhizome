@@ -12,6 +12,7 @@ it("brings text, title and address as they were, and cuts what a note cannot hol
   expect(long.cutFrom).toBe(30000);
   expect(`${long.text}\n\n${long.source}`.length).toBeLessThanOrEqual(NOTE_CHARS);
   expect(long.text.isWellFormed()).toBe(true);
+  expect(keptFrom({ text: "x", length: Infinity }, site)!.cutFrom).toBeNull();
 });
 
 it("names the website the browser vouches for as the source, whatever the page says", () => {
