@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { AtomCard } from "./AtomCard";
 import { TRUST_COLOR } from "./colors";
 import { DecisionCard } from "./Decision";
 import { ReviseForm } from "./Journal";
@@ -56,7 +57,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
 
   const forget = async () => {
     const { receipt } = await api.forget(id);
-    onChanged("Forgotten everywhere, including its vectors and the raw conversation.");
+    onChanged(detail?.type === "atom" ? "Forgotten, with its fields, links and vectors." : "Forgotten everywhere, including its vectors and the raw conversation.");
     // Without an entry in the write chain there is nothing to give a receipt for.
     if (!receipt) return onClose();
     setDetail(null);
@@ -144,6 +145,12 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
             <button className="btn ghost" onClick={saveReceipt} title="Save a file that shows this text was not changed since it was recorded, and checks itself offline">Receipt</button>
             <ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} />
           </div>
+        </>
+      )}
+      {detail && detail.type === "atom" && (
+        <>
+          <AtomCard atom={detail.atom} trust={TRUST_LABEL[detail.atom.trust] ?? detail.atom.trust} givenTo={[...new Set((detail.deliveredTo ?? []).map((d) => d.agent))]} onSelect={onSelect} />
+          <div className="actions"><ForgetButton armed={confirmForget} arm={() => setConfirmForget(true)} forget={forget} /></div>
         </>
       )}
       {detail && detail.type === "episode" && (

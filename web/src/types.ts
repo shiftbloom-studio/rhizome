@@ -131,7 +131,7 @@ export interface Me {
 
 export interface MemoryItem {
   id: string;
-  kind: "chunk" | "note";
+  kind: "chunk" | "note" | "atom";
   scope: string;
   content: string;
   noteKind: string | null;
@@ -196,7 +196,33 @@ export interface Reason {
   earlier: boolean;
 }
 
+/** One claim with typed fields (docs/atoms.md). */
+export interface Atom {
+  id: string;
+  scope: string;
+  claim: string;
+  mode: string;
+  holder: string;
+  trust: string;
+  sensitivity: string;
+  sphere: string;
+  machine: string | null;
+  state: string;
+  occurredAt: string;
+  precision: string;
+  validFrom: string | null;
+  validTo: string | null;
+  agent: string;
+  provider: string;
+  confirmations: number;
+  accessCount: number;
+  /** Every other field, each with its values. */
+  fields: Record<string, unknown[]>;
+  linked: { id: string; rel: string; direction: "in" | "out"; type: string; label: string; scope: string; status: string | null }[];
+}
+
 export type Detail =
+  | { type: "atom"; atom: Atom; deliveredTo?: Delivery[] }
   | { type: "note" | "chunk"; item: MemoryItem; neighbours: Neighbour[]; entities: { id: string; name: string; type: string }[]; accessCount: number; deliveredTo?: Delivery[]; reasons?: Reason[]; questions?: DreamChange[]; /** How this note changed, oldest first: answers to a changed reason, and what dreaming replaced it for. */ trail?: DreamChange[] }
   | {
       type: "episode";
