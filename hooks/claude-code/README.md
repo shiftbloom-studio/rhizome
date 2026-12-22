@@ -1,10 +1,10 @@
 # rhizome for Claude Code
 
-A Claude Code plugin that saves your sessions to rhizome. When your rhizome takes [atoms](../../docs/atoms.md) (`ATOMS=on`), it also has Claude write down the claims worth keeping: what was decided and why, what you asked for, what failed and what was learned.
+A Claude Code plugin that saves your sessions to rhizome. When your rhizome takes [atoms](../../docs/atoms.md) (the default, unless `ATOMS=off`), it also has Claude write down the claims worth keeping: what was decided and why, what you asked for, what failed and what was learned.
 
 It never holds Claude Code up. The hook starts a copy of itself in the background and returns; on our machine that took about 40 ms. Network, model and errors stay in the background, and what happened is in `~/.claude/rhizome-hook.log`.
 
-**Atoms cost model calls on your own Claude account**, one for most saves. That only happens when your rhizome has `ATOMS=on`. One setting stops it: switch off "Record atoms" under `/plugin`, or set `RHIZOME_ATOMS=off`. Sessions are saved either way.
+**Atoms cost model calls on your own Claude account**, one for most saves. That only happens while your rhizome takes atoms (`ATOMS=on`, the default). One setting stops it: switch off "Record atoms" under `/plugin`, or set `RHIZOME_ATOMS=off`. Sessions are saved either way.
 
 ## What runs when
 
@@ -77,4 +77,4 @@ By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.js
 
 ## From 0.2
 
-Your key, options and state are used as they are, and a rhizome without atoms gets the same requests as before, with more credentials masked. Three things changed. Once your rhizome has `ATOMS=on`, most saves cost a model call on your Claude plan or API bill, also for sessions that scripts start with `claude -p`; switch off "Record atoms" if you do not want that. There is no default URL any more, so set it if you relied on that. And a session's end no longer waits for the network, which used to cut some saves short. 0.2 itself keeps working.
+Your key, options and state are used as they are, and a rhizome without atoms gets the same requests as before, with more credentials masked. Three things changed. While your rhizome takes atoms (`ATOMS=on`, the default), most saves cost a model call on your Claude plan or API bill, also for sessions that scripts start with `claude -p`; switch off "Record atoms" if you do not want that. There is no default URL any more, so set it if you relied on that. And a session's end no longer waits for the network, which used to cut some saves short. 0.2 itself keeps working.

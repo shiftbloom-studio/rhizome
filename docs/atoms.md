@@ -2,7 +2,7 @@
 
 An atom is one claim with typed fields: who holds it, what kind of statement it is, what it is about, when and in which context it was observed, how it turned out. Notes are sentences; atoms can be joined on their fields. Code: `src/atoms.ts`; schema: the migration that creates the `atoms` table in `src/schema.ts`.
 
-State: agents can write atoms once `ATOMS=on` is set. It is off by default. While it is on, recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
+State: on by default. Agents can write atoms, and recall and `get_context` read atoms beside the notes; walls, the ledger, the touch log, the write chain and the export cover them either way. `ATOMS=off` turns it off: `record` and `POST /v1/memory/atoms` are gone, and recall and `get_context` read notes only. Atoms that exist stay stored, exported and in the write chain, and are read again once it is back on. Dreaming neither reads nor writes them yet, so the dream journal has nothing about atoms. Notes work as before.
 
 ## Fields
 
@@ -59,7 +59,7 @@ A row `atom_fields` in the control database's `settings` table wins over the var
 
 ## Write atoms
 
-With `ATOMS=on`, the MCP tool `record` and `POST /v1/memory/atoms` take up to 50 atoms per call. The tool's schema is built from the fields in use, so an agent sees this instance's own values. Beside the fields, an atom can have:
+The MCP tool `record` and `POST /v1/memory/atoms` take up to 50 atoms per call. The tool's schema is built from the fields in use, so an agent sees this instance's own values. Beside the fields, an atom can have:
 
 - `ref`: a label for this call, so its atoms can link to each other.
 - `links`: `{ "to": …, "rel": … }`, to a `ref` or to the id of an atom, note or conversation the connection may read.
@@ -113,6 +113,8 @@ The answer has one entry per atom with its `id`, `scope` and `outcome`. No model
 - The ledger remembers who was given an atom and tells them once when it is replaced or deleted.
 
 When an agent records a claim after it was given another atom on the same matter in that conversation, the server links the two with `depends_on`. A claim that an agent only hands back is no confirmation, unless the person said it.
+
+Whoever a project is shared with ([sharing.md](sharing.md)) reads its notes only, never its atoms.
 
 ## Store
 

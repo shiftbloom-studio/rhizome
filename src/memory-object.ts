@@ -3169,7 +3169,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Atoms are written and read (docs/atoms.md). */
   private get atomsOn(): boolean {
-    return atomsEnabled(this.env);
+    return atomsEnabled(this.flagEnv());
   }
 
   // ---------------------------------------------------------------- ledger
