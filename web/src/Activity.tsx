@@ -4,7 +4,7 @@
 // log (activityLog.ts puts them into words). What colleagues read in a shared project stands in Sharing.
 
 import { useCallback, useRef, useState } from "react";
-import { type ActivityLog, days, did, type Did, type Line, names, refOf, says, who } from "./activityLog";
+import { type ActivityLog, days, did, type Did, type Entry, type GivenNote, type Line, names, place, refOf, says, who } from "./activityLog";
 import { api } from "./api";
 import "./activity.css";
 
@@ -20,6 +20,33 @@ const NONE: Record<Did | "all", string> = { all: "Nothing", read: "Nothing read"
 
 const clock = (at: string) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const longDay = (at: string) => new Date(at).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+
+/** The notes behind one start, asked for when it is opened. */
+function Given({ entry, onOpen }: { entry: Entry; onOpen: (id: string) => void }) {
+  const [notes, setNotes] = useState<GivenNote[] | "failed" | null>(null);
+  const load = () => {
+    setNotes(null);
+    void api.given(entry.client, entry.at).then((r) => setNotes(r.notes), () => setNotes("failed"));
+  };
+  return (
+    <details className="given" onToggle={(e) => { if (e.currentTarget.open && !Array.isArray(notes)) load(); }}>
+      <summary>Which notes</summary>
+      {notes === null && <p role="status">Loading the notes.</p>}
+      {notes === "failed" && <p role="alert">The notes could not be loaded. <button className="again" onClick={load}>Try again</button></p>}
+      {Array.isArray(notes) && notes.length === 0 && <p>These notes were deleted since.</p>}
+      {Array.isArray(notes) && notes.length > 0 && (
+        <ul>
+          {notes.map((n) => (
+            <li key={n.id}>
+              <button className="words" onClick={() => onOpen(n.id)}>{n.text}</button>
+              <span>{place(n.scope)}{n.past && ", no longer current"}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
 
 export function Activity({ onOpenNote }: { onOpenNote: (id: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -55,12 +82,14 @@ export function Activity({ onOpenNote }: { onOpenNote: (id: string) => void }) {
   );
   const count = (w: string) => rows.filter((r) => who(r.client) === w).length;
 
+  const open = (id: string) => { dialog.current?.close(); onOpenNote(id); };
   const about = ({ entry }: Line) => {
+    if (entry.action === "context") return <Given entry={entry} onOpen={open} />;
     const id = refOf(entry);
     if (!id || did(entry.action) === "deleted") return null;
     if (deleted.has(id)) return <p className="gone">Deleted since.</p>;
     const words = ready?.texts[id];
-    return words ? <button className="words" onClick={() => { dialog.current?.close(); onOpenNote(id); }}>{words}</button> : null;
+    return words ? <button className="words" onClick={() => open(id)}>{words}</button> : null;
   };
 
   return (
@@ -91,9 +120,9 @@ export function Activity({ onOpenNote }: { onOpenNote: (id: string) => void }) {
               </div>
               {shown.length === 0 && (
                 <p className="quiet">
-                  {rows.length < ROWS && by.length === 0 && whose === "agent"
+                  {!ready.back && by.length === 0 && whose === "agent"
                     ? "No agent has used your memory yet. Once you connect one, everything it searches, writes or deletes is listed here."
-                    : `${NONE[kind]} ${rows.length < ROWS ? "so far" : `since ${longDay(rows.at(-1)!.at)}`}.`}
+                    : `${NONE[kind]} ${ready.back ? `since ${longDay(ready.back)}` : "so far"}.`}
                 </p>
               )}
               {days(shown).map((g) => (
@@ -114,10 +143,15 @@ export function Activity({ onOpenNote }: { onOpenNote: (id: string) => void }) {
               ))}
               <footer>
                 <p>
-                  {rows.length >= ROWS && `This page goes back to ${longDay(rows.at(-1)!.at)}, the last ${ROWS} entries. `}
+                  {ready.back && `This page goes back to ${longDay(ready.back)}. `}
                   The full record is a <a href="/ui/api/audit/export" download>table to download</a>. It holds no text of your notes, so a deleted one cannot be read there.
                 </p>
-                <p>When an agent starts, it can also ask for an overview of your memory. Those requests are not listed. What colleagues read is under Sharing.</p>
+                <p>
+                  “Started” means the agent asked for an overview of your memory. You see the notes it was given, in their words of today.
+                  It may also have been given summaries, open tasks and rules, which are not listed. A start without any note is missing here, and a deleted note is gone from the starts too.
+                  {ready.startsBack && ` Starts are listed back to ${longDay(ready.startsBack)}.`}
+                </p>
+                <p>What colleagues read is under Sharing.</p>
               </footer>
             </div>
           </div>

@@ -148,7 +148,7 @@ The web UI at `/` shows the memory as a 3D graph.
 * Search runs the same hybrid recall as the agents and shows the scores and sources of every result.
 * A detail panel shows where a memory came from, what it replaced and what contradicts it. From there you can confirm or forget it, everywhere. A note of a project can also be moved to your profile.
 * You can also write notes about yourself, and start a reflection.
-* "What your agents did" lists which agent searched, wrote or deleted something, and when. It shows the latest 200 entries of the memory's log. A deleted note is listed as deleted, without its text. `GET /ui/api/activity?limit=200` answers the same rows.
+* "What your agents did" lists which agent searched, wrote or deleted something, and when. It shows the latest 200 entries of the memory's log, and beside them every start of an agent in that time: a `get_context` call with the notes it was given. A deleted note is listed as deleted, without its text, and is gone from the starts. A start that was given no note leaves no trace, and summaries, open loops and standing orders are not listed. `GET /ui/api/activity?limit=200` answers the same rows, `GET /ui/api/activity/given?client=...&at=...` the notes of one start.
 
 A memory that holds nothing yet opens with four ways to begin: write a note, bring in files, connect an assistant by its address, or look around an invented example. The example is part of the page (`web/src/exampleMemory.ts`): opening it sends no request and stores nothing.
 
