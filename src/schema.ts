@@ -983,4 +983,25 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX items_said ON items (scope, topic, note_kind, origin)
     WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*';
   `,
+  // 26: the guest list of a memory (src/guest.ts, docs/sharing.md): who may read which project until
+  // when. The control database holds the same share; a read needs both. `wanted` is the scope a loop
+  // was meant for when a wall kept it in its project: such a loop is personal. For loops from before,
+  // the walls of today are the only sign, so an open one in a walled project counts as personal.
+  // `withheld` keeps notes closed to guests whose tie to a held note is gone (MemoryObject.keepWithheld).
+  `
+  CREATE TABLE guests (
+    share     TEXT PRIMARY KEY,
+    guest     TEXT NOT NULL,
+    scope     TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at   INTEGER NOT NULL,
+    ended_at  INTEGER
+  );
+  CREATE TABLE withheld (
+    item_id TEXT PRIMARY KEY
+  ) WITHOUT ROWID;
+  ALTER TABLE loops ADD COLUMN wanted TEXT;
+  UPDATE loops SET wanted = '?' WHERE scope IN (SELECT scope FROM walls);
+  CREATE INDEX audit_guests ON audit (at) WHERE substr(client_id, 1, 6) = 'guest:';
+  `,
 ];

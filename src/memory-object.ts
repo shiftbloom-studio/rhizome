@@ -9,6 +9,7 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOf
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type NormalAtom } from "./atoms";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, type WrittenAtom } from "./atom-store";
+import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -61,6 +62,7 @@ import {
   type WireThought,
   type WorkClass,
 } from "./thoughts";
+import { CHECKLIST, checklist, findingText, FINDINGS, type FindingKind, isNamed, MAX_FINDINGS, nameKey, settledKey } from "./checklist";
 import { DUE_SHOWN, dueSection, isLoopId, isValidDue, LOOP_PREFIX, loopsEnabled, MAX_OPEN_LOOPS, type DueLoop } from "./loops";
 import {
   assignFactKeys,
@@ -519,7 +521,11 @@ interface Pin {
 /** "import" is no dreaming: a folder a person brought in, listed in the journal so it can be taken back. */
 /** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
 /** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move";
+/** "missing" is what the person set aside on their checklist (src/checklist.ts). The journal does not list it. */
+export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing";
+
+/** What the person does with a finding of their checklist; `reopen` takes "handed" and "dismissed" back. */
+export type Settle = { do: "answer"; text: string } | { do: "hand" } | { do: "dismiss"; why: string } | { do: "reopen" };
 
 /** The person's answer when a reason of a decision changed: it stands as it is, or it reads differently now. */
 export type ReasonAnswer = { answer: "keep" } | { answer: "revise"; content: string };
@@ -716,7 +722,7 @@ export class MemoryObject extends DurableObject<Env> {
     return client.userId;
   }
 
-  private audit(client: Client, action: string, detail?: unknown): void {
+  private audit(client: Pick<Client, "id">, action: string, detail?: unknown): void {
     this.sql.exec(
       "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, ?, ?)",
       Date.now(),
@@ -2248,6 +2254,9 @@ export class MemoryObject extends DurableObject<Env> {
     const scope = String(row.scope);
     if (!scope.startsWith("project:")) return { why: "only a note of a project can be moved to the profile" };
     for (const s of [scope, "profile"]) if (!can(client, "write", s)) throw new ForbiddenError(s);
+    // What a colleague wrote stays in the project, also as an earlier wording or a merged duplicate: all of it would move along.
+    const foreign = this.sql.exec("SELECT 1 FROM items WHERE author IS NOT NULL AND id IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify(versionsOf(this.sql, id, scope)));
+    if (foreign.toArray().length) return { why: "only the person who wrote a note can move it to their profile" };
     return scope;
   }
 
@@ -2349,7 +2358,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
         const chain = this.chainedForget(() => {
-          for (const n of notes) this.dropNote(n.id, now, dropped);
+          this.keepWithheld(() => notes.forEach((n) => this.dropNote(n.id, now, dropped)));
           for (const c of chunks) this.dropDerived(c);
           this.dropDerived(id);
           this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
@@ -2387,7 +2396,7 @@ export class MemoryObject extends DurableObject<Env> {
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     this.ctx.storage.transactionSync(() => {
       dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
-      const chain = this.chainedForget(() => this.dropNote(target, now, dropped));
+      const chain = this.chainedForget(() => this.keepWithheld(() => this.dropNote(target, now, dropped)));
       this.audit(client, "forget.item", { id, chain });
       this.dropOrphanEntities();
       this.dropThoughts();
@@ -2595,6 +2604,8 @@ export class MemoryObject extends DurableObject<Env> {
       return {
         dreams: rows
           .filter((r) => can(client, "read", String(r.scope)) && this.reasonReadable(client, r))
+          // What the person set aside on their checklist is for them alone, not for their agents.
+          .filter((r) => r.action !== CHECKLIST || client.id.startsWith("web:"))
           .map((r) => ({
             seq: Number(r.seq), at: iso(r.at), run: r.run == null ? null : Number(r.run), action: String(r.action) as DreamAction,
             state: String(r.state), note: String(r.note), other: r.other == null ? null : String(r.other), scope: String(r.scope),
@@ -3231,8 +3242,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
-        // Questions about the decision's reasons are read and answered where the decision is.
-        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action = 'reason'", scope, itemId);
+        // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
+        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", itemId, now);
       }
@@ -3382,10 +3393,11 @@ export class MemoryObject extends DurableObject<Env> {
       .filter((s) => can(client, "read", s));
   }
 
+  /** The latest entries of the log. What guests read is not listed here, only counted per day (shareReads); the audit export has every row. */
   activity(client: Client, limit = 50) {
     this.userId(client);
     return this.sql
-      .exec("SELECT at, client_id, action, detail FROM audit ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
+      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
       .toArray()
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
   }
@@ -3441,14 +3453,15 @@ export class MemoryObject extends DurableObject<Env> {
     if (input.dueAt !== undefined && !isValidDue(input.dueAt)) throw new Error("due must be a time between 1970 and 9999");
     if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
     const now = Date.now();
-    const scope = (input.track ? this.writeInside(client, input.track, input.scope, now) : null) ?? input.scope;
+    const inside = input.track ? this.writeInside(client, input.track, input.scope, now) : null;
+    const scope = inside ?? input.scope;
     const open = Number(this.sql.exec("SELECT COUNT(*) AS n FROM loops WHERE closed_at IS NULL").toArray()[0]?.n ?? 0);
     if (open >= MAX_OPEN_LOOPS) throw new Error(`open loop limit is ${MAX_OPEN_LOOPS}: close some first`);
     const id = LOOP_PREFIX + newId();
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
-        "INSERT INTO loops (id, scope, content, due_at, client_id, agent, provider, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        id, scope, content, input.dueAt ?? null, client.id, client.agent, client.provider, now,
+        "INSERT INTO loops (id, scope, content, due_at, client_id, agent, provider, created_at, wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id, scope, content, input.dueAt ?? null, client.id, client.agent, client.provider, now, inside ? input.scope : null,
       );
       this.audit(client, "loop.open", { id, scope });
     });
@@ -3492,6 +3505,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM loops WHERE id = ?", id);
+      this.dropJournalOf(id);
       this.audit(client, "forget.loop", { id });
     });
     return { deleted: 1 };
@@ -5320,10 +5334,15 @@ export class MemoryObject extends DurableObject<Env> {
   /** Forgotten memories take the names only they mentioned with them. */
   private dropOrphanEntities(): void {
     this.sql.exec("DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM mentions)");
+    // A name on the checklist goes once nothing in its project uses it any more.
+    for (const c of this.sql.exec("SELECT seq, scope, note FROM dream_changes WHERE action = ? AND json_extract(detail, '$.kind') = 'name'", CHECKLIST).toArray()) {
+      if (!isNamed(this.sql, String(c.scope), String(c.note))) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
+    }
   }
 
   /** Removes derived rows of an item or episode before it is deleted. */
   private dropDerived(id: string): void {
+    this.sql.exec("DELETE FROM withheld WHERE item_id = ?", id);
     this.sql.exec("DELETE FROM embeddings WHERE item_id = ?", id);
     this.sql.exec("DELETE FROM links WHERE src = ? OR dst = ?", id, id);
     this.sql.exec("DELETE FROM mentions WHERE ref = ?", id);
@@ -7099,6 +7118,89 @@ export class MemoryObject extends DurableObject<Env> {
       .map((c) => this.journalRow(client, c));
   }
 
+  /**
+   * The person's own checklist for one project (src/checklist.ts): what somebody else would find
+   * there, and what they would miss. Without a scope, the project with the newest note.
+   */
+  checklist(client: Client, scope?: string, limit = FINDINGS) {
+    this.userId(client);
+    const newest = (s: string) => Number(this.sql.exec("SELECT MAX(t_event) AS t FROM items WHERE scope = ?", s).toArray()[0]?.t ?? 0);
+    const projects = this.scopes(client).filter((s) => s.startsWith("project:"));
+    const chosen = scope ?? projects.map((s) => ({ s, t: newest(s) })).sort((a, b) => b.t - a.t)[0]?.s;
+    if (chosen === undefined) return { projects, project: null };
+    if (!projects.includes(chosen)) return null;
+    const asked = this.sql
+      .exec("SELECT * FROM dream_changes WHERE action = 'reason' AND state = 'asked' AND scope = ? ORDER BY seq", chosen)
+      .toArray()
+      .filter((c) => this.reasonReadable(client, c) && this.reasonOpen(c))
+      .map((c) => String(c.note));
+    const size = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : FINDINGS, 1), MAX_FINDINGS);
+    return { projects, project: checklist(this.sql, chosen, { limit: size, loops: loopsEnabled(this.flagEnv()), asked: [...new Set(asked)], now: Date.now() }) };
+  }
+
+  /**
+   * The person settles one finding. An answer becomes a note typed by them, in the same project; an
+   * answer to an open loop closes it, and one to a decision without a reason becomes its reason.
+   */
+  async settleFinding(client: Client, scope: string, kind: FindingKind, given: string, input: Settle): Promise<{ settled: true; note?: string } | { settled: false; why: string } | null> {
+    this.userId(client);
+    if (!scope.startsWith("project:") || !can(client, "read", scope)) return null;
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    const ref = kind === "name" ? nameKey(given) : given;
+    const now = Date.now();
+    const clear = () => {
+      for (const c of this.sql.exec("SELECT seq, detail FROM dream_changes WHERE action = ? AND scope = ? AND note = ?", CHECKLIST, scope, ref).toArray()) {
+        const was = (JSON.parse(String(c.detail)) as { kind: FindingKind }).kind;
+        if (settledKey(was, ref) === settledKey(kind, ref)) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
+      }
+    };
+    if (input.do === "reopen") {
+      // Setting a finding aside or taking that back changes no memory and is for the person alone, so the activity log says nothing of it.
+      this.ctx.storage.transactionSync(clear);
+      return { settled: true };
+    }
+    const about = findingText(this.sql, scope, kind, ref);
+    if (about === null) return { settled: false, why: "this is no longer open" };
+    const keep = (state: "answered" | "handed" | "dismissed", why: string | null, refs: string[]) => {
+      clear();
+      this.sql.exec(
+        "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, NULL, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)",
+        now, CHECKLIST, ref, scope, why, JSON.stringify({ kind }), JSON.stringify(refs), state,
+      );
+    };
+    const self = kind === "name" ? [] : [ref];
+    if (input.do !== "answer") {
+      this.ctx.storage.transactionSync(() => keep(input.do === "hand" ? "handed" : "dismissed", input.do === "dismiss" ? input.why : null, self));
+      return { settled: true };
+    }
+    // The other kinds are answered on the note itself: Confirm, or Keep and Revise.
+    if (kind !== "name" && kind !== "why" && kind !== "loop" && kind !== "quiet") return { settled: false, why: "this one is answered on the note itself" };
+    const words = input.text.trim();
+    if (!words) throw new Error("the answer is empty");
+    const made = newId();
+    const content =
+      kind === "name" && !nameKey(words).includes(ref) ? `${given.trim()}: ${words}`
+      // A loop's text is gone from the open list once it is closed, so its answer carries the question.
+      : kind === "loop" ? `${about}\n\n${words}`
+      : words;
+    this.ctx.storage.transactionSync(() => {
+      this.insertNote(client, made, { scope, content, kind: "note", trust: "user_explicit" }, now);
+      if (kind === "why") {
+        this.link(made, ref, "supports", 1, now);
+        this.askAboutReasons(ref, now);
+      }
+      if (kind === "loop") this.sql.exec("UPDATE loops SET closed_at = ?, closed_by = ?, outcome = ? WHERE id = ?", now, client.id, words, ref);
+      // A closed loop and a project with a new note are settled by that. The others are remembered, as long as the answer exists.
+      if (kind === "name" || kind === "why") keep("answered", null, [...self, made]);
+      else clear();
+      // Logged like any other note and closed loop, not as an answer to a finding.
+      this.audit(client, "note.add", { id: made, scope });
+      if (kind === "loop") this.audit(client, "loop.close", { id: ref });
+    });
+    await this.kick();
+    return { settled: true, note: made };
+  }
+
   /** The person rewrites a note: their words take its place, and the old note stays in the history. Decisions that rest on it are asked about. */
   async revise(client: Client, id: string, content: string): Promise<{ revised: true; note: string } | { revised: false; why: string } | null> {
     this.userId(client);
@@ -7367,12 +7469,13 @@ export class MemoryObject extends DurableObject<Env> {
     const n = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
     return this.sql
       .exec(
-        `WITH rows AS (SELECT *, COALESCE(json_extract(detail, '$.answered'), at) AS happened FROM dream_changes)
+        `WITH rows AS (SELECT *, COALESCE(json_extract(detail, '$.answered'), at) AS happened FROM dream_changes WHERE action != ?2)
          SELECT * FROM rows
          WHERE ?1 IS NULL OR (happened, seq) < (SELECT happened, seq FROM rows WHERE seq = ?1)
             OR (seq < ?1 AND NOT EXISTS (SELECT 1 FROM rows WHERE seq = ?1))
          ORDER BY happened DESC, seq DESC`,
         before !== undefined && Number.isFinite(before) ? before : null,
+        CHECKLIST,
       )
       .toArray()
       .filter((c) => can(client, "read", String(c.scope)) && this.reasonReadable(client, c))
@@ -7438,7 +7541,7 @@ export class MemoryObject extends DurableObject<Env> {
     const other = c.other == null ? "" : String(c.other);
     const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string };
     const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
-    this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
         // The duplicate is a note of its own again, with what the merge moved to the kept note.
         const dup = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
@@ -7487,7 +7590,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
       // Ids only, like the rest of the log.
       this.audit(client, "dream.undo", { change: seq, action: c.action, note, ...(other ? { other } : {}) });
-    });
+    }));
     this.queueRecords();
     await this.kick();
     return { undone: true };
@@ -7511,7 +7614,7 @@ export class MemoryObject extends DurableObject<Env> {
     ];
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
     let kept = 0;
-    this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       for (const id of ids) {
         const n = this.sql.exec("SELECT scope FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
         if (!n) continue;
@@ -7534,7 +7637,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
       this.dropOrphanEntities();
       this.dropThoughts();
-    });
+    }));
     this.afterDrop(dropped);
     this.queueRecords();
     await this.kick();
@@ -7661,6 +7764,129 @@ export class MemoryObject extends DurableObject<Env> {
     if (!rows.length) return null;
     await this.env.VECTORS.deleteByIds([...new Set(rows.map((r) => String(r.id)))]);
     return String(rows[rows.length - 1]!.k);
+  }
+
+  // ---------------------------------------------------------------- guests (src/guest.ts, docs/sharing.md)
+
+  /** Only the signed-in person opens or changes a share, never an agent of theirs: text in a conversation could talk one into it. */
+  private requirePerson(client: Client): void {
+    this.userId(client);
+    if (client.id !== `web:${client.userId}`) throw new Error("only the person can share a project, in the explorer");
+  }
+
+  /**
+   * Runs a write that can cut a note loose from a held one: forgetting the held note, or undoing a merge or
+   * a replacement. What was closed to guests because of that tie stays closed. Inside the caller's transaction.
+   */
+  private keepWithheld(write: () => void): void {
+    const hidden = () =>
+      this.sql
+        .exec("SELECT DISTINCT from_scope AS scope FROM promotions WHERE state IN ('held', 'released') UNION SELECT DISTINCT i.scope FROM withheld w JOIN items i ON i.id = w.item_id")
+        .toArray()
+        .flatMap((r) => guestView(this.sql, String(r.scope)).hidden);
+    const before = hidden();
+    write();
+    if (!before.length) return;
+    const after = new Set(hidden());
+    for (const id of before) if (!after.has(id)) this.sql.exec("INSERT OR IGNORE INTO withheld (item_id) SELECT id FROM items WHERE id = ?", id);
+  }
+
+  private guestEntry(share: string): GuestEntry | null {
+    const r = this.sql.exec("SELECT * FROM guests WHERE share = ?", share).toArray()[0];
+    if (!r) return null;
+    return {
+      share, guest: String(r.guest), scope: String(r.scope), startsAt: Number(r.starts_at), endsAt: Number(r.ends_at),
+      endedAt: r.ended_at == null ? null : Number(r.ended_at),
+    };
+  }
+
+  /** Puts a colleague on the guest list. False when the project does not exist here. Only projects: never the profile or an agent's scope. */
+  openShare(client: Client, s: { share: string; guest: string; scope: string; startsAt: number; endsAt: number }): boolean {
+    this.requirePerson(client);
+    if (!isWallableScope(s.scope)) throw new Error("only a project can be shared");
+    if (s.guest === client.userId || !Number.isSafeInteger(s.startsAt) || !Number.isSafeInteger(s.endsAt)) throw new Error("this share is not valid");
+    if (!this.sql.exec("SELECT 1 FROM items WHERE scope = ? AND kind = 'note' LIMIT 1", s.scope).toArray().length) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("INSERT INTO guests (share, guest, scope, starts_at, ends_at) VALUES (?, ?, ?, ?, ?)", s.share, s.guest, s.scope, s.startsAt, s.endsAt);
+      this.audit(client, "share.open", { share: s.share, guest: s.guest, scope: s.scope, from: iso(s.startsAt), until: iso(s.endsAt) });
+    });
+    return true;
+  }
+
+  /** A new end date. False when the share is over or was never here. */
+  changeShare(client: Client, share: string, endsAt: number): boolean {
+    this.requirePerson(client);
+    const e = this.guestEntry(share);
+    if (!e || e.endedAt !== null || e.endsAt <= Date.now() || !Number.isSafeInteger(endsAt)) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE guests SET ends_at = ? WHERE share = ?", endsAt, share);
+      this.audit(client, "share.change", { share, until: iso(endsAt) });
+    });
+    return true;
+  }
+
+  /** Ends a share for good. `by` is user:<id> or admin:<id>; ending can only take access away, so the gateway's check of who asks is enough. */
+  endShare(holder: string, share: string, by: string): boolean {
+    this.ownedBy(holder);
+    const e = this.guestEntry(share);
+    if (!e || e.endedAt !== null) return false;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE guests SET ended_at = ? WHERE share = ?", Date.now(), share);
+      this.audit({ id: by === `user:${holder}` ? `web:${holder}` : by === `user:${e.guest}` ? `guest:${e.guest}` : by }, "share.end", { share });
+    });
+    return true;
+  }
+
+  /**
+   * The one way into this memory for somebody else. The gateway has found the share in the control database;
+   * here this memory's own entry has to say the same, for this reader, right now. Null for everything else.
+   * Every read of a guest writes one audit row and changes nothing besides. Runs without a pause, so a share
+   * that ends cannot end in the middle of it.
+   */
+  guestRead(pass: GuestPass, req: GuestRequest): Record<string, unknown> | null {
+    if (this.flagEnv().SHARING !== "on" || this.wiping || this.meta("user_id") !== pass.holder) return null;
+    const e = this.guestEntry(pass.share);
+    if (!e || !isWallableScope(e.scope) || !entryAdmits(e, pass, Date.now())) return null;
+    const view = guestView(this.sql, e.scope);
+    let res: Record<string, unknown> | null = null;
+    // Ids and counts only. What was asked for but is not there is not repeated here, and neither are search words.
+    let seen: Record<string, unknown> = {};
+    if (req.kind === "overview") {
+      const o = guestOverview(this.sql, view, { loops: loopsEnabled(this.flagEnv()), summaryBy: SYSTEM_REFLECTION });
+      res = o;
+      seen = { n: o.notes };
+    } else if (req.kind === "notes") {
+      const p = guestNotes(this.sql, view, req);
+      res = p;
+      seen = p ? { cell: p.cell, n: p.notes.length } : { n: 0 };
+    } else if (req.kind === "note") {
+      const n = guestNote(this.sql, view, req.id);
+      res = n;
+      seen = n ? { id: n.id, n: 1 } : { n: 0 };
+    } else if (req.kind === "search") {
+      const f = guestSearch(this.sql, view, req);
+      res = f;
+      seen = { n: f.notes.length };
+    } else return null;
+    if (pass.reader !== pass.holder) this.audit({ id: `guest:${e.guest}` }, `guest.${req.kind}`, { share: e.share, ...seen });
+    return res;
+  }
+
+  /** Reads per share and UTC day, for the holder. The single reads are in the audit export. */
+  shareReads(client: Client, shares: string[]): Record<string, { day: string; reads: number }[]> {
+    this.userId(client);
+    const out: Record<string, { day: string; reads: number }[]> = {};
+    for (const r of this.sql
+      .exec(
+        `SELECT json_extract(detail, '$.share') AS share, date(at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM audit
+         WHERE substr(client_id, 1, 6) = 'guest:' AND substr(action, 1, 6) = 'guest.' AND json_extract(detail, '$.share') IN (SELECT value FROM json_each(?))
+         GROUP BY 1, 2 ORDER BY 2 DESC`,
+        JSON.stringify(shares),
+      )
+      .toArray()) {
+      (out[String(r.share)] ??= []).push({ day: String(r.day), reads: Number(r.n) });
+    }
+    return out;
   }
 
   private meta(key: string): string | null {

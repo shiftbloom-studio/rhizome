@@ -140,6 +140,17 @@ describe("moving a note to the profile", () => {
     expect(await mo.moveToProfile(me, note)).toMatchObject({ why: expect.stringContaining("project") });
   });
 
+  it("leaves in the project what a colleague wrote, also under newer words of the person", async () => {
+    const theirs = await add("The till is counted twice a day.", { author: { id: "u2", name: "Anna" } });
+    const mine = await add("The till is counted once a day.");
+    const wrote = { why: expect.stringContaining("who wrote") };
+    expect(await mo.previewMove(me, theirs)).toMatchObject(wrote);
+    expect(await mo.moveToProfile(me, theirs)).toMatchObject(wrote);
+    inner().supersede(theirs, mine, now);
+    expect(await mo.moveToProfile(me, mine)).toMatchObject(wrote);
+    for (const id of [theirs, mine]) expect(row(id)?.scope).toBe(SHOP);
+  });
+
   it("writes no change of dreaming that was thought up before the note left", async () => {
     const p = await project();
     await mo.moveToProfile(me, p.note);
