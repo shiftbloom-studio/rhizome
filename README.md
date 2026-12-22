@@ -112,6 +112,7 @@ When the day's share is used up, nothing is lost:
 
 * Saving works as before. Conversations wait to be read, and so do records, dreaming and the nightly summaries. A dreamer that can do the work gets it at once; otherwise it runs on the next day's volume. `save_conversation` tells the agent to save what matters itself.
 * Imports use at most the first 30 %, after everything else that was written, so a large mailbox does not take the day from the rest. It goes on for as many days as it needs.
+* Work that can wait has a smaller share: giving older notes the fields of [atoms](docs/atoms.md#older-notes) stops at 30 %, and at `ATOM_BACKFILL_DAILY` questions per person (default 4).
 * The last 15 % are kept for embeddings and search. When those are gone too, search finds notes and conversations by their words.
 * The explorer says what waits and until when.
 

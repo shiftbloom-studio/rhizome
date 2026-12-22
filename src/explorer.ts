@@ -225,6 +225,12 @@ explorer.delete("/items/:id", async (c) => {
   return res.deleted ? c.json(res) : json(c, 404, "not found");
 });
 
+// Takes back the atoms that were added to older notes. The notes stay.
+explorer.delete("/atoms/backfill", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).removeBackfill(client));
+});
+
 // The receipt as one file: the checker page with the receipt inside. It prints, and it checks
 // itself offline. The same page without a receipt is at /check.html.
 explorer.get("/items/:id/receipt.html", async (c) => {

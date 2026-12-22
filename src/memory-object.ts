@@ -9,6 +9,22 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOf
 import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
+import {
+  BACKFILL_CHARS,
+  BACKFILL_PAUSE_MS,
+  BACKFILL_REMOVE,
+  BACKFILL_RETRY_MS,
+  BACKFILL_TOKENS,
+  BACKFILL_TRIES,
+  backfillAtoms,
+  backfillDaily,
+  backfillInput,
+  backfillPrompt,
+  newBackfill,
+  nextNotes,
+  stillBare,
+  type BackfillState,
+} from "./atom-backfill";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
@@ -1118,7 +1134,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "relate" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
+  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "relate" | "backfill" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
     const now = Date.now();
     this.sql.exec("INSERT INTO jobs (kind, ref, not_before, created_at, memo) VALUES (?, ?, ?, ?, ?)", kind, ref, now + delayMs, now, memo ? JSON.stringify(memo) : null);
   }
@@ -2651,13 +2667,15 @@ export class MemoryObject extends DurableObject<Env> {
    * search: the conversation it came from still holds the text, so its id is returned.
    * `receipt` names the day recovery copies end; the full receipt comes from `receipt()`.
    */
-  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; receipt?: DeletionNotice | null }> {
+  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
     if (isLoopId(id)) return this.forgetLoop(client, id);
     if (isAtomId(id)) {
       // An atom from the extraction and its note are one memory: the note would say it again.
       const note = this.atoms.noteOf(id);
       if (note === null) return this.forgetAtom(client, id);
+      // One that was added to an older note goes alone. The note still says it, so the answer names it.
+      if (this.atoms.fromBackfill(id)) return { ...(await this.forgetAtom(client, id)), note };
       const res = await this.forget(client, note);
       return { ...res, deleted: res.deleted + (await this.forgetAtom(client, id)).deleted };
     }
@@ -3912,7 +3930,7 @@ export class MemoryObject extends DurableObject<Env> {
     for (const job of due) await this.runJob(job, { own: Number(job.waiting) === 1 });
 
     // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
-    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "purge" && j.kind !== "embed")) this.queueRecords();
+    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "backfill" && j.kind !== "purge" && j.kind !== "embed")) this.queueRecords();
 
     const outboxPending = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE attempts < ? AND ${this.outboxDoable}`, OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
     if (outboxPending > 0) {
@@ -3920,6 +3938,13 @@ export class MemoryObject extends DurableObject<Env> {
       return;
     }
     const wake = this.scheduleIdleDream();
+    let older: number | null = null;
+    try {
+      older = this.scheduleBackfill();
+    } catch (err) {
+      // Older notes must not keep the alarm from being set: saving and search wait for it.
+      console.error("older notes could not be queued", String(err));
+    }
     const next = this.nextJobAt(mode);
     // Rows that were set aside get their next try with the next requeue.
     const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
@@ -3927,7 +3952,7 @@ export class MemoryObject extends DurableObject<Env> {
     // Vectors that wait for model volume are made as soon as there is some.
     const held = this.vectorsWait > Date.now() ? this.vectorsWait : this.importsWait;
     const vectors = held > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? held : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateSafely() ?? Infinity);
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateSafely() ?? Infinity, older ?? Infinity);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
@@ -4086,7 +4111,9 @@ export class MemoryObject extends DurableObject<Env> {
       const thought = await this.think(system, user, maxTokens, { json, thinking: extra?.reasoning_effort !== "none", temperature: 0 });
       if (thought !== null) return thought;
     }
-    const res = await this.callAi<unknown>(this.run?.kind === "type" && this.run.ref === TYPE_IMPORTS ? "import" : "chat", model, {
+    // Work that can wait has a smaller share of the day.
+    const lane = this.run?.kind === "backfill" ? "backfill" : this.run?.kind === "type" && this.run.ref === TYPE_IMPORTS ? "import" : "chat";
+    const res = await this.callAi<unknown>(lane, model, {
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
@@ -4398,6 +4425,7 @@ export class MemoryObject extends DurableObject<Env> {
       else if (kind === "reflect") await this.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
       else if (kind === "dream") await this.dream(ref);
       else if (kind === "relate") await this.relateByDreamer(ref);
+      else if (kind === "backfill") await this.fillAtoms(ref === "own");
       else if (kind === "type") await this.fileRecords(ref);
       else if (kind === "embed") await this.embedAtoms();
       else if (kind === "purge") await this.env.EPISODES.delete(ref);
@@ -5072,7 +5100,7 @@ export class MemoryObject extends DurableObject<Env> {
       const due = (seq: number | null) => this.dueJob(seq, exam, left, me);
       // The thoughts that go out before those of a job of this kind. While the dreamer can be handed
       // enough of them, the job need not start yet; a job of an earlier kind still does.
-      const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream };
+      const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream, backfill: PRIORITY.dream };
       for (let round = 0; round < 200 && Date.now() < deadline; round++) {
         if ((await this.drainOutbox(userId)) !== "ok") break;
         this.wakeDream();
@@ -5084,11 +5112,11 @@ export class MemoryObject extends DurableObject<Env> {
           // Conversations that this dreamer will read are still waiting for the one before them.
           // A reflection or a dream pass does not start ahead of them: it would write its digests
           // and merges without what they bring. Filing records goes on.
-          if ((!job || job.kind === "reflect" || job.kind === "dream") && exam.classes.extract && this.unasked() > 0) break;
+          if ((!job || job.kind === "reflect" || job.kind === "dream" || job.kind === "backfill") && exam.classes.extract && this.unasked() > 0) break;
         }
         if (!job) {
-          // Nothing else to run: dreaming takes what is left of the dreamer's time.
-          if (!this.startDream(exam) && !this.startRelate(exam)) break;
+          // Nothing else to run: dreaming takes what is left of the dreamer's time, then older notes do.
+          if (!this.startDream(exam) && !this.startRelate(exam) && !this.startBackfill(me, exam)) break;
           continue;
         }
         // "again": the alarm runs it, with the instance's own model if need be.
@@ -5120,6 +5148,172 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
     this.enqueue("dream", "dreamer");
     return true;
+  }
+
+  // ------------------------------------------------------ atoms of older notes (src/atom-backfill.ts)
+
+  /** The pass over notes without atoms. Null when it is off or through. */
+  private backfillState(): BackfillState | null {
+    if (!this.atomsOn || !this.extractionEnabled || backfillDaily(this.env) === null) return null;
+    const kept = this.meta("atom_backfill");
+    const s = kept ? (JSON.parse(kept) as BackfillState) : newBackfill(this.sql);
+    return s.done ? null : s;
+  }
+
+  private saveBackfill(s: BackfillState): void {
+    this.setMeta("atom_backfill", JSON.stringify(s));
+  }
+
+  /** Queues the next group of older notes. False, and the pass is through, when none is left. */
+  private queueBackfill(s: BackfillState, ref: "own" | "dreamer"): boolean {
+    const notes = nextNotes(this.sql, s);
+    if (!notes.length) {
+      this.saveBackfill({ ...s, scopes: {}, done: true });
+      return false;
+    }
+    this.saveBackfill(s);
+    this.enqueue("backfill", ref, 0, { ids: notes.map((n) => n.id), scope: notes[0]!.scope, row: notes.at(-1)!.row, ...(ref === "own" ? { own: true } : {}) });
+    return true;
+  }
+
+  private backfillJob(): string | null {
+    const job = this.sql.exec("SELECT ref FROM jobs WHERE kind = 'backfill' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
+    return job ? String(job.ref) : null;
+  }
+
+  /**
+   * Older notes for the instance's own model: a few groups a day, in quiet times, and only when no dreamer
+   * that can do it came for as long as its patience lasts. Returns when to look again.
+   */
+  private scheduleBackfill(): number | null {
+    const daily = backfillDaily(this.env);
+    if (!daily || this.dreamers === "only") return null;
+    const s = this.backfillState();
+    if (!s || this.backfillJob() !== null) return null;
+    let at = Math.max(s.at, this.lastActivity() + DREAM_IDLE_MS);
+    if (this.dreamers === "on") {
+      for (const d of this.sql.exec("SELECT model, version, exam, context, last_seen FROM dreamers WHERE model IS NOT NULL").toArray()) {
+        const exam = examOf(d);
+        const able = exam.state === "pending" || (exam.atoms === true && exam.classes.dream && fitsContext(BACKFILL_CHARS, BACKFILL_TOKENS, d.context == null ? null : Number(d.context)));
+        if (able) at = Math.max(at, Number(d.last_seen) + patienceMs(this.env));
+      }
+    }
+    if (at > Date.now()) return at;
+    return this.queueBackfill(s, "own") ? Date.now() : null;
+  }
+
+  /** Older notes for a dreamer that has nothing else to do. It takes the place of a group that waits for the instance's own model. */
+  private startBackfill(me: DreamerInfo, exam: ExamResult): boolean {
+    if (!exam.classes.dream || !exam.atoms || !fitsContext(BACKFILL_CHARS, BACKFILL_TOKENS, me.context)) return false;
+    const s = this.backfillState();
+    if (!s || this.backfillJob() === "dreamer") return false;
+    this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
+    return this.queueBackfill(s, "dreamer");
+  }
+
+  /**
+   * One group of older notes gets its atoms. The claim, the trust and whose words it is come from the note,
+   * the model only adds fields. The place in the pass is kept after every group, so it can stop anywhere.
+   */
+  private async fillAtoms(own: boolean): Promise<void> {
+    const run = this.run!;
+    const { ids, scope, row } = run.memo as { ids: string[]; scope: string; row: number };
+    const s = this.backfillState();
+    // The patience for a dreamer is over: scheduleBackfill decides who is asked next.
+    if (!s || (run.own && !own) || (own && this.dreamers === "only")) return;
+    const passed = () => this.saveBackfill({ ...s, scopes: { ...s.scopes, [scope]: row }, tries: 0 });
+    const shown = stillBare(this.sql, ids, scope);
+    if (!shown.length) return passed();
+    const registry = await loadRegistry(this.env);
+    const system = backfillPrompt(registry.registry);
+    const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
+    if (own) {
+      const day = utcDay(Date.now());
+      const [d, n] = s.spent.split("|");
+      const count = d === day ? Number(n) : 0;
+      if (count >= (backfillDaily(this.env) ?? 0)) return this.saveBackfill({ ...s, at: nextMidnight(Date.now()) });
+      Object.assign(s, { spent: `${day}|${count + 1}`, at: Date.now() + BACKFILL_PAUSE_MS });
+      this.saveBackfill(s);
+    }
+    let atoms: ReturnType<typeof backfillAtoms> = null;
+    let full: number | null = null;
+    try {
+      const text = own
+        ? await this.generate(model, system, backfillInput(shown), BACKFILL_TOKENS, { reasoning_effort: "none" }, true)
+        : await this.think(system, backfillInput(shown), BACKFILL_TOKENS, { json: true, thinking: false, temperature: 0 });
+      atoms = text === null ? null : backfillAtoms(parseJsonObject(text), shown, registry.registry);
+    } catch (err) {
+      // The share for work that can wait is used up: the rest is for what happens today.
+      if (err instanceof AiLimit) full = err.until;
+      else if (err instanceof Waiting) throw err;
+      else console.error("older notes got no atoms", String(err));
+    }
+    // Something was forgotten meanwhile, and the answer may repeat it: the group is asked about again.
+    // Or the atoms of older notes were taken back: then the pass is over, and nothing is saved over that.
+    if (run.forgets !== this.forgets) return;
+    if (full !== null) return this.saveBackfill({ ...s, at: full });
+    if (atoms === null) {
+      if (s.tries + 1 >= BACKFILL_TRIES) return passed();
+      return this.saveBackfill({ ...s, tries: s.tries + 1, ...(own ? { at: Date.now() + BACKFILL_RETRY_MS } : {}) });
+    }
+    const prompt = (await sha256Hex(system)).slice(0, 16);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      let written = 0;
+      // Memory went on while the model was working: only a note that still reads the same gets the answer.
+      const same = new Map(shown.map((n) => [n.id, n]));
+      for (const n of stillBare(this.sql, ids, scope)) {
+        const atom = atoms.get(n.id);
+        if (!atom || same.get(n.id)?.content !== n.content || same.get(n.id)?.trust !== n.trust) continue;
+        atom.core.said_by = saidBy({ origin: n.origin, client_id: n.client });
+        const client: Client = { id: n.client, userId: "", name: n.agent, agent: n.agent, provider: n.provider, grants: { read: [], write: [] } };
+        try {
+          this.ctx.storage.transactionSync(() =>
+            this.atoms.write({ client, atoms: [{ atom, scope, note: n.id, trust: n.trust }], registry, producer: "backfill", prompt, machine: connectionName(client), model: this.author(model), now }, () => null),
+          );
+          written++;
+        } catch (err) {
+          console.error("atom of an older note not written", String(err));
+        }
+      }
+      if (written) this.queueAtomVectors();
+      this.sql.exec(
+        "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'atoms.backfill', ?)",
+        now, SYSTEM_EXTRACTION, JSON.stringify({ notes: shown.length, atoms: written, model: this.author(model) }),
+      );
+      passed();
+    });
+  }
+
+  /**
+   * Takes back what the pass over older notes did: its atoms go, the notes stay as they are, and what those
+   * atoms had replaced is current again. The pass is over for good. An atom somebody confirmed, gave a
+   * reason for or linked since is kept and counted.
+   */
+  async removeBackfill(client: Client): Promise<{ removed: number; kept: number }> {
+    this.userId(client);
+    this.ctx.storage.transactionSync(() => {
+      this.saveBackfill({ ...newBackfill(this.sql), done: true });
+      // A question that is under way counts as cut off, so its answer is not written.
+      this.dropThoughts();
+      this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
+    });
+    const all = this.atoms.backfilled().filter((a) => can(client, "write", a.scope));
+    const ids = all.filter((a) => !a.used).map((a) => a.id);
+    let removed = 0;
+    for (let i = 0; i < ids.length; i += BACKFILL_REMOVE) {
+      // Between two steps others get their turn, so what was used meanwhile is looked at again.
+      if (i > 0) await new Promise((next) => setTimeout(next, 0));
+      const step = this.atoms.backfilled(ids.slice(i, i + BACKFILL_REMOVE)).filter((a) => !a.used).map((a) => a.id);
+      this.ctx.storage.transactionSync(() => {
+        removed += this.atoms.forget(step);
+        this.dropThoughts();
+      });
+    }
+    const kept = all.length - removed;
+    this.audit(client, "atoms.backfill.remove", { removed, kept });
+    await this.kick();
+    return { removed, kept };
   }
 
   /** What changed since an audit row, as counts per class of work. Never content. */

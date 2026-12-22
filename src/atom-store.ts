@@ -82,7 +82,7 @@ export interface AtomBatch {
   /** Each atom with the scope it goes to. Written beside a note: also that note, and its trust. */
   atoms: { atom: NormalAtom; scope: string; note?: string; trust?: string }[];
   registry: LoadedRegistry;
-  producer: "agent" | "extraction";
+  producer: "agent" | "extraction" | "backfill";
   /** Version of the prompt it was extracted with. */
   prompt?: string;
   machine: string;
@@ -165,7 +165,9 @@ export class AtomStore {
     const ids = new Map<string, string>();
     const out = batch.atoms.map(({ atom, scope, note, trust }) => {
       const written = this.writeOne(batch, atom, scope, trust);
-      if (note !== undefined && (written.outcome !== "same" || this.speaksForNote(written.id))) this.link(written.id, note, "source", "server", batch.now);
+      // Atoms that were there before the pass over older notes stay as they are, so taking its atoms back leaves no trace on them.
+      const beside = batch.producer === "backfill" ? this.fromBackfill(written.id) : this.speaksForNote(written.id);
+      if (note !== undefined && (written.outcome !== "same" || beside)) this.link(written.id, note, "source", "server", batch.now);
       if (atom.ref !== undefined) ids.set(atom.ref, written.id);
       return written;
     });
@@ -190,7 +192,7 @@ export class AtomStore {
 
     const repeat = this.sameClaim(scope, c.claim, c.mode, holder.text, occurredAt);
     if (repeat) {
-      this.confirm(repeat, trust, b, a);
+      if (b.producer !== "backfill") this.confirm(repeat, trust, b, a);
       return { ...ref, id: String(repeat.id), scope, outcome: "same" };
     }
 
@@ -225,7 +227,7 @@ export class AtomStore {
     }
     if (core === null) return { ...ref, id, scope, outcome: "new" };
     // The writer had been given atoms about the same thing: what it says now is not independent of them.
-    for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
+    if (b.producer !== "backfill") for (const on of this.givenBefore(b, "a.core_id = ? AND a.id != ?", core, id)) this.link(id, on, "depends_on", "server", now);
     const settled = this.settle(stand, core, scope, now);
     this.foldCore(core, stand);
     return { ...ref, id, scope, ...settled };
@@ -389,6 +391,26 @@ export class AtomStore {
 
   private speaksForNote(id: string): boolean {
     return this.rows(`SELECT 1 AS x FROM atoms a WHERE a.id = ? AND ${forNote("a")}`, id).length > 0;
+  }
+
+  /** Whether the pass over older notes made this atom (src/atom-backfill.ts). Its note is older and stands by itself. */
+  fromBackfill(id: string): boolean {
+    return this.rows("SELECT 1 AS x FROM atoms WHERE id = ? AND producer = 'backfill'", id).length > 0;
+  }
+
+  /** The atoms that pass made. `used`: since then somebody confirmed the claim, gave a reason for it or linked something to it, so it holds more than the note. */
+  backfilled(ids?: string[]): { id: string; scope: string; used: boolean }[] {
+    return this.rows(
+      `SELECT a.id, a.scope, a.trust, a.confirmations, EXISTS (SELECT 1 FROM atom_values v WHERE v.atom_id = a.id AND v.field = '${REASONS_SAID}') AS reasons,
+         EXISTS (SELECT 1 FROM atom_links g WHERE g.set_by = 'agent' AND (g.src = a.id OR g.dst = a.id)) AS linked,
+         (SELECT json_group_array(i.trust) FROM atom_links l JOIN items i ON i.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server') AS notes
+       FROM atoms a WHERE a.producer = 'backfill' ${ids ? "AND a.id IN (SELECT value FROM json_each(?))" : ""} ORDER BY a.seq`,
+      ...(ids ? [JSON.stringify(ids)] : []),
+    ).map((r) => {
+      const notes = (JSON.parse(String(r.notes)) as string[]).map((t) => TRUST_RANK[t] ?? 0);
+      const raised = notes.length > 0 && (TRUST_RANK[String(r.trust)] ?? 0) > Math.max(...notes);
+      return { id: String(r.id), scope: String(r.scope), used: Number(r.confirmations) > 1 || Number(r.reasons) === 1 || Number(r.linked) === 1 || raised };
+    });
   }
 
   /** Atoms that were written beside these notes. */

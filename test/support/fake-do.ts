@@ -86,6 +86,8 @@ export function fakeEnv(generate: (model: string, system: string, user: string) 
     env: {
       // No control database here, so no count of Workers AI (test/ai-limit.test.ts has one).
       AI_DAILY_NEURONS: "off",
+      // Tests that count model calls write notes without atoms (test/atom-backfill.test.ts turns it on).
+      ATOM_BACKFILL_DAILY: "off",
       EPISODES: {
         put: async (k: string, v: string) => void r2.set(k, v),
         get: async (k: string) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)!) } : null),

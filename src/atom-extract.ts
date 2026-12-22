@@ -19,9 +19,11 @@ const LINKS: readonly Relation[] = ["because", "supports", "led_to", "part_of", 
 /** Shorter than this proves nothing: "yes" stands in every conversation. */
 const MIN_QUOTE = 6;
 
-const askable = (registry: Registry) => activeFields(registry).filter((f) => !KNOWN.has(f.key) && (!f.filledBy || f.filledBy === "agent"));
+/** The fields a model is asked for. */
+export const askable = (registry: Registry) => activeFields(registry).filter((f) => !KNOWN.has(f.key) && (!f.filledBy || f.filledBy === "agent"));
 
-function guide(f: Field): string {
+/** What a model is told about a field. */
+export function guide(f: Field): string {
   const type = f.values
     ? offered(f).map((v) => `${v.key} (${v.description.replace(/\.$/, "")})`).join(", ")
     : f.type === "scale" || f.type === "number"
@@ -60,6 +62,8 @@ export interface Said {
 const flat = (s: string) => s.normalize("NFKC").replace(/\s+/g, " ").toLowerCase().trim();
 const wordsOf = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const within = (text: string, words: string) => wordsOf(words) !== "" && ` ${wordsOf(text)} `.includes(` ${wordsOf(words)} `);
+/** Whether a text holds these words, whatever their case, spacing and punctuation. */
+export const inWords = (text: string, words: string) => within(flat(text), flat(words));
 
 /**
  * What a person typed in a message, in pieces: a paste ends a piece, so no quote reaches across it.
