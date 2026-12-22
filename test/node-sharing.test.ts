@@ -111,3 +111,24 @@ it("opens one project to a second person, nothing else, and closes it on the dat
   expect((await as("ben", "/shares")).body.received).toEqual([]);
   expect((await as("ana", "/shares")).body.given[0].reads[0].reads).toBeGreaterThanOrEqual(3);
 }, 30_000);
+
+it("lists what an agent did under its name, without the text of what was forgotten and without another person's agents", async () => {
+  const people: Record<string, { person: string; key: Record<string, string> }> = {};
+  for (const who of ["dora", "emil"]) {
+    const made = await call("/v1/admin/users", ADMIN, { name: who });
+    await call(`/v1/admin/users/${made.body.id}`, ADMIN, { email: `${who}@example.com` }, "PATCH");
+    const agent = await call("/v1/admin/clients", ADMIN, { userId: made.body.id, name: `${who}'s agent`, agent: "test", provider: "test" });
+    people[who] = { person: made.body.id, key: { authorization: `Bearer ${agent.body.apiKey}` } };
+  }
+  const { key } = people.dora!;
+  const kept = (await call("/v1/memory/notes", key, { content: "The office opens at nine.", scope: "profile" })).body.id as string;
+  const gone = (await call("/v1/memory/notes", key, { content: "The door code is on the shelf.", scope: "profile" })).body.id as string;
+  await call("/v1/memory/notes", people.emil!.key, { content: "Emil keeps bees.", scope: "profile" });
+  expect((await as("dora", `/items/${gone}`, undefined, "DELETE")).status).toBe(200);
+
+  const log = (await as("dora", "/activity?limit=200")).body;
+  expect(log.agents.map((a: { name: string }) => a.name)).toEqual(["dora's agent"]);
+  expect(log.activity.map((r: { action: string }) => r.action)).toEqual(["forget.item", "note.add", "note.add"]);
+  expect(log.texts).toEqual({ [kept]: "The office opens at nine." });
+  expect(JSON.stringify(log)).not.toMatch(/door code|bees/);
+});
