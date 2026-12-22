@@ -24,6 +24,18 @@ export interface ActivityLog {
   agents: Agent[];
   /** The first words of the notes and conversations the rows name, those that still exist. */
   texts: Record<string, string>;
+  /** Set when there are older rows: the list goes back to here. */
+  back?: string;
+  /** Set when the starts of agents do not go back as far as the rest. */
+  startsBack?: string;
+}
+
+/** A note an agent was given when it started, in its words of today (GET /ui/api/activity/given). */
+export interface GivenNote {
+  id: string;
+  text: string;
+  scope: string;
+  past: boolean;
 }
 
 export type Did = "read" | "wrote" | "deleted";
@@ -50,14 +62,14 @@ export function who(client: string): Who {
   return "agent";
 }
 
-const READS = new Set(["recall", "records.query", "export", "ledger.correct", "receipt", "chain.verify", "extract.none", "forget.preview"]);
+const READS = new Set(["context", "recall", "records.query", "export", "ledger.correct", "receipt", "chain.verify", "extract.none", "forget.preview"]);
 
 export function did(action: string): Did {
   if (READS.has(action)) return "read";
   return /^forget\b|\.(delete|remove)$/.test(action) ? "deleted" : "wrote";
 }
 
-const place = (scope: string) =>
+export const place = (scope: string) =>
   scope === "profile" ? "your profile" : scope.startsWith("project:") ? scope.slice(8) : scope.startsWith("agent:") ? `${scope.slice(6)}'s own notes` : scope;
 
 function places(scopes: string[]): string {
@@ -72,6 +84,7 @@ export function says(e: Entry, times = 1): string {
   const into = text(d.scope) ? ` in ${place(text(d.scope)!)}` : "";
   const again = times > 1 ? ` ${times} times` : "";
   switch (e.action) {
+    case "context": return `started and was given ${count(num(d.notes), "note")}`;
     case "recall":
       return `searched ${places(list(d.scopes))}${again || (num(d.results) ? `, ${count(num(d.results), "result")}` : " and found nothing")}`;
     case "records.query":
