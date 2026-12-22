@@ -21,6 +21,8 @@ export interface GraphNode {
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
+  /** Notes only, when the map is compared with an earlier time: new or reworded since then. */
+  changed?: boolean;
   /** Only on marks of a large memory's overview: how many notes this leaf stands for. */
   stands?: number;
 }
@@ -48,6 +50,14 @@ export interface MapCell {
   from: string;
   to: string;
   top: string[];
+  /** When the map is compared with an earlier time: how many of its notes are new or reworded since then. */
+  changed?: number;
+}
+
+export interface MapAnswer {
+  cells: MapCell[];
+  /** The first moment anything stood on the map, on each clock. */
+  first: { known: string | null; true: string | null };
 }
 
 export interface GraphEdge {
@@ -291,4 +301,32 @@ export interface DreamChange {
   was?: string;
   /** A question the person can still answer here. */
   can_answer?: boolean;
+}
+
+/** The holder's checklist for one project (src/checklist.ts). */
+export type FindingKind = "name" | "why" | "reported" | "loop" | "reason" | "quiet" | "conflict";
+
+export interface Finding {
+  kind: FindingKind;
+  /** The id of the note or loop it is about, or the name in small letters. */
+  ref: string;
+  text: string;
+  /** Names: how many notes use it. */
+  notes?: number;
+  /** A quiet project: the date of its newest note. */
+  at?: string;
+  /** Contradictions: the other note. */
+  other?: { id: string; text: string };
+}
+
+export interface ChecklistPage {
+  projects: string[];
+  project: {
+    scope: string;
+    finds: { notes: number; decisions: number; topics: string[]; from: string | null; to: string | null };
+    /** Set when the lists were made from the newest notes only. */
+    newest?: number;
+    lists: Record<"names" | "source" | "open" | "conflict", { items: Finding[]; more: boolean }>;
+    settled: { kind: FindingKind; ref: string; text: string; as: "handed" | "dismissed"; why: string | null; at: string }[];
+  } | null;
 }

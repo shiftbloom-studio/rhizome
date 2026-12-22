@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
-import type { Block, Detail, DreamChange, Graph, Me, SearchResult, Held, MapCell, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import { type Asked, timeQuery } from "./moment";
+import type { Block, ChecklistPage, Detail, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -31,7 +32,7 @@ type ExportPage = Record<string, unknown> & { next: string | null };
 /** Pages through every section of the export and answers them as one document. */
 async function exportAll(): Promise<Record<string, unknown>> {
   const out: Record<string, unknown[]> = {};
-  for (const section of ["memory", "conversations", "audit", "links", "dreams", "ledger", "chain"]) {
+  for (const section of ["memory", "conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"]) {
     let after = "";
     for (;;) {
       const { next, ...page } = await call<ExportPage>("GET", `/export?section=${section}&after=${encodeURIComponent(after)}`);
@@ -59,14 +60,14 @@ export const api = {
   exportAll,
   saveReceipt,
   me: () => call<Me>("GET", "/me"),
-  graph: (scopes?: string[]) => call<Graph>("GET", graphPath(scopes)),
-  map: (scopes?: string[]) => call<{ cells: MapCell[] }>("GET", `/map${scopes?.length ? `?${new URLSearchParams({ scopes: scopes.join(",") })}` : ""}`),
+  graph: (scopes: string[] | undefined, time: Asked) => call<Graph>("GET", graphPath(scopes, timeQuery(time))),
+  map: (scopes: string[] | undefined, time: Asked) => call<MapAnswer>("GET", `/map?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...timeQuery(time) })}`),
   /** Keeps where each scope is drawn, for the next visit. The first place of a scope wins. */
   place: (sites: Record<string, [number, number]>) => call<{ placed: number }>("POST", "/map/sites", { sites }),
   /** The notes, conversations and links to draw for one opened scope of a large memory. */
-  district: (scope: string) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope })}`),
-  /** Named notes and conversations with their place on the map. */
-  nodes: (ids: string[]) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(",") })}`),
+  district: (scope: string, time: Asked) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope, ...timeQuery(time) })}`),
+  /** Named notes and conversations with their place on the map; on a past day only those that stood on it. */
+  nodes: (ids: string[], time: Asked) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(","), ...timeQuery(time) })}`),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),
@@ -89,6 +90,10 @@ export const api = {
   /** A reason of a decision changed: keep the decision, or replace it with new words. */
   answerReason: (seq: number, content?: string) =>
     call<{ answered: boolean; note: string }>("POST", `/dreams/${seq}/answer`, content === undefined ? { answer: "keep" } : { answer: "revise", content }),
+  /** What somebody else would find in a project and what they would miss. Without a scope: the project written to last. */
+  checklist: (scope: string | null, limit: number) => call<ChecklistPage>("GET", `/checklist?${new URLSearchParams({ limit: String(limit), ...(scope ? { scope } : {}) })}`),
+  settleFinding: (scope: string, kind: FindingKind, ref: string, how: "answer" | "hand" | "dismiss" | "reopen", text?: string) =>
+    call<{ settled: true; note?: string }>("POST", "/checklist", { scope, kind, ref, do: how, ...(text === undefined ? {} : { text }) }),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
