@@ -41,6 +41,7 @@ All notable changes to this project are listed here.
 ### Fixed
 - When the person says a claim an agent had recorded with reasons, the claim counts as the person's and the reasons stay marked as an agent's (`reasons_by`). They were told as the person's.
 - When the person gives a reason of their own for a claim an agent had recorded with another one, theirs is kept and told. It was dropped. The agent's stays beside it.
+- When the person gives a newer reason for a claim, that one is told and the earlier one is kept beside it. The first one stayed. What counts is when it was said, so an old conversation that is read late does not replace a newer reason.
 - A broken date line in a Markdown file could hold up a folder import for minutes, and a very long word in a search or a malformed end date of a share for seconds. The patterns now take time in proportion to the text.
 - On your own server, a reverse proxy that passes on the inner address as `Host`, as nginx does by default, no longer puts rhizome's inner port into the OAuth addresses. No MCP client could connect that way.
 - On your own server, records are filed by `EXTRACTION_MODEL` (or `RECORDS_MODEL`). They asked the model server for a Workers AI model, so every batch failed. Batches that failed are tried again a day later.
