@@ -139,12 +139,17 @@ function incoming(req: Request, remote: string | undefined): Request {
   const forwarded = headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
   if (publicUrl) {
     url.protocol = publicUrl.protocol;
+    // Setting a host without a port keeps the old one: nginx, for one, sends the inner address as Host.
+    url.port = "";
     url.host = publicUrl.host;
   } else if (trustProxy) {
     const proto = headers.get("x-forwarded-proto");
     const fwdHost = headers.get("x-forwarded-host");
     if (proto === "https" || proto === "http") url.protocol = `${proto}:`;
-    if (fwdHost) url.host = fwdHost;
+    if (fwdHost) {
+      url.port = "";
+      url.host = fwdHost;
+    }
   }
   // The Worker reads the client address from cf-connecting-ip. Never take it from the client.
   headers.set("cf-connecting-ip", (trustProxy && forwarded) || remote || "unknown");
