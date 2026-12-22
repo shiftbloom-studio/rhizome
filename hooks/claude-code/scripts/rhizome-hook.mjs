@@ -222,7 +222,7 @@ async function run(job, cfg) {
   const ending = job.event === "SessionEnd";
   const { turns: fresh, toolCalls, model, start, end } = readTranscript(job.transcript, state);
   // Saved by an earlier run, but too short to have been read for atoms.
-  const waiting = state.unread === undefined ? [] : readTranscript(job.transcript, { offset: state.unread }).turns.filter((t) => t.end <= state.offset);
+  const waiting = state.unread === undefined ? [] : readTranscript(job.transcript, { offset: state.unread }, state.offset).turns;
   if (!fresh.length && !ending) return;
   const turns = [...waiting.map((t) => ({ ...t, saved: true })), ...fresh];
   const count = messagesOf(fresh).length;
@@ -290,7 +290,7 @@ async function run(job, cfg) {
     }
     if (cfg.debug) continue;
     state.sent += messages.length;
-    state.offset = i === parts.length - 1 ? end : part.at(-1).end;
+    state.offset = i === parts.length - 1 ? end : Math.max(state.offset, part.at(-1).end); // Never back before what is saved.
     if (!wait) delete state.sources;
     writeJson(path, { offset: state.offset, sent: state.sent, ...(wait ? { unread: from, sources: state.sources } : {}), ...(claims.length ? { claims } : {}), at: new Date().toISOString() });
     saved += messages.length;
@@ -304,7 +304,7 @@ async function run(job, cfg) {
 /** Whether a stretch is long enough for a model call. The last one of a session is when the person typed something in it. */
 function worthReading(turns, ending) {
   if (!turns.some((t) => t.role)) return false;
-  return turns.some((t) => t.tool) || turns.reduce((n, t) => n + t.content.length, 0) >= SHORT_CHARS || (ending && turns.some((t) => t.role === "user" && !t.foreign && typed(t.content).trim()));
+  return turns.some((t) => t.tool) || turns.reduce((n, t) => n + t.content.length, 0) >= SHORT_CHARS || (ending && turns.some((t) => t.role === "user" && !t.foreign && !t.script && typed(t.content).trim()));
 }
 
 async function post(cfg, path, body) {

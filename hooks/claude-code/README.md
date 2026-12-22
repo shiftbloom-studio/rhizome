@@ -20,7 +20,7 @@ Whether the server takes atoms is asked before any model runs. A server that doe
 
 ## How atoms are written
 
-The background copy starts `claude -p` with your own sign-in, without tools, hooks, MCP servers or project settings, in the temp folder. It gets your messages, Claude's replies, and one line per command or edit with "ok" or "failed". It answers in the schema of your instance's own fields. This counts towards your Claude plan or API bill, one call per save; the log names Claude Code's estimate of the cost. A stretch without a tool call and under 600 characters costs no call of its own: it waits and is read together with what follows. When the session ends, what is left is read if you typed something in it, however short, so a decision in one sentence is not lost.
+The background copy starts `claude -p` with your own sign-in, without tools, hooks, MCP servers or project settings, in the temp folder. It gets your messages, Claude's replies, and one line per command or edit with "ok" or "failed". It answers in the schema of your instance's own fields. This counts towards your Claude plan or API bill, one call per save; the log names Claude Code's estimate of the cost. A stretch without a tool call and under 600 characters costs no call of its own: it waits and is read together with what follows. When the session ends, what is left is read if you typed something in it, however short, so a decision in one sentence is not lost. A short prompt given to `claude -p`, as scripts do, is saved without that call.
 
 Before anything is sent:
 

@@ -212,6 +212,15 @@ describe.skipIf(process.platform === "win32")("a short decision", () => {
       expect(got).toHaveLength(1);
     }));
 
+  it("costs no call when a script gave the prompt with claude -p", () =>
+    machine(async ({ fire, got, calls }) => {
+      const prompt = (promptSource) => JSON.stringify({ type: "user", message: { role: "user", content: "Say hello." }, entrypoint: "sdk-cli", promptSource }) + "\n";
+      await fire("SessionEnd", true, prompt("sdk") + row("assistant", "Hello."));
+      expect([got.map(([to]) => to), calls()]).toEqual([["episodes"], []]);
+      await fire("SessionEnd", true, prompt("typed") + row("assistant", "Hello."));
+      expect(calls()).toHaveLength(1);
+    }));
+
   it("is saved after its turn, read once with what follows and sent only once", () =>
     machine(async ({ fire, got, calls }) => {
       await fire("Stop", true, decision);
