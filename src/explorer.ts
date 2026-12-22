@@ -11,9 +11,10 @@ import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./iden
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
 import { MAX_NODES } from "./map";
 import { FINDINGS, isFindingKind } from "./checklist";
+import { listClients } from "./auth";
 import { isValidScope, type Client } from "./scopes";
 import { disconnect, listConnections } from "./oauth";
-import { ordersEnabled } from "./orders";
+import { CHECK_BUDGET, evaluate, ordersEnabled, parseRule, type ToolCall } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
 import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
@@ -86,7 +87,7 @@ explorer.get("/me", async (c) => {
   const stub = memory(c.env, client);
   const [stats, scopes] = await Promise.all([stub.stats(client), stub.scopes(client)]);
   // With a password there is one person, so nobody to share with.
-  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut, sharing: sharingEnabled(c.env) && mode !== "password" });
+  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut, sharing: sharingEnabled(c.env) && mode !== "password", orders: ordersEnabled(c.env) });
 });
 
 explorer.use("*", async (c, next) => {
@@ -507,8 +508,28 @@ explorer.get("/orders", async (c) => {
   const client = c.get("client");
   const stub = memory(c.env, client);
   const scopes = ["profile", ...(await allScopes(c.env, client)).filter((s) => s.startsWith("project:"))];
-  const [list, strikes] = await Promise.all([stub.listOrders(client, scopes), stub.listStrikes(client, 50)]);
-  return c.json({ orders: list.orders, strikes });
+  const [list, strikes, clients] = await Promise.all([stub.listOrders(client, scopes), stub.listStrikes(client, 50), listClients(c.env, client.userId)]);
+  const names = new Map(clients.map((k) => [k.id, k.name]));
+  return c.json({ orders: list.orders, strikes: strikes.map((s) => ({ ...s, agent: names.get(s.client) ?? null })) });
+});
+
+/** What a rule would do to a few calls, before the person saves it. It never reaches the memory, so it leaves no strike. */
+explorer.post("/orders/try", async (c) => {
+  const b = (await c.req.json().catch(() => ({}))) as { says?: unknown; action?: unknown; when?: unknown; calls?: unknown };
+  const calls = b.calls as ToolCall[];
+  const isCall = (x: ToolCall | null) => typeof x?.tool_name === "string" && x.tool_name.length <= 200 && typeof x.tool_input === "object" && x.tool_input !== null;
+  if (!Array.isArray(calls) || !calls.length || calls.length > 10 || !calls.every(isCall)) return json(c, 400, "calls is a list of 1 to 10 calls with tool_name and tool_input");
+  try {
+    const rule = parseRule(b);
+    const order = { ...rule, id: "", scope: "profile", state: "active" as const, said: "", createdBy: "", createdAt: "", updatedAt: "" };
+    // One budget for all of them: a try-out may cost no more than one real check.
+    const budget = { left: CHECK_BUDGET };
+    return c.json({ results: calls.map((call) => evaluate([order], call, budget)?.action ?? null) });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    if (message.includes("must be")) return json(c, 400, message);
+    throw e;
+  }
 });
 
 explorer.post("/orders", async (c) => {

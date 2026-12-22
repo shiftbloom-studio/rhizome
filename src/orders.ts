@@ -192,17 +192,22 @@ function parseCondition(input: unknown, at: string): OrderCondition {
 
 // ---------------------------------------------------------------- evaluation
 
-const globs = new Map<string, RegExp>();
+/** Linear in the name: a pattern with many `*` would make the built-in RegExp backtrack for minutes. */
 function toolMatches(pattern: string, name: string): boolean {
   const group = TOOL_GROUPS[pattern];
   if (group) return group.includes(name);
-  let re = globs.get(pattern);
-  if (!re) {
-    re = new RegExp("^" + pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$");
-    if (globs.size > 2000) globs.clear();
-    globs.set(pattern, re);
+  const parts = pattern.split("*");
+  if (parts.length === 1) return pattern === name;
+  const first = parts.shift()!;
+  const last = parts.pop()!;
+  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+  let at = first.length;
+  for (const part of parts) {
+    const found = name.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
   }
-  return re.test(name);
+  return at <= name.length - last.length;
 }
 
 /** The text an order looks at, whatever the tool calls its payload. */
