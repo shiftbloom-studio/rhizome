@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import type { ActivityLog } from "./activityLog";
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
@@ -99,6 +100,8 @@ export const api = {
   checklist: (scope: string | null, limit: number) => call<ChecklistPage>("GET", `/checklist?${new URLSearchParams({ limit: String(limit), ...(scope ? { scope } : {}) })}`),
   settleFinding: (scope: string, kind: FindingKind, ref: string, how: "answer" | "hand" | "dismiss" | "reopen", text?: string) =>
     call<{ settled: true; note?: string }>("POST", "/checklist", { scope, kind, ref, do: how, ...(text === undefined ? {} : { text }) }),
+  /** The latest rows of the memory's log, with the names of the agents in it. */
+  activity: (limit: number) => call<ActivityLog>("GET", `/activity?limit=${limit}`),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
