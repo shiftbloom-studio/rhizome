@@ -259,12 +259,13 @@ export function find(sql: SqlStorage, s: Selection): Found {
     // A list of conversations is about those alone.
     if (!s.conversations) {
       const direct = s.scope === undefined && !words.length;
-      // By agent or time alone, a note from a conversation goes the way of that conversation.
-      const n = cond({ at: "t_event" }, ["x.kind = 'note'", ...(direct ? ["NOT EXISTS (SELECT 1 FROM links l JOIN episodes e ON e.id = l.dst WHERE l.src = x.id AND l.kind = 'derived_from')"] : [])]);
+      // By agent or time alone, a note taken from a conversation goes the way of that conversation. Told by its
+      // origin: one that stays because it was said elsewhere too must not match in the next round, when the conversation is gone.
+      const n = cond({ at: "t_event" }, ["x.kind = 'note'", ...(direct ? ["x.origin != 'extracted'"] : [])]);
       const inNote = matching("SELECT i.id FROM items_fts JOIN items i ON i.rowid = items_fts.rowid WHERE items_fts MATCH ? AND i.kind = 'note'");
       for (const r of rows(sql, `SELECT x.id FROM items x WHERE ${n.sql} ORDER BY x.t_event, x.id`, ...n.args)) if (inNote(String(r.id))) targets.push({ kind: "note", id: String(r.id) });
 
-      const a = cond({ at: "occurred_at" }, direct ? ["x.episode_id IS NULL AND NOT EXISTS (SELECT 1 FROM atom_links l WHERE l.src = x.id AND l.rel = 'source')"] : []);
+      const a = cond({ at: "occurred_at" }, direct ? ["x.producer = 'agent' AND x.episode_id IS NULL AND NOT EXISTS (SELECT 1 FROM atom_links l WHERE l.src = x.id AND l.rel = 'source')"] : []);
       const inClaim = matching("SELECT a.id FROM atoms_fts JOIN atoms a ON a.seq = atoms_fts.rowid WHERE atoms_fts MATCH ?");
       const inField = words.map((w) => fieldsSaying(sql, phrase(w)));
       for (const r of rows(sql, `SELECT x.id FROM atoms x WHERE ${a.sql} ORDER BY x.occurred_at, x.id`, ...a.args)) {

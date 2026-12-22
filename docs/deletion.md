@@ -62,7 +62,7 @@ The dry run carries the deletion out and rolls it back, so its list is exact. Th
 
 **After a break-off** run the same plan again. One run is one transaction: it happened as a whole or not at all. A list that is gone already answers the result of the first time.
 
-**Large deletions** go in rounds of up to 200 matches, or fewer with `--limit`. Every round has its own list and its own confirmation, and the script says how many matches are deleted and how many are left. Cloudflare stops a memory that computes for more than 30 seconds at once. The round is rolled back then, and the script looks again with half as many matches.
+**Large deletions** go in rounds of up to 200 matches, or fewer with `--limit`. Every round has its own list, its own confirmation and its own receipt, so keep all the files, and the script says how many matches are deleted and how many are left. Cloudflare stops a memory that computes for more than 30 seconds at once. The round is rolled back then, and the script looks again with half as many matches.
 
 **The files.** The plan, the result and the receipt hold ids, not text. An admin's dry run shows no text at all, only ids, dates and scopes, so the person can look the matches up in their explorer. An admin who selects by words can still tell whether they occur in the memory, and where. To run it as the person, set `RHIZOME_COOKIE` to the cookie header of your own signed-in session instead of `ADMIN_TOKEN` and `--user`; then the terminal shows the texts.
 

@@ -154,6 +154,26 @@ describe("a deletion run", () => {
     expect(ids()).toContain(id);
   });
 
+  it("keeps in small rounds what one large run keeps", async () => {
+    const a = await talk("ALPHA", "The user rides a red bicycle.");
+    await talk("BETA", "The user drinks tea.");
+    // Another agent says it too, so it stays when the conversation goes.
+    now += 1_000;
+    await mo.addNote(code, { scope: "profile", content: "The user rides a red bicycle.", kind: "fact" } as never);
+    await background();
+    const whole = await preview({ agent: "chatgpt" });
+    expect(whole.stays.map((s) => s.id)).toContain(a.note);
+    for (let left = 1; left > 0; ) {
+      const d = (await mo.deletionPreview(person, { agent: "chatgpt" }, "keep", true, 1)) as DryRun;
+      expect(d.targets).toHaveLength(1);
+      expect(d.goes.map((g) => g.id)).not.toContain(a.note);
+      await run(d);
+      left = d.left;
+    }
+    expect(ids()).toContain(a.note);
+    expect((await preview({ agent: "chatgpt" })).targets).toEqual([]);
+  });
+
   it("lists the summary reflection wrote, which goes with any note of its project", async () => {
     await note("The user has a cat.");
     db.prepare("INSERT INTO blocks (scope, label, value, char_limit, updated_at, updated_by) VALUES ('profile', 'summary', 'Has a cat.', 2000, 1, 'system:reflection')").run();

@@ -129,10 +129,10 @@ const save = (name, data) => {
   return file(name);
 };
 
-/** Halves the round after a break-off. False when it is as small as it gets. */
-function smaller() {
-  if (limit === 1) return false;
-  limit = Math.floor(limit / 2);
+/** Halves the round after a break-off, from what it held when that is known. False when it is as small as it gets. */
+function smaller(held = limit) {
+  if (held === 1) return false;
+  limit = Math.floor(held / 2);
   return true;
 }
 
@@ -179,7 +179,13 @@ async function run(plan) {
   for (let i = 0; i < 6 && r.pending.raw + r.pending.vectors > 0; i++) {
     console.log(`  in the background: ${r.pending.raw} raw copies and ${r.pending.vectors} search vectors to go`);
     await new Promise((s) => setTimeout(s, 5_000));
-    r = await call("", body);
+    try {
+      r = await call("", body);
+    } catch (e) {
+      // The list is gone; only the background could not be asked.
+      console.error(`No answer about the background: ${e.message}.`);
+      break;
+    }
   }
   if (r.pending.raw + r.pending.vectors) console.log(`Still being deleted in the background: ${r.pending.raw} raw copies, ${r.pending.vectors} search vectors. Run the same plan again to see where it stands.`);
   const name = `deletion-${plan.hash.slice(0, 12)}`;
@@ -193,6 +199,16 @@ async function run(plan) {
   }
   console.log(r.recoveryEnds ? `Recovery copies of the database reach back to before this until ${r.recoveryEnds}.` : "This instance names no recovery copies. If you keep backups of it, they still hold what was deleted.");
   console.log("Not reached: exports, server logs, and what agents or colleagues were given before. See docs/deletion.md.");
+}
+
+/** Whether a round went through although its answer was lost: then its receipt is there. */
+async function wentThrough(plan) {
+  try {
+    await call(`/${plan.hash}/receipt`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const select = Object.fromEntries(
@@ -218,10 +234,16 @@ try {
       try {
         await run(d.plan);
       } catch (e) {
-        if (!e.brokeOff || !smaller()) throw e;
-        // A round is one transaction: gone as a whole or not at all. The next dry run shows which.
-        console.error(`The round broke off: ${e.message}. Looking again, with at most ${limit} matches.`);
-        continue;
+        // A round is one transaction: gone as a whole or not at all.
+        if (!e.brokeOff) throw e;
+        if (await wentThrough(d.plan)) {
+          console.error(`The answer was lost: ${e.message}. The round went through.`);
+          await run(d.plan);
+        } else {
+          if (!smaller(d.plan.targets.length)) throw e;
+          console.error(`The round broke off: ${e.message}. Looking again, with at most ${limit} matches. If it went through after all, this fetches its result: --plan ${file(`deletion-${d.plan.hash.slice(0, 12)}.plan.json`)}`);
+          continue;
+        }
       }
       done += d.plan.targets.length;
       if (d.left) console.log(`\n${done} of ${done + d.left} matches are deleted.`);
