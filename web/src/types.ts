@@ -369,6 +369,8 @@ export interface DreamChange {
   move?: { from: string; conversations: number };
   undone_at: string | null;
   can_undo: boolean;
+  /** Why a change that was made cannot be taken back any more. */
+  undo_blocked?: string;
   /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */
   state?: "done" | "asked" | "accepted" | "declined" | "expired";
   /** Questions only: why dreaming did not decide this by itself. */

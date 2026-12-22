@@ -163,11 +163,16 @@ export class AtomStore {
     const { registry, version } = batch.registry;
     this.sql.exec("INSERT OR IGNORE INTO atom_registry (version, json, created_at) VALUES (?, ?, ?)", version, registryJson(registry), batch.now);
     const ids = new Map<string, string>();
+    /** Atoms this connection had recorded before, and nobody else had said since. */
+    const alone = new Set<string>();
     const out = batch.atoms.map(({ atom, scope, note, trust }) => {
-      const written = this.writeOne(batch, atom, scope, trust);
+      const written = this.writeOne(batch, atom, scope, alone, trust);
       // Atoms that were there before the pass over older notes stay as they are, so taking its atoms back leaves no trace on them.
       const beside = batch.producer === "backfill" ? this.fromBackfill(written.id) : this.speaksForNote(written.id);
-      if (note !== undefined && (written.outcome !== "same" || beside)) this.link(written.id, note, "source", "server", batch.now);
+      // The same agent recorded these words before it wrote the note: from here on they are one memory. What another one recorded is a source of its own.
+      const mine = !beside && batch.producer === "agent" && alone.has(written.id);
+      if (note !== undefined && mine) this.keepOwnSource(written.id, batch.now);
+      if (note !== undefined && (written.outcome !== "same" || beside || mine)) this.link(written.id, note, "source", "server", batch.now);
       if (atom.ref !== undefined) ids.set(atom.ref, written.id);
       return written;
     });
@@ -180,7 +185,7 @@ export class AtomStore {
     return out;
   }
 
-  private writeOne(b: AtomBatch, a: NormalAtom, scope: string, known?: string): WrittenAtom {
+  private writeOne(b: AtomBatch, a: NormalAtom, scope: string, alone: Set<string>, known?: string): WrittenAtom {
     const { client, now } = b;
     const c = a.core;
     const holder = this.name("person", c.holder, now);
@@ -192,6 +197,7 @@ export class AtomStore {
 
     const repeat = this.sameClaim(scope, c.claim, c.mode, holder.text, occurredAt);
     if (repeat) {
+      if (repeat.client_id === client.id && Number(repeat.confirmations) === 1) alone.add(String(repeat.id));
       if (b.producer !== "backfill") this.confirm(repeat, trust, b, a);
       return { ...ref, id: String(repeat.id), scope, outcome: "same" };
     }
@@ -389,6 +395,12 @@ export class AtomStore {
 
   // -------------------------------------------------------------- atoms of a note
 
+  /** Writes down the conversation an agent recorded an atom from as a source, before a note becomes another: it stays while either is there. */
+  private keepOwnSource(id: string, now: number): void {
+    const own = this.rows("SELECT episode_id FROM atoms WHERE id = ? AND episode_id IS NOT NULL AND prompt IS NULL", id)[0];
+    if (own) this.link(id, String(own.episode_id), "source", "server", now);
+  }
+
   private speaksForNote(id: string): boolean {
     return this.rows(`SELECT 1 AS x FROM atoms a WHERE a.id = ? AND ${forNote("a")}`, id).length > 0;
   }
@@ -475,21 +487,33 @@ export class AtomStore {
   }
 
   /** Forgets the atoms that were written for these notes, before the notes go. */
-  forgetWith(notes: string[]): number {
+  forgetWith(notes: string[], said?: Set<string>): number {
     const own = this.ofNotes(notes);
     if (!own.length) return 0;
     this.sql.exec("DELETE FROM atom_links WHERE rel = 'source' AND src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))", JSON.stringify(own), JSON.stringify(notes));
-    return this.forget(own.filter((id) => !this.sourced(id)));
+    return this.forget(own.filter((id) => !this.sourced(id)), said);
+  }
+
+  /** Forgets the atoms a later pass read from an earlier wording of this note, which goes while the note stays. */
+  forgetWording(note: string, until: number, said?: Set<string>): number {
+    return this.forget(
+      this.rows(
+        "SELECT a.id FROM atoms a JOIN atom_links l ON l.src = a.id AND l.rel = 'source' WHERE l.dst = ? AND a.producer = 'backfill' AND a.recorded_at <= ?",
+        note, until,
+      ).map((r) => String(r.id)),
+      said,
+    );
   }
 
   /**
    * Whether an agent wrote atoms from this conversation: with its transcript, or in the same session. A
    * conversation without a handle counts what its connection wrote within WINDOW_MS of it, as with walls.
-   * The atom of a single `remember` is no set.
+   * The atom of a single `remember` is no set. One that was recorded first and got its note later is.
    */
   brought(episode: { id: string; client: string; at: number }, handles: string[]): boolean {
     return this.rows(
-      `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent' AND NOT ${forNote("a")} AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
+      `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent'
+         AND NOT EXISTS (SELECT 1 FROM atom_links bl JOIN items bn ON bn.id = bl.dst WHERE bl.src = a.id AND bl.rel = 'source' AND bl.set_by = 'server' AND bl.created_at <= a.recorded_at) AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
          OR (a.client_id = ?2 AND (a.session IN (SELECT value FROM json_each(?3)) OR (a.recorded_at BETWEEN ?4 AND ?5 AND (a.session IS NULL OR ?3 = '[]'))))) LIMIT 1`,
       episode.id, episode.client, JSON.stringify(handles), episode.at - WINDOW_MS, episode.at + WINDOW_MS,
     ).length > 0;
@@ -682,6 +706,19 @@ export class AtomStore {
     }
   }
 
+  claims(ids: string[]): string[] {
+    return this.rows("SELECT claim FROM atoms WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)).map((r) => String(r.claim));
+  }
+
+  /** The atoms that say one of these claims, given in their comparison form. */
+  saying(forms: string[]): { id: string; scope: string }[] {
+    if (!forms.length) return [];
+    return this.rows(
+      "SELECT id, scope FROM atoms WHERE scope IN (SELECT DISTINCT scope FROM atoms) AND claim_key IN (SELECT value FROM json_each(?)) ORDER BY seq",
+      JSON.stringify(forms.map(claimKey)),
+    ).map((r) => ({ id: String(r.id), scope: String(r.scope) }));
+  }
+
   scopeOf(id: string): string | null {
     const row = this.rows("SELECT scope FROM atoms WHERE id = ?", id)[0];
     return row ? String(row.scope) : null;
@@ -728,10 +765,11 @@ export class AtomStore {
   /**
    * Deletes atoms with everything that holds their words: values, vectors, links, and the names,
    * contexts and cores nothing else uses. What an atom had replaced becomes current again, or
-   * moves on to the atom that replaced it. Returns how many atoms went.
+   * moves on to the atom that replaced it. Returns how many atoms went, and adds their claims to `said`.
    */
-  forget(ids: string[]): number {
+  forget(ids: string[], said?: Set<string>): number {
     let deleted = 0;
+    for (const c of said ? this.claims(ids) : []) said!.add(c);
     const names = new Set<number>();
     const cores = new Set<string>();
     const contexts = new Set<number>();

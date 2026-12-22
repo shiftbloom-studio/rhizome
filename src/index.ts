@@ -667,6 +667,14 @@ mem.get("/items/:id/receipt", async (c) => {
   return c.json(res.receipt);
 });
 
+// Merged notes that have no conversation of their own any more (src/forget.ts), as ids. Read only.
+mem.get("/forget/leftovers", async (c) => {
+  const client = c.get("client");
+  if (!readsEverything(client)) throw new HttpError(403, "leftovers need read access to every scope (profile, project:*, agent:*)");
+  const left = await memory(c).forgetLeftovers(client);
+  return c.json({ counts: { merged: left.merged.length, current: left.current.length, unknown: left.unknown.length }, ...left });
+});
+
 mem.get("/export", async (c) => {
   const client = c.get("client");
   if (!client.grants.read.includes("project:*") || !can(client, "read", "profile")) {
