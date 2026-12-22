@@ -17,7 +17,7 @@ export interface PaperNote {
   tEvent: string;
   status: string;
   author: { name: string } | null;
-  saidBy: "user" | "file" | "agent" | null;
+  saidBy: "user" | "file" | "website" | "agent" | null;
   supersededBy: string | null;
   validFrom: string | null;
   validTo: string | null;
@@ -175,6 +175,7 @@ export function whoSaid(n: PaperNote, owner: string): string {
   if (n.saidBy === "user") return `${owner} typed it`;
   const confirmed = n.trust === "user_confirmed" ? `, ${owner} confirmed it` : "";
   if (n.saidBy === "file") return `from a file ${owner} brought in${confirmed}`;
+  if (n.saidBy === "website") return `${owner} kept it from a website${confirmed}`;
   if (n.trust === "user_explicit") return `${owner}'s words, reported by ${n.agent}`;
   if (confirmed) return `${n.agent} noted it${confirmed}`;
   return n.trust === "tool" ? `${n.agent} took it from a tool` : `${n.agent} concluded it, not confirmed`;

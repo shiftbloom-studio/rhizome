@@ -23,7 +23,7 @@ needs every note. Code: `src/map.ts`; schema: migration 18 in `src/schema.ts`.
 
 | Endpoint | Answer |
 | --- | --- |
-| `GET /ui/api/map?scopes=a,b` | `{ cells }`: every non-empty cell with notes, states, sources, kinds, `said` (typed by the person, from their folder, reported by an agent), ages (this calendar month / the five before / the six before those / older), time range, top names, site |
+| `GET /ui/api/map?scopes=a,b` | `{ cells }`: every non-empty cell with notes, states, sources, kinds, `said` (typed by the person, from their folder, kept from a website, reported by an agent), ages (this calendar month / the five before / the six before those / older), time range, top names, site |
 | `GET /ui/api/map/notes?cell=&cursor=&limit=` | one page (max 500) of a topic's or building's notes, newest first, and `next` |
 | `GET /ui/api/map/district?scope=&limit=` | a scope's own notes as a graph with their links: contradicting notes first, then the newest of every topic in proportion to its size (default 1,200, max 2,000) |
 | `GET /ui/api/map/nodes?ids=a,b` | single notes (max 100) with the topic they stand on, to show a search hit that is not loaded |

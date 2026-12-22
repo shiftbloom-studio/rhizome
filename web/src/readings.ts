@@ -14,7 +14,7 @@ export type ReadingId = "glance" | "source" | "said" | "author" | "kind" | "age"
 export const READINGS: { id: ReadingId; name: string; says: string }[] = [
   { id: "glance", name: "at a glance", says: "Ordinary memories stay pale. New ones are red, ones that contradict another are amber, replaced and old ones grey. Conversations and entities stay off the map." },
   { id: "source", name: "source", says: "Colour shows where a memory comes from: what you said, what you confirmed, what an agent concluded." },
-  { id: "said", name: "typed or reported", says: "Colour shows whose hand a memory is in: what you typed here yourself, and what an agent reported. What an agent files as your words is still its report." },
+  { id: "said", name: "typed or reported", says: "Colour shows whose hand a memory is in: what you typed here yourself, what you kept from a website, and what an agent reported. What an agent files as your words is still its report." },
   { id: "author", name: "author", says: "Colour shows which agent wrote a memory or held a conversation." },
   { id: "kind", name: "kind", says: "Colour shows what a memory is: a decision, a preference, a fact, something learned." },
   { id: "age", name: "age", says: "Colour shows how old a memory is. Fresh ones are bright." },
@@ -51,12 +51,13 @@ const SOURCE: Class[] = [
   { key: "user_explicit", label: "you said it", color: TRUST_COLOR.user_explicit!, shape: "leaf" },
   { key: "user_confirmed", label: "you confirmed it", color: TRUST_COLOR.user_confirmed!, shape: "leaf" },
   { key: "agent_inference", label: "an agent concluded it", color: TRUST_COLOR.agent_inference!, shape: "leaf" },
-  { key: "tool", label: "from a tool", color: TRUST_COLOR.tool!, shape: "leaf" },
+  { key: "tool", label: "from a tool or a website", color: TRUST_COLOR.tool!, shape: "leaf" },
 ];
 
 const SAID: Class[] = [
   { key: "said-user", label: "you typed it", color: "#C81040", shape: "leaf" },
   { key: "said-file", label: "from a folder you brought in", color: "#6E2A3F", shape: "leaf" },
+  { key: "said-website", label: "you kept it from a website", color: "#B9826A", shape: "leaf" },
   { key: "said-agent", label: "an agent reported it", color: "#FFB3C6", shape: "leaf" },
 ];
 

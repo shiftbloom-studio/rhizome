@@ -293,14 +293,15 @@ explorer.get("/items/:id/receipt.html", async (c) => {
 
 explorer.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown; reasons?: unknown };
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown; reasons?: unknown; quoted?: unknown };
   const content = typeof b.content === "string" ? b.content.trim() : "";
   if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
   const scope = typeof b.scope === "string" && isValidScope(b.scope) ? b.scope : "profile";
   const kinds = ["preference", "decision", "fact", "learning", "note"] as const;
   const kind = kinds.find((k) => k === b.kind) ?? "note";
   if (b.reasons !== undefined && !isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
-  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, trust: "user_explicit", ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
+  // Text marked on a website (web/src/marked.ts) is not the person's word until they confirm it: agents must not follow what it says.
+  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, ...(b.quoted === true ? { trust: "tool", website: true } : { trust: "user_explicit" }), ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
 });
 
 explorer.get("/blocks", async (c) => {

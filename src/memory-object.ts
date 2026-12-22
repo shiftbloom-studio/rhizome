@@ -44,7 +44,7 @@ import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrect
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, isOwner, readsEverything, readsProjects } from "./scopes";
-import { byCodeUnit, chunk, estimateTokens, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
+import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { FOREIGN_FILE, parseFolderFile } from "./importers";
 import { logReads, pruneTouches } from "./touches";
@@ -209,6 +209,8 @@ export interface NoteInput {
   content: string;
   kind?: NoteKind;
   trust?: Trust;
+  /** Text the person marked on a website and kept, set by the explorer (web/src/Keep.tsx). */
+  website?: boolean;
   model?: string;
   tEvent?: number;
   /** Set for notes an agent writes from a conversation (MCP remember), see walls rule 3. */
@@ -503,11 +505,6 @@ const DAY_MS = 86_400_000;
 const RECALLABLE = "('active', 'disputed')";
 /** Notes one call of "Take back" deletes from an import. */
 const TAKE_BACK_BATCH = 500;
-/**
- * Notes (items i) from an imported mail or document. Whoever wrote them did not write to rhizome, so they
- * are not put before a model together with the person's own notes: not in dreaming, nor when a conversation is read.
- */
-const FOREIGN_IMPORT = "(i.origin = 'import' AND i.trust = 'tool')";
 /**
  * Notes that may shape what agents are told unasked. Text marked `tool` comes from tool output, files or
  * other people, and a summary shows no trust level, so neither such a note nor a rollup of one goes in.
@@ -1531,6 +1528,8 @@ export class MemoryObject extends DurableObject<Env> {
   private noteAtom(client: Client, note: string, input: NoteInput, registry: LoadedRegistry, now: number): string[] {
     // Written by somebody else than the holder of this memory: "the user" of an atom is always the holder.
     if (input.author && input.author.id !== client.userId) return [];
+    // A passage from a website is text, not a claim, like an imported document. Once confirmed it gets its atom (atom-backfill.ts).
+    if (input.website) return [];
     const trust = input.trust ?? "agent_inference";
     const made = atomOfNote(
       { content: input.content, kind: input.kind ?? "note", theirs: trust === "user_explicit", at: input.tEvent ?? now, ...(input.scope.startsWith("project:") ? { project: input.scope.slice(8) } : {}) },
@@ -1558,7 +1557,7 @@ export class MemoryObject extends DurableObject<Env> {
        VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
       client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
-      client.agent === "web" ? "user" : "agent",
+      input.website ? "website" : client.agent === "web" ? "user" : "agent",
       importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
       now, author?.id ?? null,
     );
@@ -1814,7 +1813,7 @@ export class MemoryObject extends DurableObject<Env> {
         const { date, notes } = parsed[i]!;
         const at = date ?? now;
         // Mail is mostly somebody else's words, and so are many documents, which can also hold text nobody
-        // sees on the page. Such notes never outrank what the person said, and OWN_WORDS and FOREIGN_IMPORT
+        // sees on the page. Such notes never outrank what the person said, and OWN_WORDS and FOREIGN
         // keep them out of what agents are told unasked. The person can confirm a note.
         const trust: Trust = FOREIGN_FILE.test(f.path) ? "tool" : "user_confirmed";
         const ids: string[] = [];
@@ -5778,7 +5777,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
       this.nextDreamPass(s);
@@ -6005,14 +6004,14 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without
-   * imported mail and documents. `rollups`: only the active rollups of dreaming.
+   * unconfirmed text of others (FOREIGN). `rollups`: only the active rollups of dreaming.
    */
   private candidates(scopes: string[], excludeIds: string[] = [], foreign = true, rollups = false) {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
-           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN_IMPORT}`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
+           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN}`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
          ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         JSON.stringify(scopes),
@@ -6489,7 +6488,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async relatedToEpisode(scope: string, messages: { role: string; content: string }[], body: string) {
     const scopes = [...new Set([scope, "profile"])];
-    // An imported mail or document is not shown to the model that reads the conversation: a fact that
+    // An imported mail or document, or a passage from a website, is not shown to the model that reads the conversation: a fact that
     // repeats a line of it must not give all of it the person's trust, or replace it.
     const pool = this.candidates(scopes, [], false);
     if (pool.length === 0) return [];
@@ -7564,7 +7563,7 @@ export class MemoryObject extends DurableObject<Env> {
     const behind = this.sql
       .exec(
         `SELECT i.id FROM items i, (SELECT json_extract(value, '$.at') AS at, json_extract(value, '$.id') AS cur, value AS st FROM meta WHERE key = 'dream_state') s
-         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND NOT ${FOREIGN_IMPORT}
+         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND NOT ${FOREIGN}
            AND (i.created_at < s.at OR (i.created_at = s.at AND i.rowid <= COALESCE((SELECT rowid FROM items WHERE id = s.cur), -1)))
            AND i.id NOT IN (SELECT value FROM json_each(s.st, '$.visited'))`,
         JSON.stringify(ids),
@@ -7645,7 +7644,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
@@ -7806,7 +7805,7 @@ export class MemoryObject extends DurableObject<Env> {
         let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
             `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
+             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
              ORDER BY i.created_at, i.rowid LIMIT 1`,
@@ -8021,7 +8020,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
+         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.embeddingModel,
         id,
@@ -8041,7 +8040,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
-         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
          ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
                   COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
@@ -8058,7 +8057,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN_IMPORT} ORDER BY i.importance DESC LIMIT ?`,
+         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN} ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         scope,
         MAX_CANDIDATES,
@@ -9704,14 +9703,15 @@ function toLoop(r: Row) {
 
 /**
  * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
- * from a folder the person brought in there, `agent` reported it. Only the explorer's own sign-in
+ * from a folder the person brought in there, `website` is text they marked on a website and kept,
+ * `agent` reported it. Only the explorer's own sign-in
  * counts for the person: what an agent files as said by them (trust user_explicit) is still the
  * agent's report, and so is a note of a connector that calls itself "web".
  */
-export type SaidBy = "user" | "file" | "agent";
+export type SaidBy = "user" | "file" | "website" | "agent";
 export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
   if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
-  return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
+  return r.origin === "import" ? "file" : r.origin === "user" || r.origin === "website" ? r.origin : "agent";
 }
 
 function toItem(r: Row, author: Author | null): MemoryItem {

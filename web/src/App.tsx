@@ -25,6 +25,7 @@ import { Sharing } from "./Sharing";
 import { ClaimCounts, type Counted } from "./ClaimCounts";
 import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
+import { KeepBookmark } from "./Keep";
 import { FirstVisit, isBlank } from "./FirstVisit";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
@@ -849,6 +850,7 @@ export function App() {
         {me.orders && <Orders open={ruling && !covered} onToggle={toggleRules} />}
         <Connections onNotice={setNotice} />
         <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
+        <KeepBookmark onNotice={setNotice} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 

@@ -106,7 +106,7 @@ const CORE: Field[] = [
   {
     // Never taken from a writer: what an agent files as the person's words is still its report (see said_by_user).
     key: "said_by", pack: "core", type: "enum", filledBy: "server",
-    values: values({ user: "The person typed it.", file: "From a file the person brought in.", agent: "An agent reported it." }),
+    values: values({ user: "The person typed it.", file: "From a file the person brought in.", website: "Text the person marked on a website and kept.", agent: "An agent reported it." }),
     description: "Whose hand it is in.",
   },
   {

@@ -349,12 +349,16 @@ describe("dreaming in the MemoryObject", () => {
     expect(recallText(found)).toMatch(/ · tool · [^\n]*Ann and Bob in the garden\.\n {4}- \[x\]/);
   });
 
-  it("does not read imported mail and documents, and leaves them out of the summary", async () => {
+  it("does not read imported mail, documents and text kept from websites, and leaves them out of the summary", async () => {
     make();
     digestInputs = [];
     dreamInputs = [];
     const files = ["mail.eml", "letter.pdf", "letter.docx"].map((path, i) => ({ path, content: `\nThe user attended the wedding of Ann and Bob number ${i} in the garden.\n`, modified: day("2023-04-01") }));
     expect(await mo.importFiles(claude, { scope: "profile", name: "letters", files })).toMatchObject({ added: 3 });
+    const kept = await mo.addNote(claude, { scope: "profile", content: "The user attended the wedding of Ann and Bob, says a website, in the garden.", trust: "tool", website: true, tEvent: day("2023-04-02") });
+    // An origin nobody has named as the memory's own is kept out as well.
+    const later = await mo.addNote(claude, { scope: "profile", content: "The user attended the wedding of Ann and Bob, says a feed, in the garden.", trust: "tool", tEvent: day("2023-04-02") });
+    db.prepare("UPDATE items SET origin = 'feed' WHERE id = ?").run(later.id);
     await add("The user attended the wedding of Emily and Sarah in the garden.", "2023-06-03");
     await add("The user attended the wedding of cousin Jenna in the garden.", "2023-10-14");
     await add("The user works as a nurse at the hospital in town.", "2023-01-10");
@@ -365,7 +369,16 @@ describe("dreaming in the MemoryObject", () => {
     expect(digestInputs.length).toBeGreaterThan(0);
     expect([...dreamInputs, ...digestInputs, mo.context(claude, ["profile"]).text].join("\n")).not.toContain("Ann and Bob");
     const found = await mo.recall(claude, { query: "wedding of Ann and Bob", scopes: ["profile"] });
-    expect(found.items.filter((i) => i.content.includes("Ann and Bob")).map((i) => i.trust)).toEqual(["tool", "tool", "tool"]);
+    expect(found.items.filter((i) => i.content.includes("Ann and Bob")).map((i) => i.trust)).toEqual(Array(5).fill("tool"));
+    // Confirmed, it takes part like the person's own notes.
+    dreamInputs = [];
+    await mo.confirm(claude, kept.id);
+    await add("The user attended the wedding of Tom and Ana in the garden.", "2023-10-20");
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-02"));
+    await settle();
+    expect(dreamInputs.join("\n")).toContain("says a website");
+    expect(dreamInputs.join("\n")).not.toContain("says a feed");
   });
 
   it("walks all notes after a replayed reflection: merges, replaces, rolls up, audits", async () => {
