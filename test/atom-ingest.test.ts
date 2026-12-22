@@ -121,6 +121,13 @@ describe("record", () => {
     expect(count("atoms")).toBe(1);
   });
 
+  it("keeps an agent's reason the agent's when the person says the claim later", async () => {
+    const claim = { claim: "The user moved the shop's deploys to Friday.", mode: "decision", holder: "user" };
+    await record({ atoms: [{ ...claim, rationale: "Mondays carry more risk" }] });
+    expect((await record({ atoms: [{ ...claim, said_by_user: true }] })).atoms[0]).toMatchObject({ outcome: "same" });
+    expect(all("SELECT trust FROM atoms").map((a) => a.trust)).toEqual(["agent_inference"]);
+  });
+
   it("writes only where the connection may, and links only to what it may read", async () => {
     const other: Client = { ...client, id: "c2", agent: "other", name: "Other", grants: { read: ["profile"], write: ["profile"] } };
     const [hidden] = (await record({ project: "site", atoms: [{ claim: "Internal.", mode: "fact" }] })).atoms;
