@@ -123,11 +123,22 @@ describe("record", () => {
 
   it("gives a claim the person repeats their trust, and the reason in it stays an agent's", async () => {
     const claim = { claim: "The user prefers deploys on Friday.", mode: "preference", holder: "user", frame: { subject: "user", predicate: "prefers", object: "Friday deploys" }, valence: 1 };
-    const [first] = (await record({ atoms: [{ ...claim, rationale: "Mondays carry more risk" }] })).atoms;
+    const saved = async (atom: object, sessionId: string, text: string) => (await mo.recordAtoms(client, { atoms: [atom], scope: "profile", sessionId, transcript: { text } })) as { atoms: { id: string }[]; episode: string };
+    const [first] = (await saved({ ...claim, rationale: "Mondays carry more risk" }, "s1", "assistant: Friday, Mondays carry more risk")).atoms;
     expect((await record({ atoms: [{ ...claim, said_by_user: true }] })).atoms[0]).toMatchObject({ id: first!.id, outcome: "same" });
     expect(all("SELECT trust FROM atoms").map((a) => a.trust)).toEqual(["user_explicit"]);
     const { items } = await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] });
     expect(items[0]?.content).toContain("why, says an agent: Mondays carry more risk");
+    // Their own reason takes the place, and the agent's stays beside it.
+    const { episode } = await saved({ ...claim, rationale: "Mondays are too busy", said_by_user: true }, "s2", "user: Fridays, Mondays are too busy");
+    expect((await mo.recall(client, { query: "deploys on Friday", scopes: ["profile"] })).items.map((i) => i.content).join()).toContain("why: Mondays are too busy");
+    const reasons = () => all("SELECT field, text FROM atom_values WHERE field LIKE '%rationale' OR field = 'reasons_by' ORDER BY field").map((v) => `${v.field}: ${v.text}`);
+    expect(reasons()).toEqual(["agent_rationale: Mondays carry more risk", "rationale: Mondays are too busy"]);
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
+    // It goes with the conversation they said it in.
+    await mo.forget(client, episode);
+    expect(reasons()).toEqual(["rationale: Mondays carry more risk", "reasons_by: agent"]);
+    expect((await mo.chainVerify(web)).problems).toEqual([]);
     // What an agent concludes later does not replace what the person confirmed.
     now += 86_400_000;
     const guess = { ...claim, claim: "The user avoids deploys on Friday.", valence: -1 };

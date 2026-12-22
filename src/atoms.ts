@@ -217,6 +217,8 @@ export const DEFAULT_REGISTRY: Registry = {
 };
 
 /** Relations between atoms. `source` points at the note or episode an atom was taken from. */
+/** Fields that give reasons in free text. In the person's name they hold the person's words or nothing. */
+export const REASONS = ["rationale", "alternatives", "blocked_by", "root_cause"];
 export const RELATIONS = ["because", "supports", "led_to", "part_of", "refines", "contradicts", "same_as", "blocked_by", "source"] as const;
 export type Relation = (typeof RELATIONS)[number];
 
