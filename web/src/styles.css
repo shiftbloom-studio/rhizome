@@ -145,17 +145,19 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 :is(.journal, .detail) .answer .btn:not(.ghost) { background: var(--root); border: 0; }
 :is(.journal, .detail) .revise { display: grid; gap: 8px; }
 .detail .revise { margin: 10px 0 16px; }
-/* A colleague's words: larger than what rhizome says around them, and in quotation marks, never like a note. */
-.colleague blockquote { margin: 0; font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
-.colleague blockquote::before { content: "“"; }
-.colleague blockquote::after { content: "”"; }
-.colleague .said { margin: 0; display: grid; gap: 4px; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.colleague .link { font: 12px var(--sans); color: var(--root); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; width: auto; }
-.colleague .revise { margin: 0; }
-.colleague .small { margin: 0; }
 .decision { margin: 0 0 18px; }
 .decision .asks { margin-bottom: 14px; }
 .detail .asks article > button { width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fbf8f6; cursor: pointer; display: grid; gap: 4px; font-size: 14px; }
+.claim-counts, .claim-counts-says { margin-top: 12px; }
+.claim-counts select { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: #fff; font-size: 14px; }
+.claim-counts select + p { margin: 6px 0 10px; }
+.claim-counts h3 { margin: 14px 0 6px; }
+.claim-places { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.claim-places > li { border-top: 1px solid var(--line); }
+.claim-places > li > button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: baseline; text-align: left; border: 0; background: transparent; padding: 7px 0; cursor: pointer; overflow-wrap: anywhere; }
+.claim-places > li > button:hover { color: var(--root); }
+.claim-places :is(button, select):focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
+.claim-places .neighbours { margin-bottom: 10px; }
 .reasons { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
 .reasons li { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
 .reason { text-align: left; border: 0; background: var(--panel); border-radius: 10px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; font-size: 13px; }

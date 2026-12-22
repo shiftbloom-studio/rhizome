@@ -51,8 +51,8 @@ const call = async (path: string, headers: Record<string, string>, body?: unknow
   const r = await fetch(base + path, { method, headers: { "content-type": "application/json", ...headers }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: (await r.json().catch(() => null)) as any };
 };
-const as = (who: string, path: string, body?: unknown) =>
-  call(`/ui/api${path}`, { "remote-email": `${who}@example.com`, "x-rhizome-proxy-secret": SECRET, "x-rhizome": "1" }, body);
+const as = (who: string, path: string, body?: unknown, method?: string) =>
+  call(`/ui/api${path}`, { "remote-email": `${who}@example.com`, "x-rhizome-proxy-secret": SECRET, "x-rhizome": "1" }, body, method);
 
 beforeAll(async () => {
   execFileSync(process.execPath, ["scripts/build-node.mjs"], { cwd: ROOT, stdio: "ignore" });
@@ -93,22 +93,21 @@ it("opens one project to a second person, nothing else, and closes it on the dat
   const found = await as("ben", `/shared/${id}/search`, { query: "invoices" });
   expect(found.body.notes.map((n: { id: string }) => n.id)).toEqual([invoice]);
   expect((await as("cem", `/shared/${id}`)).status).toBe(404);
-  // The walk: Ben asks, Ana answers, and Ben finds the answer after a restart.
-  const asked = await as("ben", `/shared/${id}/walk/questions`, { id: invoice, question: "Also in January?" });
-  expect(asked.body.counts).toMatchObject({ handedOver: 1, takenIn: 0, open: 1, asked: 1 });
-  expect((await as("ana", "/shares/walks")).body.questions).toMatchObject([{ from: "ben", question: "Also in January?", note: invoice, open: true }]);
-  expect((await as("ana", `/shares/questions/${asked.body.question.id}/answer`, { answer: "Yes, on the 2nd." })).status).toBe(200);
+  // The walk: Ben marks the note, Ana sees the count, and both are still there after a restart.
+  const mark = () => as("ben", `/shared/${id}/walk/mark`, { id: invoice, mark: "read" }, "PUT");
+  expect((await mark()).body).toEqual({ counts: { handedOver: 1, takenIn: 1, open: 0, skipped: 0 }, stop: { id: invoice, state: "read" } });
+  expect((await as("ana", "/shares/walks")).body.counts[id]).toMatchObject({ takenIn: 1, open: 0 });
   // Without the proxy's secret the name in the header counts for nothing.
   expect((await call(`/ui/api/shared/${id}`, { "remote-email": "ben@example.com", "x-rhizome": "1" })).status).not.toBe(200);
 
   await stop();
   await start();
   expect((await as("ben", `/shared/${id}`)).status).toBe(200);
-  expect((await as("ben", `/shared/${id}/walk`)).body).toMatchObject({ stops: [{ id: invoice, state: "answered" }], questions: [{ answer: "Yes, on the 2nd." }] });
+  expect((await as("ben", `/shared/${id}/walk`)).body).toMatchObject({ stops: [{ id: invoice, state: "read" }], counts: { takenIn: 1 } });
   expect(Date.now()).toBeLessThan(until);
   await new Promise((r) => setTimeout(r, until - Date.now() + 5));
   expect((await as("ben", `/shared/${id}`)).status).toBe(404);
-  expect((await as("ben", `/shared/${id}/walk/questions`, { id: invoice, question: "Too late?" })).status).toBe(404);
+  expect((await mark()).status).toBe(404);
   expect((await as("ben", "/shares")).body.received).toEqual([]);
   expect((await as("ana", "/shares")).body.given[0].reads[0].reads).toBeGreaterThanOrEqual(3);
 }, 30_000);

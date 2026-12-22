@@ -137,7 +137,7 @@ export function Sharing({ scopes, onOpenNote }: { scopes: string[]; onOpenNote: 
                   {received.map((r) => (
                     <li key={r.id} className="theirs">
                       <p className="share-what"><strong>{scopeLabel(r.scope)}</strong> from {r.holder.name}</p>
-                      <p className="muted">You can read it and ask about it until {longDay(r.until)}.</p>
+                      <p className="muted">You can read it until {longDay(r.until)}.</p>
                       <div className="share-actions">
                         <a className="btn" href={sharedHash(r.id)}>Open {r.holder.name}'s project</a>
                       </div>
@@ -150,7 +150,7 @@ export function Sharing({ scopes, onOpenNote }: { scopes: string[]; onOpenNote: 
               <section>
                 {(received.length > 0 || running.length > 0) && <h3>Opened by you</h3>}
                 {running.length === 0 ? (
-                  <p>None of your projects is open to anybody. Before a holiday, for example, you can let one colleague read one project until a date and ask you about it. They cannot change your notes.</p>
+                  <p>None of your projects is open to anybody. Before a holiday, for example, you can let one colleague read one project until a date. They cannot change your notes.</p>
                 ) : (
                   <ul className="shares">{running.map((g) => <Share key={g.id} g={g} walk={walks[g.id]} busy={busy} onEnd={() => void end(g)} onChanged={(text) => { setStatus({ text }); void load(); }} onError={(e) => setStatus({ text: say(e), bad: true })} />)}</ul>
                 )}
@@ -291,7 +291,7 @@ function Review({ person, preview, until, busy, onOpen, onBack, onNote, onError 
             {kept.held > 0 && <li>{plural(kept.held, "note", "notes")} in this project that may belong in your profile</li>}
             {kept.archived > 0 && <li>{plural(kept.archived, "archived note", "archived notes")} of this project</li>}
           </ul>
-          <p>{name} can mark notes as read and ask you about them. They cannot change, add or delete a note, and {name}'s agents get nothing from it. What {name} reads, they can copy.</p>
+          <p>{name} can mark notes as read. They cannot change, add or delete a note, and {name}'s agents get nothing from it. What {name} reads, they can copy.</p>
         </section>
       </div>
       <div className="share-actions">
@@ -342,7 +342,7 @@ function Share({ g, walk, busy, onEnd, onChanged, onError }: { g: Given; walk?: 
               : g.endedBy ? `${ENDED[g.endedBy]} on ${shortDay(g.endedAt!)}.` : `Closed by itself on ${shortDay(g.until)}.`}
           </p>
           <p>{read}</p>
-          {onEnd && walk && days > 0 && walk.handedOver > 0 && <WalkSum counts={walk} holder="your" reader={name} />}
+          {onEnd && walk && days > 0 && walk.handedOver > 0 && <WalkSum counts={walk} reader={name} />}
         </div>
         {onEnd && <button className="btn danger" onClick={onEnd} disabled={busy} aria-label={`End access to ${scopeLabel(g.scope)} for ${name}`}>End access</button>}
       </div>

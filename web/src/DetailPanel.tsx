@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT
-import { type ColleagueActs, ColleagueCard } from "./ColleagueQuestions";
-import type { ColleagueQuestion } from "./sharing";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { AtomCard } from "./AtomCard";
@@ -37,7 +35,7 @@ function saidBy(item: MemoryItem): string {
 
 const date = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export function DetailPanel({ id, past, colleagues, acts, onClose, onSelect, onChanged }: { id: string; past: Moment | null; /** What colleagues asked about any note. */ colleagues: ColleagueQuestion[]; acts: ColleagueActs; onClose: () => void; onSelect: (id: string) => void; onChanged: (msg: string) => void }) {
+export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: string; past: Moment | null; onClose: () => void; onSelect: (id: string) => void; onChanged: (msg: string) => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmForget, setConfirmForget] = useState(false);
@@ -134,12 +132,6 @@ export function DetailPanel({ id, past, colleagues, acts, onClose, onSelect, onC
             </p>
           )}
           {isDecision && <DecisionCard detail={detail} onSelect={onSelect} onReload={reload} onAnswer={(seq, content) => void answer(seq, content)} onError={(m) => failed(new Error(m))} />}
-          {colleagues.some((q) => q.note === id) && (
-            <div className="asks">
-              <h4 className="label">asked by colleagues</h4>
-              {colleagues.filter((q) => q.note === id).map((q) => <ColleagueCard key={q.id} q={q} note={false} {...acts} />)}
-            </div>
-          )}
           <dl className="facts">
             <dt>source</dt>
             <dd><i className="dot" style={{ background: TRUST_COLOR[detail.item.trust] }} />{TRUST_LABEL[detail.item.trust] ?? detail.item.trust}</dd>

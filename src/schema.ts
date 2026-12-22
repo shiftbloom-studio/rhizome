@@ -1034,11 +1034,8 @@ export const MIGRATIONS: string[] = [
     INSERT INTO chain_pending (key) VALUES ('atom:' || old.id);
   END;
   `,
-  // 28: the handover walk (src/walk.ts, docs/sharing.md): what a colleague marked in a project that is open to
-  // them, and what they asked. A guest writes these two tables and nothing else. They stand apart from the notes,
-  // so that no recall, summary or dreaming can take a guest's words for the person's. A forgotten note
-  // takes its marks and questions along: a question may quote it, and so may an answer that was given on a later
-  // version than the one asked about (`answered_on`).
+  // 28: the handover walk (src/walk.ts, docs/sharing.md): which notes a colleague marked as read or skipped in a
+  // project that is open to them. A guest writes this table and nothing else. A forgotten note takes its marks along.
   `
   CREATE TABLE walk_marks (
     share   TEXT NOT NULL,
@@ -1048,23 +1045,8 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (share, item_id)
   ) WITHOUT ROWID;
   CREATE INDEX walk_marks_item ON walk_marks (item_id);
-  CREATE TABLE walk_questions (
-    id          TEXT PRIMARY KEY,
-    share       TEXT NOT NULL,
-    guest       TEXT NOT NULL,
-    item_id     TEXT NOT NULL,
-    question    TEXT NOT NULL,
-    asked_at    INTEGER NOT NULL,
-    answer      TEXT,
-    answered_at INTEGER,
-    answered_on TEXT
-  );
-  CREATE INDEX walk_questions_share ON walk_questions (share, asked_at);
-  CREATE INDEX walk_questions_item ON walk_questions (item_id);
-  CREATE INDEX walk_questions_answered ON walk_questions (answered_on);
   CREATE TRIGGER walk_forget AFTER DELETE ON items BEGIN
     DELETE FROM walk_marks WHERE item_id = old.id;
-    DELETE FROM walk_questions WHERE item_id = old.id OR answered_on = old.id;
   END;
   `,
 ];

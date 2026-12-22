@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Shares: a person opens one project of their memory to one named colleague until a date, to read and, in the
-// handover walk, to mark notes as read and ask about them (src/walk.ts, docs/sharing.md). This is the control-database half. The holder's memory keeps a guest list of its
+// handover walk, to mark notes as read or skipped (src/walk.ts, docs/sharing.md). This is the control-database half. The holder's memory keeps a guest list of its
 // own (MemoryObject.openShare), and a read needs both: a row written straight into this database opens
 // nothing, and neither does an entry left behind in a memory. The earlier of the two end dates counts.
 //
@@ -13,7 +13,7 @@ import { applyFlags } from "./flags";
 import type { GuestPass, GuestRequest } from "./guest";
 import { newId } from "./ids";
 import type { Client } from "./scopes";
-import { cleanWords, MAX_ANSWER, type AskedOfHolder, type GuestWrite, type WalkCounts, type Written } from "./walk";
+import type { GuestWrite, WalkCounts, Written } from "./walk";
 import { isWallableScope } from "./walls";
 
 /** A share ends at most this far ahead, also when it is extended. */
@@ -43,10 +43,8 @@ interface ShareMemory {
   changeShare(client: Client, share: string, endsAt: number): Promise<boolean>;
   endShare(holder: string, share: string, by: string): Promise<boolean>;
   guestRead(pass: GuestPass, req: GuestRequest): Promise<Record<string, unknown> | null>;
-  guestWrite(pass: GuestPass, req: GuestWrite): Promise<Written | { refused: string } | null>;
-  walks(client: Client): Promise<{ counts: Record<string, WalkCounts>; questions: (AskedOfHolder & { open: boolean })[] }>;
-  answerColleague(client: Client, id: string, answer: string): Promise<boolean>;
-  removeQuestion(client: Client, id: string): Promise<boolean>;
+  guestWrite(pass: GuestPass, req: GuestWrite): Promise<Written | null>;
+  walks(client: Client): Promise<Record<string, WalkCounts>>;
   sharePreview(client: Client, scope: string, cursor?: string): Promise<Record<string, unknown> | null>;
   shareActivity(client: Client, share: string): Promise<Record<string, unknown>[]>;
   shareReads(client: Client, shares: string[]): Promise<Record<string, { day: string; reads: number; last: string }[]>>;
@@ -230,35 +228,15 @@ export async function readShare(env: Env, reader: string, id: string, req: Guest
   return { ...res, id: s.id, holder: { name: s.holder_name }, purpose: s.purpose, ...dates(s) };
 }
 
-/** A mark or a question of the handover walk, from the colleague the share names and nobody else. The memory checks it all again. */
+/** A mark of the handover walk, from the colleague the share names and nobody else. The memory checks it all again. */
 export async function writeToShare(env: Env, writer: string, id: string, req: GuestWrite): Promise<Written | null> {
   const s = await standing(env, writer, id);
   if (!s || s.guest_id !== writer) return null;
-  const res = await memory(env, s.holder_id).guestWrite({ share: s.id, holder: s.holder_id, reader: writer, scope: s.scope }, req);
-  if (res && "refused" in res) throw new ShareError(409, res.refused);
-  return res;
+  return memory(env, s.holder_id).guestWrite({ share: s.id, holder: s.holder_id, reader: writer, scope: s.scope }, req);
 }
 
-/** For the holder: how far each handover is, and what colleagues asked, each with the name of who asked. */
-export async function listWalks(env: Env, client: Client) {
-  const { counts, questions } = await memory(env, client.userId).walks(client);
-  const guests = [...new Set(questions.map((q) => q.guest))];
-  const names = guests.length
-    ? await env.CONTROL_DB.prepare("SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(guests)).all<{ id: string; name: string }>()
-    : { results: [] };
-  const name = new Map(names.results.map((u) => [u.id, u.name]));
-  return { counts, questions: questions.map(({ guest, ...q }) => ({ ...q, from: name.get(guest) ?? null })) };
-}
-
-export async function answerQuestion(env: Env, client: Client, id: string, answer: unknown): Promise<void> {
-  const text = cleanWords(answer, MAX_ANSWER);
-  if (text === null) throw new ShareError(400, `an answer needs 1 to ${MAX_ANSWER} characters`);
-  if (!(await memory(env, client.userId).answerColleague(client, id, text))) throw new ShareError(409, "this question is gone or answered, or your colleague can no longer read the answer");
-}
-
-export async function removeQuestion(env: Env, client: Client, id: string): Promise<void> {
-  if (!(await memory(env, client.userId).removeQuestion(client, id))) throw new ShareError(404, "no such question");
-}
+/** For the holder: how far each running handover is. */
+export const listWalks = async (env: Env, client: Client) => ({ counts: await memory(env, client.userId).walks(client) });
 
 /** For admins: who shares which project with whom, why and until when. No counts of what was read. */
 export async function listSharesForAdmin(env: Env, opts: { limit?: number; before?: string; user?: string } = {}) {

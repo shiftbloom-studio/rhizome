@@ -25,12 +25,13 @@ import {
   stillBare,
   type BackfillState,
 } from "./atom-backfill";
+import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
-import { cleanWords, guestWalk, MAX_ANSWER, questionsForHolder, reaches, walkCounts, writeAsGuest, type AskedOfHolder, type GuestWrite, type WalkCounts, type Written } from "./walk";
+import { guestWalk, walkCounts, writeAsGuest, type GuestWrite, type WalkCounts, type Written } from "./walk";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -2885,8 +2886,6 @@ export class MemoryObject extends DurableObject<Env> {
     // sections of their own (exportSection), since they grow without bound.
     const walls = after === "" ? Object.entries(this.walls()).map(([name, scopes]) => ({ name, scopes: scopes.filter((s) => can(client, "read", s)) })).filter((w) => w.scopes.length) : [];
     const orders = after === "" ? this.sql.exec("SELECT * FROM orders ORDER BY created_at").toArray().map(toOrder).filter((o) => can(client, "read", o.scope)) : [];
-    // What colleagues asked is for the person alone: no agent reads a guest's words, in an export either.
-    const asked = after === "" && client.id === `web:${client.userId}` ? questionsForHolder(this.sql, -1) : [];
     if (after === "") this.audit(client, "export", { section: "memory" });
     return {
       items: items.filter((i) => can(client, "read", i.scope)),
@@ -2895,7 +2894,6 @@ export class MemoryObject extends DurableObject<Env> {
       ...(readableLoops.length ? { loops: readableLoops } : {}),
       ...(walls.length ? { walls } : {}),
       ...(orders.length ? { orders } : {}),
-      ...(asked.length ? { colleagueQuestions: asked } : {}),
       next,
     };
   }
@@ -3045,6 +3043,7 @@ export class MemoryObject extends DurableObject<Env> {
       bytes: this.ctx.storage.sql.databaseSize,
       // Also without dreaming: a changed reason is asked about with no model at all.
       questions: this.openQuestions(),
+      ...(this.atomsOn ? { atoms: one("SELECT COUNT(*) AS n FROM atoms WHERE state = 'active'") } : {}),
       ...(this.modelsOff ? { modelsOff: true } : {}),
       ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
@@ -3189,6 +3188,22 @@ export class MemoryObject extends DurableObject<Env> {
   mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number, at: MapTime = {}) {
     this.userId(client);
     return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit, ...at }) ?? null;
+  }
+
+  /** How many claims stand where, by one field (src/atom-counts.ts). Without a field, one that is in use. */
+  async mapFields(client: Client, scopes: string[], field?: string) {
+    this.userId(client);
+    const readable = this.atomsOn ? scopes.filter((s) => can(client, "read", s)) : [];
+    const { registry } = await loadRegistry(this.env);
+    return new AtomCounts(this.sql, registry).count(readable, field);
+  }
+
+  /** The claims behind one of those numbers. */
+  async mapClaims(client: Client, scope: string, topic: string, field: string, value: string) {
+    this.userId(client);
+    if (!this.atomsOn || !can(client, "read", scope)) return { claims: [], more: false };
+    const { registry } = await loadRegistry(this.env);
+    return new AtomCounts(this.sql, registry).claims(scope, topic, field, value);
   }
 
   /** Where a note stands on the map: its cells from scope to building. */
@@ -8822,66 +8837,27 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
-   * The one way for somebody else to write here, and only the marks and questions of the handover walk (src/walk.ts):
-   * the colleague the share names, while it stands. The holder looking at their own share writes nothing.
-   * The log gets ids, never the words.
+   * The one way for somebody else to write here, and only the marks of the handover walk (src/walk.ts): the colleague
+   * the share names, while it stands. The holder looking at their own share writes nothing.
    */
-  guestWrite(pass: GuestPass, req: GuestWrite): Written | { refused: string } | null {
+  guestWrite(pass: GuestPass, req: GuestWrite): Written | null {
     if (this.flagEnv().SHARING !== "on" || this.wiping || this.meta("user_id") !== pass.holder || pass.reader === pass.holder) return null;
     const now = Date.now();
     const e = this.guestEntry(pass.share);
     if (!e || !isWallableScope(e.scope) || !entryAdmits(e, pass, now)) return null;
     return this.ctx.storage.transactionSync(() => {
-      const res = writeAsGuest(this.sql, guestView(this.sql, e.scope), e, req, newId(), now);
-      if (res && !("refused" in res)) {
-        this.audit({ id: `guest:${e.guest}` }, `walk.${req.kind}`, { share: e.share, id: res.stop.id, ...(req.kind === "mark" ? { mark: req.mark } : { question: req.kind === "ask" ? res.question?.id : req.id }) });
-      }
+      const res = writeAsGuest(this.sql, guestView(this.sql, e.scope), e.share, req, now);
+      if (res) this.audit({ id: `guest:${e.guest}` }, "walk.mark", { share: e.share, id: req.id, mark: req.mark });
       return res;
     });
   }
 
-  /** For the holder: how far each running handover is, and what colleagues asked. `open`: an answer would reach them. */
-  walks(client: Client): { counts: Record<string, WalkCounts>; questions: (AskedOfHolder & { open: boolean })[] } {
+  /** For the holder: how far each running handover is. */
+  walks(client: Client): Record<string, WalkCounts> {
     this.requirePerson(client);
-    const now = Date.now();
-    const views = new Map(
-      this.sql.exec("SELECT share, scope FROM guests WHERE ended_at IS NULL AND ends_at > ?", now).toArray().map((r) => [String(r.share), String(r.scope)] as const),
-    );
-    const byScope = new Map([...new Set(views.values())].map((s) => [s, guestView(this.sql, s)] as const));
-    const view = (share: string) => byScope.get(views.get(share) ?? "");
-    return {
-      counts: Object.fromEntries([...views].map(([share, scope]) => [share, walkCounts(this.sql, byScope.get(scope)!, share)])),
-      questions: questionsForHolder(this.sql).map((q) => ({ ...q, open: view(q.share) !== undefined && reaches(this.sql, view(q.share)!, q.note) !== null })),
-    };
-  }
-
-  /** The holder's answer. It stands beside the question and is no note. False when the question is gone, answered, or the colleague could not read the answer. */
-  answerColleague(client: Client, id: string, answer: string): boolean {
-    this.requirePerson(client);
-    const text = cleanWords(answer, MAX_ANSWER);
-    const q = this.sql.exec("SELECT share, item_id FROM walk_questions WHERE id = ? AND answer IS NULL", id).toArray()[0];
-    const e = q && this.guestEntry(String(q.share));
-    const now = Date.now();
-    if (!text || !q || !e || e.endedAt !== null || now >= e.endsAt) return false;
-    const note = reaches(this.sql, guestView(this.sql, e.scope), String(q.item_id));
-    if (note === null) return false;
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE walk_questions SET answer = ?, answered_at = ?, answered_on = ? WHERE id = ?", text, now, note, id);
-      this.audit(client, "walk.answer", { share: e.share, question: id });
-    });
-    return true;
-  }
-
-  /** The holder takes a question out of their memory, with its answer. */
-  removeQuestion(client: Client, id: string): boolean {
-    this.requirePerson(client);
-    const q = this.sql.exec("SELECT share FROM walk_questions WHERE id = ?", id).toArray()[0];
-    if (!q) return false;
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM walk_questions WHERE id = ?", id);
-      this.audit(client, "walk.remove", { share: String(q.share), question: id });
-    });
-    return true;
+    const running = this.sql.exec("SELECT share, scope FROM guests WHERE ended_at IS NULL AND ends_at > ?", Date.now()).toArray();
+    const views = new Map([...new Set(running.map((r) => String(r.scope)))].map((s) => [s, guestView(this.sql, s)] as const));
+    return Object.fromEntries(running.map((r) => [String(r.share), walkCounts(this.sql, views.get(String(r.scope))!, String(r.share))]));
   }
 
   /**

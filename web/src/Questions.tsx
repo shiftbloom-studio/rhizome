@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: MIT
 //
-// What waits for the person's word: what colleagues asked in a handover walk, decisions whose reason was replaced or forgotten, and what dreaming
+// What waits for the person's word: decisions whose reason was replaced or forgotten, and what dreaming
 // would not decide alone because it would overrule them. The header names their number while there are any.
 
-import { type ColleagueActs, ColleagueCard } from "./ColleagueQuestions";
 import { day, describeQuestion, ReasonQuestion } from "./Journal";
-import type { ColleagueQuestion } from "./sharing";
 import type { DreamChange } from "./types";
 
 interface Props {
   asked: DreamChange[];
-  /** Questions of colleagues without an answer. */
-  colleagues: ColleagueQuestion[];
-  acts: ColleagueActs;
   onSelect: (id: string) => void;
   /** The person's yes (apply) or no to a question of dreaming. */
   onAnswer: (seq: number, apply: boolean) => void;
@@ -22,7 +17,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function Questions({ asked, colleagues, acts, onSelect, onAnswer, onAnswerReason, onJournal, onClose }: Props) {
+export function Questions({ asked, onSelect, onAnswer, onAnswerReason, onJournal, onClose }: Props) {
   const questions = asked.filter((c) => c.action !== "reason");
   const reasons = asked.filter((c) => c.action === "reason");
   return (
@@ -31,15 +26,7 @@ export function Questions({ asked, colleagues, acts, onSelect, onAnswer, onAnswe
         <span className="label">questions for you</span>
         <button className="close" onClick={onClose} aria-label="Close questions">×</button>
       </header>
-      {asked.length + colleagues.length === 0 && <p className="muted">No open questions. Your answers are in the <button className="link" onClick={onJournal}>dream journal</button>.</p>}
-      {colleagues.length > 0 && (
-        <div className="asks">
-          <h4 className="label">{colleagues.length === 1 ? "a colleague asks you" : `colleagues ask you · ${colleagues.length}`}</h4>
-          <ol>
-            {colleagues.map((q) => <li key={q.id}><ColleagueCard q={q} {...acts} /></li>)}
-          </ol>
-        </div>
-      )}
+      {asked.length === 0 && <p className="muted">No open questions. Your answers are in the <button className="link" onClick={onJournal}>dream journal</button>.</p>}
       {reasons.length > 0 && (
         <div className="asks">
           <h4 className="label">{reasons.length === 1 ? "a decision asks you" : `decisions ask you · ${reasons.length}`}</h4>

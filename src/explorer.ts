@@ -15,9 +15,9 @@ import { isValidScope, type Client } from "./scopes";
 import { disconnect, listConnections } from "./oauth";
 import { ordersEnabled } from "./orders";
 import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
-import { answerQuestion, changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, removeQuestion, shareActivity, sharingEnabled, writeToShare } from "./shares";
+import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
-import { MARKS, type GuestWrite } from "./walk";
+import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
 
@@ -145,6 +145,21 @@ explorer.get("/map/nodes", async (c) => {
   const at = timeOf(c);
   if (typeof at === "string") return json(c, 400, at);
   return c.json(await memory(c.env, client).mapNodes(client, await allScopes(c.env, client), ids, at));
+});
+
+// How many claims (docs/atoms.md) stand where on the map, by one of their fields, and the claims behind a number.
+explorer.get("/map/fields", async (c) => {
+  const client = c.get("client");
+  return c.json(await memory(c.env, client).mapFields(client, requested(c.req.query("scopes"), await allScopes(c.env, client)), c.req.query("field")));
+});
+
+explorer.get("/map/claims", async (c) => {
+  const client = c.get("client");
+  const [scope] = requested(c.req.query("scope") || "-", await allScopes(c.env, client));
+  const { topic = "", field = "", value = "" } = c.req.query();
+  if (!scope) return json(c, 404, "no such scope");
+  if (!topic || !field || !value || topic.length + field.length + value.length > 1000) return json(c, 400, "topic, field and value are required");
+  return c.json(await memory(c.env, client).mapClaims(client, scope, topic, field, value));
 });
 
 explorer.get("/map/locate", async (c) => {
@@ -548,19 +563,8 @@ explorer.post("/shares/person", async (c) => {
 
 explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.get("client"), c.req.query("scope") ?? "", c.req.query("cursor"))));
 
-// The handover walk for the holder: how far each colleague is and what they asked (src/walk.ts).
+// The handover walk for the holder: how far each colleague is (src/walk.ts).
 explorer.get("/shares/walks", async (c) => c.json(await listWalks(c.env, c.get("client"))));
-
-explorer.post("/shares/questions/:id/answer", async (c) => {
-  const b = (await c.req.json().catch(() => null)) as { answer?: unknown } | null;
-  await answerQuestion(c.env, c.get("client"), c.req.param("id"), b?.answer);
-  return c.json({ answered: true });
-});
-
-explorer.delete("/shares/questions/:id", async (c) => {
-  await removeQuestion(c.env, c.get("client"), c.req.param("id"));
-  return c.json({ removed: true });
-});
 
 explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
 
@@ -588,14 +592,6 @@ async function shared(c: Context<Explorer>, req: GuestRequest): Promise<Response
   return res ? c.json(res) : json(c, 404, "not found");
 }
 
-/** What a colleague can write: a mark on a note of the walk, and a question about it, which they can take back. */
-async function sharedWrite(c: Context<Explorer>, req: GuestWrite): Promise<Response> {
-  if (!req.id || req.id.length > 100) return json(c, 400, "id is required");
-  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
-  const res = await writeToShare(c.env, c.get("client").userId, c.req.param("id") ?? "", req);
-  return res ? c.json(res) : json(c, 404, "not found");
-}
-
 explorer.get("/shared/:id", (c) => shared(c, { kind: "overview" }));
 
 explorer.get("/shared/:id/notes", (c) => {
@@ -619,20 +615,17 @@ explorer.post("/shared/:id/search", async (c) => {
 
 explorer.get("/shared/:id/walk", (c) => shared(c, { kind: "walk", cursor: c.req.query("cursor") }));
 
+/** The one thing a colleague can write: a mark on a note of the walk. */
 explorer.put("/shared/:id/walk/mark", async (c) => {
   const b = (await c.req.json().catch(() => null)) as { id?: unknown; mark?: unknown } | null;
+  const id = typeof b?.id === "string" ? b.id : "";
+  if (!id || id.length > 100) return json(c, 400, "id is required");
   const mark = b?.mark === null ? null : MARKS.find((m) => m === b?.mark);
   if (mark === undefined) return json(c, 400, `mark must be one of ${MARKS.join(", ")}, or null to take it off`);
-  return sharedWrite(c, { kind: "mark", id: typeof b?.id === "string" ? b.id : "", mark });
+  if (!(await guestCalls(c))) return json(c, 429, "too many requests; wait a minute");
+  const res = await writeToShare(c.env, c.get("client").userId, c.req.param("id"), { id, mark });
+  return res ? c.json(res) : json(c, 404, "not found");
 });
-
-explorer.post("/shared/:id/walk/questions", async (c) => {
-  const b = (await c.req.json().catch(() => null)) as { id?: unknown; question?: unknown } | null;
-  if (typeof b?.question !== "string") return json(c, 400, "question is required");
-  return sharedWrite(c, { kind: "ask", id: typeof b.id === "string" ? b.id : "", question: b.question });
-});
-
-explorer.delete("/shared/:id/walk/questions/:question", (c) => sharedWrite(c, { kind: "withdraw", id: c.req.param("question") }));
 
 // The agents this person allowed on the consent page. They can disconnect their own; nobody else's exists here.
 explorer.get("/connections", async (c) => c.json({ connections: await listConnections(c.env, c.get("client").userId) }));

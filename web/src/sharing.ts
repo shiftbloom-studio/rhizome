@@ -106,7 +106,7 @@ export interface Activity {
 }
 
 /** Where a stop of the handover walk stands for the colleague (src/walk.ts). */
-export type StopState = "open" | "changed" | "read" | "skipped" | "asked" | "answered";
+export type StopState = "open" | "changed" | "read" | "skipped";
 export interface Stop {
   id: string;
   label: string;
@@ -114,49 +114,22 @@ export interface Stop {
   topic: string;
   state: StopState;
 }
-/** `handedOver` = `takenIn` + `open`; the other three are part of `open`. */
+/** `handedOver` = `takenIn` + `open`; `skipped` is part of `open`. */
 export interface WalkCounts {
   handedOver: number;
   takenIn: number;
   open: number;
   skipped: number;
-  asked: number;
-  answered: number;
-}
-export interface WalkQuestion {
-  id: string;
-  note: string;
-  question: string;
-  askedAt: string;
-  answer: string | null;
-  answeredAt: string | null;
 }
 export interface Walk {
   stops: Stop[];
   next: string | null;
   counts: WalkCounts;
-  questions: WalkQuestion[];
 }
 export interface WalkWritten {
   counts: WalkCounts;
   stop: { id: string; state: StopState };
-  question?: WalkQuestion;
 }
-/** A colleague's question, for the holder. `open`: an answer would still reach them. `from` is null when their account is gone. */
-export interface ColleagueQuestion extends WalkQuestion {
-  share: string;
-  scope: string;
-  noteText: string;
-  from: string | null;
-  open: boolean;
-}
-export interface Walks {
-  counts: Record<string, WalkCounts>;
-  questions: ColleagueQuestion[];
-}
-/** As the server counts them (src/walk.ts). */
-export const MAX_QUESTION = 1000;
-export const MAX_ANSWER = 4000;
 
 const at = (id: string) => `/shared/${encodeURIComponent(id)}`;
 export const sharing = {
@@ -173,11 +146,7 @@ export const sharing = {
   search: (id: string, query: string) => call<{ notes: SharedNote[] }>("POST", `${at(id)}/search`, { query, limit: 50 }),
   walk: (id: string, cursor?: string) => call<Walk>("GET", `${at(id)}/walk${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
   mark: (id: string, note: string, mark: "read" | "skipped" | null) => call<WalkWritten>("PUT", `${at(id)}/walk/mark`, { id: note, mark }),
-  ask: (id: string, note: string, question: string) => call<WalkWritten>("POST", `${at(id)}/walk/questions`, { id: note, question }),
-  withdraw: (id: string, question: string) => call<WalkWritten>("DELETE", `${at(id)}/walk/questions/${encodeURIComponent(question)}`),
-  walks: () => call<Walks>("GET", "/shares/walks"),
-  answer: (question: string, answer: string) => call<{ answered: true }>("POST", `/shares/questions/${encodeURIComponent(question)}/answer`, { answer }),
-  removeQuestion: (question: string) => call<{ removed: true }>("DELETE", `/shares/questions/${encodeURIComponent(question)}`),
+  walks: () => call<{ counts: Record<string, WalkCounts> }>("GET", "/shares/walks"),
 };
 
 /** Whether the server said that something is not there (or no longer). */
@@ -225,14 +194,4 @@ export function writtenBy(n: { author: string | null; agent: string; provider: s
   if (n.agent === "web") return person;
   // Roundups and summaries come from rhizome itself.
   return n.agent === "rhizome" ? `rhizome, from ${person === "you" ? "your" : `${person}'s`} notes` : `${person}, through ${n.agent}`;
-}
-
-const counted = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
-/** Why notes are still open, for either side: "2 skipped, 1 waiting for your answer". `answers` names whose answer. */
-export function openBecause(c: WalkCounts, answers: string, reader: string): string {
-  return [
-    ...(c.skipped ? [`${c.skipped.toLocaleString("en")} skipped`] : []),
-    ...(c.asked ? [`${c.asked.toLocaleString("en")} waiting for ${answers} answer`] : []),
-    ...(c.answered ? [`${counted(c.answered, "answer", "answers")} ${reader} not read yet`] : []),
-  ].join(", ");
 }

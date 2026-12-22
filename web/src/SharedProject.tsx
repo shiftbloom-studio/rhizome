@@ -226,7 +226,7 @@ export function SharedProject({ id }: { id: string }) {
     choose(null);
     setTab("map");
     setWalking(true);
-    // Answers and new notes may have come since the page was opened.
+    // New notes may have come since the page was opened.
     loadWalk(id).then(setWalk, (e) => failed(e, "The walk did not load."));
   };
 
@@ -270,7 +270,7 @@ export function SharedProject({ id }: { id: string }) {
       <header className="shared-bar">
         <div>
           <h1>{holder}'s project {name}</h1>
-          <p>{as ? `This is what ${as} sees` : "You can read it and ask about it"}. Open until {longDay(project.until)}, {left(project.until, new Date())}.</p>
+          <p>{as ? `This is what ${as} sees` : "You can read it, not change it"}. Open until {longDay(project.until)}, {left(project.until, new Date())}.</p>
         </div>
         <button className="btn" onClick={home}>Back to my memory</button>
       </header>
@@ -280,7 +280,7 @@ export function SharedProject({ id }: { id: string }) {
       </div>
       {walking && walk && (
         <WalkPage
-          id={id} holder={holder} as={as} walk={walk} onWalk={setWalk} topic={topicName} problem={problem} onFailed={failed} onStop={onStop} onLeave={() => setWalking(false)}
+          id={id} as={as} walk={walk} onWalk={setWalk} topic={topicName} problem={problem} onFailed={failed} onStop={onStop} onLeave={() => setWalking(false)}
           show={(d, head) => <Note d={d} holder={holder} head={head} onSelect={null} />}
         />
       )}
@@ -288,8 +288,8 @@ export function SharedProject({ id }: { id: string }) {
       {!walking && <section className="shared-list" aria-label={`Notes of ${name}`}>
         {walk && walk.counts.handedOver > 0 && !found && (
           <div className="walk-start">
-            <WalkSum counts={walk.counts} holder={holder} reader={as} />
-            {!as && <p className="muted">{holder} sees your questions, how far you are and which notes you open. The activity log also records which notes you mark.</p>}
+            <WalkSum counts={walk.counts} reader={as} />
+            {!as && <p className="muted">{holder} sees how far you are and which notes you open. The activity log also records which notes you mark.</p>}
             <button className="btn" onClick={walkOn}>{as ? "See the walk" : walk.stops.every((s) => s.state === "open") ? "Walk through the notes" : "Go on with the walk"}</button>
           </div>
         )}
@@ -362,7 +362,7 @@ function Note({ d, holder, head, onSelect }: { d: SharedDetail; holder: string; 
     <>
       <p className="shared-by" ref={head} tabIndex={-1}>Written by <strong>{writtenBy({ author: d.author?.name || null, agent: d.agent, provider: d.provider }, holder)}</strong>{d.t && `, ${longDay(d.t)}`}</p>
       <p className="content">{d.content}</p>
-      {d.status === "disputed" && <p className="shared-state">This contradicts another note in {holder}'s memory. {onSelect ? "You can ask which one is right in the walk." : `Ask ${holder} which one is right.`}</p>}
+      {d.status === "disputed" && <p className="shared-state">This contradicts another note in {holder}'s memory. Ask {holder} which one is right.</p>}
       {d.status === "superseded" && (
         <p className="shared-state">Replaced by a newer note. {d.supersededBy && onSelect && <button className="link" onClick={() => onSelect(d.supersededBy!)}>Read the newer one</button>}</p>
       )}

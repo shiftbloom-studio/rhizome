@@ -6,8 +6,6 @@
 
 import { useState } from "react";
 import { RELATION } from "./AtomCard";
-import { type ColleagueActs, ColleagueCard } from "./ColleagueQuestions";
-import type { ColleagueQuestion } from "./sharing";
 import type { DreamChange, Stats } from "./types";
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -104,9 +102,6 @@ export function touched(changes: DreamChange[]): Set<string> {
 
 interface Props {
   changes: DreamChange[];
-  /** Questions of colleagues the person answered (docs/sharing.md), listed on the day of the answer. */
-  colleagues: ColleagueQuestion[];
-  acts: ColleagueActs;
   /** More changes may follow the oldest one listed. */
   more: boolean;
   onMore: () => void;
@@ -115,39 +110,20 @@ interface Props {
   onClose: () => void;
 }
 
-export function Journal({ changes: rows, colleagues, acts, more, onMore, onSelect, onUndo, onClose }: Props) {
+export function Journal({ changes: rows, more, onMore, onSelect, onUndo, onClose }: Props) {
   const listed = rows.filter((c) => !c.state || c.state === "done" || answered(c));
-  const when = (c: DreamChange) => c.answered_at ?? c.at;
-  // Earlier answers wait for their page: the list ends at its oldest change while there are more.
-  const oldest = more ? rows.reduce((t, c) => (c.at < t ? c.at : t), "9") : "";
-  const answers = colleagues.filter((q) => q.answeredAt! >= oldest);
-  const entries: (DreamChange | ColleagueQuestion)[] = [...listed];
-  for (const q of answers) {
-    const i = entries.findIndex((e) => ("seq" in e ? when(e) : e.answeredAt!) < q.answeredAt!);
-    entries.splice(i < 0 ? entries.length : i, 0, q);
-  }
   let last = "";
   return (
     <section className="results journal" aria-label="Dream journal">
       <header>
-        <span className="label">dream journal · {count(entries.length, "entry", "entries")}</span>
+        <span className="label">dream journal · {count(listed.length, "entry", "entries")}</span>
         <button className="close" onClick={onClose} aria-label="Close journal">×</button>
       </header>
-      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced, rewords unclear notes and links memories that belong together. Every change is listed here with its reason, and lit on the map. Folders you bring in are listed too, so you can take them back, and so are your answers to questions, also to those of colleagues.</p>
-      {entries.length === 0 && <p className="muted">Nothing changed yet.</p>}
+      <p className="muted">While you are away, dreaming tidies the memory: it merges repeats, marks what a newer note replaced, rewords unclear notes and links memories that belong together. Every change is listed here with its reason, and lit on the map. Folders you bring in are listed too, so you can take them back, and so are your answers to questions.</p>
+      {listed.length === 0 && <p className="muted">Nothing changed yet.</p>}
       <ol>
-        {entries.map((c) => {
-          if (!("seq" in c)) {
-            const on = day(c.answeredAt!);
-            const head = on === last ? null : (last = on);
-            return (
-              <li key={c.id}>
-                {head && <h4 className="label">{head}</h4>}
-                <ColleagueCard q={c} {...acts} />
-              </li>
-            );
-          }
-          const on = day(when(c));
+        {listed.map((c) => {
+          const on = day(c.answered_at ?? c.at);
           const head = on === last ? null : (last = on);
           if (answered(c)) {
             return (
