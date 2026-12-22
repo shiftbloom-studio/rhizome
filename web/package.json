@@ -22,6 +22,9 @@
     "@react-three/fiber": "^9.8.2",
     "@shiftbloom-studio/webgl-voronoi3d": "^0.5.0",
     "d3-force-3d": "^3.0.6",
+    "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438",
+    "postal-mime": "^4.2.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.187.0"

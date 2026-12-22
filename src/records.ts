@@ -6,7 +6,7 @@
 // sources. A cheap model files the notes in batches after extraction; the note text
 // stays the source of truth and a record is dropped whenever its note changes.
 // Everything here is pure; src/memory-object.ts wires it to SQLite and Workers AI.
-import { quoted } from "./text";
+import { foreignNotice, quoted } from "./text";
 
 /** Fast instruct model, outside the paid models' per-minute limit. */
 export const DEFAULT_RECORDS_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
@@ -107,10 +107,10 @@ export function validateRecords(raw: unknown, notes: number): (TypedRecord | nul
 }
 
 /** The model's input: the vocabulary, then one line per note with its date. */
-export function recordsInput(vocabulary: string[], notes: { content: string; at: number }[]): string {
+export function recordsInput(vocabulary: string[], notes: { content: string; at: number; trust?: string }[]): string {
   const vocab = vocabulary.length ? vocabulary.join(", ") : "(none yet)";
   const lines = notes.map((n, i) => `${i}. (${new Date(n.at).toISOString().slice(0, 10)}) ${n.content.replace(/\s+/g, " ").slice(0, 600)}`);
-  return `Categories in use: ${vocab}\n\nNotes:\n${lines.join("\n")}`;
+  return `Categories in use: ${vocab}\n\n${foreignNotice(notes)}Notes:\n${lines.join("\n")}`;
 }
 
 /**
