@@ -239,6 +239,12 @@ describe("atoms beside a note that is remembered", () => {
     expect(atoms()[1]).toMatchObject({ holder: "agent", trust: "agent_inference", source_kind: "inferred" });
   });
 
+  it("keeps an agent's reason the agent's when the same words are remembered as the person's", async () => {
+    await remember({ holder: "user", rationale: "Mondays carry more risk" }, { trust: "agent_inference" });
+    await remember();
+    expect(all("SELECT a.trust FROM atoms a JOIN atom_values v ON v.atom_id = a.id WHERE v.field = 'rationale'")).toEqual([{ trust: "agent_inference" }]);
+  });
+
   it("tells the note itself when there is nothing to add, and writes none with ATOMS=off", async () => {
     const { id } = await remember();
     expect((await recall("shop deploys Friday")).map((i) => i.id)).toEqual([id]);
