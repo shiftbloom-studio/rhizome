@@ -308,7 +308,7 @@ A client can hold several keys, each with an optional label and expiry date. Key
 
 | Method | Path | Body |
 | --- | --- | --- |
-| `POST` | `/v1/admin/clients` | `userId`, `agent`, `provider`, optional `name`, `grants`, `label`, `expiresAt` |
+| `POST` | `/v1/admin/clients` | `userId`, `agent`, `provider`, optional `name`, `grants`, `label`, `expiresAt`. `grants` lists the scopes the client may read and write, by default `{"read":["profile","project:*","agent:self"],"write":["profile","project:*","agent:self"]}` |
 | `POST` | `/v1/admin/clients/:id/keys` | optional `label`, `expiresAt` (epoch ms or ISO date) |
 | `GET` | `/v1/admin/clients/:id/keys` | – |
 | `DELETE` | `/v1/admin/clients/:id/keys/:prefix` | – (prefix = first 10 characters of the key) |
@@ -370,7 +370,16 @@ Things worth knowing:
 * **Reachable from elsewhere.** rhizome listens on `127.0.0.1` unless you set `HOST`. Put a reverse proxy with TLS in front (Caddy, nginx, Traefik) and set `PUBLIC_URL` to its address, because OAuth for Claude and ChatGPT needs an `https` URL they can reach. With `TRUST_PROXY=true` rhizome takes the client address from the last `X-Forwarded-For` entry, the one your proxy added; only set it when the proxy is the only way in.
 * **Sign-in.** `AUTH_MODE=password` needs nothing else. With `proxy`, rhizome only believes the email header when the proxy also sends `PROXY_AUTH_SECRET`, or when the connection comes from an address in `PROXY_TRUSTED_IPS` (the TCP peer, never a header). Use the address list for proxies that can't add headers, such as Tailscale Serve. A Cloudflare Tunnel with Access works too: set `AUTH_MODE=access`. `AUTH_MODE=stem` needs a stem that rhizome reaches over HTTPS (plain http only for a stem on localhost); reconcile then runs in the process every 10 minutes, like the Worker's cron trigger.
 * **Several people.** `AUTH_MODE=password` is for one person. [docs/examples/team](docs/examples/team) shows two people behind a small sign-in proxy, and [docs/sharing.md](docs/sharing.md) how one opens a project to the other.
-* **Backups.** Everything lives in `DATA_DIR`. Stop the server, or use `sqlite3 .backup`, and copy the folder.
+* **Backups.** Everything lives in `DATA_DIR`. Stop the server, or use `sqlite3 .backup`, and copy the folder. With Docker, copy it through the container, so the files keep their owner:
+
+  ```sh
+  docker compose stop rhizome
+  docker compose run --rm --no-deps -T --entrypoint tar rhizome -C /data -cf - . > rhizome-backup.tar
+  docker compose start rhizome
+  ```
+
+  To restore into an empty volume, before the first start: `docker compose run --rm --no-deps -T --entrypoint tar rhizome -C /data -xf - < rhizome-backup.tar`.
+* **Updating.** Make a backup, since an older version cannot undo what a newer one changed in the database. Then `git pull` and run `docker compose up -d --build`, or `npm run setup` and `npm run local` without Docker. The server brings its databases up to date when it starts. New settings are in `.env.example`.
 
 ### Run it on Cloudflare
 
