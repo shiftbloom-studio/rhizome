@@ -131,6 +131,19 @@ describe("a memory at the limit", () => {
     expect(jobs()).toHaveLength(1);
   });
 
+  it("does not count a call that Workers AI turned away", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const ai = fake.env.AI as unknown as { run: (model: string, input: { messages?: unknown }) => Promise<unknown> };
+    const real = ai.run;
+    ai.run = async (model, input) => {
+      if (input.messages) throw new Error("3040: Capacity temporarily exceeded, please try again.");
+      return real(model, input);
+    };
+    await say("the quarterly report waits for the auditor in Vienna");
+    await run();
+    expect(Number(count(d1)!.split("|")[1])).toBeLessThan(1);
+  });
+
   it("keeps conversations over EXTRACTION_DAILY_LIMIT for the next day", async () => {
     Object.assign(fake.env, { AI_DAILY_NEURONS: "off", EXTRACTION_DAILY_LIMIT: "1" });
     await say("the quarterly report waits for the auditor in Vienna");
