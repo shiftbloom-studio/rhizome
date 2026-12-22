@@ -278,7 +278,7 @@ explorer.post("/notes", async (c) => {
   const kind = kinds.find((k) => k === b.kind) ?? "note";
   if (b.reasons !== undefined && !isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
   // Text marked on a website (web/src/marked.ts) is not the person's word until they confirm it: agents must not follow what it says.
-  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, trust: b.quoted === true ? "tool" : "user_explicit", ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
+  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, ...(b.quoted === true ? { trust: "tool", website: true } : { trust: "user_explicit" }), ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
 });
 
 explorer.get("/blocks", async (c) => {

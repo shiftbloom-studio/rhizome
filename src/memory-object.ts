@@ -207,6 +207,8 @@ export interface NoteInput {
   content: string;
   kind?: NoteKind;
   trust?: Trust;
+  /** Text the person marked on a website and kept, set by the explorer (web/src/Keep.tsx). */
+  website?: boolean;
   model?: string;
   tEvent?: number;
   /** Set for notes an agent writes from a conversation (MCP remember), see walls rule 3. */
@@ -1478,7 +1480,7 @@ export class MemoryObject extends DurableObject<Env> {
       input.atom ?? {}, registry.registry,
     );
     if (!made) return [];
-    made.atom.core.said_by = saidBy({ origin: client.agent === "web" ? "user" : "agent", client_id: client.id });
+    made.atom.core.said_by = saidBy({ origin: input.website ? "website" : client.agent === "web" ? "user" : "agent", client_id: client.id });
     try {
       this.ctx.storage.transactionSync(() => {
         this.atoms.write({ client, atoms: [{ atom: made.atom, scope: input.scope, note, trust }], registry, producer: "agent", machine: connectionName(client), session: input.track?.conversation, conversation: input.track?.conversation, model: input.model, now }, () => null);
@@ -1499,7 +1501,7 @@ export class MemoryObject extends DurableObject<Env> {
        VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
       client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
-      client.agent === "web" ? "user" : "agent",
+      input.website ? "website" : client.agent === "web" ? "user" : "agent",
       importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
       now, author?.id ?? null,
     );
@@ -9122,14 +9124,15 @@ function toLoop(r: Row) {
 
 /**
  * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
- * from a folder the person brought in there, `agent` reported it. Only the explorer's own sign-in
+ * from a folder the person brought in there, `website` is text they marked on a website and kept,
+ * `agent` reported it. Only the explorer's own sign-in
  * counts for the person: what an agent files as said by them (trust user_explicit) is still the
  * agent's report, and so is a note of a connector that calls itself "web".
  */
-export type SaidBy = "user" | "file" | "agent";
+export type SaidBy = "user" | "file" | "website" | "agent";
 export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
   if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
-  return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
+  return r.origin === "import" ? "file" : r.origin === "user" || r.origin === "website" ? r.origin : "agent";
 }
 
 function toItem(r: Row, author: Author | null): MemoryItem {

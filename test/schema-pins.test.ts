@@ -37,6 +37,7 @@ const RELEASED = [
   "07596667eae1182f", // 26: guest list
   "427ebcef3ff6dd8a", // 27: atoms in the touch log and the write chain
   "8e9ccb13ea6d20e9", // 28: handover walk
+  "489227850a0ef2ce", // 29: text kept from websites
 ];
 
 const hash = (sql: string) => createHash("sha256").update(sql).digest("hex").slice(0, 16);

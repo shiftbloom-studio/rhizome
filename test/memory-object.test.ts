@@ -473,12 +473,13 @@ describe("MemoryObject pipeline", () => {
 
   it("says a note was typed only when the person wrote it in the explorer", async () => {
     const web = { ...hermes, id: "web:u1", agent: "web", provider: "rhizome" };
-    const said = async (client: typeof hermes) => {
-      const { id } = await mo.addNote(client, { scope: "profile", content: `Tea at four, says ${client.id}`, trust: "user_explicit" });
+    const said = async (client: typeof hermes, website = false) => {
+      const { id } = await mo.addNote(client, { scope: "profile", content: `Tea at ${website ? "five" : "four"}, says ${client.id}`, trust: website ? "tool" : "user_explicit", website });
       const d = await mo.detail(client, id);
       return d && "item" in d ? d.item.saidBy : null;
     };
     expect(await said(web)).toBe("user");
+    expect(await said(web, true)).toBe("website");
     // Filed as the person's own words, or by a connector that calls itself "web": still a report.
     expect(await said(hermes)).toBe("agent");
     expect(await said({ ...hermes, id: "c9", agent: "web" })).toBe("agent");

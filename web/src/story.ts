@@ -36,7 +36,7 @@ const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateS
 
 /** Whose words a newer note is in, where that is known. */
 const inWords = (n: Neighbour) =>
-  n.saidBy === "user" ? "in your own words" : n.saidBy === "file" ? "from a folder you brought in" : n.saidBy === "agent" && n.agent ? `reported by ${n.agent}` : undefined;
+  n.saidBy === "user" ? "in your own words" : n.saidBy === "file" ? "from a folder you brought in" : n.saidBy === "website" ? "kept from a website" : n.saidBy === "agent" && n.agent ? `reported by ${n.agent}` : undefined;
 
 /** Why a note was replaced: the answer to a changed reason, what dreaming said, or whose words the newer one is in. */
 function cause(newer: Neighbour, row: DreamChange | undefined): string | undefined {

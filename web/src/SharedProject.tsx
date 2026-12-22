@@ -26,7 +26,7 @@ const TRUST: Record<string, (holder: string) => string> = {
   user_explicit: (h) => `${h} said it`,
   user_confirmed: (h) => `${h} confirmed it`,
   agent_inference: () => "An agent concluded it",
-  tool: () => "It comes from a tool",
+  tool: () => "It comes from a tool or a website",
 };
 const LINK: Record<string, [out: string, incoming: string]> = {
   supersedes: ["replaces", "replaced by"],

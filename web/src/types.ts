@@ -16,8 +16,8 @@ export interface GraphNode {
   t: string | null;
   /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
   dreamed_at?: string | null;
-  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. Absent on older servers. */
-  said_by?: "user" | "file" | "agent";
+  /** Notes only: typed by the person, from a folder they brought in, kept from a website, or reported by an agent. Absent on older servers. */
+  said_by?: "user" | "file" | "website" | "agent";
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
@@ -43,7 +43,7 @@ export interface MapCell {
   sources: Record<string, number>;
   kinds?: Record<string, number>;
   /** Notes by whose hand they are in. Absent as of a past day and on older servers. */
-  said?: Record<NonNullable<GraphNode["said_by"]>, number>;
+  said?: Partial<Record<NonNullable<GraphNode["said_by"]>, number>>;
   ages: { month: number; half: number; year: number; older: number };
   from: string;
   to: string;
@@ -148,8 +148,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
-  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. */
-  saidBy?: "user" | "file" | "agent" | null;
+  /** Notes only: typed by the person, from a folder they brought in, kept from a website, or reported by an agent. */
+  saidBy?: "user" | "file" | "website" | "agent" | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;

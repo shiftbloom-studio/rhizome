@@ -65,7 +65,7 @@ export interface MapCell {
   /** Only on scopes and topics: a building holds one kind. */
   kinds?: Record<string, number>;
   /** Notes by whose hand they are in (saidBy in memory-object.ts). Absent as of a past day and in a guest's view. */
-  said?: { user: number; file: number; agent: number };
+  said?: { user: number; file: number; website: number; agent: number };
   /**
    * Notes by age: this month, up to half a year, up to a year, and before. Counted by
    * calendar month, so a note may stand on the other side of an edge by up to a month.
@@ -168,14 +168,18 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hi
   return inOrder(out);
 }
 
-/** Only the person's own notes are read, from an index that holds nothing else (migration 25); the rest are the agents'. */
+/** Only the person's own notes are read, from two indexes that hold nothing else (migrations 25 and 29); the rest are the agents'. */
 function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: string) {
-  for (const c of cells.values()) c.said = { user: 0, file: 0, agent: c.notes };
+  for (const c of cells.values()) c.said = { user: 0, file: 0, website: 0, agent: c.notes };
   for (const r of sql
     .exec(
       `SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, origin, COUNT(*) AS n FROM items INDEXED BY items_said
        WHERE kind = 'note' AND status != 'archived' AND origin IN ('user', 'import') AND client_id GLOB 'web:*'
-         AND scope IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3, 4`,
+         AND scope IN (SELECT value FROM json_each(?1)) GROUP BY 1, 2, 3, 4
+       UNION ALL
+       SELECT scope, topic, COALESCE(note_kind, 'note'), 'website', COUNT(*) FROM items INDEXED BY items_kept
+       WHERE kind = 'note' AND status != 'archived' AND origin = 'website' AND client_id GLOB 'web:*'
+         AND scope IN (SELECT value FROM json_each(?1)) GROUP BY 1, 2, 3`,
       scopeJson,
     )
     .toArray()) {
@@ -183,7 +187,7 @@ function countSaid(sql: SqlStorage, cells: Map<string, MapCell>, scopeJson: stri
     for (const id of [scopeCell(scope), topicCell(scope, topic), buildingCell(scope, topic, String(r.kind))]) {
       const said = cells.get(id)?.said;
       if (!said) continue;
-      said[r.origin === "user" ? "user" : "file"] += Number(r.n);
+      said[r.origin === "user" || r.origin === "website" ? r.origin : "file"] += Number(r.n);
       said.agent -= Number(r.n);
     }
   }

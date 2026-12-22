@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: MIT
-// Marked text on its way into a note. Any website can write the address, so what it claims is checked.
+// Marked text on its way into a note. Any website can send it, so what it claims is checked.
 import { expect, it } from "vitest";
-import { keptIn, NOTE_CHARS } from "../web/src/marked";
+import { keptFrom, NOTE_CHARS } from "../web/src/marked";
 
-const hash = (p: Record<string, string>) => `#${new URLSearchParams(p)}`;
+const site = "https://a.example";
 
 it("brings text, title and address as they were, and cuts what a note cannot hold", () => {
   const text = "Größe & „Maß“ 100% + #1\n<b onclick=alert(1)>x</b> 😀";
-  expect(keptIn(hash({ keep: text, title: "A\n\u202eB", from: "https://a.example/x?y=1&z=ü" }))).toEqual({ text, source: "From: A B, https://a.example/x?y=1&z=%C3%BC", cutFrom: null });
-  const long = keptIn(hash({ keep: "😀".repeat(6000), length: "30000", from: "https://a.example/" }))!;
+  expect(keptFrom({ text, title: "A\n\u202eB", from: `${site}/x?y=1&z=ü` }, site)).toEqual({ text, source: "From: A B, https://a.example/x?y=1&z=%C3%BC", cutFrom: null });
+  const long = keptFrom({ text: "😀".repeat(6000), length: 30000, from: `${site}/` }, site)!;
   expect(long.cutFrom).toBe(30000);
   expect(`${long.text}\n\n${long.source}`.length).toBeLessThanOrEqual(NOTE_CHARS);
   expect(long.text.isWellFormed()).toBe(true);
 });
 
-it("takes only a web address as the source", () => {
-  for (const from of ["javascript:alert(1)", "data:text/html,x", "null/x", ""]) expect(keptIn(hash({ keep: "x", from }))!.source).toBe("");
-  expect(keptIn("#note=abc")).toBeNull();
+it("names the website the browser vouches for as the source, whatever the page says", () => {
+  for (const from of ["https://bank.example/letter", "javascript:alert(1)", "", 7]) expect(keptFrom({ text: "x", from }, site)!.source).toBe(`From: ${site}`);
+  expect(keptFrom({ text: "x", from: "file:///etc/passwd" }, "null")!.source).toBe("");
+  for (const data of [null, "x", { keep: "x" }, { text: 1 }]) expect(keptFrom(data, site)).toBeNull();
 });
