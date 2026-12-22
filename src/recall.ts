@@ -24,6 +24,25 @@ import { chunk, estimateTokens, trimChars } from "./text";
 export const RECALL_FEATURES = ["abstain", "diversity", "evidence", "time", "keys", "turns", "records", "atoms"] as const;
 export type RecallFeature = (typeof RECALL_FEATURES)[number];
 
+/** Bytes of a Vectorize filter left for scopes: it must stay under 2,048, and a day range needs some of them. */
+const FILTER_BYTES = 1900;
+
+/** Splits scopes into groups that each fit one Vectorize filter. */
+export function scopeGroups(scopes: string[]): string[][] {
+  const groups: string[][] = [];
+  let room = 0;
+  for (const s of scopes) {
+    const bytes = new TextEncoder().encode(JSON.stringify(s)).length + 1;
+    if (!groups.length || bytes > room) {
+      groups.push([]);
+      room = FILTER_BYTES;
+    }
+    groups.at(-1)!.push(s);
+    room -= bytes;
+  }
+  return groups;
+}
+
 /**
  * Parses a comma list such as "abstain,diversity", "all" or "none". Unknown
  * names are ignored. Unset (undefined or null) means all steps; an empty list
