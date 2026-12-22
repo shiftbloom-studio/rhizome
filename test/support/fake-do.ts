@@ -45,6 +45,7 @@ export function fakeState() {
             throw e;
           }
         },
+        sync: async () => {},
         getAlarm: async () => alarm,
         setAlarm: async (t: number) => {
           alarm = t;

@@ -436,6 +436,8 @@ const OUTBOX_REQUEUE_LIMIT = 5000;
 const JOBS_PER_ALARM = 3;
 /** Tries before a job is set aside. With the waits of jobBackoff that is about 44 hours, longer than a daily model quota stays spent. */
 const MAX_JOB_ATTEMPTS = 16;
+/** Meta key: the job that is running (see countCutOff). */
+const RUNNING_JOB = "job_running";
 /** Wait before a failed job runs again: 1 minute, doubling, at most 6 hours. */
 export function jobBackoff(attempts: number): number {
   return Math.min(2 ** attempts * 30_000, 6 * 3_600_000);
@@ -676,14 +678,43 @@ function examOf(row: Record<string, SqlStorageValue> | undefined, current = fals
 
 /** Equal wording, ignoring case, spacing and end punctuation: the only test that lets two notes merge. */
 export function sameText(a: unknown, b: unknown): boolean {
-  const norm = (t: unknown) => {
-    const s = String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim();
-    // End punctuation is cut by hand: a pattern anchored at the end rescans every run of punctuation inside a long text.
-    let end = s.length;
-    while (end > 0 && ".!?;,".includes(s[end - 1]!)) end--;
-    return s.slice(0, end);
+  return wording(a) === wording(b);
+}
+
+type Candidate = { id: string; vec: Float32Array };
+
+/** What sameText compares: the text without case, spacing and end punctuation. */
+function wording(t: unknown): string {
+  const s = String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  // End punctuation is cut by hand: a pattern anchored at the end rescans every run of punctuation inside a long text.
+  let end = s.length;
+  while (end > 0 && ".!?;,".includes(s[end - 1]!)) end--;
+  return s.slice(0, end);
+}
+
+/**
+ * Reads something once per scope for a batch that goes through its notes scope by scope. Only the
+ * last scope stays in memory: the vectors of 5,000 notes are 20 MB, and a Durable Object has 128.
+ */
+function perScope<T>(read: (scope: string) => T): (scope: string) => T {
+  let last: { scope: string; value: T } | null = null;
+  return (scope) => {
+    if (last?.scope !== scope) {
+      last = null;
+      last = { scope, value: read(scope) };
+    }
+    return last.value;
   };
-  return norm(a) === norm(b);
+}
+
+/** The rows of a batch one scope after the other, otherwise in their order. */
+function byScope(rows: Row[]): Row[] {
+  return rows.toSorted((a, b) => (String(a.scope) < String(b.scope) ? -1 : String(a.scope) > String(b.scope) ? 1 : 0));
+}
+
+function drop(list: { id: string }[], id: string): void {
+  const at = list.findIndex((c) => c.id === id);
+  if (at >= 0) list.splice(at, 1);
 }
 
 /** The export sections that come page by page beside exportPage (see exportSection). */
@@ -720,6 +751,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.atomReader = new AtomReader(this.sql);
     ctx.blockConcurrencyWhile(async () => {
       const from = this.migrate();
+      this.countCutOff();
       await this.flags.ready(env);
       // Migration 11 queued every item for Vectorize (event day) and the notes for records.
       if (from > 0 && from < 11 && MIGRATIONS.length >= 11 && this.meta("user_id")) await this.kick(1_000);
@@ -2631,10 +2663,11 @@ export class MemoryObject extends DurableObject<Env> {
     // The names on the old scope's cells came from these notes too.
     renameTopics(this.sql, from, topics, now);
     this.sql.exec("UPDATE deliveries SET scope = ?2 WHERE item_id IN (SELECT value FROM json_each(?1))", list, to);
+    const near = this.neighbours();
     for (const id of notes) {
       // The vector index filters by scope: write the new scope there too.
       this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
-      if (this.isActive(id)) this.linkSimilar(id, now);
+      if (this.isActive(id)) this.linkSimilar(id, now, near);
     }
     this.settleReasons(reasons, now);
   }
@@ -4035,7 +4068,7 @@ export class MemoryObject extends DurableObject<Env> {
           // Notes written directly by agents: merge exact repeats, link the rest. This needs only
           // the stored embedding, so it runs before the index write: when that write fails, the
           // retry finds the embedding in place and would not settle the note again.
-          for (const id of fresh) this.settleNote(id);
+          this.settleNotes(fresh);
           if (fresh.length) this.queueRecords(1_000);
           this.dreamLate(fresh);
         }
@@ -4402,6 +4435,22 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * A job that was running when the object was stopped, for example over the 30 seconds of CPU an
+   * alarm gets, never reached its error handler. The stop counts as a failed try, so the job backs
+   * off and gives up like any other instead of coming first again for ever and blocking the rest.
+   */
+  private countCutOff(): void {
+    const seq = this.meta(RUNNING_JOB);
+    if (seq === null) return;
+    this.sql.exec("DELETE FROM meta WHERE key = ?", RUNNING_JOB);
+    const job = this.sql.exec("SELECT kind, attempts FROM jobs WHERE seq = ?", Number(seq)).toArray()[0];
+    if (!job) return;
+    const attempts = Number(job.attempts) + 1;
+    this.sql.exec("UPDATE jobs SET attempts = ?, not_before = ?, last_error = 'stopped before it was done' WHERE seq = ?", attempts, Date.now() + jobBackoff(attempts), Number(seq));
+    console.error(`job ${job.kind} was stopped before it was done`, attempts);
+  }
+
+  /**
    * Runs one job. Shared by the alarm and by an exchange with a dreamer. A job whose model
    * call waits for a thought is parked: no try is used and no backoff starts, and it runs
    * again from the top when the answer is in. `own` lets the instance's own model answer
@@ -4425,7 +4474,10 @@ export class MemoryObject extends DurableObject<Env> {
     // that is the alarm's to do, never an exchange's.
     if (memo.own === true && how.exchange) return "again";
     this.run = run;
+    // Written to disk before the work: should the object be stopped in the middle of it, the next start counts the try (countCutOff).
+    this.setMeta(RUNNING_JOB, String(seq));
     try {
+      await this.ctx.storage.sync();
       if (kind === "extract" && memo.unpaid && !this.viaDreamer("extract")) {
         // No budget unit was taken for this episode, because a dreamer was to do it. The instance's
         // own model does it after all, so the daily cap counts now. Spent: it waits for tomorrow.
@@ -4475,6 +4527,7 @@ export class MemoryObject extends DurableObject<Env> {
       console.error(`job ${job.kind} ${job.ref} failed`, String(err));
       return "failed";
     } finally {
+      this.sql.exec("DELETE FROM meta WHERE key = ?", RUNNING_JOB);
       this.run = null;
     }
   }
@@ -5382,13 +5435,16 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
-  /** Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without imported mail and documents. */
-  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true) {
+  /**
+   * Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without
+   * imported mail and documents. `rollups`: only the active rollups of dreaming.
+   */
+  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true, rollups = false) {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
-           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN_IMPORT}`}
+           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN_IMPORT}`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
          ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         JSON.stringify(scopes),
@@ -5717,7 +5773,8 @@ export class MemoryObject extends DurableObject<Env> {
           if (e) this.mention(id, e);
         }
       }
-      for (const id of created) this.linkSimilar(id, now);
+      const near = this.neighbours();
+      for (const id of created) this.linkSimilar(id, now, near);
       // Asked again: an agent may have recorded its atoms while the model was working.
       const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, noted, { registry, prompt, model: this.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now }) : 0;
       this.sql.exec(
@@ -5963,44 +6020,87 @@ export class MemoryObject extends DurableObject<Env> {
     return current;
   }
 
-  /** "similar" edges from one note to its closest neighbours in the same scope. */
-  private linkSimilar(id: string, now: number, pools?: Map<string, ReturnType<MemoryObject["candidates"]>>): void {
-    const row = this.sql
-      .exec("SELECT i.scope, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", id)
-      .toArray()[0];
+  /** The notes a batch can be linked to: those of a note's scope and the profile, read once per scope and not once per note. */
+  private neighbours(): (scope: string) => Candidate[] {
+    let profile: Candidate[] | undefined;
+    return perScope((scope) => {
+      profile ??= this.candidates(["profile"]);
+      return scope === "profile" ? profile : [...this.candidates([scope]), ...profile];
+    });
+  }
+
+  /** "similar" edges from one note to its closest neighbours in its scope and the profile. */
+  private linkSimilar(id: string, now: number, near: (scope: string) => Candidate[]): void {
+    const row = this.sql.exec("SELECT i.scope, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", id).toArray()[0];
     if (!row) return;
     const vec = decodeVector(row.vec as ArrayBuffer);
-    const scope = String(row.scope);
-    // A batch (reflection) shares one candidate list per scope instead of reading all vectors per note.
-    let pool = pools?.get(scope);
-    if (pools && !pool) pools.set(scope, (pool = this.candidates([scope, "profile"])));
-    const candidates = pool ? pool.filter((c) => c.id !== id) : this.candidates([scope, "profile"], [id]);
-    const near = nearest(vec, candidates, 5, LINK_SIMILARITY);
-    for (const n of near) {
+    const pool = near(String(row.scope));
+    for (const n of nearest(vec, pool.filter((c) => c.id !== id), 5, LINK_SIMILARITY)) {
       this.link(id, n.item.id, "similar", n.similarity, now);
     }
   }
 
-  /** A note an agent wrote directly: merge it into an existing equal note, otherwise link it. */
-  private settleNote(id: string): void {
-    const row = this.sql
-      .exec("SELECT i.scope, i.trust, i.status, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", id)
-      .toArray()[0];
-    if (!row || row.status !== "active") return;
-    const now = Date.now();
-    const vec = decodeVector(row.vec as ArrayBuffer);
-    const own = this.sql.exec("SELECT content, origin FROM items WHERE id = ?", id).toArray()[0];
-    const content = String(own?.content ?? "");
-    // Only an equal note merges; a close one with another value stays and gets linked.
-    // Near-equal rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
-    const rollup = own?.origin === "reflection";
-    const dup = nearest(vec, this.candidates([String(row.scope)], [id]), 5, DUPLICATE_SIMILARITY).find((n) =>
-      rollup ? n.item.origin === "reflection" && n.item.status === "active" : sameText(n.item.content, content),
-    );
-    this.ctx.storage.transactionSync(() => {
-      if (dup) this.merge(dup.item.id, id, now);
-      else this.linkSimilar(id, now);
+  /**
+   * Finds the note another one repeats, for a batch that goes through its notes scope by scope.
+   * Only an equal note counts; a close one with another value stays and gets linked. Near-equal
+   * rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
+   *
+   * Equal notes are found by their wording, and only their vectors are read. Reading the vectors
+   * of the whole scope for each note took longer than an alarm may run.
+   */
+  private repeats(threshold: number) {
+    const words = perScope((scope) => {
+      const ids = new Map<string, string[]>();
+      for (const r of this.sql
+        .exec(
+          `SELECT i.id, i.content FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+           WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
+          this.embeddingModel, scope,
+        )
+        .toArray()) {
+        const key = wording(r.content);
+        const same = ids.get(key);
+        if (same) same.push(String(r.id));
+        else ids.set(key, [String(r.id)]);
+      }
+      return ids;
     });
+    const rollups = perScope((scope) => this.candidates([scope], [], true, true));
+    return {
+      /** The note this one repeats. `active`: a disputed one does not count. */
+      of: (note: { id: string; scope: string; content: string; rollup: boolean; vec: Float32Array }, active: boolean) => {
+        const pool = note.rollup
+          ? rollups(note.scope).filter((c) => c.id !== note.id)
+          : [...this.notesById((words(note.scope).get(wording(note.content)) ?? []).filter((id) => id !== note.id)).values()].filter((c) => !active || c.status === "active");
+        return nearest(note.vec, pool, 1, threshold)[0]?.item ?? null;
+      },
+      /** A note that was merged away is nobody's repeat any more. */
+      gone: (scope: string, id: string) => drop(rollups(scope), id),
+    };
+  }
+
+  /** Notes an agent wrote directly: each is merged into an existing equal note, otherwise linked. */
+  private settleNotes(ids: string[]): void {
+    const repeats = this.repeats(DUPLICATE_SIMILARITY);
+    const near = this.neighbours();
+    for (const r of this.sql
+      .exec(
+        `SELECT i.id, i.scope, i.content, i.origin, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id
+         WHERE i.status = 'active' AND i.id IN (SELECT value FROM json_each(?)) ORDER BY i.scope, i.id`,
+        JSON.stringify(ids),
+      )
+      .toArray()) {
+      const note = { id: String(r.id), scope: String(r.scope), content: String(r.content), rollup: r.origin === "reflection", vec: decodeVector(r.vec as ArrayBuffer) };
+      const now = Date.now();
+      const same = repeats.of(note, false);
+      this.ctx.storage.transactionSync(() => {
+        if (same) this.merge(same.id, note.id, now);
+        else this.linkSimilar(note.id, now, near);
+      });
+      if (!same) continue;
+      if (note.rollup) repeats.gone(note.scope, note.id);
+      drop(near(note.scope), note.id);
+    }
   }
 
   /** Merges `loser` into `survivor`: confirmations add up, the higher trust wins (between rollups the lower), edges move over. */
@@ -6429,18 +6529,18 @@ export class MemoryObject extends DurableObject<Env> {
     const changed = "merged" in report ? [] : this.sql
       .exec("SELECT id, scope, content, origin FROM items WHERE kind = 'note' AND status = 'active' AND COALESCE(updated_at, created_at) > ? LIMIT 500", since)
       .toArray();
-    for (const c of changed) {
+    // Active notes only: a disputed note is settleDisputes' to decide (2b).
+    const repeats = this.repeats(0.95);
+    for (const c of byScope(changed)) {
       const row = this.sql.exec("SELECT i.status, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", c.id).toArray()[0];
       if (!row || row.status !== "active") continue;
-      // Active notes only: a disputed note is settleDisputes' to decide (2b). Facts merge on equal
-      // wording only; two near-equal rollups of dreaming (summaries, origin 'reflection') still merge.
       const rollup = c.origin === "reflection";
-      const pool = this.candidates([String(c.scope)], [String(c.id)]).filter((x) => x.status === "active" && (!rollup || x.origin === "reflection"));
-      const dup = nearest(decodeVector(row.vec as ArrayBuffer), pool, 5, 0.95).find((n) => rollup || sameText(n.item.content, String(c.content)));
+      const dup = repeats.of({ id: String(c.id), scope: String(c.scope), content: String(c.content), rollup, vec: decodeVector(row.vec as ArrayBuffer) }, true);
       if (!dup) continue;
       // The older note survives, so ids agents already hold stay valid.
-      const [survivor, loser] = String(c.id) < dup.item.id ? [String(c.id), dup.item.id] : [dup.item.id, String(c.id)];
+      const [survivor, loser] = String(c.id) < dup.id ? [String(c.id), dup.id] : [dup.id, String(c.id)];
       this.ctx.storage.transactionSync(() => this.merge(survivor, loser, now));
+      if (rollup) repeats.gone(String(c.scope), loser);
       merged++;
     }
     report.merged ??= merged;
@@ -6465,14 +6565,14 @@ export class MemoryObject extends DurableObject<Env> {
     const linksBefore = Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE kind = 'similar'").toArray()[0]?.n ?? 0);
     const unlinked = "linked" in report ? [] : this.sql
       .exec(
-        `SELECT id FROM items i WHERE kind = 'note' AND status = 'active'
+        `SELECT id, scope FROM items i WHERE kind = 'note' AND status = 'active'
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'similar')
          ORDER BY importance DESC LIMIT 500`,
       )
       .toArray();
-    const pools = new Map<string, ReturnType<MemoryObject["candidates"]>>();
+    const near = this.neighbours();
     this.ctx.storage.transactionSync(() => {
-      for (const r of unlinked) this.linkSimilar(String(r.id), now, pools);
+      for (const r of byScope(unlinked)) this.linkSimilar(String(r.id), now, near);
     });
     report.linked ??= Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE kind = 'similar'").toArray()[0]?.n ?? 0) - linksBefore;
 
