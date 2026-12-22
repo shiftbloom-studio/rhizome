@@ -178,7 +178,7 @@ With `OPEN_LOOPS=on` it also lists `open_loop` (something to come back to, with 
 
 With `RECORDS=on` (the default) it also lists `query_records`: every note filed under a kind of thing, with date, amount and source episodes. Give a `category` or a `query` (the categories it asks for are picked), an optional `type` and `from`/`to`, and `op` `list`, `count`, `sum` (per unit, saying how many rows have no amount) or `latest`. The rows always come along, so an agent can check what a total is made of.
 
-With `ATOMS=on` (off by default) it also lists `record`: single claims with typed fields, such as who said it, what it is about and how it turned out, linked to their causes. `recall` and `get_context` then return atoms beside the notes ([docs/atoms.md](docs/atoms.md)).
+With `ATOMS=on` (off by default) it also lists `record`: single claims with typed fields, such as who said it, what it is about and how it turned out, linked to their causes. `recall` and `get_context` then return atoms beside the notes ([docs/atoms.md](docs/atoms.md)). The [Claude Code plugin](hooks/claude-code/README.md) saves your sessions and writes atoms from them by itself.
 
 With `STANDING_ORDERS=on` there are three more: `standing_orders` lists the active orders, `check_tool_call` checks a call an agent is about to make, and `add_standing_order` stores a rule the person gave ([docs/standing-orders.md](docs/standing-orders.md)).
 

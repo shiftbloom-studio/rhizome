@@ -85,6 +85,8 @@ curl -X POST https://memory.example.com/v1/memory/atoms \
   }'
 ```
 
+The [Claude Code plugin](../hooks/claude-code/README.md) does this by itself when a session ends or is compacted.
+
 `context` (`machine`, `agent`, `project`, `repo`) holds for every atom that does not say otherwise. A `transcript` (`messages` or `text`) is kept as a conversation, and the atoms name it as their source. Without a `machine`, atoms get the label of the API key or the name of the connection; `get_context` tells the agent that name. Walls hold: what a conversation inside a wall or a walled project shows stays in it, and the answer says so in `walled`. The explorer lists such an atom with the held notes. When the person releases it, it moves to where it was meant to go and is settled there by the rules below.
 
 The answer has one entry per atom with its `id`, `scope` and `outcome`. No model is asked for it, so the rules are narrow, and they only look within one scope:
