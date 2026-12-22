@@ -63,7 +63,7 @@ With `ATOMS=on`, the MCP tool `record` and `POST /v1/memory/atoms` take up to 50
 
 - `ref`: a label for this call, so its atoms can link to each other.
 - `links`: `{ "to": …, "rel": … }`, to a `ref` or to the id of an atom, note or conversation the connection may read.
-- `said_by_user`: `true` when the person said it in their own words. The atom gets the higher trust.
+- `said_by_user`: `true` when the person said it in their own words. The atom gets the higher trust. That covers all of it, so `rationale`, `alternatives` and `blocked_by` hold only what the person said too; the reasons of an agent go into an atom of their own, linked with `supports`. rhizome cannot check this, it has no way to tell whose reason it is.
 - `scope`: `profile`, `project` or `private` (the agent's own notes). Left out, it is the project of the call, else `profile`.
 
 `said_by` is not taken from the writer. It says whose hand an atom is in: `user` typed it, `file` came from a file the person brought in, `agent` reported it. Everything written through these two is `agent`, also with `said_by_user`.
