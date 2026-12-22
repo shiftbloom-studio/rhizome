@@ -127,3 +127,8 @@ export function trimEndChars(text: string, chars: string): string {
 export function byCodeUnit(a: string, b: string): number {
   return Number(a > b) - Number(a < b);
 }
+
+/** Foreign text (trust `tool`) as it goes into a list for an agent: its further lines are indented, so none can pass for an entry or a heading of the list. */
+export function quoted(content: string, trust: string): string {
+  return trust === "tool" ? content.replace(/[\r\n\u2028\u2029]+/g, "\n    ") : content;
+}
