@@ -45,7 +45,7 @@ async function seen(): Promise<string> {
     out.push(map);
     for (const c of map.cells) out.push(mo.mapNotes(colleague, [SHOP], c.id, undefined, 100, at));
   }
-  for (const section of ["conversations", "links", "dreams", "ledger"] as const) out.push(await mo.exportSection(colleague, section));
+  for (const section of ["conversations", "atoms", "links", "dreams", "ledger"] as const) out.push(await mo.exportSection(colleague, section));
   // And what is stored under the project, for readers that come later.
   for (const t of ["items", "episodes", "blocks", "block_versions", "dream_changes", "atoms", "loops"]) out.push(db.prepare(`SELECT * FROM ${t} WHERE scope = ?`).all(SHOP));
   return JSON.stringify(out);
@@ -138,6 +138,17 @@ describe("moving a note to the profile", () => {
     inner().supersede(note, newer, now);
     expect(await mo.undoDream(me, change)).toMatchObject({ undone: false });
     expect(await mo.moveToProfile(me, note)).toMatchObject({ why: expect.stringContaining("project") });
+  });
+
+  it("leaves in the project what a colleague wrote, also under newer words of the person", async () => {
+    const theirs = await add("The till is counted twice a day.", { author: { id: "u2", name: "Anna" } });
+    const mine = await add("The till is counted once a day.");
+    const wrote = { why: expect.stringContaining("who wrote") };
+    expect(await mo.previewMove(me, theirs)).toMatchObject(wrote);
+    expect(await mo.moveToProfile(me, theirs)).toMatchObject(wrote);
+    inner().supersede(theirs, mine, now);
+    expect(await mo.moveToProfile(me, mine)).toMatchObject(wrote);
+    for (const id of [theirs, mine]) expect(row(id)?.scope).toBe(SHOP);
   });
 
   it("writes no change of dreaming that was thought up before the note left", async () => {

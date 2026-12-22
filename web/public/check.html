@@ -196,7 +196,7 @@ if (typeof document !== "undefined") (() => {
   const isTime = (t) => Number.isInteger(t) && Math.abs(t) <= 8.64e15;
   const when = (t) => (isTime(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "unknown");
   const facts = (rows) => h("dl", {}, rows.filter((r) => r && r[1] !== null && r[1] !== undefined && r[1] !== "").flatMap(([k, v, c]) => [h("dt", {}, k), h("dd", c ? { class: c } : {}, String(v))]));
-  const NAME = { item: "note", gone: "note or excerpt", episode: "conversation" };
+  const NAME = { item: "note", gone: "note or excerpt", episode: "conversation", atom: "memory atom" };
   const LABEL = { content: "text", author: "written by", note_kind: "kind of note", trust: "source", t_event: "from", client_id: "written through", agent: "agent", provider: "provider", model: "model", origin: "origin", status: "status", scope: "scope", episode_id: "conversation", session_id: "session", superseded_by: "replaced by", valid_from: "true from", valid_to: "true until", expired_at: "ended", r2_key: "raw copy", chars: "characters", kind: "kind" };
   const TIMES = new Set(["t_event", "valid_from", "valid_to", "expired_at"]);
   const n = (x, one) => `${x} ${one}${x === 1 ? "" : "s"}`;

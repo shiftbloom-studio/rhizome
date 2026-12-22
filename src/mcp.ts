@@ -720,7 +720,7 @@ async function atomsTool(memory: MemoryApi, client: Client, args: Record<string,
   if (!res.ok) throw new ToolError(`Nothing was recorded.\n${atomErrorText(res.errors)}`);
   const said = { new: "new", same: "known already", update: "replaces", contradiction: "disagrees with", past: "already replaced by" } as const;
   const lines = res.atoms.map((a) => `- ${a.ref ? `${a.ref}: ` : ""}${a.id} (${a.scope}) ${said[a.outcome]}${a.others ? ` ${a.others.join(", ")}` : ""}`);
-  const walled = res.walled ? `\nKept behind a wall instead of ${res.walled.join(", ")}: this work or conversation is inside it.` : "";
+  const walled = res.walled ? `\nKept behind a wall instead of ${res.walled.join(", ")}: this work or conversation is inside it. The person can release them.` : "";
   return text(`Recorded ${res.atoms.length} atom${res.atoms.length === 1 ? "" : "s"}.\n${lines.join("\n")}${walled}`, { atoms: res.atoms, ...(res.walled ? { walled: res.walled } : {}) });
 }
 
