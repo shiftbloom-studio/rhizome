@@ -5,7 +5,7 @@
 // Everything here is deterministic and unit tested; the Durable Object wires it
 // to storage and Workers AI.
 
-export const DEFAULT_EXTRACTION_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+export const DEFAULT_EXTRACTION_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 export const DEFAULT_REFLECTION_MODEL = "@cf/zai-org/glm-5.3";
 
 /** Same fact said again: merge into the existing note. */
