@@ -56,6 +56,28 @@ describe("the way to a claim", () => {
     expect(card.path.causes.map((s) => s.id)).toEqual([cause]);
   });
 
+  it("does not hint at claims the reader may not read, however many there are", async () => {
+    const [mine] = (await write(["The plan was dropped."])) as [string];
+    for (const h of await write(Array.from({ length: 50 }, (_, i) => `SECRET ${i}.`), "billing")) link(mine, h, "because");
+    for (const h of await write(["SECRET 50.", "SECRET 51."], "billing")) link(mine, h, "because");
+    expect(atomPath(sql, [mine], (s) => s === "profile")).toEqual({ causes: [], results: [], more: false });
+    const [open] = (await write(["The budget was cut."])) as [string]; // later than all the hidden ones
+    link(mine, open, "because");
+    const path = atomPath(sql, [mine], (s) => s === "profile");
+    expect([path.causes.map((s) => s.id), path.more]).toEqual([[open], false]);
+  });
+
+  it("says that a claim was replaced when the note beside it was", async () => {
+    const web: Client = { ...agent, id: "web:u1", agent: "web" };
+    const { id } = (await w.mo.addNote(web, { content: "We ship on Mondays.", kind: "decision", scope: "profile", trust: "user_explicit", origin: "user" } as never)) as { id: string };
+    const beside = String(w.db.prepare("SELECT src FROM atom_links WHERE dst = ? AND rel = 'source'").get(id)!.src);
+    const [after] = (await write(["The Monday release was busy."])) as [string];
+    link(after, beside, "because");
+    expect(atomPath(sql, [after], all).causes.map((s) => s.status)).toEqual(["active"]);
+    w.db.prepare("UPDATE items SET status = 'superseded' WHERE id = ?").run(id);
+    expect(atomPath(sql, [after], all).causes.map((s) => s.status)).toEqual(["superseded"]);
+  });
+
   it("stops after its limits and says that there is more", async () => {
     const chain = await write(Array.from({ length: PATH_DEPTH + 2 }, (_, i) => `Step ${i} happened.`));
     for (let i = 1; i < chain.length; i++) link(chain[i - 1]!, chain[i]!, "because");
