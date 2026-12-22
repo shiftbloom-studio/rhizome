@@ -25,6 +25,7 @@ import {
   stillBare,
   type BackfillState,
 } from "./atom-backfill";
+import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
 import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
@@ -3041,6 +3042,7 @@ export class MemoryObject extends DurableObject<Env> {
       bytes: this.ctx.storage.sql.databaseSize,
       // Also without dreaming: a changed reason is asked about with no model at all.
       questions: this.openQuestions(),
+      ...(this.atomsOn ? { atoms: one("SELECT COUNT(*) AS n FROM atoms WHERE state = 'active'") } : {}),
       ...(this.modelsOff ? { modelsOff: true } : {}),
       ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
@@ -3185,6 +3187,22 @@ export class MemoryObject extends DurableObject<Env> {
   mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number, at: MapTime = {}) {
     this.userId(client);
     return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit, ...at }) ?? null;
+  }
+
+  /** How many claims stand where, by one field (src/atom-counts.ts). Without a field, one that is in use. */
+  async mapFields(client: Client, scopes: string[], field?: string) {
+    this.userId(client);
+    const readable = this.atomsOn ? scopes.filter((s) => can(client, "read", s)) : [];
+    const { registry } = await loadRegistry(this.env);
+    return new AtomCounts(this.sql, registry).count(readable, field);
+  }
+
+  /** The claims behind one of those numbers. */
+  async mapClaims(client: Client, scope: string, topic: string, field: string, value: string) {
+    this.userId(client);
+    if (!this.atomsOn || !can(client, "read", scope)) return { claims: [], more: false };
+    const { registry } = await loadRegistry(this.env);
+    return new AtomCounts(this.sql, registry).claims(scope, topic, field, value);
   }
 
   /** Where a note stands on the map: its cells from scope to building. */

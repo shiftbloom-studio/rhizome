@@ -2,7 +2,7 @@
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
-import type { Block, ChecklistPage, Detail, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import type { Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 /** One request to the explorer's API. An error carries the HTTP status. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -67,6 +67,9 @@ export const api = {
   district: (scope: string, time: Asked) => call<Graph>("GET", `/map/district?${new URLSearchParams({ scope, ...timeQuery(time) })}`),
   /** Named notes and conversations with their place on the map; on a past day only those that stood on it. */
   nodes: (ids: string[], time: Asked) => call<Graph>("GET", `/map/nodes?${new URLSearchParams({ ids: ids.join(","), ...timeQuery(time) })}`),
+  /** How many claims stand where on the map, by one field; without a field, one that is in use. */
+  fieldCounts: (scopes: string[] | undefined, field?: string) => call<FieldCounts>("GET", `/map/fields?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...(field ? { field } : {}) })}`),
+  fieldClaims: (scope: string, topic: string, field: string, value: string) => call<ClaimPage>("GET", `/map/claims?${new URLSearchParams({ scope, topic, field, value })}`),
   search: (query: string, scopes?: string[]) => call<SearchResult>("POST", "/search", { query, scopes }),
   detail: (id: string) => call<Detail>("GET", `/items/${encodeURIComponent(id)}`),
   confirm: (id: string) => call<unknown>("POST", `/items/${encodeURIComponent(id)}/confirm`),

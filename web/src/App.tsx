@@ -20,6 +20,7 @@ import { Orders } from "./Orders";
 import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
+import { ClaimCounts, type Counted } from "./ClaimCounts";
 import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
@@ -90,6 +91,7 @@ export function App() {
    * the map. The lens waits for those notes, so a district opens once, in the shape it keeps.
    */
   const [wanted, setWanted] = useState<string | null>(null);
+  const [counted, setCounted] = useState<Counted | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [district, setDistrict] = useState<District | null>(null);
   /** Notes someone asked for by name (search hits, the open note, the journal's changes), with their place. */
@@ -604,6 +606,7 @@ export function App() {
             highlight={hits}
             changed={dreamt}
             walls={walls}
+            counted={counted}
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
@@ -771,6 +774,10 @@ export function App() {
             {view === "grove" && <li><i className="ring" />shared by several scopes, below ground</li>}
           </ul>
           </section>
+        )}
+        {/* Claims are counted as they stand today, so not on a past day. */}
+        {!past && Boolean(stats?.atoms) && (
+          <ClaimCounts scopes={scopes} onCount={setCounted} onFocus={(s) => cells?.some((c) => c.scope === s) && setWanted(regionId(s))} onSelect={setSelected} />
         )}
         {stats && (
           <section>
