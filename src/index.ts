@@ -32,10 +32,9 @@ import { FlagCache } from "./flags";
 import { compute } from "./compute";
 import { oneLine } from "./logline";
 import { memoryOpens } from "./health";
+import { version as VERSION } from "../package.json";
 
 export { MemoryObject } from "./memory-object";
-
-const VERSION = "0.3.0";
 
 type App = { Bindings: Env; Variables: { client: Client; admin: AdminActor; auditTarget: string } };
 const app = new Hono<App>();

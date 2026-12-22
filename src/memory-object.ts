@@ -3819,6 +3819,9 @@ export class MemoryObject extends DurableObject<Env> {
       ],
       max_tokens: maxTokens,
       temperature: 0,
+      // Only the AI client of the Node server says so (src/node/ai.ts): JSON answers in JSON mode and without
+      // thinking, which would use up the answer's length. Workers AI is asked as before.
+      ...(json && (this.env.AI as { jsonMode?: unknown }).jsonMode === true ? { response_format: { type: "json_object" }, reasoning_effort: "none" } : {}),
       ...extra,
     });
     const text = aiText(res);
@@ -6128,7 +6131,6 @@ export class MemoryObject extends DurableObject<Env> {
       let entities: Extraction["entities"][];
       try {
         // Tagging needs no thinking: with reasoning on, the flash model spends the whole budget before it answers.
-        // Workers AI understands reasoning_effort; the self-hosted AI client only forwards the fields it knows.
         entities = await this.asked(name, refs, () => this.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" }));
       } catch (err) {
         if (err instanceof Waiting) throw err;
