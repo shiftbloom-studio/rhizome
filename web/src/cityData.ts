@@ -8,7 +8,8 @@
 
 import { type Building, type CanopyData, buildingForm, leafOf, plural, regionId, scopeLabel } from "./canopyData";
 import { GRAPH_LIMIT } from "./graphPath";
-import type { Graph, GraphNode, MapCell } from "./types";
+import { onFloor } from "./look";
+import type { Floor, Graph, GraphNode, MapCell, MapLine } from "./types";
 import type { HubInput, LinkInput, NodeInput, RegionInput } from "@shiftbloom-studio/webgl-voronoi3d";
 
 /** The overview draws about this many marks, however many notes there are. */
@@ -53,8 +54,21 @@ export function deal(counts: readonly (readonly [string, number])[], m: number, 
   return got.flatMap((g) => Array.from({ length: g.n }, () => g.key));
 }
 
-/** The marks of one building: together they stand for its notes. */
-function marksOf(c: MapCell, unit: number, now: number): GraphNode[] {
+/** The building as its ground floor alone: what the floors above hold is taken out of every count. */
+function groundOf(c: MapCell): MapCell {
+  const up = Object.values(c.floors ?? {});
+  if (up.length === 0) return c;
+  const less = <T extends Record<string, number>>(all: T, of: (p: (typeof up)[number]) => Record<string, number>): T =>
+    Object.fromEntries(Object.entries(all).map(([k, n]) => [k, up.reduce((left, p) => left - (of(p)[k] ?? 0), n)])) as T;
+  const { notes, changed } = onFloor(c, "note");
+  return {
+    ...c, notes, states: less(c.states, (p) => p.states), sources: less(c.sources, (p) => p.sources), ages: less(c.ages, (p) => p.ages),
+    ...(c.said ? { said: { ...c.said, agent: c.said.agent - (c.notes - notes) } } : {}), ...(c.changed === undefined ? {} : { changed }),
+  };
+}
+
+/** The marks of one building, or of one floor of it: together they stand for its notes. */
+function marksOf(c: MapCell, unit: number, now: number, floor?: Floor): GraphNode[] {
   const m = Math.max(1, Math.round(c.notes / unit));
   const states = deal(["active", "disputed", "superseded", ...Object.keys(c.states)].filter((k, i, all) => k !== "archived" && all.indexOf(k) === i).map((k) => [k, c.states[k] ?? 0] as const), m, "disputed");
   const sources = deal(Object.entries(c.sources), m);
@@ -76,27 +90,47 @@ function marksOf(c: MapCell, unit: number, now: number): GraphNode[] {
     const t = hi - ((hi - lo) * (k + 0.5)) / ages.filter((a) => a === age).length;
     const stands = Math.floor(c.notes / m) + Number(i < c.notes % m);
     return {
-      id: `mark:${c.id}:${i}`, type: "note", label: `${plural(stands, "note", "notes")} · ${c.kind}`, scope: c.scope, topic: c.topic, kind: c.kind ?? "note",
-      trust: sources[i] ?? null, status: states[i] ?? "active", importance: 0.5, agent: null, provider: null, t: new Date(t).toISOString(), weight: 1, stands,
+      id: `mark:${c.id}:${floor ? `${floor}:` : ""}${i}`, type: "note", label: floor === "summary" ? plural(stands, "summary", "summaries") : floor ? plural(stands, "key statement", "key statements") : `${plural(stands, "note", "notes")} · ${c.kind}`, scope: c.scope, topic: c.topic, kind: c.kind ?? "note",
+      trust: sources[i] ?? null, status: states[i] ?? "active", importance: 0.5, agent: null, provider: null, t: new Date(t).toISOString(), weight: 1, stands, ...(floor ? { floor } : {}),
       ...(i < changed ? { changed: true } : {}),
       ...(said[i] ? { said_by: said[i] as GraphNode["said_by"] } : {}),
     };
   });
 }
 
-/** What is drawn: marks everywhere, but in the opened district its own notes; and the notes someone asked for, wherever they lie. */
-export function cityGraph(cells: readonly MapCell[], opened: { scope: string; graph: Graph } | null, asked: readonly GraphNode[], now: number): Graph {
-  const unit = unitOf(notesIn(cells));
+/**
+ * What is drawn: marks everywhere, but in the opened district its own notes; the key statements, few enough to be
+ * drawn as the notes they are; and the notes someone asked for, wherever they lie. Summaries have marks of their
+ * own, which stand for fewer notes each: there are not many of them, and the floor would look empty.
+ */
+export function cityGraph(cells: readonly MapCell[], opened: { scope: string; graph: Graph } | null, asked: readonly GraphNode[], now: number, statements: readonly GraphNode[] = []): Graph {
+  const unit = unitOf(cells.reduce((n, c) => n + (c.level === "building" ? onFloor(c, "note").notes : 0), 0));
+  const unitUp = unitOf(cells.reduce((n, c) => n + (c.floors?.summary?.notes ?? 0), 0));
   const nodes = new Map<string, GraphNode>();
   const own = new Set<string>();
   for (const n of opened?.graph.nodes ?? []) {
     nodes.set(n.id, n);
-    if (n.type === "note") own.add(`${n.topic ?? OTHER}\n${n.kind}`);
+    if (n.type === "note") own.add(`${n.topic ?? OTHER}\n${n.kind}\n${n.floor ?? ""}`);
+  }
+  const named = new Map<string, number>();
+  for (const n of statements) {
+    if (!nodes.has(n.id)) nodes.set(n.id, n);
+    const at = `${n.scope}\n${n.topic ?? OTHER}\n${n.kind}`;
+    named.set(at, (named.get(at) ?? 0) + 1);
   }
   for (const c of cells) {
     // A kind of which the opened district holds no note among those it loaded keeps its marks, so its building stays.
-    if (c.level !== "building" || (c.scope === opened?.scope && own.has(`${c.topic}\n${c.kind}`))) continue;
-    for (const n of marksOf(c, unit, now)) nodes.set(n.id, n);
+    if (c.level !== "building") continue;
+    const loaded = (floor: string) => c.scope === opened?.scope && own.has(`${c.topic}\n${c.kind}\n${floor}`);
+    const ground = groundOf(c);
+    const { summary, statement } = c.floors ?? {};
+    const unnamed = (statement?.notes ?? 0) - (named.get(`${c.scope}\n${c.topic}\n${c.kind}`) ?? 0);
+    const marks = [
+      ...(ground.notes > 0 && !loaded("") ? marksOf(ground, unit, now) : []),
+      ...(summary && !loaded("summary") ? marksOf({ ...c, said: undefined, ...summary }, unitUp, now, "summary") : []),
+      ...(statement && unnamed > 0 && !loaded("statement") ? marksOf({ ...c, said: undefined, ...statement, notes: unnamed }, 1, now, "statement") : []),
+    ];
+    for (const n of marks) nodes.set(n.id, n);
   }
   for (const n of asked) if (!nodes.has(n.id)) nodes.set(n.id, n);
   return { nodes: [...nodes.values()], edges: opened?.graph.edges ?? [], truncated: opened?.graph.truncated ?? false };
@@ -105,9 +139,10 @@ export function cityGraph(cells: readonly MapCell[], opened: { scope: string; gr
 /**
  * Regions, leaves, hubs and links of a city graph. Scopes and topics come from the cells alone, so they do not
  * depend on what is loaded. Buildings rise in the opened district only: on the overview their roofs would take
- * the room the marks need to be read at a glance.
+ * the room the marks need to be read at a glance. Below ground run the `lines` the server counted; until they are
+ * there, the topics several scopes share.
  */
-export function toCity(cells: readonly MapCell[], graph: Graph, opened: string | null, review = false): CanopyData {
+export function toCity(cells: readonly MapCell[], graph: Graph, opened: string | null, review = false, lines: readonly MapLine[] | null = null): CanopyData {
   const regions: RegionInput[] = [];
   const buildings = new Map<string, Building>();
   const known = new Set<string>();
@@ -141,7 +176,14 @@ export function toCity(cells: readonly MapCell[], graph: Graph, opened: string |
     known.add(region.id);
   }
 
-  const hubs: HubInput[] = [...hubsAt]
+  const stopsOf = new Map<string, Map<string, number>>();
+  for (const l of lines ?? []) {
+    const stops = new Map(l.stops.map((s) => [topicRegion(s.scope, s.topic), s.notes] as const).filter(([id]) => known.has(id)));
+    if (stops.size >= 2) stopsOf.set(l.id, stops);
+  }
+  const hubs: HubInput[] = lines
+    ? lines.flatMap((l) => (stopsOf.has(l.id) ? [{ id: l.id, label: l.label, weight: Math.sqrt(l.notes), regions: [...stopsOf.get(l.id)!.keys()] }] : []))
+    : [...hubsAt]
     .filter(([, h]) => h.scopes.length >= 2)
     .sort((a, b) => b[1].notes - a[1].notes || byCodeUnit(a[0], b[0]))
     .slice(0, MAX_HUBS)
@@ -179,7 +221,37 @@ export function toCity(cells: readonly MapCell[], graph: Graph, opened: string |
 
   const drawn = new Set([...nodes.map((n) => n.id), ...hubIds]);
   const links: LinkInput[] = graph.edges.filter((e) => drawn.has(e.source) && drawn.has(e.target)).map((e) => ({ source: e.source, target: e.target, kind: e.kind, weight: e.weight }));
+  if (stopsOf.size) weigh(links, stopsOf, topicOf, graph.nodes);
   return { regions, nodes, hubs, links, range: spanOf(cells), buildings };
+}
+
+/**
+ * Gives every stop of a line the links the server counted there. Where the notes that mention the thing are on the
+ * map, their links share the count; elsewhere one mark of the topic carries it. A mark is never selected, so no
+ * note is shown with a link it does not have.
+ */
+function weigh(links: LinkInput[], stopsOf: ReadonlyMap<string, ReadonlyMap<string, number>>, topicOf: ReadonlyMap<string, string>, nodes: readonly GraphNode[]): void {
+  const drawn = new Map<string, LinkInput[]>();
+  for (const l of links) {
+    const line = stopsOf.has(l.source) ? l.source : l.target;
+    const at = topicOf.get(line === l.source ? l.target : l.source);
+    if (!stopsOf.has(line) || at === undefined) continue;
+    const key = `${line}\n${at}`;
+    (drawn.get(key) ?? drawn.set(key, []).get(key)!).push(l);
+  }
+  const markOn = new Map<string, string>();
+  for (const n of nodes) {
+    const at = n.stands ? topicOf.get(n.id) : undefined;
+    if (at !== undefined && !markOn.has(at)) markOn.set(at, n.id);
+  }
+  for (const [line, stops] of stopsOf) {
+    for (const [at, notes] of stops) {
+      const here = drawn.get(`${line}\n${at}`);
+      const mark = markOn.get(at);
+      if (here) for (const l of here) l.weight = notes / here.length;
+      else if (mark !== undefined) links.push({ source: line, target: mark, kind: "mentions", weight: notes });
+    }
+  }
 }
 
 /** The time the notes of the map span, ms; null for an empty map. */

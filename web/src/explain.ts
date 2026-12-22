@@ -4,7 +4,7 @@
 // opens a crown, a topic or a building and reads what is in it, where it came from, what needs a look and
 // how old it is. Everything is counted from the nodes on the map; nothing is asked of a model.
 
-import type { GraphNode, MapCell } from "./types";
+import type { Floor, GraphNode, MapCell } from "./types";
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 /** "a", "a and b", "a, b and c". */
@@ -24,6 +24,13 @@ export function scopeKind(scope: string): string {
   if (scope.startsWith("project:")) return "a project";
   if (scope.startsWith("agent:")) return "an agent's own memory";
   return "a part of the memory";
+}
+
+/** The sentences with what stands on the floors above put right behind the count of notes. */
+export function withFloors([first, ...rest]: string[], count: (floor: Floor) => number): string[] {
+  const summaries = count("summary") + count("statement"), key = count("statement");
+  if (first === undefined || summaries === 0) return first === undefined ? [] : [first, ...rest];
+  return [first, `${plural(summaries, "of them is a summary", "of them are summaries")} that dreaming wrote from the others${key ? `, and ${plural(key, "is the key statement of its topic", "are the key statements of their topics")}` : ""}.`, ...rest];
 }
 
 /** What is counted about a part of the map. */

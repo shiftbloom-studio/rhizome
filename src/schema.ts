@@ -1034,4 +1034,8 @@ export const MIGRATIONS: string[] = [
     INSERT INTO chain_pending (key) VALUES ('atom:' || old.id);
   END;
   `,
+  // 28: the summaries of dreaming, few among many notes, so the map finds the floors above the ground (src/floors.ts).
+  `
+  CREATE INDEX items_rollups ON items (scope, topic) WHERE kind = 'note' AND origin = 'reflection';
+  `,
 ];

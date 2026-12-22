@@ -9,10 +9,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { describeBuilding, plural, regionId, toCanopy } from "./canopyData";
 import { toCity } from "./cityData";
-import { explain, explainCell, scopeKind } from "./explain";
+import { explain, explainCell, scopeKind, withFloors } from "./explain";
 import { CHANGED_COLOR } from "./colors";
+import { FLOORS, METRO_LINES, onFloor, PARAMS, THEME } from "./look";
 import { fade, lit, paint, type Reading } from "./readings";
-import type { Graph, MapCell, Wall } from "./types";
+import type { Floor, Graph, MapCell, MapLines, Wall } from "./types";
 
 interface Props {
   graph: Graph;
@@ -37,6 +38,13 @@ interface Props {
   reducedMotion: boolean;
   /** A panel covers the right side of the canvas. */
   rightPanel: boolean;
+  /** The floors above the ground this memory has today; none leaves the map with one floor. */
+  raised: readonly Floor[];
+  /** The floor being read; null for the ground floor. */
+  floor: Floor | null;
+  onFloorChange: (floor: Floor | null) => void;
+  /** A large memory's lines below ground, once they are there. */
+  lines: MapLines | null;
   depth: number;
   onDepthChange: (depth: number) => void;
   /** What changed since the last visit is marked: with a rim on the note and a count on its district. */
@@ -50,35 +58,32 @@ interface Props {
   walls: Wall[];
 }
 
-/**
- * Topic names outside the lens are promised from zoom 10 instead of 3.6: the tables reserved for them shrink, and
- * the room goes to the notes, which get bigger leaves. Inside the lens every topic name shows as before.
- */
-const PARAMS = { focusZoom: 10 };
-
 const NOBODY: readonly string[] = [];
 const NONE: ReadonlySet<string> = new Set();
 
 /** What the bar and the panels cover, so the grove fits the rest (they float over the canvas). */
-function useInset(rightPanel: boolean) {
+function useInset(rightPanel: boolean, stacked: boolean) {
   const [wide, setWide] = useState(() => typeof window === "undefined" || window.innerWidth > 900);
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth > 900);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  return useMemo(() => (wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: 16, left: 312 } : { top: 140, right: 0, bottom: 0, left: 0 }), [wide, rightPanel]);
+  return useMemo(() => {
+    // With floors their names can stand in a row at the bottom, above the line that says what the map shows. That line wraps on a phone.
+    return wide ? { top: 92, right: rightPanel ? 432 : 16, bottom: stacked ? 44 : 16, left: 312 } : { top: 140, right: 0, bottom: stacked ? 72 : 0, left: 0 };
+  }, [wide, rightPanel, stacked]);
 }
 
 /** How long the map has to stand still before its places are kept. */
 const SETTLED_MS = 1500;
 
-export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, depth, onDepthChange, marking, past, reading, only, walls }: Props) {
+export function CanopyView({ graph, cells, city, review, opened, wanted, focus, onFocus, highlight, changed, selected, onSelect, reducedMotion, rightPanel, raised, floor, onFloorChange, lines, depth, onDepthChange, marking, past, reading, only, walls }: Props) {
   const canopy = useRef<Voronoi3DHandle>(null);
   const sent = useRef(new Set<string>());
   const plain = useMemo(
-    () => (city ? toCity(cells, graph, opened, review) : toCanopy(graph)),
-    [city, cells, graph, opened, review],
+    () => (city ? toCity(cells, graph, opened, review, lines?.lines) : toCanopy(graph)),
+    [city, cells, graph, opened, review, lines],
   );
   // Scopes stand where they stood on earlier visits; the server keeps the place each one is first drawn at.
   const [sites] = useState(() => Object.fromEntries(cells.filter((c) => c.placed).map((c) => [regionId(c.scope), c.site])));
@@ -104,6 +109,28 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     const caption = (r: { id: string; caption?: string }) => [[r.caption, wallOf.get(r.id)].filter(Boolean).join(" · "), changedIn.get(r.id)].filter(Boolean).join("\n");
     return { ...plain, regions: plain.regions.map((r) => (wallOf.has(r.id) || changedIn.has(r.id) ? { ...r, caption: caption(r) } : r)) };
   }, [plain, walls, cells, marking]);
+  // Every floor says how much it holds, in all and per district. The counts are the server's, not the leaves'.
+  const floors = useMemo(() => {
+    if (raised.length === 0) return undefined;
+    const wallOf = new Map(walls.flatMap((w) => w.scopes.map((s) => [s, `wall ${w.name}`] as const)));
+    return FLOORS.filter((f) => f.id === "note" || raised.includes(f.id)).map((f) => {
+      const at = new Map<string, { notes: number; disputed: number; changed: number }>();
+      for (const c of cells) if (c.level === "scope") at.set(c.scope, { notes: 0, disputed: 0, changed: 0 });
+      for (const c of cells) {
+        const sum = c.level === "building" ? at.get(c.scope) : undefined;
+        if (!sum) continue;
+        const here = onFloor(c, f.id);
+        for (const k of ["notes", "disputed", "changed"] as const) sum[k] += here[k];
+      }
+      const short = (n: number) => (city ? n.toLocaleString("en", { notation: "compact" }) : n.toLocaleString());
+      const count = (n: { notes: number; disputed: number }) => (review ? `${short(n.disputed)} to review` : n.notes === 0 ? `no ${f.many}` : `${short(n.notes)} ${n.notes === 1 ? f.one : f.many}`);
+      const total = [...at.values()].reduce((s, n) => s + (review ? n.disputed : n.notes), 0);
+      return {
+        id: f.id, label: f.label, caption: review ? `${total.toLocaleString()} to review` : total.toLocaleString(),
+        captions: Object.fromEntries([...at].map(([scope, n]) => [regionId(scope), [[count(n), wallOf.get(scope)].filter(Boolean).join(" · "), marking && n.changed ? `${n.changed.toLocaleString()} changed` : ""].filter(Boolean).join("\n")])),
+      };
+    });
+  }, [raised, cells, walls, city, review, marking]);
   // At a glance draws notes only: conversations and entities are not leaves on the overview.
   const notesOnly = reading.id === "glance";
   const drawn = useMemo(() => {
@@ -121,13 +148,23 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
   const marks = changed && !highlight && only.size === 0 ? changed : null;
   // On a large memory a legend pick fades the other marks (above): counting lit leaves would count marks, not notes.
   const shown = useMemo(() => (marks ? new Set(marks) : lit(reading, city ? NONE : only, highlight)), [marks, reading, city, only, highlight]);
-  const strings = useMemo(() => ({ label: "Memory map", ...(marks ? { hits: (n: number) => `${n} changed` } : only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [marks, only, highlight]);
+  // The lines stand for more links than are drawn one by one.
+  const linked = useMemo(() => {
+    if (!city) return {};
+    const n = lines?.lines.reduce((s, l) => s + l.notes, 0) ?? 0;
+    return { linkCount: () => (lines ? `${lines.about ? `about ${n.toLocaleString("en", { notation: "compact" })}` : n.toLocaleString()} ${n === 1 ? "link" : "links"}` : "") };
+  }, [city, lines]);
+  const strings = useMemo(() => ({ label: "Memory map", ...linked, ...(marks ? { hits: (n: number) => `${n} changed` } : only.size > 0 && !highlight ? { hits: (n: number) => `${n} here` } : {}) }), [marks, only, highlight, linked]);
   const classes = useMemo(() => new Map(reading.swatches.map((s) => [s.key, s.label] as const)), [reading]);
-  const inset = useInset(rightPanel);
+  const inset = useInset(rightPanel, raised.length > 0);
   const labels = useMemo(() => new Map([...data.nodes.map((n) => [n.id, n.label ?? ""] as const), ...data.hubs.map((h) => [h.id, h.label] as const)]), [data]);
   const names = useMemo(() => new Map(data.regions.map((r) => [r.id, r.label] as const)), [data]);
   // What the part of the map the lens is on holds, in words (explain.ts).
-  const [explained, setExplained] = useState(true);
+  // Open at first, except where the names of the floors stand: open, it would lie over them.
+  const [explainedByHand, setExplained] = useState<boolean | null>(null);
+  const stacked = raised.length > 0;
+  const explained = explainedByHand ?? !stacked;
+  const cardAt = { left: inset.left + 16, bottom: inset.bottom + (stacked && depth > 0.5 ? 72 : 16) };
   const told = useMemo(() => {
     const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" });
     const sinceThen = (n: number) => (marking ? [n ? `${plural(n, "note is", "notes are")} new or reworded since your last visit.` : "Nothing here changed since your last visit."] : []);
@@ -137,7 +174,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     if (cell) {
       const loaded = opened === cell.scope ? graph.nodes.filter((n) => n.type === "note" && n.scope === opened && !n.stands).length : 0;
       const drawnHere = loaded === 0 ? "Its notes are on the way." : loaded < cell.notes ? `The map shows ${loaded.toLocaleString()} of them here, the newest of every topic.${past ? "" : " Search finds every one."}` : "";
-      return { name: region.label, what: scopeKind(cell.scope), lines: [...explainCell(cell, date), ...sinceThen(cell.changed ?? 0), ...(drawnHere ? [drawnHere] : [])] };
+      return { name: region.label, what: scopeKind(cell.scope), lines: [...withFloors(explainCell(cell, date), (f) => cells.reduce((n, c) => n + (c.scope === cell.scope ? (c.floors?.[f]?.notes ?? 0) : 0), 0)), ...sinceThen(cell.changed ?? 0), ...(drawnHere ? [drawnHere] : [])] };
     }
     const parent = new Map(data.regions.map((r) => [r.id, r.parent ?? null] as const));
     const inside = (id: string | null | undefined): boolean => {
@@ -147,8 +184,9 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     const ids = new Set(data.nodes.filter((n) => inside(n.region)).map((n) => n.id));
     const building = data.buildings.get(region.id);
     const what = building ? describeBuilding(building).what : region.parent ? `a topic in ${names.get(region.parent) ?? "this scope"}` : scopeKind(region.id.replace(/^scope:/, ""));
-    const lines = explain(graph.nodes.filter((n) => ids.has(n.id)), date);
-    return lines.length ? { name: region.label, what, lines: [...lines, ...sinceThen([...ids].filter((id) => news.has(id)).length)] } : null;
+    const here = graph.nodes.filter((n) => ids.has(n.id));
+    const lines = explain(here, date);
+    return lines.length ? { name: region.label, what, lines: [...withFloors(lines, (f) => here.reduce((n, x) => n + (x.floor === f ? (x.stands ?? 1) : 0), 0)), ...sinceThen([...ids].filter((id) => news.has(id)).length)] } : null;
   }, [wanted, data, graph, names, city, cells, opened, marking, news, past]);
   // The smallest scopes share one crown when the window cannot hold every name. Opened, it lists them, each a way in.
   const [folded, setFolded] = useState<readonly string[]>([]);
@@ -156,7 +194,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     const members = focus && !told ? canopy.current?.layout?.regions.find((r) => r.id === focus)?.members : null;
     setFolded(members ?? NOBODY);
   }, [focus, told]);
-  const kinds = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n.type === "note" ? (n.kind ?? "note") : n.type === "episode" ? "conversation" : (n.kind ?? "entity")])), [graph]);
+  const kinds = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n.type === "note" ? (FLOORS.find((f) => f.id === n.floor)?.one ?? n.kind ?? "note") : n.type === "episode" ? "conversation" : (n.kind ?? "entity")])), [graph]);
 
   const marksOf = useMemo(() => new Map(graph.nodes.filter((n) => n.stands).map((n) => [n.id, n] as const)), [graph]);
 
@@ -185,7 +223,13 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       nodes={nodes}
       hubs={drawn.hubs}
       links={drawn.links}
+      floors={floors}
+      floor={floor ?? "note"}
+      onFloorChange={(id) => onFloorChange(id === "summary" || id === "statement" ? id : null)}
+      underground="metro"
+      metroLines={METRO_LINES}
       params={PARAMS}
+      theme={THEME}
       sites={sites}
       onSitesChange={keep}
       highlight={shown}
@@ -230,7 +274,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
       }}
     />
     {folded.length > 0 && (
-      <aside className="explain" style={{ left: inset.left + 16, bottom: inset.bottom + 16 }} aria-label="The smaller scopes">
+      <aside className={`explain${stacked ? " stacked" : ""}`} style={cardAt} aria-label="The smaller scopes">
         <span className="label">{folded.length} smaller scopes</span>
         <ul className="folded-scopes">
           {folded.map((id) => (
@@ -243,7 +287,7 @@ export function CanopyView({ graph, cells, city, review, opened, wanted, focus, 
     )}
     {/* An opened note has its own panel; the card would cover the place the map just flew to. */}
     {told && !(city && selected) && (
-      <aside className={`explain${explained ? "" : " folded"}`} style={{ left: inset.left + 16, bottom: inset.bottom + 16 }} aria-live="polite" aria-label={`What ${told.name} holds`}>
+      <aside className={`explain${explained ? "" : " folded"}${stacked ? " stacked" : ""}`} style={cardAt} aria-live="polite" aria-label={`What ${told.name} holds`}>
         <button className="explain-head" onClick={() => setExplained(!explained)} aria-expanded={explained}>
           <span className="label">{told.what}</span>
           <strong>{told.name}</strong>

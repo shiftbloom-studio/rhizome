@@ -206,6 +206,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
   .who { flex-wrap: wrap; }
   .who .narrow { display: inline-block; }
   .past-day { display: block; }
+  .truncated { bottom: 14px; width: calc(100vw - 32px); margin: 0; text-align: center; }
   /* The header wraps to a height of its own here, so an open panel lies over it: its close button is never covered. */
   .results, .detail { left: 16px; width: auto; top: 16px; z-index: 40; }
   .empty { padding-left: 0; }
@@ -236,7 +237,7 @@ i.rim { display: inline-block; width: 11px; height: 11px; border-radius: 50%; ba
 .explain-head .muted { font-size: 12px; text-decoration: underline; }
 .explain ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; line-height: 1.45; }
 .explain li:first-child { font-weight: 500; }
-@media (max-width: 900px) { .explain { left: 16px !important; bottom: 16px !important; } }
+@media (max-width: 900px) { .explain { left: 16px !important; bottom: 16px !important; } .explain.stacked { bottom: 160px !important; } }
 .explain .folded-scopes { max-height: 40vh; overflow-y: auto; }
 .explain .folded-scopes button { font: inherit; color: var(--ink); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 .canopy-tip { max-width: 280px; background: #fbf8f6; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; box-shadow: 0 6px 20px rgba(26, 18, 22, 0.08); }

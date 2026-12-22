@@ -2,7 +2,7 @@
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
-import type { Block, ChecklistPage, Detail, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import type { Block, ChecklistPage, Detail, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MapLines, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/ui/api${path}`, {
@@ -62,6 +62,8 @@ export const api = {
   me: () => call<Me>("GET", "/me"),
   graph: (scopes: string[] | undefined, time: Asked) => call<Graph>("GET", graphPath(scopes, timeQuery(time))),
   map: (scopes: string[] | undefined, time: Asked) => call<MapAnswer>("GET", `/map?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...timeQuery(time) })}`),
+  /** What runs below ground on a large memory's map. */
+  lines: (scopes: string[] | undefined, time: Asked) => call<MapLines>("GET", `/map/lines?${new URLSearchParams({ ...(scopes?.length ? { scopes: scopes.join(",") } : {}), ...timeQuery(time) })}`),
   /** Keeps where each scope is drawn, for the next visit. The first place of a scope wins. */
   place: (sites: Record<string, [number, number]>) => call<{ placed: number }>("POST", "/map/sites", { sites }),
   /** The notes, conversations and links to draw for one opened scope of a large memory. */

@@ -5,6 +5,7 @@
 // scope names, note ids and search words stay out of request logs. The link holds no memory content and
 // grants nothing: whoever opens it signs in and sees what they may see.
 
+import type { Floor } from "./types";
 import { isDay, type Moment } from "./moment";
 
 export interface ViewState {
@@ -14,6 +15,8 @@ export interface ViewState {
   only: string[];
   /** Null shows every scope. */
   scopes: string[] | null;
+  /** The floor being read, when it is not the ground floor. */
+  floor: Floor | null;
   depth: number;
   /** The past day the map is read as of, and the clock; null for today. */
   past: Moment | null;
@@ -44,6 +47,7 @@ export function encodeView(s: Partial<ViewState>): string {
   if (s.reading && s.reading !== "glance") p.set("read", s.reading);
   if (s.only?.length) p.set("only", join(s.only));
   if (s.scopes) p.set("scopes", join(s.scopes));
+  if (s.floor) p.set("floor", s.floor);
   if (s.depth) p.set("depth", String(Math.round(s.depth * 100) / 100));
   if (s.past) p.set("day", s.past.day);
   if (s.past?.clock === "true") p.set("clock", "true");
@@ -64,6 +68,8 @@ export function decodeView(hash: string): Partial<ViewState> {
   if (read && NAME.test(read)) out.reading = read;
   if (p.has("only")) out.only = list(p.get("only"));
   if (p.has("scopes")) out.scopes = list(p.get("scopes"));
+  const floor = p.get("floor");
+  if (floor === "summary" || floor === "statement") out.floor = floor;
   const depth = Number(p.get("depth"));
   if (p.has("depth") && Number.isFinite(depth) && depth >= 0 && depth <= 1) out.depth = depth;
   const day = p.get("day") ?? "";

@@ -21,11 +21,19 @@ export interface GraphNode {
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
+  /** Notes only: a summary dreaming wrote from other notes, or the key statement of its topic. Absent on single notes. */
+  floor?: Floor;
   /** Notes only, when the map is compared with an earlier time: new or reworded since then. */
   changed?: boolean;
   /** Only on marks of a large memory's overview: how many notes this leaf stands for. */
   stands?: number;
 }
+
+/** The floors above the ground (src/floors.ts). */
+export type Floor = "summary" | "statement";
+
+/** What a building holds on one of them; its own counts include these notes. */
+export type FloorPart = Pick<MapCell, "notes" | "states" | "sources" | "ages" | "from" | "to" | "changed">;
 
 /** A cell of the map (src/map.ts): a scope, a topic in it, or the notes of one kind on a topic, with counts. */
 export interface MapCell {
@@ -49,6 +57,8 @@ export interface MapCell {
   ages: { month: number; half: number; year: number; older: number };
   from: string;
   to: string;
+  /** Only on buildings with summaries. */
+  floors?: Partial<Record<Floor, FloorPart>>;
   top: string[];
   /** When the map is compared with an earlier time: how many of its notes are new or reworded since then. */
   changed?: number;
@@ -56,8 +66,23 @@ export interface MapCell {
 
 export interface MapAnswer {
   cells: MapCell[];
+  /** The key statements with their words. Absent on older servers. */
+  statements?: GraphNode[];
   /** The first moment anything stood on the map, on each clock. */
   first: { known: string | null; true: string | null };
+}
+
+/** A line below ground: a thing that notes on several topics mention, with how many mention it on each. */
+export interface MapLine {
+  id: string;
+  label: string;
+  notes: number;
+  stops: { scope: string; topic: string; notes: number }[];
+}
+export interface MapLines {
+  lines: MapLine[];
+  /** The counts are scaled up from a sample. */
+  about: boolean;
 }
 
 export interface GraphEdge {
