@@ -1,6 +1,6 @@
 {
   "name": "rhizome-memory",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Saves your Claude Code sessions to rhizome, your long-term memory, and the claims worth keeping as atoms.",
   "author": {
     "name": "shiftbloom studio",
