@@ -6,7 +6,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { scopeLabel } from "./canopyData";
-import { brokeOff, type List, look, receiptOf, run, wentThrough } from "./deletion";
+import { brokeOff, type List, look, receiptOf, run, wentThrough } from "./deletionCalls";
 import { counted, type DryRun, EMPTY, type Equal, type Form, KINDS, type Listed, type RunResult, selectionOf, sum, toType, typed, type Why } from "./deletionForm";
 import type { Me } from "./types";
 import "./project-paper.css";
