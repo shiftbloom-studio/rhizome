@@ -39,6 +39,8 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .btn.ghost:hover { box-shadow: inset 0 0 0 1px var(--root); color: var(--root); }
+.btn.waiting { color: var(--root); box-shadow: inset 0 0 0 1px var(--root); }
+.btn.waiting[aria-pressed="true"] { background: var(--blush); }
 .btn.danger { background: var(--ink); }
 .btn:focus-visible, .chip:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--bloom); outline-offset: 2px; }
 
@@ -48,12 +50,14 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .graph-layer { position: absolute; inset: 0; }
 
 .bar { position: absolute; top: 16px; left: 16px; right: 16px; display: flex; align-items: center; gap: 20px; padding: 10px 12px 10px 20px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(12px); border: 1px solid var(--line); border-radius: 18px; z-index: 30; }
-.search { flex: 1; display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto; background: var(--panel); border-radius: 999px; padding: 4px 4px 4px 18px; border: 1px solid transparent; transition: border-color 240ms var(--ease); }
+.search { flex: 1; min-width: 160px; display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto; background: var(--panel); border-radius: 999px; padding: 4px 4px 4px 18px; border: 1px solid transparent; transition: border-color 240ms var(--ease); }
 .search:focus-within { border-color: var(--petal); background: #fbf8f6; }
 .search input { flex: 1; border: 0; background: transparent; outline: none; padding: 6px 0; min-width: 0; }
 .search input::placeholder { color: var(--ink40); }
 .search kbd { font: 11px var(--mono); color: var(--ink40); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
-.who { display: flex; align-items: center; gap: 14px; }
+.who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.who > .btn { flex: none; }
+.who > .label { overflow: hidden; text-overflow: ellipsis; }
 /* For what stands in the side panel, which narrow screens do not show. */
 .who .narrow { display: none; }
 
@@ -85,6 +89,12 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .remember textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fbf8f6; font-size: 14px; }
 .remember .row { display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
 .remember select { border: 1px solid var(--line); border-radius: 999px; padding: 5px 8px; background: #fbf8f6; font: 12px var(--mono); max-width: 112px; }
+.remember > .btn { margin-top: 12px; }
+.reason-draft { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; justify-items: start; }
+.reason-draft > :is(.reasons, .picker) { width: 100%; margin: 0; }
+.reason-draft .muted { font-size: 12px; margin: 0; }
+.reason-draft span.reason { cursor: default; }
+.reason-draft span.reason:hover { background: var(--panel); }
 .small { font-size: 12px; margin: 0 0 10px; }
 .walls { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
 .wall-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
@@ -144,7 +154,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 .reason:hover { background: var(--blush); }
 .drop { border: 0; background: transparent; color: var(--ink60); font-size: 18px; line-height: 1; padding: 0 8px; cursor: pointer; }
 .drop:hover { color: var(--root); }
-.picker { display: grid; gap: 8px; }
+.picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .picker-head { display: flex; gap: 8px; }
 .picker-head input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; background: #fff; font-size: 14px; }
 :is(.journal, .detail) .revise textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fff; font-size: 14px; }
@@ -205,6 +215,7 @@ code { font: 13px var(--mono); background: var(--blush); padding: 1px 5px; borde
 
 @media (max-width: 900px) {
   .bar { flex-wrap: wrap; }
+  .search { min-width: 300px; }
   .who .label { display: none; }
   .side { display: none; }
   .who { flex-wrap: wrap; }

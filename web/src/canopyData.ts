@@ -221,6 +221,23 @@ export function leafOf(n: GraphNode, region: string): NodeInput {
   };
 }
 
+/**
+ * The note that stands where a replaced one stood: the newest version on the map. A note nothing took the
+ * place of stands for itself; null when what took its place is not drawn.
+ */
+export function standing(graph: Pick<Graph, "nodes" | "edges">, id: string): string | null {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n] as const));
+  const seen = new Set<string>();
+  for (let at = id; !seen.has(at); ) {
+    if (byId.get(at)?.status !== "superseded") return at;
+    seen.add(at);
+    const next = graph.edges.flatMap((e) => (e.kind === "supersedes" && e.target === at ? [e.source] : e.kind === "merged_into" && e.source === at ? [e.target] : [])).find((n) => byId.has(n) && !seen.has(n));
+    if (!next) return null;
+    at = next;
+  }
+  return null;
+}
+
 /** `sites`: the place the server keeps for each scope (src/map.ts), so a scope stays where it was when notes arrive. */
 export function toCanopy(graph: Graph, sites?: ReadonlyMap<string, [number, number]>): CanopyData {
   const notes = graph.nodes.filter((n) => n.type !== "entity");

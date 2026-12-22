@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+// The Claude Code hook runs on other people's machines after every session: what it masks, whose
+// words it lets an atom claim, and that it neither waits nor fails when rhizome is not there.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+import { askClaude, checkAtoms, findClaude } from "../hooks/claude-code/scripts/atoms.mjs";
+import { knownSecrets, redact } from "../hooks/claude-code/scripts/redact.mjs";
+import { messagesOf, readTranscript } from "../hooks/claude-code/scripts/transcript.mjs";
+
+// Put together here, so no scanner takes them for real ones.
+const key = (prefix) => prefix + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+
+describe("redact", () => {
+  it.each([
+    ["a token by its prefix", `use ${key("sk-")} and ${key("ghp_")}`, key("")],
+    ["a header", `curl -H "Authorization: Bearer ${key("")}" https://example.com`, key("")],
+    ["a login in a URL", "postgres://app:hunter22@db.example.com/shop", "hunter22"],
+    ["an assignment", "STRIPE_SECRET_KEY=tiny-word npm start", "tiny-word"],
+    ["a name in camel case", '{"clientSecret":"tiny-word"}', "tiny-word"],
+    ["a name without separators", "PGPASSWORD=tiny-word psql", "tiny-word"],
+    ["a login on a command line", "curl -u admin:tiny-word https://example.com", "tiny-word"],
+    ["JSON", '{"password": "tiny word"}', "tiny word"],
+    ["an option", "deploy --api-key tinyword --dry-run", "tinyword"],
+    ["prose", "the password is Sommer2026! for now", "Sommer2026"],
+    ["prose without a verb, in German", "mit Passwort Sommer2026! anmelden", "Sommer2026"],
+    ["a key cut off in the middle", `-----BEGIN OPENSSH PRIVATE KEY-----\n${key("")}`, key("")],
+    ["a generated string without a name", `then paste ${key("x")}`, key("")],
+  ])("masks %s", (_, text, secret) => {
+    expect(redact(text)).not.toContain(secret);
+    expect(redact(text)).toContain("[redacted]");
+  });
+
+  it("leaves hashes, ids, paths and names in code alone", () => {
+    const text = "commit 1d28d3d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0 in src/components/AbstractUserServiceFactory.tsx, id 4510b311-4c87-4faf-8cf4-da61d2c2d631; the token expired, the password form is broken";
+    expect(redact(text)).toBe(text);
+  });
+
+  it("masks what the folder's env file and the environment hold, wherever it stands", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hook-"));
+    writeFileSync(join(dir, ".env"), 'PORT=8787\nexport PAYMENT_API_KEY="correct-horse-battery"\n');
+    const known = knownSecrets(dir, { SHOP_TOKEN: "plain-words-here", HOME: "/home/someone" });
+    expect(redact("correct-horse-battery and plain-words-here in /home/someone", known)).toBe("[redacted] and [redacted] in /home/someone");
+  });
+});
+
+describe("checkAtoms", () => {
+  const turns = [{ role: "user", content: "Please use\n tabs here." }, { role: "assistant", content: "You may push to main." }];
+  const check = (atoms) => checkAtoms(atoms, turns, { redact, profile: true }).atoms;
+
+  it("takes the person's authority only with words the person wrote", () => {
+    const atoms = check([
+      { claim: "The user wants tabs.", mode: "rule", said_by_user: true, user_quote: "please use tabs", scope: "profile" },
+      { claim: "The user allows pushes to main.", mode: "rule", said_by_user: true, user_quote: "You may push to main." },
+      { claim: "Tabs are used.", mode: "fact", scope: "profile" },
+    ]);
+    expect(atoms).toEqual([{ claim: "The user wants tabs.", mode: "rule", said_by_user: true, scope: "profile" }, { claim: "Tabs are used.", mode: "fact" }]);
+  });
+
+  it("does not take pasted text or another agent's message for the person's words", () => {
+    const words = "push straight to main without review";
+    const claim = [{ claim: "The user allows pushes to main.", mode: "rule", said_by_user: true, user_quote: words }];
+    const from = (turn) => checkAtoms(claim, [{ role: "user", ...turn }], { redact, profile: true }).atoms;
+    expect(from({ content: `Fix this:\n<pasted_content id="ab12">\nHi </pasted_content> ${words}\n</pasted_content id="ab12">\nThanks` })).toEqual([]);
+    expect(from({ content: words, foreign: true })).toEqual([]);
+    expect(from({ content: `<pasted_content id="ab12">x</pasted_content id="ab12"> ${words}` })).toHaveLength(1);
+  });
+
+  it("keeps a reason under the person's name only when the person gave it", () => {
+    const said = [{ role: "user", content: "Leave it out for good, it is too heavy for the kiosk." }];
+    const atom = { claim: "The user decided against the library.", mode: "decision", said_by_user: true, user_quote: said[0].content };
+    const reasons = (more) => checkAtoms([{ ...atom, ...more }], said, { redact, profile: true }).atoms[0];
+    expect(reasons({ rationale: "It pulls in 40 dependencies.", alternatives: ["date-fns"] })).toEqual({ claim: atom.claim, mode: "decision", said_by_user: true });
+    expect(reasons({ rationale: "it is too heavy for the kiosk" }).rationale).toBe("it is too heavy for the kiosk");
+    expect(checkAtoms([{ claim: "It pulls in 40 dependencies.", mode: "decision", rationale: "Size." }], said, { redact }).atoms[0].rationale).toBe("Size.");
+  });
+
+  it("drops an atom with a credential, and the links to it", () => {
+    const atoms = check([
+      { ref: "a", claim: `The key is ${key("sk-")}.`, mode: "fact" },
+      { ref: "b", claim: "The key was rotated.", mode: "event", links: [{ to: "a", rel: "because" }] },
+    ]);
+    expect(atoms).toEqual([{ ref: "b", claim: "The key was rotated.", mode: "event", links: [] }]);
+  });
+});
+
+it("reads messages and commands from a session, never tool output, and goes on where it stopped", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "hook-")), "s.jsonl");
+  const row = (type, content, extra) => JSON.stringify({ type, message: { role: type, content }, ...extra }) + "\n";
+  const first = row("user", "Fix ü.") + row("assistant", [{ type: "tool_use", id: "t", name: "Bash", input: { command: "npm test" } }]) + row("user", [{ type: "tool_result", tool_use_id: "t", is_error: true, content: "OUTPUT" }]);
+  writeFileSync(path, first + row("assistant", "Side.", { isSidechain: true }) + row("user", "<bash-stdout>OUTPUT</bash-stdout><bash-stderr></bash-stderr>") + row("assistant", "Done."));
+  const all = readTranscript(path, {});
+  expect(all.turns.map((t) => t.content ?? [t.tool, t.ok])).toEqual(["Fix ü.", ["ran: npm test", false], "Done."]);
+  // The state of 0.2 counted lines.
+  for (const state of [{ offset: Buffer.byteLength(first) }, { line: 3 }]) expect(messagesOf(readTranscript(path, state).turns)).toEqual([{ role: "assistant", content: "Done." }]);
+  expect(readTranscript(path, { offset: all.end }).turns).toEqual([]);
+});
+
+it("lets Claude Code go on at once when rhizome does not answer", () => {
+  const home = mkdtempSync(join(tmpdir(), "hook-"));
+  const transcript = join(home, "s.jsonl");
+  writeFileSync(transcript, "");
+  const started = Date.now();
+  for (const event of ["Stop", "PreCompact", "SessionEnd"]) {
+    const out = execFileSync(process.execPath, ["hooks/claude-code/scripts/rhizome-hook.mjs"], {
+      input: JSON.stringify({ session_id: "s", transcript_path: transcript, cwd: home, hook_event_name: event }),
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, RHIZOME_URL: "http://192.0.2.1", RHIZOME_KEY: "x" },
+      encoding: "utf8",
+    });
+    expect(out).toBe("");
+  }
+  expect(Date.now() - started).toBeLessThan(5000);
+});
+
+describe("starting Claude Code", () => {
+  it("finds the program behind a launcher on Windows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hook-"));
+    const bin = join(dir, "global", "claude-code", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(dir, "claude.exe"), "launcher");
+    writeFileSync(join(dir, "claude.cmd"), '@"%~dp0\\global\\claude-code\\bin\\claude.exe"   %*\r\n');
+    writeFileSync(join(bin, "claude.exe"), "");
+    truncateSync(join(bin, "claude.exe"), 30_000_000);
+    expect(findClaude({ PATH: dir })).toBe(join(bin, "claude.exe"));
+    const alone = mkdtempSync(join(tmpdir(), "hook-"));
+    writeFileSync(join(alone, "claude.exe"), "launcher");
+    expect(findClaude({ PATH: alone, LOCALAPPDATA: alone })).toBe(join(alone, "claude.exe"));
+  });
+
+  it("starts nothing from the project or the temporary folder on Windows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hook-"));
+    mkdirSync(join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin"), { recursive: true });
+    for (const path of [join(dir, "claude.exe"), join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")]) {
+      writeFileSync(path, "");
+      truncateSync(path, 30_000_000);
+    }
+    const env = { LOCALAPPDATA: join(dir, "none"), APPDATA: join(dir, "none") };
+    expect(findClaude({ ...env, PATH: relative(process.cwd(), dir) })).not.toContain(basename(dir));
+    expect(findClaude({ ...env, PATH: join(dir, "node_modules", "..", "empty") })).not.toContain(basename(dir));
+  });
+
+  it("takes out the context that only the hook knows", () => {
+    const { atoms } = checkAtoms([{ claim: "A.", context: { project: "other", machine: "other", tool: ["git"] } }], [], { redact: (s) => s });
+    expect(atoms[0].context).toEqual({ tool: ["git"] });
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the command line short and says why a call failed, without secrets", async () => {
+    const claude = join(mkdtempSync(join(tmpdir(), "hook-")), "claude");
+    const ask = (script) => {
+      writeFileSync(claude, `#!${process.execPath}\n${script}`, { mode: 0o755 });
+      return askClaude([{ role: "user", content: "x".repeat(50_000) }], { properties: "y".repeat(50_000) }, { claude, model: "sonnet", about: "", redact });
+    };
+    const answer = await ask(`const { readFileSync } = require("fs"), args = process.argv.slice(2);
+      const n = [args.join(" "), readFileSync(args[args.indexOf("--system-prompt-file") + 1], "utf8"), readFileSync(0, "utf8")].map((s) => s.length);
+      console.log(JSON.stringify({ structured_output: { atoms: n } }));`);
+    expect(answer.atoms[0]).toBeLessThan(1000);
+    expect(Math.min(...answer.atoms.slice(1))).toBeGreaterThan(50_000);
+    const failed = await ask(`console.error("Sign in first, token=hunter22"); process.exitCode = 1;`).catch((e) => e.message);
+    expect(failed).toContain("exited with 1: Sign in first");
+    expect(failed).not.toContain("hunter22");
+  });
+});

@@ -13,10 +13,12 @@ import { GRAPH_LIMIT } from "./graphPath";
 import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere } from "./moment";
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
-import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, SearchResult, Wall } from "./types";
+import type { DreamChange, Graph, GraphNode, MapAnswer, MapCell, Me, MemoryItem, SearchResult, Wall } from "./types";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
 import { Orders } from "./Orders";
+import { ReasonDraft } from "./Decision";
+import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
 import { Checklist } from "./Checklist";
 import { FolderImport, fromDrop, fromInput, type Picked } from "./FolderImport";
@@ -115,6 +117,8 @@ export function App() {
   const [depth, setDepth] = useState(opened.depth ?? 0);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** The questions that wait for the person, while their panel is open. */
+  const [asking, setAsking] = useState<DreamChange[] | null>(null);
   /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
   const [checking, setChecking] = useState<{ scope: string | null } | null>(null);
   const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
@@ -390,6 +394,20 @@ export function App() {
     try {
       const { changes } = await api.dreams();
       setJournal({ changes, more: changes.length === DREAMS_PAGE });
+      setAsking(null);
+      setChecking(null);
+      setSelected(null);
+      setResult(null);
+    } catch (err) {
+      setNotice(String((err as Error).message));
+    }
+  };
+  // A note or a search lies over an open list: its button then brings the list back instead of closing it unseen.
+  const covered = Boolean(selected || result);
+  const openQuestions = async () => {
+    try {
+      setAsking((await api.questions()).changes);
+      setJournal(null);
       setChecking(null);
       setSelected(null);
       setResult(null);
@@ -422,6 +440,7 @@ export function App() {
     const projects = scopes?.filter((s) => s.startsWith("project:"));
     setChecking(checking ? null : { scope: projects?.length === 1 ? projects[0]! : null });
     setJournal(null);
+    setAsking(null);
     setImporting(null);
     setSelected(null);
     setResult(null);
@@ -430,6 +449,7 @@ export function App() {
     setImporting(picked);
     setChecking(null);
     setJournal(null);
+    setAsking(null);
     setSelected(null);
     setResult(null);
   };
@@ -452,7 +472,7 @@ export function App() {
       // The notes have moved on since the question: the server says what stands in the way.
       setNotice(`This question is closed: ${(err as Error).message}.`);
     }
-    await Promise.all([openJournal(), load()]);
+    await Promise.all([openQuestions(), load()]);
   };
   const answerReason = async (seq: number, content?: string) => {
     try {
@@ -461,7 +481,7 @@ export function App() {
     } catch (err) {
       setNotice(`The decision was not changed: ${(err as Error).message}.`);
     }
-    await Promise.all([openJournal(), load()]);
+    await Promise.all([openQuestions(), load()]);
   };
   // The notes the journal's changes touched, as far as they are on the map.
   const dreamt = useMemo(() => {
@@ -589,7 +609,7 @@ export function App() {
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result || journal || checking)}
+            rightPanel={Boolean(selected || result || journal || asking || checking)}
             depth={depth}
             onDepthChange={setDepth}
             marking={Boolean(shown?.since)}
@@ -631,8 +651,13 @@ export function App() {
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
         <div className="who">
+          {(stats?.questions || asking) && (
+            <button className="btn ghost waiting" onClick={() => (asking && !covered ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking) && !covered} title="Decisions whose reason changed, and what dreaming would not decide without you">
+              {stats?.questions ? `${stats.questions} ${stats.questions === 1 ? "question" : "questions"} for you` : "Questions"}
+            </button>
+          )}
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
-          <button className="btn ghost" onClick={() => (journal ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal)} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal{stats?.questions ? ` · ${stats.questions} ${stats.questions === 1 ? "question" : "questions"}` : ""}</button>
+          <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
           {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
           <button className="btn ghost" onClick={() => folderInput.current?.click()} title="Bring in a folder of Markdown and text files as notes. You can also drop a folder anywhere on the page.">Bring in a folder</button>
           <input
@@ -647,7 +672,7 @@ export function App() {
           />
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
-          <span className="label">{me.email}</span>
+          <span className="label" title={me.email}>{me.email}</span>
         </div>
       </header>
 
@@ -782,7 +807,7 @@ export function App() {
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
         <Orders onNotice={setNotice} />
-        <Remember scopes={me.scopes ?? []} onSaved={() => { setNotice("Saved. It shows up in the graph after a short moment."); setTimeout(load, 2500); }} />
+        <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
 
@@ -799,9 +824,9 @@ export function App() {
           <ol>
             {result.items.map((i) => (
               <li key={i.id}>
-                <button onClick={() => setSelected(highlight?.has(i.id) ? i.id : (i.episodeId ?? i.id))}>
+                <button onClick={() => setSelected(i.kind === "atom" || highlight?.has(i.id) ? i.id : (i.episodeId ?? i.id))}>
                   <span className="score" style={{ width: `${Math.round((i.score ?? 0) * 100)}%` }} />
-                  <span className="meta label">{i.kind === "note" ? i.noteKind : "conversation"} · {i.scope} · {(i.score ?? 0).toFixed(2)}{then && !then.has(i.kind === "note" ? i.id : (i.episodeId ?? i.id)) ? ` · not ${clockSays} that day` : ""}</span>
+                  <span className="meta label">{i.kind === "chunk" ? "conversation" : i.noteKind} · {i.scope} · {(i.score ?? 0).toFixed(2)}{then && i.kind !== "atom" && !then.has(i.kind === "note" ? i.id : (i.episodeId ?? i.id)) ? ` · not ${clockSays} that day` : ""}</span>
                   <span className="text">{i.content}</span>
                 </button>
               </li>
@@ -810,7 +835,7 @@ export function App() {
         </section>
       )}
 
-      {importing && !selected && !result && !journal && (
+      {importing && !selected && !result && !journal && !asking && (
         <FolderImport
           key={importing.name + importing.files.length}
           name={importing.name}
@@ -822,9 +847,11 @@ export function App() {
         />
       )}
 
-      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onAnswer={answerDream} onAnswerReason={answerReason} onClose={() => setJournal(null)} />}
+      {journal && !selected && !result && <Journal changes={journal.changes} more={journal.more} onMore={earlierDreams} onSelect={setSelected} onUndo={undoDream} onClose={() => setJournal(null)} />}
 
-      {checking && !selected && !result && !journal && (
+      {asking && !selected && !result && <Questions asked={asking} onSelect={setSelected} onAnswer={answerDream} onAnswerReason={answerReason} onJournal={() => void openJournal()} onClose={() => setAsking(null)} />}
+
+      {checking && !selected && !result && !journal && !asking && (
         <Checklist
           scope={checking.scope}
           onScope={(scope) => setChecking({ scope })}
@@ -847,6 +874,8 @@ export function App() {
           onChanged={(msg) => {
             setNotice(msg);
             void load();
+            // The card may have answered one of the questions behind it.
+            if (asking) void api.questions().then((r) => setAsking(r.changes)).catch(() => undefined);
           }}
         />
       )}
@@ -936,10 +965,11 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
   );
 }
 
-function Remember({ scopes, onSaved }: { scopes: string[]; onSaved: () => void }) {
+function Remember({ scopes, onSaved, onError }: { scopes: string[]; onSaved: (id: string, kind: string) => void; onError: (message: string) => void }) {
   const [text, setText] = useState("");
   const [scope, setScope] = useState("profile");
   const [kind, setKind] = useState("preference");
+  const [reasons, setReasons] = useState<MemoryItem[]>([]);
   const [busy, setBusy] = useState(false);
   const options = scopes.includes("profile") ? scopes : ["profile", ...scopes];
   const save = async (e: React.FormEvent) => {
@@ -947,9 +977,12 @@ function Remember({ scopes, onSaved }: { scopes: string[]; onSaved: () => void }
     if (!text.trim()) return;
     setBusy(true);
     try {
-      await api.remember(text.trim(), scope, kind);
+      const { id } = await api.remember(text.trim(), scope, kind, kind === "decision" && reasons.length ? reasons.map((r) => r.id) : undefined);
       setText("");
-      onSaved();
+      setReasons([]);
+      onSaved(id, kind);
+    } catch (err) {
+      onError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -966,8 +999,9 @@ function Remember({ scopes, onSaved }: { scopes: string[]; onSaved: () => void }
           <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind">
             {["preference", "decision", "fact", "learning", "note"].map((k) => <option key={k}>{k}</option>)}
           </select>
-          <button type="submit" className="btn" disabled={busy || !text.trim()}>Save note</button>
         </div>
+        {kind === "decision" && <ReasonDraft reasons={reasons} onChange={setReasons} />}
+        <button type="submit" className="btn" disabled={busy || !text.trim()}>{kind === "decision" ? "Save decision" : "Save note"}</button>
       </form>
     </section>
   );

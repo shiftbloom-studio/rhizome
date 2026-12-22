@@ -5,6 +5,9 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The Claude Code plugin is part of this repository (`hooks/claude-code`). With `ATOMS=on` it has Claude write atoms in the background, before compaction, after longer work and at the end of a session. That costs model calls on the person's own Claude account; `RHIZOME_ATOMS=off` or the option "Record atoms" stops it. Saving a session no longer waits for the network, and more kinds of credentials are masked.
+- The explorer shows atoms in search, opens them with their fields and links, and can forget them.
+- `recall` and `get_context` read atoms (`ATOMS=on`) beside the notes: by words, by meaning and by names in their fields, also for a past day. The ledger tells a connector when an atom it was given is replaced or deleted.
 - Atoms (`ATOMS=on`) that a wall kept are listed with the held notes, and the person can release them. The touch log, the write chain and the export (`?section=atoms`) cover atoms.
 - "Before you hand over" in the explorer: for one project, what somebody else would find and what they would miss. It lists names no note explains, decisions without a reason and claims only an agent reported, what is still open, and notes that contradict each other. Each finding can be answered, left for the next person or set aside with a reason. Only the person sees it, and it needs no model.
 - Receipts for notes: one HTML file with the note, its entry in the write chain and the seal of that day. It prints, and it checks itself offline. `/check.html` checks any receipt without a network, and `GET /v1/memory/items/:id/receipt` returns one as JSON.
@@ -19,6 +22,7 @@ All notable changes to this project are listed here.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 
 ### Changed
+- Atoms are on by default. Agents see the `record` tool, and recall and `get_context` read atoms beside the notes. `ATOMS=off` turns it off and keeps what is stored.
 - The time dial replaces the slider that faded notes by their date. It moves by whole days, where the slider also moved within one. Links with the old `time` value open the map of today.
 - The memory map opens for a memory of a million notes. Above 2,000 notes it is drawn from counts, every leaf stands for a share of the notes, and an opened district loads its own. A search hit or a linked note opens its district and is flown to, wherever it lies.
 - The reading "typed or reported" counts every note of a large memory, not only those of the opened district.
