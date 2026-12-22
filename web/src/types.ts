@@ -16,8 +16,8 @@ export interface GraphNode {
   t: string | null;
   /** Notes only: when dreaming last read the note, or null when it never has. Absent on older servers. */
   dreamed_at?: string | null;
-  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. Absent on older servers. */
-  said_by?: "user" | "file" | "agent";
+  /** Notes only: typed by the person, from a folder they brought in, kept from a website, or reported by an agent. Absent on older servers. */
+  said_by?: "user" | "file" | "website" | "agent";
   weight: number;
   /** The topic it stands on, where the server places it (large memories). */
   topic?: string;
@@ -53,7 +53,7 @@ export interface MapCell {
   sources: Record<string, number>;
   kinds?: Record<string, number>;
   /** Notes by whose hand they are in. Absent as of a past day and on older servers. */
-  said?: Record<NonNullable<GraphNode["said_by"]>, number>;
+  said?: Partial<Record<NonNullable<GraphNode["said_by"]>, number>>;
   ages: { month: number; half: number; year: number; older: number };
   from: string;
   to: string;
@@ -158,6 +158,8 @@ export interface Me {
   scopes?: string[];
   /** Projects can be shared here (docs/sharing.md). */
   sharing?: boolean;
+  /** Standing orders are on (docs/standing-orders.md). */
+  orders?: boolean;
 }
 
 export interface MemoryItem {
@@ -173,8 +175,8 @@ export interface MemoryItem {
   tEvent: string;
   status: string;
   origin: string;
-  /** Notes only: typed by the person, from a folder they brought in, or reported by an agent. */
-  saidBy?: "user" | "file" | "agent" | null;
+  /** Notes only: typed by the person, from a folder they brought in, kept from a website, or reported by an agent. */
+  saidBy?: "user" | "file" | "website" | "agent" | null;
   importance: number;
   confirmations: number;
   supersededBy: string | null;
@@ -331,6 +333,30 @@ export interface Held {
   at: string;
 }
 
+/** A key that opens this memory. Times are epoch ms. */
+export interface AccessKey {
+  client: string;
+  /** First 10 characters of the key. */
+  prefix: string;
+  name: string;
+  label: string | null;
+  grants: { read: string[]; write: string[]; compute?: boolean };
+  createdAt: number;
+  expiresAt: number | null;
+  lastUsedAt: number | null;
+  /** Name of the admin who issued it, when that is known. */
+  issuedBy: string | null;
+  waiting: boolean;
+}
+
+export interface AccessKeys {
+  /** The server's COMPANY setting, or null. */
+  company: string | null;
+  keys: AccessKey[];
+  /** Changes of this person's address or stem account that admins asked for. `value` is null when the address is removed or the account goes to another memory. */
+  changes: { id: string; kind: "email" | "stem"; value: string | null; requestedAt: number; requestedBy: string; lapsesAt: number }[];
+}
+
 export interface StandingOrder {
   id: string;
   scope: string;
@@ -346,8 +372,10 @@ export interface Strike {
   order: string;
   at: string;
   client: string;
+  /** The agent's name; null when its connector is gone. */
+  agent: string | null;
   tool: string;
-  action: string;
+  action: "deny" | "ask" | "warn";
 }
 
 /** One change dreaming made to the memory (the dream journal). */
@@ -387,11 +415,13 @@ export interface DreamChange {
   /** Links between memories only: how `note` relates to `other`. */
   relation?: string;
   /** Imports only: the folder, how many of its files were read, the notes they added and the ones already here. `kept`: notes a take-back left (other notes were merged into them). */
-  import?: { name: string; files: number; added: number; skipped: number; kept?: number };
+  import?: { name: string; from?: string; files: number; added: number; skipped: number; kept?: number };
   /** Moves only: the project the note was in, and how many conversations left it too. */
   move?: { from: string; conversations: number };
   undone_at: string | null;
   can_undo: boolean;
+  /** Why a change that was made cannot be taken back any more. */
+  undo_blocked?: string;
   /** Absent or "done": a change that was made. Anything else is a question dreaming asked, not a change. */
   state?: "done" | "asked" | "accepted" | "declined" | "expired";
   /** Questions only: why dreaming did not decide this by itself. */

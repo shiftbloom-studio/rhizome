@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: MIT */
+/* Marked text from another website, before it is saved (Keep.tsx). */
+.keep { height: 100%; overflow-y: auto; padding: clamp(24px, 8vh, 80px) clamp(18px, 6vw, 64px) 48px; background: #fbf8f6; font-size: 16px; }
+.keep > * { max-width: 680px; margin-inline: auto; }
+.keep h1 { margin-block: 0 24px; font: 600 clamp(28px, 5vw, 40px)/1.1 var(--display); letter-spacing: -0.02em; outline: none; }
+.keep form { display: grid; gap: 14px; }
+.keep form p { margin: 0; }
+.keep textarea { width: 100%; resize: vertical; padding: 14px 16px; border: 1px solid var(--ink60); border-radius: 6px; background: #fff; line-height: 1.55; }
+.keep .from { color: var(--ink60); font-size: 14px; overflow-wrap: anywhere; }
+.keep .cut { font-weight: 500; }
+.keep .where { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.keep .where label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.keep select { min-width: 0; max-width: 260px; padding: 7px 10px; border: 1px solid var(--ink60); border-radius: 6px; background: #fbf8f6; }
+.keep .muted { font-size: 14px; }
+.keep .again { padding: 0; border: 0; background: none; color: var(--root); text-decoration: underline; cursor: pointer; }
+.side .keep-mark { display: inline-block; text-decoration: none; cursor: grab; }
+.side .keep-mark + .link { display: block; }

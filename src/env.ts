@@ -30,11 +30,22 @@ export interface Env {
    * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
    */
   RECOVERY_DAYS?: string;
+  /**
+   * How far "forget" goes for the same words from another source (docs/deletion.md). "keep", the default: they stay
+   * and the answer names them. "delete": they go too. A request can choose with `equal`.
+   */
+  FORGET_EQUAL?: string;
   /** Optional per-key rate limiter. */
   RATE_LIMITER?: RateLimit;
 
   /** Secret. The shared, break-glass token for the /v1/admin endpoints; named admins (src/admins.ts) hold tokens of their own. */
   ADMIN_TOKEN?: string;
+  /**
+   * The company's name, where admins and the people whose memories they run are different people. With it, a
+   * key an admin issues waits for the person's approval, and changing a person's address or stem account
+   * takes two named admins (src/approvals.ts). Default: empty, and an admin's key works at once.
+   */
+  COMPANY?: string;
   EMBEDDING_MODEL?: string;
   RERANK_MODEL?: string;
   /** Model that turns episodes into notes. Default: DeepSeek V4.1 Flash on Workers AI. */
@@ -192,6 +203,12 @@ export const DEFAULT_RERANK_MODEL = "@cf/baai/bge-reranker-base";
 /** True when MODELS=off: nothing may call a model (see Env.MODELS). */
 export function modelsOff(env: { MODELS?: string }): boolean {
   return (env.MODELS ?? "").trim().toLowerCase() === "off";
+}
+
+/** The company's name when COMPANY is set, else null (see Env.COMPANY). */
+export function companyName(env: { COMPANY?: string }): string | null {
+  const name = (env.COMPANY ?? "").trim();
+  return name && name.toLowerCase() !== "off" ? name : null;
 }
 
 /** Thrown by a model call that MODELS=off forbids; callers that can do without a model catch it. */

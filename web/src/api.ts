@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
+import type { ActivityLog, GivenNote } from "./activityLog";
 import { graphPath } from "./graphPath";
 import { sameOriginSignIn } from "./redirect";
 import { type Asked, timeQuery } from "./moment";
-import type { Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MapLines, MovePreview, StandingOrder, Strike, Wall } from "./types";
+import type { OwnRule, RuleAction, SampleCall } from "./ownRule";
+import type { AccessKey, AccessKeys, Block, ChecklistPage, ClaimPage, Detail, FieldCounts, DreamChange, FindingKind, Graph, Me, SearchResult, Held, MapAnswer, MapLines, MovePreview, StandingOrder, Strike, Wall } from "./types";
 
 /** One request to the explorer's API. An error carries the HTTP status. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -28,12 +30,25 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 /** Changes of the dream journal fetched per call. */
 export const DREAMS_PAGE = 50;
 
+export type Assistant = "chatgpt" | "gemini";
+export interface MemoryPreview {
+  entries: { text: string; at: number | null; cut?: true }[];
+  /** Lines that would not become a note. */
+  left: { text: string; why: string }[];
+  /** Entries the scope holds already, by position. */
+  known: number[];
+  /** Entries beyond what fits at once. */
+  over: number;
+}
+
 type ExportPage = Record<string, unknown> & { next: string | null };
 
-/** Pages through every section of the export and answers them as one document. */
-async function exportAll(): Promise<Record<string, unknown>> {
+const EXPORT = ["memory", "conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"];
+
+/** Pages through the sections of the export, all of them unless some are named, and answers them as one document. */
+async function exportAll(sections: readonly string[] = EXPORT): Promise<Record<string, unknown>> {
   const out: Record<string, unknown[]> = {};
-  for (const section of ["memory", "conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"]) {
+  for (const section of sections) {
     let after = "";
     for (;;) {
       const { next, ...page } = await call<ExportPage>("GET", `/export?section=${section}&after=${encodeURIComponent(after)}`);
@@ -82,10 +97,12 @@ export const api = {
   /** The whole list of notes a decision rests on. */
   setReasons: (id: string, reasons: string[]) => call<{ id: string; reasons: string[] }>("PUT", `/items/${encodeURIComponent(id)}/reasons`, { reasons }),
   removeBackfill: () => call<{ removed: number; kept: number }>("DELETE", "/atoms/backfill"),
-  forget: (id: string) => call<{ deleted: number; note?: string; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
+  forget: (id: string) => call<{ deleted: number; note?: string; still?: string[]; also?: string[]; receipt?: { recoveryEnds: string | null } | null }>("DELETE", `/items/${encodeURIComponent(id)}`),
   previewMove: (id: string) => call<MovePreview>("GET", `/items/${encodeURIComponent(id)}/move`),
   moveToProfile: (id: string) => call<{ change: number }>("POST", `/items/${encodeURIComponent(id)}/move`),
   remember: (content: string, scope: string, kind: string, reasons?: string[]) => call<{ id: string }>("POST", "/notes", { content, scope, kind, reasons }),
+  /** A note with text from another website: it is kept as something read, not as the person's own word. */
+  keep: (content: string, scope: string, kind: string) => call<{ id: string }>("POST", "/notes", { content, scope, kind, quoted: true }),
   blocks: () => call<{ blocks: Block[] }>("GET", "/blocks"),
   reflect: () => call<{ scheduled: boolean }>("POST", "/reflect"),
   /** Every question that still waits for an answer, however long ago it was asked. */
@@ -94,6 +111,10 @@ export const api = {
   /** One page of a folder import; pass the `change` of the first page that added notes with every later page. */
   importFiles: (body: { scope: string; name: string; files: { path: string; content: string; modified?: number }[]; change?: number }) =>
     call<{ scope: string; change: number | null; added: number; skipped: number; waiting: number; files: { path: string; added: number; skipped: number; unchanged?: true }[] }>("POST", "/imports", body),
+  /** Reads a pasted list of memories and stores nothing. */
+  previewMemories: (scope: string, text: string) => call<MemoryPreview>("POST", "/memories/preview", { scope, text }),
+  saveMemories: (body: { scope: string; from: Assistant; confirmed: boolean; entries: { text: string; at: number | null }[] }) =>
+    call<{ change: number | null; added: number; skipped: number; waiting: number }>("POST", "/memories", body),
   undoDream: (seq: number) => call<{ undone: boolean; left?: number }>("POST", `/dreams/${seq}/undo`),
   answerDream: (seq: number, apply: boolean) => call<{ answered: boolean; change?: number }>("POST", `/dreams/${seq}/answer`, { apply }),
   /** A reason of a decision changed: keep the decision, or replace it with new words. */
@@ -103,12 +124,23 @@ export const api = {
   checklist: (scope: string | null, limit: number) => call<ChecklistPage>("GET", `/checklist?${new URLSearchParams({ limit: String(limit), ...(scope ? { scope } : {}) })}`),
   settleFinding: (scope: string, kind: FindingKind, ref: string, how: "answer" | "hand" | "dismiss" | "reopen", text?: string) =>
     call<{ settled: true; note?: string }>("POST", "/checklist", { scope, kind, ref, do: how, ...(text === undefined ? {} : { text }) }),
+  /** The latest rows of the memory's log, with the names of the agents in it. */
+  activity: (limit: number) => call<ActivityLog>("GET", `/activity?limit=${limit}`),
+  /** The notes behind one start in that log. */
+  given: (client: string, at: string) => call<{ notes: GivenNote[] }>("GET", `/activity/given?${new URLSearchParams({ client, at })}`),
   walls: () => call<{ walls: Wall[] }>("GET", "/walls"),
   setWall: (name: string, scopes: string[]) => call<Wall>("PUT", `/walls/${encodeURIComponent(name)}`, { scopes }),
   removeWall: (name: string) => call<Wall>("DELETE", `/walls/${encodeURIComponent(name)}`),
   held: () => call<{ held: Held[] }>("GET", "/held"),
   decideHeld: (id: number, decision: "release" | "dismiss") => call<{ id: number; scope: string }>("POST", `/held/${id}/${decision}`),
+  keys: () => call<AccessKeys>("GET", "/keys"),
+  approveKey: (k: AccessKey) => call<unknown>("POST", `/keys/${encodeURIComponent(k.client)}/${encodeURIComponent(k.prefix)}/approve`),
+  endKey: (k: AccessKey) => call<unknown>("DELETE", `/keys/${encodeURIComponent(k.client)}/${encodeURIComponent(k.prefix)}`),
+  stopChange: (id: string) => call<unknown>("POST", `/changes/${encodeURIComponent(id)}/stop`),
   orders: () => call<{ orders: StandingOrder[]; strikes: Strike[] }>("GET", "/orders"),
+  /** What a rule would do to these calls, in their order; null: the call goes through. Nothing is stored. */
+  tryOrder: (rule: OwnRule, calls: SampleCall[]) => call<{ results: (RuleAction | null)[] }>("POST", "/orders/try", { ...rule, calls }),
+  addOrder: (scope: string, rule: OwnRule) => call<StandingOrder>("POST", "/orders", { scope, ...rule }),
   setOrderState: (id: string, state: "active" | "disabled") => call<StandingOrder>("POST", `/orders/${encodeURIComponent(id)}/${state}`),
   deleteOrder: (id: string) => call<{ deleted: number }>("DELETE", `/orders/${encodeURIComponent(id)}`),
 };

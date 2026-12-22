@@ -6,20 +6,26 @@
 
 import { Hono, type Context } from "hono";
 import { mapTime } from "./as-of";
-import type { Env } from "./env";
+import { approveKey, endKey, keysOf, openLinkChanges, stopLinkChange } from "./approvals";
+import { companyName, type Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
+import { deletionAnswer, previewInput, runInput } from "./deletion";
+import { isForgetEqual } from "./forget";
 import { MAX_NODES } from "./map";
 import { FINDINGS, isFindingKind } from "./checklist";
+import { listClients } from "./auth";
 import { isValidScope, type Client } from "./scopes";
 import { disconnect, listConnections } from "./oauth";
-import { ordersEnabled } from "./orders";
-import { cleanPath, FOLDER_FILE, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
-import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, sharingEnabled, writeToShare } from "./shares";
+import { CHECK_BUDGET, evaluate, ordersEnabled, parseRule, type ToolCall } from "./orders";
+import { cleanPath, FOLDER_FILE, isAssistant, type ListedMemory, MAX_ENTRY_CHARS, MAX_MEMORIES, parseMemoryList, MAX_FOLDER_FILES, MAX_FOLDER_PAGE_CHARS, MAX_IMPORT_CHARS } from "./importers";
+import { changeShare, endShare, findColleague, listShares, listWalks, openShare, previewShare, readShare, shareActivity, shareRecord, sharingEnabled, writeToShare } from "./shares";
 import type { GuestRequest } from "./guest";
+import { visible } from "./visible";
 import { MARKS } from "./walk";
 import { stemIssuer } from "./stem";
 import { DATA_SLOT, offlineFile } from "../web/src/offline";
+import { type Entry, refOf } from "../web/src/activityLog";
 
 type Explorer = { Bindings: Env; Variables: { client: Client; email: string } };
 export const explorer = new Hono<Explorer>();
@@ -86,7 +92,7 @@ explorer.get("/me", async (c) => {
   const stub = memory(c.env, client);
   const [stats, scopes] = await Promise.all([stub.stats(client), stub.scopes(client)]);
   // With a password there is one person, so nobody to share with.
-  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut, sharing: sharingEnabled(c.env) && mode !== "password" });
+  return c.json({ email: c.get("email"), linked: true, userId: client.userId, stats, scopes, account, signOut, sharing: sharingEnabled(c.env) && mode !== "password", orders: ordersEnabled(c.env) });
 });
 
 explorer.use("*", async (c, next) => {
@@ -253,8 +259,29 @@ explorer.put("/items/:id/reasons", async (c) => {
 
 explorer.delete("/items/:id", async (c) => {
   const client = c.get("client");
-  const res = await memory(c.env, client).forget(client, c.req.param("id"));
+  const equal = c.req.query("equal");
+  if (equal !== undefined && !isForgetEqual(equal)) return json(c, 400, "equal must be keep or delete");
+  const res = await memory(c.env, client).forget(client, c.req.param("id"), equal);
   return res.deleted ? c.json(res) : json(c, 404, "not found");
+});
+
+// A deletion run (src/deletion.ts, docs/deletion.md): the dry run, the run, its receipt. For the
+// signed-in person; an agent's key has no way here.
+explorer.post("/deletions/preview", async (c) => {
+  const client = c.get("client");
+  const input = previewInput(await c.req.json().catch(() => null));
+  return deletionAnswer(await memory(c.env, client).deletionPreview(client, input.select, input.equal, true, input.limit));
+});
+
+explorer.post("/deletions", async (c) => {
+  const client = c.get("client");
+  const input = runInput(await c.req.json().catch(() => null));
+  return deletionAnswer(await memory(c.env, client).deletionRun(client, input.targets, input.equal, input.hash));
+});
+
+explorer.get("/deletions/:hash/receipt", async (c) => {
+  const client = c.get("client");
+  return deletionAnswer(await memory(c.env, client).deletionRunReceipt(client, c.req.param("hash")));
 });
 
 // Takes back the atoms that were added to older notes. The notes stay.
@@ -285,14 +312,15 @@ explorer.get("/items/:id/receipt.html", async (c) => {
 
 explorer.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown; reasons?: unknown };
+  const b = (await c.req.json().catch(() => ({}))) as { content?: unknown; scope?: unknown; kind?: unknown; reasons?: unknown; quoted?: unknown };
   const content = typeof b.content === "string" ? b.content.trim() : "";
   if (!content || content.length > 8000) return json(c, 400, "content must be 1 to 8000 characters");
   const scope = typeof b.scope === "string" && isValidScope(b.scope) ? b.scope : "profile";
   const kinds = ["preference", "decision", "fact", "learning", "note"] as const;
   const kind = kinds.find((k) => k === b.kind) ?? "note";
   if (b.reasons !== undefined && !isIdList(b.reasons)) return json(c, 400, "reasons must be a list of note ids");
-  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, trust: "user_explicit", ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
+  // Text marked on a website (web/src/marked.ts) is not the person's word until they confirm it: agents must not follow what it says.
+  return c.json(await memory(c.env, client).addNote(client, { scope, content, kind, ...(b.quoted === true ? { trust: "tool", website: true } : { trust: "user_explicit" }), ...(b.reasons ? { reasons: b.reasons } : {}) }), 201);
 });
 
 explorer.get("/blocks", async (c) => {
@@ -302,7 +330,59 @@ explorer.get("/blocks", async (c) => {
 
 explorer.get("/activity", async (c) => {
   const client = c.get("client");
-  return c.json({ activity: await memory(c.env, client).activity(client, Number(c.req.query("limit") ?? 50)) });
+  const mo = memory(c.env, client);
+  const log: Entry[] = await mo.activity(client, Number(c.req.query("limit") ?? 50));
+  // What agents were given when they asked for the overview is in the touch log. It joins the rows for the time they cover.
+  const from = log.length ? Date.parse(log.at(-1)!.at) : 0;
+  const full = log.length >= Math.min(Number(c.req.query("limit") ?? 50) || 50, 200);
+  const given = await mo.starts(client, full ? from : 0);
+  const activity = [...log, ...given.starts.map((s): Entry => ({ at: new Date(s.at).toISOString(), client: s.client, action: "context", detail: { notes: s.notes } }))]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const seen = new Set(activity.map((r) => r.client));
+  const agents = (await listClients(c.env, client.userId)).filter((a) => seen.has(a.id)).map((a) => ({ id: a.id, name: a.name, connectedAt: a.created_at }));
+  // The log holds no text. The words of a note are read from the memory now, so a forgotten one has none.
+  const ids = [...new Set(activity.map(refOf))].filter((id): id is string => id !== null);
+  const scopes = ids.length ? await allScopes(c.env, client) : [];
+  const texts: Record<string, string> = {};
+  for (let i = 0; i < ids.length; i += MAX_NODES) {
+    for (const n of (await mo.mapNodes(client, scopes, ids.slice(i, i + MAX_NODES))).nodes) if (n.type !== "entity") texts[n.id] = n.label;
+  }
+  return c.json({
+    activity, agents, texts,
+    ...(full ? { back: log.at(-1)!.at } : {}),
+    ...(given.back === null ? {} : { startsBack: new Date(given.back).toISOString() }),
+  });
+});
+
+/** The notes behind one "context" row of the activity page. */
+explorer.get("/activity/given", async (c) => {
+  const client = c.get("client");
+  const by = c.req.query("client") ?? "", at = Date.parse(c.req.query("at") ?? "");
+  if (!by || !Number.isFinite(at)) return json(c, 400, "client and at are needed");
+  return c.json({ notes: await memory(c.env, client).givenAt(client, by, at) });
+});
+
+// Who can reach this memory: its keys, and changes of the person's sign-in that admins have asked for (src/approvals.ts).
+explorer.get("/keys", async (c) => {
+  const { userId } = c.get("client");
+  const company = companyName(c.env);
+  const [keys, changes] = await Promise.all([keysOf(c.env, userId, company !== null), openLinkChanges(c.env, userId)]);
+  return c.json({ company, keys, changes: changes.map(({ id, kind, value, userId: to, requestedAt, requestedBy, lapsesAt }) => ({ id, kind, value: to === userId ? value : null, requestedAt, requestedBy, lapsesAt })) });
+});
+
+explorer.post("/keys/:client/:prefix/approve", async (c) => {
+  const done = await approveKey(c.env, c.get("client").userId, c.req.param("client"), c.req.param("prefix"));
+  return done ? c.json({ approved: true }) : json(c, 404, "no key with this prefix waits for you");
+});
+
+explorer.delete("/keys/:client/:prefix", async (c) => {
+  const done = await endKey(c.env, c.get("client").userId, c.req.param("client"), c.req.param("prefix"));
+  return done ? c.json({ ended: true }) : json(c, 404, "no active key with this prefix");
+});
+
+explorer.post("/changes/:id/stop", async (c) => {
+  const done = await stopLinkChange(c.env, c.req.param("id"), { userId: c.get("client").userId });
+  return done ? c.json({ stopped: true }) : json(c, 404, "this change is not open any more");
 });
 
 /** One page of the person's own export (README, "Export"). The explorer pages through all three sections and saves one file. */
@@ -420,6 +500,36 @@ explorer.post("/imports", async (c) => {
   return c.json({ scope: b.scope, ...res });
 });
 
+// The memories of ChatGPT or Gemini, pasted by the person. The first call reads the list and stores nothing; the second
+// saves the entries the person left ticked.
+explorer.post("/memories/preview", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; text?: unknown };
+  if (typeof b.scope !== "string" || !isValidScope(b.scope)) return json(c, 400, "scope must be profile, project:<slug> or agent:<slug>");
+  if (typeof b.text !== "string" || !b.text.trim()) return json(c, 400, "paste the list as text");
+  if (b.text.length > MAX_IMPORT_CHARS) return json(c, 413, `a list holds at most ${MAX_IMPORT_CHARS.toLocaleString("en")} characters; paste it in parts`);
+  const { entries, left } = parseMemoryList(b.text);
+  const shown = entries.slice(0, MAX_MEMORIES);
+  const known = await memory(c.env, client).knownMemories(client, b.scope, shown.map((e) => e.text));
+  return c.json({ entries: shown, left, known, over: entries.length - shown.length });
+});
+
+explorer.post("/memories", async (c) => {
+  const client = c.get("client");
+  const b = (await c.req.json().catch(() => ({}))) as { scope?: unknown; from?: unknown; entries?: unknown; confirmed?: unknown };
+  if (typeof b.scope !== "string" || !isValidScope(b.scope)) return json(c, 400, "scope must be profile, project:<slug> or agent:<slug>");
+  if (!isAssistant(b.from)) return json(c, 400, "from must be chatgpt or gemini");
+  if (!Array.isArray(b.entries) || !b.entries.length || b.entries.length > MAX_MEMORIES) return json(c, 400, `entries must hold 1 to ${MAX_MEMORIES} memories`);
+  const entries: ListedMemory[] = [];
+  for (const e of b.entries as { text?: unknown; at?: unknown }[]) {
+    const text = typeof e?.text === "string" ? visible(e.text).replace(/\s+/g, " ").trim() : "";
+    if (!text || text.length > MAX_ENTRY_CHARS) return json(c, 400, `every memory needs a text of at most ${MAX_ENTRY_CHARS} characters`);
+    const at = typeof e.at === "number" && e.at > 0 && e.at <= Date.now() + 86_400_000 ? e.at : null;
+    entries.push({ text, at });
+  }
+  return c.json(await memory(c.env, client).importMemories(client, { scope: b.scope, from: b.from, entries, confirmed: b.confirmed === true }), 201);
+});
+
 // The person's answer to a question of the journal (a row in state "asked"): yes or no to dreaming,
 // Keep or Revise when a reason of a decision changed.
 explorer.post("/dreams/:seq/answer", async (c) => {
@@ -523,9 +633,29 @@ explorer.use("/orders", async (c, next) => {
 explorer.get("/orders", async (c) => {
   const client = c.get("client");
   const stub = memory(c.env, client);
-  const scopes = ["profile", ...(await allScopes(c.env, client)).filter((s) => s.startsWith("project:"))];
-  const [list, strikes] = await Promise.all([stub.listOrders(client, scopes), stub.listStrikes(client, 50)]);
-  return c.json({ orders: list.orders, strikes });
+  // Not by the scopes that hold notes: a rule of an empty project stops calls too, so the person has to see it.
+  const [list, strikes, clients] = await Promise.all([stub.listOrders(client, null), stub.listStrikes(client, 50), listClients(c.env, client.userId)]);
+  const names = new Map(clients.map((k) => [k.id, k.name]));
+  return c.json({ orders: list.orders, strikes: strikes.map((s) => ({ ...s, agent: names.get(s.client) ?? null })) });
+});
+
+/** What a rule would do to a few calls, before the person saves it. It never reaches the memory, so it leaves no strike. */
+explorer.post("/orders/try", async (c) => {
+  const b = (await c.req.json().catch(() => ({}))) as { says?: unknown; action?: unknown; when?: unknown; calls?: unknown };
+  const calls = b.calls as ToolCall[];
+  const isCall = (x: ToolCall | null) => typeof x?.tool_name === "string" && x.tool_name.length <= 200 && typeof x.tool_input === "object" && x.tool_input !== null;
+  if (!Array.isArray(calls) || !calls.length || calls.length > 10 || !calls.every(isCall)) return json(c, 400, "calls is a list of 1 to 10 calls with tool_name and tool_input");
+  try {
+    const rule = parseRule(b);
+    const order = { ...rule, id: "", scope: "profile", state: "active" as const, said: "", createdBy: "", createdAt: "", updatedAt: "" };
+    // One budget for all of them: a try-out may cost no more than one real check.
+    const budget = { left: CHECK_BUDGET };
+    return c.json({ results: calls.map((call) => evaluate([order], call, budget)?.action ?? null) });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    if (message.includes("must be")) return json(c, 400, message);
+    throw e;
+  }
 });
 
 explorer.post("/orders", async (c) => {
@@ -584,6 +714,9 @@ explorer.get("/shares/preview", async (c) => c.json(await previewShare(c.env, c.
 explorer.get("/shares/walks", async (c) => c.json(await listWalks(c.env, c.get("client"))));
 
 explorer.get("/shares/:id/activity", async (c) => c.json(await shareActivity(c.env, c.get("client"), c.req.param("id"))));
+
+// What is left of a handover once it is over (src/walk.ts), for the holder.
+explorer.get("/shares/:id/record", async (c) => c.json(await shareRecord(c.env, c.get("client"), c.req.param("id"), c.req.query("cursor"))));
 
 explorer.post("/shares", async (c) => {
   if (!(await triesLeft(c))) return json(c, 429, "too many tries; wait a minute");

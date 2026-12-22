@@ -11,7 +11,7 @@ import { cityGraph } from "./cityData";
 import { readCity } from "./readings";
 import { isGone, left, longDay, type Overview, type SharedDetail, type SharedNote, sharing, shortDay, toCells, type Walk, writtenBy } from "./sharing";
 import type { GraphNode } from "./types";
-import { loadWalk, WalkPage, WalkSum } from "./Walk";
+import { loadWalk, saveCounts, WalkPage, WalkSum } from "./Walk";
 import "./sharing.css";
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -27,7 +27,7 @@ const TRUST: Record<string, (holder: string) => string> = {
   user_explicit: (h) => `${h} said it`,
   user_confirmed: (h) => `${h} confirmed it`,
   agent_inference: () => "An agent concluded it",
-  tool: () => "It comes from a tool",
+  tool: () => "It comes from a tool or a website",
 };
 const LINK: Record<string, [out: string, incoming: string]> = {
   supersedes: ["replaces", "replaced by"],
@@ -292,6 +292,7 @@ export function SharedProject({ id }: { id: string }) {
             <WalkSum counts={walk.counts} reader={as} />
             {!as && <p className="muted">{holder} sees how far you are and which notes you open. The activity log also records which notes you mark.</p>}
             <button className="btn" onClick={walkOn}>{as ? "See the walk" : walk.stops.every((s) => s.state === "open") ? "Walk through the notes" : "Go on with the walk"}</button>
+            {!as && <button className="link" onClick={() => saveCounts({ project: name, holder, from: project!.from, until: project!.until }, walk.counts)}>Save your counts</button>}
           </div>
         )}
         <form onSubmit={(e) => void search(e)} role="search">

@@ -1,28 +1,36 @@
 # rhizome.
 
-Long-term memory for your AI agents. One shared memory across Claude, ChatGPT and friends, served over MCP from Cloudflare.
+A long-term memory people can read, and their agents can use.
 
-![The rhizome explorer: 115 notes linked by similarity and tied to the projects and tools they name, with scopes, legend and memory stats](docs/explorer-graph.png)
+![The memory of an invented joinery workshop as a map: the profile in the middle, three projects around it, every note a leaf coloured by its state](docs/explorer-map.png)
 
 **License:** MIT
 
-rhizome is a long-horizon memory that belongs to a person, not to an agent. Claude, ChatGPT, Hermes, Cursor and your own agents all read and write the same memory, so each of them knows how you work, what you decided and what you prefer, whichever provider it comes from.
+rhizome keeps what you know, decided and prefer as short notes and draws them as a map. Every project is a region. Up to 2,000 notes, every note has its own mark; in a larger memory you see counts first, and a region shows its own notes, up to 1,200, when you open it. Open a note to see who said it, when, and what it replaced, then confirm it, correct it or forget it. You can use it on your own, without any agent.
+
+With agents, it is one shared memory across all of them, served over MCP. It is a long-horizon memory that belongs to a person, not to an agent. Claude, ChatGPT, Hermes, Cursor and your own agents all read and write the same memory, so each of them knows how you work, what you decided and what you prefer, whichever provider it comes from.
 
 It was built for Cloudflare: one Durable Object per person, Vectorize for semantic search, R2 for the raw history and Workers AI for embeddings and reranking. There is no server, database or GPU to run yourself, and an idle memory costs only its storage.
 
 The same code also runs on your own machine. `npm run local` or `docker compose up` starts it on Node with SQLite files and any OpenAI-compatible model server, such as Ollama or LM Studio. See [Run it without Cloudflare](#run-it-without-cloudflare).
 
-> Status: version 1.0. Store and find, fact extraction with conflict resolution, nightly reflection, a 3D memory explorer and a remote MCP server for Claude, ChatGPT and other MCP clients work. The evaluation harness and the bi-temporal knowledge graph come next. See [Roadmap](#roadmap).
+> Status: version 1.0. Store and find, fact extraction with conflict resolution, nightly reflection, a 3D memory explorer and a remote MCP server for Claude, ChatGPT and other MCP clients work. So do the map as of any past day, sharing a project with a colleague and receipts that check themselves offline. An outside timestamp for the daily seals comes next. See [Roadmap](#roadmap).
 
 ## Features
 
+- The memory as a map in the browser. It can show any past day, and it marks what is new since your last visit.
+- Decisions keep the notes they rest on. When one of those is replaced or forgotten, rhizome asks you whether the decision still stands.
+- Open one project to a colleague until a date. They walk through it note by note, and both of you see what is read and what is still open. A checklist shows you beforehand what they would miss.
+- Read a project as a page, print it, or export the whole memory as one offline HTML file, as JSON or as Markdown for Obsidian.
+- See which agent searched, wrote or deleted what, and write rules for them. With a hook in the agent's harness, rhizome can stop a call that breaks one.
+- Receipts for notes and deletions that check themselves offline, and deletion runs that remove everything about a name or a project after a dry run.
 - One memory per person, shared by every agent and provider, split into scopes for the profile, each project and each agent's private notes.
 - Hybrid recall: vector search, full-text search and recent items, fused and reranked, within a token budget.
 - Notes are extracted from conversations in the background, compared with what is already known, and updated or marked as disputed. What you said yourself beats what an agent guessed.
 - A nightly reflection recomputes importance, archives what is stale, merges duplicates and rewrites your profile and project summaries.
 - A 3D memory explorer to search, confirm and forget memories.
 - A remote MCP server with OAuth for Claude, ChatGPT and other MCP clients, plus API keys for Claude Code, Hermes and your own agents.
-- Imports of `CLAUDE.md`, `AGENTS.md` and Hermes memory files.
+- Imports of `CLAUDE.md`, `AGENTS.md` and Hermes memory files, and of folders with Markdown, text, PDF, Word and mail files.
 - Runs on Cloudflare, or on your own machine with Node, SQLite and any OpenAI-compatible model server.
 - Optionally, the background model work runs on your own machine through a dreamer, and the instance only embeds and reranks.
 
@@ -48,7 +56,8 @@ recall: bge-m3 + Vectorize ─┐
   * `project:<slug>`: decisions and conventions of one project.
   * `agent:<slug>`: private notes of one agent, invisible to the others.
 * **Folders and files** come in without any agent: drop them on the explorer, or pick them with "Bring in files". rhizome reads Markdown, text, PDF, Word (`.docx`) and mail (`.eml`, `.mbox`). Every paragraph and list item becomes a note that names its file (`[notes/plan.md] ...`) and carries the file's date (front matter `date:`, else a date in the file name, else the date inside a PDF or Word file, else when the file last changed). Every mail becomes a note with its sender, recipients, subject and own date (several notes when it is long); attachments, signatures, quoted replies and Gmail's spam and trash stay out. Notes from PDF, Word and mail files count as `tool`, the lowest trust level, because the words are often somebody else's. `recall` finds them with that mark; dreaming, the summaries and `get_context` leave them out until you confirm a note. PDF, Word and mail files are turned into text in the browser and only the text is sent. A file that is damaged, protected with a password or only a scan is named with the reason, and the others still come in. Large folders go up in pages (`POST /ui/api/imports`). A file that came in before with the same content is skipped, so the same folder again adds nothing. Each import is one entry in the dream journal, where "Take back" deletes every note it added.
-* **Typed or reported.** Every note says whose hand it is in (`saidBy`, `said_by` on the graph): `user` when the person typed it in the explorer, `file` when it came from a folder they brought in, `agent` when an agent reported it. A note an agent stores with `said_by_user` keeps its higher trust and still counts as reported. It changes no ranking.
+* **What ChatGPT or Gemini remembers about you** comes in by copy and paste, because neither has an export for it. In ChatGPT, open Settings, Personalization, Memory and copy your saved memories or the memory summary. In Gemini, open Settings, Personal Intelligence, Instructions for Gemini. Or ask the assistant for the list: the explorer has a question to copy. Paste the text under "Bring in files", and rhizome shows what would be kept, one note per line, with bullets, numbers and dates taken off the front (the date becomes the note's date). It names what the memory holds already and every line that stays out. Characters that no screen shows are taken out first, so the preview shows all there is. Nothing is stored until you save. The assistant wrote these lines, so the notes have the trust `tool` until you confirm them, and dreaming, the summaries and `get_context` leave them out until then; one tick in the preview confirms the whole list. They are embedded within the share of the daily model volume that imports have, and "Take back" in the dream journal deletes them. Up to 2,000 memories fit in one go.
+* **Typed or reported.** Every note says whose hand it is in (`saidBy`, `said_by` on the graph): `user` when the person typed it in the explorer, `file` when it came from a folder or an assistant's memory they brought in, `website` when they marked it on a website and kept it, `agent` when an agent reported it. A note an agent stores with `said_by_user` keeps its higher trust and still counts as reported. It changes no ranking.
 * **Before you hand over** is a checklist in the explorer for one project: what somebody else would find there and what they would miss. Four lists come from the newest 5,000 notes, without a model: names that several notes use and none explains, decisions without a reason and claims only an agent reported, what is still open (open loops, a decision whose reason changed, a project without a new note for 60 days), and notes that contradict each other. Answer a finding and your words become a note; or leave it for the next person, or set it aside with a reason. Only you see it: it shares nothing, has no score, no agent or API key can read it, and what you set aside is left out of an agent's export and of the activity log. Your own "Export my memory" file does hold it, with your reasons (`GET` and `POST /ui/api/checklist`).
 * **Walls** keep one client's projects apart from another's. A wall is a name and a list of projects, set in the explorer. A walled project is searched only when the agent names it; a recall without a project leaves it out and tells the agent so. A conversation that was given memory from one wall gets nothing from another and is told to start a new one. Agents tell conversations apart with the `conversation` handle that `get_context` hands out while walls are set, or with their own session id; without one, the connector counts as inside a wall for 30 minutes after it last read from it. A fact learned in a walled conversation stays in its project, even when it is about you, whether the extractor, the agent's `remember` or `import_memory_file` filed it, and a conversation saved from behind a wall is stored inside it: where it wanted to go waits in the explorer's held list until you release it. Walls are off until you set one, and a project outside every wall behaves as before.
 * **Ledger** (on by default, `LEDGER=off` turns it off) remembers which connector was given which memory through `get_context` or `recall`. When such a memory is later replaced, or you delete it, exactly the connectors that were given the old version are told once, at the top of their next `get_context` or `recall`: the old and the new wording for a replacement, only the id for a deletion. Connectors that never saw the old version hear nothing, a duplicate folded into another note is no news, and a change is only told to a call that may read it. The explorer API's item detail lists who was given it. Recall as of a past time, the REST API and the explorer are not recorded.
@@ -96,7 +105,7 @@ Everything runs inside the person's Durable Object, triggered by its alarm, with
 
    **Questions.** Some proposals are sound but not dreaming's to make, because they would overrule you: rewording a note you wrote in your own words, keeping another note's wording over yours in a merge, or letting a less trusted note replace a more trusted one. These are not dropped. They are kept in the journal as questions (`state: "asked"`, with `blocked` saying why dreaming did not decide), listed by `GET /ui/api/dreams?open=1`, counted in `stats.dreaming.questions`, and logged as `dream.ask`. `POST /ui/api/dreams/<seq>/answer` with `{"apply": true}` makes the change, as a journal entry that can be undone like any other; `{"apply": false}` closes the question. Either way it is not asked again. At most 20 questions are open at a time, and one whose notes changed in the meantime expires.
 
-   **Dream journal.** With every change the model says why in one sentence, and the journal keeps it with the text before and after: `GET /ui/api/dreams` lists the changes, newest first, and the questions you answered at the time of your answer. `POST /ui/api/dreams/<seq>/undo` takes one back: a merged note is a note of its own again, a replaced note is current again, a rewritten note has its earlier wording and a rollup is gone. A change can be undone while its notes are still as it left them; otherwise the answer says what stands in the way (409). What you undid is not proposed again: after an undone rewrite or kind change dreaming leaves that note's wording or kind alone for good, an undone merge or replacement is not made again between the same two notes, and an undone rollup keeps dreaming from rolling up any two of its notes again. The reasons can quote your notes, so forgetting a note deletes the journal rows that name it; the activity log keeps ids only (`dream.undo`).
+   **Dream journal.** With every change the model says why in one sentence, and the journal keeps it with the text before and after: `GET /ui/api/dreams` lists the changes, newest first, and the questions you answered at the time of your answer. `POST /ui/api/dreams/<seq>/undo` takes one back: a merged note is a note of its own again, a replaced note is current again, a rewritten note has its earlier wording and a rollup is gone. A change can be undone while its notes are still as it left them; otherwise the answer says what stands in the way (409). What you undid is not proposed again: after an undone rewrite or kind change dreaming leaves that note's wording or kind alone for good, an undone merge or replacement is not made again between the same two notes, and an undone rollup keeps dreaming from rolling up any two of its notes again. The reasons can quote your notes, so forgetting a note deletes the journal rows that name it. Forgetting a conversation also deletes the notes from it alone that dreaming had merged into another note; when the note that was kept is the one that goes, the notes merged into it are notes of their own again. A note dreaming reworded stays when another conversation said the new wording, and its earlier wording goes with the last conversation that said that one; once the new wording was said on its own, the rewrite cannot be undone. The activity log keeps ids only (`dream.undo`).
 
    **Reasons of decisions.** A note of kind `decision` can name the notes it rests on: `reasons` (note ids) in `POST /ui/api/notes` and `POST /v1/memory/notes`, or the whole list in `PUT /ui/api/items/<id>/reasons`. They are stored as links of kind `supports`, from the reason to the decision, and are part of the export. When a reason is replaced or forgotten, the same write puts one question in the journal, with no model involved and also with `MODELS=off`. `POST /ui/api/dreams/<seq>/answer` takes `{"answer": "keep"}`: the decision stands and rests on the current reason too. Or `{"answer": "revise", "content": "..."}`: a new decision takes its place, keeps the reasons, and decisions that rested on the old one are asked about in turn. Merging or rewording a reason asks nothing, because it still says the same. The question about a forgotten reason holds none of its text. In the explorer the header says how many questions wait for you, and opens them. It says nothing while there are none. You can pick the reasons while you write a decision down, and its card shows what it rests on, a search to pick more reasons, and the open question with Keep and Revise. Your answer stays in the journal, and the history of the old and the new decision says on which day it changed and why. Any note can be revised there too, or with `POST /ui/api/items/<id>/revise` and `{"content": "..."}`: your words take its place, the old note stays in the history, and decisions that rest on it are asked about.
 
@@ -138,13 +147,24 @@ Embeddings and reranking stay on the instance's own model in every mode, because
 
 ## Memory explorer
 
-The web UI at `/` shows the memory as a 3D graph.
+The web UI at `/` shows the memory as a map: every scope is a region. Up to 2,000 notes, every note has its own mark in it; above that a mark stands for several notes, and a region loads up to 1,200 of its notes when you open it. A 3D graph of the same memory is one click away.
 
-* Notes are coloured by trust, and their size follows importance.
-* Conversations and the people, projects and tools they mention are nodes too.
+* In the graph, notes are coloured by trust, and their size follows importance.
+* Conversations and the people, projects and tools they mention are nodes of the graph too.
+* "Keep in rhizome" is a bookmark for text from websites. Drag it from the explorer to your bookmarks bar, mark text on a page and click it: the explorer opens with the text and the page's address in a note, and nothing is stored in your memory until you press Save. The website's tab hands the text to the explorer's tab inside the browser, so it is in no address, browser history or server log. It survives the sign-in of `password` and `stem`. Where a proxy or Cloudflare Access asks you to sign in first, click the bookmark once more afterwards. Some pages block bookmarks, among them the browser's own pages, its PDF view and sites with strict security rules. Others keep the text from being handed over; the explorer then opens with an empty note. In both cases, copy the text and paste it. Such a note has the trust `tool` until you confirm it, so agents do not take a website's words for yours. Until then, dreaming, the summaries and `get_context` leave it out, as they do with imported mail.
+* "Read a project as a page" in the explorer puts one project on a page to read, print or save as PDF: decisions with their reasons, what is still open, what is disputed, the other notes and what is no longer true, each with its date and who said it. It needs no map, agent or model. A reason from outside the project, such as your profile, is left out, and the page says so in its place. One click adds those, marked with where they come from. Notes of a project behind another wall stay out. The browser builds the page from your export, so opening it is in the activity log as a saved copy.
+* "What changed since a day" compares one project with the end of a day you pick: what was decided and why, replaced with old and new, disputed, noted, left to do and done. It is a page to read or print for someone who was away, made without an agent or model. A note counts from the day rhizome learned it, as on the time dial, so something that happened earlier but was brought in later shows up. Forgotten notes are absent. A note stands in the project it is in today, also when it was moved.
+* The export comes as one offline HTML file, as JSON, or as a zip of Markdown files for Obsidian. The zip has a file for every note, claim and conversation, with its properties and links to the others. Notes that were replaced or archived are in folders called `earlier`. The browser builds the zip.
 * Search runs the same hybrid recall as the agents and shows the scores and sources of every result.
 * A detail panel shows where a memory came from, what it replaced and what contradicts it. From there you can confirm or forget it, everywhere. A note of a project can also be moved to your profile.
 * You can also write notes about yourself, and start a reflection.
+* "What your agents did" lists which agent searched, wrote or deleted something, and when. It shows the latest 200 entries of the memory's log, and beside them every start of an agent in that time: a `get_context` call with the notes it was given. A deleted note is listed as deleted, without its text, and is gone from the starts. A start that was given no note leaves no trace, and summaries, open loops and standing orders are not listed. `GET /ui/api/activity?limit=200` answers the same rows, `GET /ui/api/activity/given?client=...&at=...` the notes of one start.
+
+A memory that holds nothing yet opens with four ways to begin: write a note, bring in files, connect an assistant by its address, or look around an invented example. The example is part of the page (`web/src/exampleMemory.ts`): opening it sends no request and stores nothing.
+
+The graph view:
+
+![The rhizome explorer: 115 notes linked by similarity and tied to the projects and tools they name, with scopes, legend and memory stats](docs/explorer-graph.png)
 
 In the grove view each scope is a crown and its topics are tufts on it. A topic with 12 or more notes and conversations can become a small city. rhizome splits it again by what its notes are about and puts up a building for each part with at least three notes and conversations, nine at most per topic. A building is named after the person, project or tool its notes mention often and the other parts of the topic rarely do; parts that would carry the same name share one building. When a topic has no such inner structure, its notes are grouped by kind and its conversations by the agent that had them; decisions get a tower, preferences a small house, and a long run of one agent's conversations a hall. A topic that splits neither way, for example one whose notes are all of one kind, stays a plain tuft. Notes that fit no building stay on the topic, and a small memory looks the same as before. Click a scope to open it. Hovering a building tells whether it is a sub-topic, the notes of one kind or the conversations of one agent, and how many it holds; its name shows on the roof once you zoom in. A click on a building opens its scope, and only notes, conversations and entities open the detail panel. The grove shows up to 2000 of the most important notes; the graph view keeps to 900, since it settles its layout before the first frame.
 
@@ -187,7 +207,7 @@ How to register rhizome in stem, move existing people over and what people see: 
 | `recall` | Hybrid search across the profile, the agent's own notes and every project it may read, or one `project`. Optional `queries` (other wordings or parts of the question), a `from`/`to` time range and `as_of` |
 | `remember` | Stores one note. `said_by_user: true` marks it as something the person said, which wins conflicts. `reasons` names the notes a decision rests on; a decision stored without any is answered with the notes this conversation was given that share words with it, and calling again with the same text and `reasons` adds them |
 | `save_conversation` | Stores a conversation verbatim; notes are extracted from it in the background |
-| `import_memory_file` | Imports a `CLAUDE.md`, `AGENTS.md`, Hermes `MEMORY.md` or `USER.md`, or any Markdown notes. Each bullet or paragraph becomes a note, and a second import of the same file adds nothing |
+| `import_memory_file` | Imports a `CLAUDE.md`, `AGENTS.md`, Hermes `MEMORY.md` or `USER.md`, any Markdown notes, or the memories copied out of ChatGPT or Gemini. Each bullet or paragraph becomes a note, and a second import of the same file adds nothing |
 | `forget` | Deletes a note or a conversation by id |
 
 With `OPEN_LOOPS=on` it also lists `open_loop` (something to come back to, with an optional `due` date) and `close_loop` (by id, with an optional `outcome`).
@@ -228,10 +248,11 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/blocks/:label/versions` | The last 20 earlier values of a block, newest first |
 | `GET` | `/v1/memory/episodes` | List episodes, newest first |
 | `GET` | `/v1/memory/episodes/:id` | Raw episode from R2 |
-| `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere. `receipt` in the answer names the day recovery copies of the database end |
-| `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown; optional `scope`, `kind`, `trust`, `fileName`) |
+| `DELETE` | `/v1/memory/items/:id` | Forget a note or a whole episode, everywhere. `receipt` in the answer names the day recovery copies of the database end, and `still` lists the ids of notes and atoms that say the same words and stay, because they have another source. `?equal=delete` deletes those too, as far as the key may, and `also` lists them ([docs/deletion.md](docs/deletion.md)) |
+| `GET` | `/v1/memory/forget/leftovers` | Counts and ids of merged notes that have no conversation of their own any more. Changes nothing; only for a client that reads every scope |
+| `POST` | `/v1/memory/import` | Import a memory file (`content`, `format`: claude-md, hermes, markdown, chatgpt, gemini; optional `scope`, `kind`, `trust`, `fileName`) |
 | `GET` | `/v1/memory/export` | Page through everything the client may read: notes and excerpts, summaries with their versions, open loops, walls and standing orders. `?section=conversations` pages through the raw conversations as they were saved, `?section=audit` through the memory's activity log and `?section=chain` through the write chain, its first page with the day seals (both only for a client that reads every scope: `profile`, `project:*`, `agent:*`), `?section=links` through the typed links between notes and conversations (only where the client may read both ends), `?section=dreams` through the dream journal, `?section=ledger` through which connector was given which memory and `?section=atoms` through the atoms with their fields and links; a conversations page ends early once it holds about four million characters; follow `next` with `after`. The explorer's "Export my memory" saves every section as one HTML file that opens offline in any browser and shows the notes with their history, links, sources, the dream journal and who was given what; nothing in it loads from the network. "or as JSON" saves the same export as plain JSON, and the HTML file without data inside opens such a JSON file too |
-| `GET` | `/v1/memory/stats` | Counts and database size |
+| `GET` | `/v1/memory/stats` | Counts and database size. A key that may not read every project gets the counts of what it may read, without size and queues |
 | `GET` | `/v1/memory/chain` | Where the write chain stands: entries, tip, writes not chained yet, the last 30 day seals (needs read access to every scope) |
 | `GET` | `/v1/memory/chain/verify` | Checks the whole write chain and every row against it; answers `ok`, counts and problems by ref, never memory text (needs read access to every scope) |
 | `GET` | `/v1/memory/items/:id/receipt` | The receipt of a note, an excerpt or a conversation's record, or of its deletion (see [Receipts](#receipts); needs read access to every scope) |
@@ -307,6 +328,33 @@ Every admin call that passes authentication is logged: who made it (the named ad
 | `GET` | `/v1/admin/shares` | Who shares which project with whom, for what purpose and until when, newest first. Optional `limit` (up to 500), `user` (either side) and `before` |
 | `DELETE` | `/v1/admin/shares/:id` | Ends a share at once. No admin call opens, extends or reads one |
 
+### Deleting everything about something
+
+`scripts/forget.mjs` deletes everything about a name, some words, a project, a conversation, an agent or a stretch of time in one person's memory. It shows a dry run first, deletes exactly that list and saves a receipt. It works with an instance on Cloudflare and on your own server. People can do the same for their own memory in the explorer, with "Delete everything about something". [docs/deletion.md](docs/deletion.md) has the filters, the API and what a deletion does not reach. `FORGET_EQUAL` says whether a forget also takes the same words from another source.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/admin/users/:id/deletions/preview` | What would go and what would stay for `{"select": {…}}`, as ids, dates and scopes, never text. Changes nothing |
+| `POST` | `/v1/admin/users/:id/deletions` | Deletes the list of a dry run (`targets`, `equal`, `hash`), or nothing when the memory changed since |
+| `GET` | `/v1/admin/users/:id/deletions/:hash/receipt` | The deletion receipt of that run |
+
+### Admins and people
+
+A person sees the keys that open their memory in the explorer under "keys": its name, what it may read and write, which admin issued it and when it was last used. They can end any of them. Connectors the person allowed on the consent page are not in this list. When an admin issues a key for someone, or changes someone's address or stem account, that also writes a row into the person's own audit trail.
+
+`COMPANY=<name>` is for a company, where admins and the people whose memories they run are different people. With it:
+
+- A key an admin issues answers `403` until the person approves it in the explorer. That goes for every new key, also a further key of a connector in use and a key another tool writes into the database. Keys issued through rhizome before you set `COMPANY` keep working, and connectors a person allowed on the consent page need nothing more.
+- Changing or removing the address or stem account of a person who has one takes two named admins, each an admin for at least 7 days. An admin and the admins they created count as one, so create the ones who should agree with each other with `ADMIN_TOKEN`. The first call answers `202` and changes nothing. The person sees it in the explorer and can stop it. A second admin can approve it from 24 hours to 72 hours after the request, or at once when the person is suspended. The shared `ADMIN_TOKEN` cannot take part.
+
+Create your named admins and move people to stem before you set it, and keep `ADMIN_TOKEN` with whoever runs the deployment: its holder can create two admins. Someone who cannot sign in to the explorer cannot approve a key, so a person made for agents only gets no new keys while `COMPANY` is set. Whoever runs the deployment, its database or your identity provider is outside these rules, as with anything you host.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/v1/admin/changes` | Open changes of an address or stem account, with who asked and from when they can be approved |
+| `POST` | `/v1/admin/changes/:id/approve` | The second admin's yes. Makes the change |
+| `DELETE` | `/v1/admin/changes/:id` | Withdraws it |
+
 ### Deleting a person's memory
 
 Suspending someone keeps their memory. When a person leaves for good, an admin can delete everything: raw conversations (the copies in object storage too), notes, summaries with their history, vectors, open loops, standing orders, walls, the dreaming journal, the memory's own activity log, and then the person with their agent clients, keys, OAuth grants and sessions. This cannot be undone, so export first if anything should be kept.
@@ -326,10 +374,10 @@ A client can hold several keys, each with an optional label and expiry date. Key
 | --- | --- | --- |
 | `POST` | `/v1/admin/clients` | `userId`, `agent`, `provider`, optional `name`, `grants`, `label`, `expiresAt`. `grants` lists the scopes the client may read and write, by default `{"read":["profile","project:*","agent:self"],"write":["profile","project:*","agent:self"]}` |
 | `POST` | `/v1/admin/clients/:id/keys` | optional `label`, `expiresAt` (epoch ms or ISO date) |
-| `GET` | `/v1/admin/clients/:id/keys` | – |
+| `GET` | `/v1/admin/clients/:id/keys` | – (`approved_at` is empty while a key waits for the person, see [Admins and people](#admins-and-people)) |
 | `DELETE` | `/v1/admin/clients/:id/keys/:prefix` | – (prefix = first 10 characters of the key) |
 
-[field](https://github.com/shiftbloom-studio/field) offers the same through a screen, using a D1 binding to `rhizome-control`.
+[field](https://github.com/shiftbloom-studio/field) offers the same through a screen, using a D1 binding to `rhizome-control`. Keys made there have no issuer in the explorer and, with `COMPANY` set, wait for the person like any other.
 
 ## Tech stack
 

@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { plural, scopeLabel } from "./canopyData";
 import {
-  type Activity, clock, dayFrom, endOfDay, type Given, isGone, left, longDay, MAX_DAYS, type Preview, type Purpose, PURPOSES, purposeOf, type Received, sharedHash, sharing, shortDay, type WalkCounts, writtenBy,
+  type Activity, clock, dayFrom, endOfDay, type Given, isGone, left, longDay, MAX_DAYS, type Preview, type Purpose, PURPOSES, purposeOf, type Received, recordHash, sharedHash, sharing, shortDay, type WalkCounts, writtenBy,
 } from "./sharing";
 import { WalkSum } from "./Walk";
 import "./sharing.css";
@@ -311,6 +311,8 @@ function Share({ g, walk, busy, onEnd, onChanged, onError }: { g: Given; walk?: 
   const [copied, setCopied] = useState(false);
   const name = g.guest.name;
   const now = new Date();
+  /** Ended before its first day: nothing was handed over. */
+  const began = !g.endedAt || g.endedAt > g.from;
   const days = new Set(g.reads.map((r) => shortDay(r.last))).size;
   const read = days === 0 ? (onEnd ? `${name} has not opened it yet.` : `${name} never opened it.`) : `${name} read in it on ${plural(days, "day", "days")}, last on ${shortDay(g.reads[0]!.last)}.`;
   const move = async (e: React.FormEvent) => {
@@ -346,11 +348,12 @@ function Share({ g, walk, busy, onEnd, onChanged, onError }: { g: Given; walk?: 
         </div>
         {onEnd && <button className="btn danger" onClick={onEnd} disabled={busy} aria-label={`End access to ${scopeLabel(g.scope)} for ${name}`}>End access</button>}
       </div>
-      {(onEnd || days > 0) && (
+      {(onEnd || days > 0 || began) && (
         <div className="share-links">
           {days > 0 && (
             <button className="link" aria-expanded={reads !== null} onClick={() => (reads ? setReads(null) : void sharing.activity(g.id).then((r) => setReads(r.reads), onError))}>{reads ? "Hide what was read" : "What was read"}</button>
           )}
+          {!onEnd && began && <a className="link" href={recordHash(g.id)}>Record of this handover</a>}
           {onEnd && (
             <>
               <button className="link" aria-expanded={moving !== null} onClick={() => setMoving(moving === null ? dayFrom(new Date(g.until), 0) : null)}>Change the end date</button>

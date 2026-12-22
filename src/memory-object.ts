@@ -29,10 +29,12 @@ import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
-import { AtomStore, atomsEnabled, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
+import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
+import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, RUN_TARGETS, type RunResult, type Selection, SIMILAR_SHOWN, stateOf, type Target, type Why } from "./deletion";
+import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
-import { guestWalk, walkCounts, writeAsGuest, type GuestWrite, type WalkCounts, type Written } from "./walk";
+import { guestWalk, walkCounts, walkRecord, writeAsGuest, type GuestWrite, type WalkCounts, type WalkRecord, type Written } from "./walk";
 import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
 import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
@@ -40,13 +42,14 @@ import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows,
 import { addFloors, floorsOf, mapLines, type Floor } from "./floors";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
-import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
+import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
-import { agentScope, can, type Client, readsEverything } from "./scopes";
-import { byCodeUnit, chunk, estimateTokens, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
+import { agentScope, can, type Client, isOwner, readsEverything, readsProjects } from "./scopes";
+import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
-import { FOREIGN_FILE, parseFolderFile } from "./importers";
-import { logReads, pruneTouches } from "./touches";
+import { type Assistant, FOREIGN_FILE, type ListedMemory, parseFolderFile } from "./importers";
+import { givenAt, logReads, pruneTouches, starts } from "./touches";
+import { visible } from "./visible";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import {
   DREAMER_TRIES,
@@ -111,6 +114,7 @@ import {
   unitPriority,
   unitScore,
   type CardUnit,
+  scopeGroups,
 } from "./recall";
 import { parseTimeWindow } from "./timewindow";
 import {
@@ -207,6 +211,8 @@ export interface NoteInput {
   content: string;
   kind?: NoteKind;
   trust?: Trust;
+  /** Text the person marked on a website and kept, set by the explorer (web/src/Keep.tsx). */
+  website?: boolean;
   model?: string;
   tEvent?: number;
   /** Set for notes an agent writes from a conversation (MCP remember), see walls rule 3. */
@@ -409,11 +415,57 @@ export interface Block {
 type Row = Record<string, SqlStorageValue>;
 
 /** What a delete touched: how many rows went, the episodes whose fact keys need a rebuild, and earlier versions that are current again. */
+export interface Forgotten {
+  deleted: number;
+  episode?: string;
+  note?: string;
+  still?: string[];
+  /** The notes and atoms with the same words that went too (`equal: "delete"`). */
+  also?: string[];
+  /** Then the key cannot read every scope, so the same words may be kept where it did not look. */
+  unchecked?: true;
+  receipt?: DeletionNotice | null;
+}
+
 interface Dropped {
   deleted: number;
   sources: Set<string>;
   revived: string[];
+  /** The words that went, to look for what still says them. */
+  said: Set<string>;
+  /** Where on the map it stood ([scope, topic] as JSON): the names there are read again from what is left. */
+  places: Set<string>;
 }
+
+/** What a deletion run did, or in a dry run would do. */
+interface RunOutcome {
+  dropped: Dropped;
+  /** Keys of the raw conversations. */
+  raw: string[];
+  gone: Target[];
+  /** The ones among them that went for their equal words. */
+  also: string[];
+  stays: { target: Target; why: Why }[];
+  chain: [number, number] | null;
+  /** Names the outcome: what goes, as it read before, and what stays. */
+  hash: string;
+}
+
+/** Nothing was deleted, and the message says why. */
+class RunRefused extends Error {}
+
+const refsOf = (targets: Target[]) => targets.map((t) => `${t.kind}:${t.id}`);
+
+function countsOf(list: Listed[]): RunResult["counts"] {
+  const out: RunResult["counts"] = {};
+  for (const l of list) {
+    out[l.kind] = (out[l.kind] ?? 0) + 1;
+    if (l.excerpts) out.excerpts = (out.excerpts ?? 0) + l.excerpts;
+  }
+  return out;
+}
+
+const nothingDropped = (): Dropped => ({ deleted: 0, sources: new Set(), revived: [], said: new Set(), places: new Set() });
 
 const OUTBOX_BATCH = 50;
 /** `created_at` of the outbox rows of an import. They go after everything else that was written, on the import's own share of the day's model volume. */
@@ -426,6 +478,10 @@ const CHAIN_FLUSH_BATCH = 500;
 const CHAIN_ALARM_BUDGET = 20_000;
 /** Chain entries a forget writes itself, so its receipt is whole when it answers. */
 const CHAIN_FORGET_BUDGET = 5_000;
+/** The same for a deletion run, which takes up to RUN_ROWS rows (src/deletion.ts) and what goes along with them. */
+const CHAIN_RUN_BUDGET = 40_000;
+/** Raw copies a deletion run deletes before it answers. Its jobs take the rest. */
+const PURGE_NOW = 40;
 /** Entries per page when the chain is checked or exported. */
 const CHAIN_PAGE = 5_000;
 /** Failed tries after which a row is set aside until the next requeue. No row is ever given up. */
@@ -439,6 +495,8 @@ const OUTBOX_REQUEUE_LIMIT = 5000;
 const JOBS_PER_ALARM = 3;
 /** Tries before a job is set aside. With the waits of jobBackoff that is about 44 hours, longer than a daily model quota stays spent. */
 const MAX_JOB_ATTEMPTS = 16;
+/** Meta key: the job that is running (see countCutOff). */
+const RUNNING_JOB = "job_running";
 /** Wait before a failed job runs again: 1 minute, doubling, at most 6 hours. */
 export function jobBackoff(attempts: number): number {
   return Math.min(2 ** attempts * 30_000, 6 * 3_600_000);
@@ -451,11 +509,6 @@ const DAY_MS = 86_400_000;
 const RECALLABLE = "('active', 'disputed')";
 /** Notes one call of "Take back" deletes from an import. */
 const TAKE_BACK_BATCH = 500;
-/**
- * Notes (items i) from an imported mail or document. Whoever wrote them did not write to rhizome, so they
- * are not put before a model together with the person's own notes: not in dreaming, nor when a conversation is read.
- */
-const FOREIGN_IMPORT = "(i.origin = 'import' AND i.trust = 'tool')";
 /**
  * Notes that may shape what agents are told unasked. Text marked `tool` comes from tool output, files or
  * other people, and a summary shows no trust level, so neither such a note nor a rollup of one goes in.
@@ -679,14 +732,43 @@ function examOf(row: Record<string, SqlStorageValue> | undefined, current = fals
 
 /** Equal wording, ignoring case, spacing and end punctuation: the only test that lets two notes merge. */
 export function sameText(a: unknown, b: unknown): boolean {
-  const norm = (t: unknown) => {
-    const s = String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim();
-    // End punctuation is cut by hand: a pattern anchored at the end rescans every run of punctuation inside a long text.
-    let end = s.length;
-    while (end > 0 && ".!?;,".includes(s[end - 1]!)) end--;
-    return s.slice(0, end);
+  return wording(a) === wording(b);
+}
+
+type Candidate = { id: string; vec: Float32Array };
+
+/** What sameText compares: the text without case, spacing and end punctuation. */
+function wording(t: unknown): string {
+  const s = String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  // End punctuation is cut by hand: a pattern anchored at the end rescans every run of punctuation inside a long text.
+  let end = s.length;
+  while (end > 0 && ".!?;,".includes(s[end - 1]!)) end--;
+  return s.slice(0, end);
+}
+
+/**
+ * Reads something once per scope for a batch that goes through its notes scope by scope. Only the
+ * last scope stays in memory: the vectors of 5,000 notes are 20 MB, and a Durable Object has 128.
+ */
+function perScope<T>(read: (scope: string) => T): (scope: string) => T {
+  let last: { scope: string; value: T } | null = null;
+  return (scope) => {
+    if (last?.scope !== scope) {
+      last = null;
+      last = { scope, value: read(scope) };
+    }
+    return last.value;
   };
-  return norm(a) === norm(b);
+}
+
+/** The rows of a batch one scope after the other, otherwise in their order. */
+function byScope(rows: Row[]): Row[] {
+  return rows.toSorted((a, b) => (String(a.scope) < String(b.scope) ? -1 : String(a.scope) > String(b.scope) ? 1 : 0));
+}
+
+function drop(list: { id: string }[], id: string): void {
+  const at = list.findIndex((c) => c.id === id);
+  if (at >= 0) list.splice(at, 1);
 }
 
 /** The export sections that come page by page beside exportPage (see exportSection). */
@@ -723,6 +805,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.atomReader = new AtomReader(this.sql);
     ctx.blockConcurrencyWhile(async () => {
       const from = this.migrate();
+      this.countCutOff();
       await this.flags.ready(env);
       // Migration 11 queued every item for Vectorize (event day) and the notes for records.
       if (from > 0 && from < 11 && MIGRATIONS.length >= 11 && this.meta("user_id")) await this.kick(1_000);
@@ -954,11 +1037,11 @@ export class MemoryObject extends DurableObject<Env> {
    * the forget is too large to chain at once: its entries cannot be told apart then, and the
    * receipt covers the row it was asked for alone.
    */
-  private chainedForget(act: () => void): [number, number] | null {
-    const clean = this.chainCatchUp(CHAIN_FORGET_BUDGET);
+  private chainedForget(act: () => void, budget = CHAIN_FORGET_BUDGET): [number, number] | null {
+    const clean = this.chainCatchUp(budget);
     const before = this.chainTip()?.seq ?? 0;
     act();
-    const whole = this.chainCatchUp(CHAIN_FORGET_BUDGET);
+    const whole = this.chainCatchUp(budget);
     const after = this.chainTip()?.seq ?? 0;
     return clean && whole && after > before ? [before + 1, after] : null;
   }
@@ -971,7 +1054,7 @@ export class MemoryObject extends DurableObject<Env> {
   private chainDeletions(last: ChainEntry): ChainEntry[] {
     const around = 600_000;
     const act = this.sql
-      .exec("SELECT detail FROM audit WHERE at BETWEEN ? AND ? AND action IN ('forget.item', 'forget.episode')", last.at - around, last.at + around)
+      .exec("SELECT detail FROM audit WHERE at BETWEEN ? AND ? AND action IN ('forget.item', 'forget.episode', 'forget.run')", last.at - around, last.at + around)
       .toArray()
       .map((r) => (JSON.parse(String(r.detail ?? "{}")) as { chain?: [number, number] | null }).chain)
       .find((c) => c && c[0] <= last.seq && last.seq <= c[1]);
@@ -1025,13 +1108,10 @@ export class MemoryObject extends DurableObject<Env> {
     const tooLong = { status: 409 as const, error: `more than ${RECEIPT_MAX_ENTRIES} writes followed on the same day, too many for one receipt` };
     const base = { format: RECEIPT_FORMAT, issuedAt: Date.now(), ref: last.ref } as const;
     if (last.op === "delete") {
-      const gone = this.chainDeletions(last);
-      const walk = this.receiptWalk(gone[0]!.seq);
-      if (!walk) return tooLong;
-      const deletedAt = gone[gone.length - 1]!.at;
-      const days = this.recoveryDays();
+      const receipt = this.deletionReceipt(last);
+      if (!receipt) return tooLong;
       this.audit(client, "receipt", { id });
-      return { receipt: { ...base, type: "deletion", refs: gone.map((g) => g.ref), deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days), walk } };
+      return { receipt };
     }
     const { kind, row } = this.chainRow(last.ref);
     const head = this.sql.exec("SELECT salt FROM chain_heads WHERE key = ?", last.ref).toArray()[0];
@@ -1055,6 +1135,16 @@ export class MemoryObject extends DurableObject<Env> {
     };
     this.audit(client, "receipt", { id });
     return { receipt };
+  }
+
+  /** The receipt over everything that went in the same act as `last`. Null when it is too long. */
+  private deletionReceipt(last: ChainEntry): Receipt | null {
+    const gone = this.chainDeletions(last);
+    const walk = this.receiptWalk(gone[0]!.seq);
+    if (!walk) return null;
+    const deletedAt = gone[gone.length - 1]!.at;
+    const days = this.recoveryDays();
+    return { format: RECEIPT_FORMAT, issuedAt: Date.now(), ref: last.ref, type: "deletion", refs: gone.map((g) => g.ref), deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days), walk };
   }
 
   /** Where the chain stands: its length and tip, writes not chained yet, and the latest seals. */
@@ -1393,7 +1483,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[]; ignored?: string[] }> {
     this.userId(client);
-    const content = input.content.trim();
+    const content = visible(input.content).trim();
     if (!content) throw new Error("note is empty");
     if (input.reasons?.length && input.kind !== "decision") throw new Error("kind must be decision for a note with reasons");
     const reasons = this.reasonIds(client, input.reasons ?? []);
@@ -1442,6 +1532,8 @@ export class MemoryObject extends DurableObject<Env> {
   private noteAtom(client: Client, note: string, input: NoteInput, registry: LoadedRegistry, now: number): string[] {
     // Written by somebody else than the holder of this memory: "the user" of an atom is always the holder.
     if (input.author && input.author.id !== client.userId) return [];
+    // A passage from a website is text, not a claim, like an imported document. Once confirmed it gets its atom (atom-backfill.ts).
+    if (input.website) return [];
     const trust = input.trust ?? "agent_inference";
     const made = atomOfNote(
       { content: input.content, kind: input.kind ?? "note", theirs: trust === "user_explicit", at: input.tEvent ?? now, ...(input.scope.startsWith("project:") ? { project: input.scope.slice(8) } : {}) },
@@ -1469,7 +1561,7 @@ export class MemoryObject extends DurableObject<Env> {
        VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
       client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
-      client.agent === "web" ? "user" : "agent",
+      input.website ? "website" : client.agent === "web" ? "user" : "agent",
       importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
       now, author?.id ?? null,
     );
@@ -1567,6 +1659,14 @@ export class MemoryObject extends DurableObject<Env> {
     await this.kick();
     for (const w of written) if (w.others && !can(client, "read", w.scope)) delete w.others;
     return { ok: true, atoms: written, ...(episode ? { episode } : {}), ...(walled.size ? { walled: [...walled] } : {}) };
+  }
+
+  /** Whether this id belongs to a scope the client may neither read nor write: to it, the id is not there. */
+  private hidden(client: Client, id: string): boolean {
+    const row = this.sql
+      .exec("SELECT scope FROM items WHERE id = ?1 UNION ALL SELECT scope FROM episodes WHERE id = ?1 UNION ALL SELECT scope FROM loops WHERE id = ?1 UNION ALL SELECT scope FROM atoms WHERE id = ?1", id)
+      .toArray()[0];
+    return row !== undefined && !can(client, "read", String(row.scope)) && !can(client, "write", String(row.scope));
   }
 
   /** The atom, note or conversation a link names, if this client may read it. */
@@ -1699,16 +1799,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       // Only the texts this page could repeat, not every note of the scope.
       const parsed = files.map((f) => parseFolderFile(f.path, f.content, f.modified, now));
-      const existing = new Set(
-        this.sql
-          .exec(
-            `SELECT lower(content) AS c FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'
-               AND lower(content) IN (SELECT value FROM json_each(?))`,
-            input.scope, JSON.stringify(parsed.flatMap((p) => p.notes.map((n) => n.toLowerCase()))),
-          )
-          .toArray()
-          .map((r) => String(r.c)),
-      );
+      const existing = this.alreadyIn(input.scope, parsed.flatMap((p) => p.notes));
       for (const [i, f] of files.entries()) {
         if (this.sql.exec("SELECT 1 FROM imported_files WHERE scope = ? AND path = ? AND hash = ?", input.scope, f.path, f.hash).toArray().length) {
           out.push({ path: f.path, added: 0, skipped: 0, unchanged: true });
@@ -1717,7 +1808,7 @@ export class MemoryObject extends DurableObject<Env> {
         const { date, notes } = parsed[i]!;
         const at = date ?? now;
         // Mail is mostly somebody else's words, and so are many documents, which can also hold text nobody
-        // sees on the page. Such notes never outrank what the person said, and OWN_WORDS and FOREIGN_IMPORT
+        // sees on the page. Such notes never outrank what the person said, and OWN_WORDS and FOREIGN
         // keep them out of what agents are told unasked. The person can confirm a note.
         const trust: Trust = FOREIGN_FILE.test(f.path) ? "tool" : "user_confirmed";
         const ids: string[] = [];
@@ -1772,9 +1863,92 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "notes.import", { scope: input.scope, added, skipped, files: files.length, change });
     });
     if (added) await this.kick();
-    // Notes of imports that search finds by their words only, until their vectors are made.
-    const waiting = this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
-    return { change, added, skipped, waiting, files: out };
+    return { change, added, skipped, waiting: this.importsWaiting(), files: out };
+  }
+
+  /** Those of the texts that a note of the scope says already, in lower case. SQLite folds only ASCII letters, so it does both sides. */
+  private alreadyIn(scope: string, texts: string[]): Set<string> {
+    return new Set(
+      this.sql
+        .exec(
+          `SELECT content FROM items WHERE kind = 'note' AND scope = ? AND status != 'superseded'
+             AND lower(content) IN (SELECT lower(value) FROM json_each(?))`,
+          scope, JSON.stringify(texts),
+        )
+        .toArray()
+        .map((r) => String(r.content).toLowerCase()),
+    );
+  }
+
+  /** Which entries of a pasted list of memories the scope holds already, by position. Stores nothing. */
+  knownMemories(client: Client, scope: string, texts: string[]): number[] {
+    this.userId(client);
+    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
+    const existing = this.alreadyIn(scope, texts);
+    return texts.flatMap((t, i) => (existing.has(t.toLowerCase()) ? [i] : []));
+  }
+
+  /**
+   * Memories of ChatGPT or Gemini that the person pasted into the explorer and chose to keep. The assistant wrote
+   * them down, so they stay unconfirmed (FOREIGN) unless the person says that they are true. Like a folder,
+   * they are one row in the dream journal with "Take back", and their vectors come out of the imports' share.
+   */
+  async importMemories(
+    client: Client,
+    input: { scope: string; from: Assistant; entries: ListedMemory[]; confirmed: boolean },
+  ): Promise<{ change: number | null; added: number; skipped: number; waiting: number }> {
+    this.userId(client);
+    if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
+    const now = Date.now();
+    const trust: Trust = input.confirmed ? "user_confirmed" : "tool";
+    // The same list may come again after some of it was forgotten, so its row is never "seen before".
+    const batch = newId();
+    const ids: string[] = [];
+    let change: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const existing = this.alreadyIn(input.scope, input.entries.map((e) => e.text));
+      for (const { text, at } of input.entries) {
+        if (existing.has(text.toLowerCase())) continue;
+        existing.add(text.toLowerCase());
+        const id = newId();
+        this.sql.exec(
+          `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
+                              origin, importance, updated_at)
+           VALUES (?, 'note', NULL, ?, ?, 'note', ?, ?, ?, ?, NULL, ?, ?, 'import', ?, ?)`,
+          id, input.scope, text, trust, client.id, input.from, input.from === "chatgpt" ? "openai" : "google", at ?? now, now,
+          importance({ trust, kind: "note", confirmations: 1, accessCount: 0, lastTouched: at ?? now }, now),
+          now,
+        );
+        this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, OUTBOX_IMPORT);
+        ids.push(id);
+      }
+      const skipped = input.entries.length - ids.length;
+      if (ids.length) {
+        change = Number(
+          this.sql
+            .exec(
+              "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, NULL, 'import', '', NULL, ?, NULL, NULL, ?, '[]') RETURNING seq",
+              now, input.scope, JSON.stringify({ import: { name: input.from, from: input.from, files: 1, added: ids.length, skipped } }),
+            )
+            .toArray()[0]!.seq,
+        );
+        // In parts, because "Take back" deletes part by part.
+        for (let i = 0; i < ids.length; i += TAKE_BACK_BATCH) {
+          this.sql.exec(
+            "INSERT INTO imported_files (scope, path, hash, change, ids, at) VALUES (?, ?, ?, ?, ?, ?)",
+            input.scope, input.from, `${batch}:${i}`, change, JSON.stringify(ids.slice(i, i + TAKE_BACK_BATCH)), now,
+          );
+        }
+      }
+      this.audit(client, "notes.import", { scope: input.scope, added: ids.length, skipped, change });
+    });
+    if (ids.length) await this.kick();
+    return { change, added: ids.length, skipped: input.entries.length - ids.length, waiting: this.importsWaiting() };
+  }
+
+  /** Notes of imports that search finds by their words only, until their vectors are made. */
+  private importsWaiting(): number {
+    return this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
   }
 
   async putBlock(
@@ -1821,13 +1995,17 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "write", scope)) throw new ForbiddenError(scope);
     let found = false;
     this.ctx.storage.transactionSync(() => {
-      found = this.sql.exec("DELETE FROM blocks WHERE scope = ? AND label = ? RETURNING label", scope, label).toArray().length > 0;
-      if (!found) return;
-      this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND label = ?", scope, label);
-      this.sql.exec("DELETE FROM meta WHERE key = ?", `digest:${scope}:${label}`);
-      this.audit(client, "block.delete", { scope, label });
+      found = this.dropBlock(scope, label);
+      if (found) this.audit(client, "block.delete", { scope, label });
     });
     return found;
+  }
+
+  private dropBlock(scope: string, label: string): boolean {
+    if (!this.sql.exec("DELETE FROM blocks WHERE scope = ? AND label = ? RETURNING label", scope, label).toArray().length) return false;
+    this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND label = ?", scope, label);
+    this.sql.exec("DELETE FROM meta WHERE key = ?", `digest:${scope}:${label}`);
+    return true;
   }
 
   // ----------------------------------------------------------------- reads
@@ -1844,9 +2022,8 @@ export class MemoryObject extends DurableObject<Env> {
   listBlocks(client: Client, scopes: string[]): Block[] {
     this.userId(client);
     if (scopes.length === 0) return [];
-    const marks = scopes.map(() => "?").join(", ");
     return this.sql
-      .exec(`SELECT * FROM blocks WHERE scope IN (${marks}) ORDER BY scope, label`, ...scopes)
+      .exec("SELECT * FROM blocks WHERE scope IN (SELECT value FROM json_each(?)) ORDER BY scope, label", JSON.stringify(scopes))
       .toArray()
       .map(toBlock);
   }
@@ -1889,15 +2066,14 @@ export class MemoryObject extends DurableObject<Env> {
     const due = loopsEnabled(this.flagEnv()) ? this.dueLoops(scopes, now) : { loops: [], total: 0 };
     const dueText = dueSection(due.loops, due.total);
     let used = blocks.reduce((n, b) => n + estimateTokens(b.value) + 8, 0) + (dueText ? estimateTokens(dueText) : 0);
-    const marks = scopes.map(() => "?").join(", ");
     const candidates = scopes.length
       ? this.sql
           .exec(
-            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (${marks}) AND ${OWN_WORDS}
+            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?)) AND ${OWN_WORDS}
              ORDER BY CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END,
                       importance DESC, t_event DESC
              LIMIT 200`,
-            ...scopes,
+            JSON.stringify(scopes),
           )
           .toArray()
           .map((r) => this.item(r))
@@ -1968,7 +2144,8 @@ export class MemoryObject extends DurableObject<Env> {
     const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
     const budget = input.budgetTokens ?? 2000;
     const features = parseFeatures(input.features ?? this.env.RECALL_FEATURES);
-    const marks = scopes.map(() => "?").join(", ");
+    // One JSON parameter for all scopes: Cloudflare allows 100 parameters per query.
+    const scopeList = JSON.stringify(scopes);
     // Sub-queries from the calling agent (other wordings, parts of a question) widen the candidate pool.
     const queries = [input.query, ...(input.queries ?? [])].map((q) => q.trim()).filter(Boolean).slice(0, 5);
     const terms = queries.map(keywordTerms);
@@ -1997,10 +2174,10 @@ export class MemoryObject extends DurableObject<Env> {
           ? this.sql
               .exec(
                 `SELECT items.id AS id FROM items_fts JOIN items ON items.rowid = items_fts.rowid
-                 WHERE items_fts MATCH ? AND items.scope IN (${marks}) AND ${cond.sql}
+                 WHERE items_fts MATCH ? AND items.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
                  ORDER BY bm25(items_fts) LIMIT 50`,
                 match,
-                ...scopes,
+                scopeList,
                 ...cond.args,
               )
               .toArray()
@@ -2015,10 +2192,10 @@ export class MemoryObject extends DurableObject<Env> {
               ? this.sql
                   .exec(
                     `SELECT items.id AS id FROM chunk_keys JOIN items ON items.rowid = chunk_keys.rowid
-                     WHERE chunk_keys MATCH ? AND items.kind = 'chunk' AND items.scope IN (${marks}) AND ${cond.sql}
+                     WHERE chunk_keys MATCH ? AND items.kind = 'chunk' AND items.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
                      ORDER BY bm25(chunk_keys) LIMIT 50`,
                     match,
-                    ...scopes,
+                    scopeList,
                     ...cond.args,
                   )
                   .toArray()
@@ -2027,7 +2204,7 @@ export class MemoryObject extends DurableObject<Env> {
           })
         : [];
       const recent = this.sql
-        .exec(`SELECT id FROM items WHERE scope IN (${marks}) AND ${recallCondition("items", w, asOf).sql} ORDER BY t_event DESC LIMIT 10`, ...scopes, ...cond.args)
+        .exec(`SELECT id FROM items WHERE scope IN (SELECT value FROM json_each(?)) AND ${recallCondition("items", w, asOf).sql} ORDER BY t_event DESC LIMIT 10`, scopeList, ...cond.args)
         .toArray()
         .map((r) => String(r.id));
       return { fts: [...fts, ...keys], recent };
@@ -2082,14 +2259,13 @@ export class MemoryObject extends DurableObject<Env> {
       return { items: [], text: "", tookMs: Date.now() - started, sources, ...(features.has("abstain") ? { abstained: true } : {}), ...(windowOut ? { window: windowOut } : {}), ...asOfOut, ...notices };
     }
 
-    const idMarks = ranked.map(() => "?").join(", ");
     const cond = recallCondition("items", window, asOf);
     const rows = new Map(
       this.sql
         .exec(
-          `SELECT * FROM items WHERE id IN (${idMarks}) AND scope IN (${marks}) AND ${cond.sql}`,
-          ...ranked.map(([id]) => id),
-          ...scopes,
+          `SELECT * FROM items WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}`,
+          JSON.stringify(ranked.map(([id]) => id)),
+          scopeList,
           ...cond.args,
         )
         .toArray()
@@ -2312,7 +2488,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
     }
     if (wanted.length === 0) return null;
-    const marks = scopes.map(() => "?").join(", ");
+    const scopeList = JSON.stringify(scopes);
     // The whole conversation is rebuilt, also from excerpts that left recall on their own
     // (archived): a card with holes would join turns that never stood next to each other.
     // The time rules of recallCondition still hold.
@@ -2326,17 +2502,17 @@ export class MemoryObject extends DurableObject<Env> {
       when.push("t_event >= ? AND t_event < ?");
       whenArgs.push(window.from, window.to);
     }
-    const stored = `FROM items WHERE kind = 'chunk' AND scope IN (${marks})${when.map((w) => ` AND ${w}`).join("")} AND episode_id IN`;
+    const stored = `FROM items WHERE kind = 'chunk' AND +scope IN (SELECT value FROM json_each(?))${when.map((w) => ` AND ${w}`).join("")} AND episode_id IN (SELECT value FROM json_each(?))`;
     const found = new Set(
       this.sql
-        .exec(`SELECT DISTINCT episode_id ${stored} (${wanted.map(() => "?").join(", ")})`, ...scopes, ...whenArgs, ...wanted)
+        .exec(`SELECT DISTINCT episode_id ${stored}`, scopeList, ...whenArgs, JSON.stringify(wanted))
         .toArray()
         .map((r) => String(r.episode_id)),
     );
     const episodes = wanted.filter((ep) => found.has(ep)).slice(0, CARD_EPISODES);
     if (episodes.length === 0) return null;
     const excerpts = new Map<string, string[]>();
-    for (const r of this.sql.exec(`SELECT * ${stored} (${episodes.map(() => "?").join(", ")}) ORDER BY rowid`, ...scopes, ...whenArgs, ...episodes).toArray()) {
+    for (const r of this.sql.exec(`SELECT * ${stored} ORDER BY rowid`, scopeList, ...whenArgs, JSON.stringify(episodes)).toArray()) {
       const key = String(r.episode_id);
       excerpts.set(key, [...(excerpts.get(key) ?? []), String(r.content)]);
       // A conversation that came in through a note is carried by its first excerpt.
@@ -2395,11 +2571,17 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   private async vectorSearch(userId: string, vector: number[], scopes: string[], window?: { from: number; to: number }): Promise<string[]> {
-    const filter: VectorizeVectorMetadataFilter = scopes.length === 1 ? { scope: scopes[0]! } : { scope: { $in: scopes } };
     // Days the window touches; recall checks the exact times on the rows afterwards.
-    if (window) filter.day = { $gte: Math.floor(window.from / DAY_MS), $lte: Math.floor(Math.max(window.from, window.to - 1) / DAY_MS) };
-    const res = await this.env.VECTORS.query(vector, { topK: 50, namespace: userId, filter });
-    return res.matches.map((m) => m.id);
+    const day = window && { $gte: Math.floor(window.from / DAY_MS), $lte: Math.floor(Math.max(window.from, window.to - 1) / DAY_MS) };
+    const found = await Promise.all(
+      scopeGroups(scopes).map((group) => {
+        const filter: VectorizeVectorMetadataFilter = { scope: group.length === 1 ? group[0]! : { $in: group }, ...(day ? { day } : {}) };
+        return this.env.VECTORS.query(vector, { topK: 50, namespace: userId, filter });
+      }),
+    );
+    const matches = found.flatMap((r) => r.matches);
+    if (found.length > 1) matches.sort((a, b) => b.score - a.score);
+    return matches.slice(0, 50).map((m) => m.id);
   }
 
   /** Top 50 by exact cosine over the stored embeddings of the items that pass `cond` (on alias i). */
@@ -2442,16 +2624,15 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private bestEvidence(noteId: string, noteVec: Float32Array | null, qvecs: number[][], skip: Set<string>, scopes: string[]): RecallEvidence | null {
     if (scopes.length === 0) return null;
-    const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
         `SELECT c.id, c.content, c.episode_id, c.t_event, e.vec FROM links l
          JOIN items c ON c.episode_id = l.dst AND c.kind = 'chunk'
          LEFT JOIN embeddings e ON e.item_id = c.id AND e.model = ?
-         WHERE l.src = ? AND l.kind = 'derived_from' AND c.scope IN (${marks}) LIMIT 200`,
+         WHERE l.src = ? AND l.kind = 'derived_from' AND +c.scope IN (SELECT value FROM json_each(?)) LIMIT 200`,
         this.embeddingModel,
         noteId,
-        ...scopes,
+        JSON.stringify(scopes),
       )
       .toArray()
       .filter((r) => !skip.has(String(r.id)));
@@ -2477,12 +2658,11 @@ export class MemoryObject extends DurableObject<Env> {
 
   listEpisodes(client: Client, scopes: string[], cursor?: number, limit = 50) {
     this.userId(client);
-    const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
         `SELECT id, scope, session_id, agent, provider, model, t_event, chars, preview FROM episodes
-         WHERE scope IN (${marks}) AND t_event < ? ORDER BY t_event DESC LIMIT ?`,
-        ...scopes,
+         WHERE scope IN (SELECT value FROM json_each(?)) AND t_event < ? ORDER BY t_event DESC LIMIT ?`,
+        JSON.stringify(scopes),
         cursor ?? Number.MAX_SAFE_INTEGER,
         Math.min(limit, 200),
       )
@@ -2634,10 +2814,11 @@ export class MemoryObject extends DurableObject<Env> {
     // The names on the old scope's cells came from these notes too.
     renameTopics(this.sql, from, topics, now);
     this.sql.exec("UPDATE deliveries SET scope = ?2 WHERE item_id IN (SELECT value FROM json_each(?1))", list, to);
+    const near = this.neighbours();
     for (const id of notes) {
       // The vector index filters by scope: write the new scope there too.
       this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
-      if (this.isActive(id)) this.linkSimilar(id, now);
+      if (this.isActive(id)) this.linkSimilar(id, now, near);
     }
     this.settleReasons(reasons, now);
   }
@@ -2671,48 +2852,57 @@ export class MemoryObject extends DurableObject<Env> {
    * notes that were taken from it alone. An excerpt id removes only that excerpt from
    * search: the conversation it came from still holds the text, so its id is returned.
    * `receipt` names the day recovery copies end; the full receipt comes from `receipt()`.
+   * `still` names the notes and atoms that say the same words and stay, because they have another source.
+   * With `equal: "delete"` those go too and `also` names them, as far as `mayDropEqual` allows; `still` names the rest.
    */
-  async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }> {
+  async forget(client: Client, id: string, equal: ForgetEqual = forgetEqual(this.env.FORGET_EQUAL)): Promise<Forgotten> {
     this.userId(client);
+    if (this.hidden(client, id)) return { deleted: 0 };
     if (isLoopId(id)) return this.forgetLoop(client, id);
     if (isAtomId(id)) {
       // An atom from the extraction and its note are one memory: the note would say it again.
       const note = this.atoms.noteOf(id);
-      if (note === null) return this.forgetAtom(client, id);
+      if (note === null) return this.forgetAtom(client, id, equal);
+      const claims = this.atoms.claims([id]);
+      const words = this.sql.exec("SELECT content FROM items WHERE id = ?", note).toArray().map((r) => String(r.content));
       // One that was added to an older note goes alone. The note still says it, so the answer names it.
-      if (this.atoms.fromBackfill(id)) return { ...(await this.forgetAtom(client, id)), note };
-      const res = await this.forget(client, note);
-      return { ...res, deleted: res.deleted + (await this.forgetAtom(client, id)).deleted };
+      if (this.atoms.fromBackfill(id)) {
+        const { still, also, ...res } = this.forgetAtom(client, id, equal);
+        if (also?.includes(note)) return { ...res, also, ...(still ? { still } : {}) };
+        const others = still?.filter((s) => s !== note) ?? [];
+        return { ...res, note, ...(also ? { also } : {}), ...(others.length ? { still: others } : {}) };
+      }
+      const { still: _, also: first = [], ...res } = await this.forget(client, note, equal);
+      // The atom can outlast its note, so what still says the same is only known after both.
+      const said = new Set([...claims, ...words]);
+      const rest = this.forgetAtom(client, id, equal);
+      const also = [...first, ...(rest.also ?? [])];
+      return { ...res, deleted: res.deleted + rest.deleted, ...(also.length ? { also } : {}), ...this.stillSaid(client, said) };
     }
     const episode = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
     const now = Date.now();
     if (episode) {
       if (!can(client, "write", String(episode.scope))) throw new ForbiddenError(String(episode.scope));
       const r2Key = String(episode.r2_key);
-      const chunks = this.sql.exec("SELECT id FROM items WHERE episode_id = ?", id).toArray().map((r) => String(r.id));
-      const notes = this.notesOnlyFrom(id).filter((n) => can(client, "write", n.scope));
-      const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
-      let atoms = 0;
+      const dropped = nothingDropped();
+      let gone = { chunks: 0, atoms: 0 };
+      let also: string[] = [];
       this.ctx.storage.transactionSync(() => {
-        atoms = this.dropAtomsFrom(client, [id, ...chunks, ...notes.map((n) => n.id)]);
-        const chain = this.chainedForget(() => {
-          this.keepWithheld(() => notes.forEach((n) => this.dropNote(n.id, now, dropped)));
-          for (const c of chunks) this.dropDerived(c);
-          this.dropDerived(id);
-          this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
-          this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
-          for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
-          // The raw copy goes right after this commit; the job repeats the delete if R2 does not answer.
-          this.enqueue("purge", r2Key);
+        let chain: [number, number] | null = null;
+        gone = this.dropEpisode(client, id, r2Key, now, dropped, (act) => {
+          chain = this.chainedForget(() => {
+            act();
+            if (equal === "delete") also = this.dropEqual(client, [String(episode.scope)], now, dropped);
+          });
         });
-        this.audit(client, "forget.episode", { id, chunks: chunks.length, notes: dropped.deleted, chain, ...(atoms ? { atoms } : {}) });
-        this.dropOrphanEntities();
+        this.audit(client, "forget.episode", { id, chunks: gone.chunks, notes: dropped.deleted, chain, ...(gone.atoms ? { atoms: gone.atoms } : {}), ...(also.length ? { also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
+        this.dropOrphanEntities(dropped);
         this.dropThoughts();
       });
-      this.afterDrop(dropped, id);
+      this.afterDrop(dropped, [id]);
       await this.purge(r2Key);
       await this.kick();
-      return { deleted: chunks.length + 1 + dropped.deleted + atoms, receipt: this.deletionNotice(id) };
+      return { deleted: gone.chunks + 1 + dropped.deleted + gone.atoms, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt: this.deletionNotice(id) };
     }
     const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
     if (!item) return { deleted: 0 };
@@ -2731,51 +2921,492 @@ export class MemoryObject extends DurableObject<Env> {
       if (!up || seen.has(String(up.id)) || !can(client, "write", String(up.scope))) break;
       target = String(up.id);
     }
-    const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
+    const dropped = nothingDropped();
+    let also: string[] = [];
     this.ctx.storage.transactionSync(() => {
-      this.atoms.forgetWith([...new Set([id, target])]);
-      dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])]);
-      const chain = this.chainedForget(() => this.keepWithheld(() => this.dropNote(target, now, dropped)));
-      this.audit(client, "forget.item", { id, chain });
-      this.dropOrphanEntities();
+      this.atoms.forgetWith([...new Set([id, target])], dropped.said);
+      dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])], dropped.said);
+      const chain = this.chainedForget(() => {
+        this.keepWithheld(() => this.dropNote(target, now, dropped));
+        if (equal === "delete") also = this.dropEqual(client, [String(item.scope)], now, dropped);
+      });
+      this.audit(client, "forget.item", { id, chain, ...(also.length ? { also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
+      this.dropOrphanEntities(dropped);
       this.dropThoughts();
     });
     this.afterDrop(dropped);
     await this.kick();
     const receipt = this.deletionNotice(id);
-    return item.kind === "chunk" && item.episode_id ? { deleted: dropped.deleted, episode: String(item.episode_id), receipt } : { deleted: dropped.deleted, receipt };
+    if (item.kind === "chunk" && item.episode_id) return { deleted: dropped.deleted, episode: String(item.episode_id), receipt };
+    return { deleted: dropped.deleted, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt };
+  }
+
+  /**
+   * Deletes a conversation inside the caller's transaction, with what came from it alone. `chained` runs
+   * the part that the receipt covers. The raw copy is left to a job, which the caller can run ahead of.
+   */
+  private dropEpisode(client: Client, id: string, r2Key: string, now: number, dropped: Dropped, chained: (act: () => void) => void): { chunks: number; atoms: number } {
+    const chunks = this.sql.exec("SELECT id FROM items WHERE episode_id = ?", id).toArray().map((r) => String(r.id));
+    const worded = wordedOnlyIn(this.sql, id, (scope) => can(client, "write", scope));
+    let atoms = this.dropAtomsFrom(client, [id, ...chunks, ...worded.notes], dropped.said);
+    for (const w of worded.wordings) atoms += this.atoms.forgetWording(w.note, w.until, dropped.said);
+    chained(() => {
+      this.dropWorded(worded, now, dropped);
+      for (const c of chunks) this.dropDerived(c);
+      this.dropDerived(id);
+      this.sql.exec("DELETE FROM items WHERE episode_id = ?", id);
+      this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
+      for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
+      // The raw copy goes right after the commit; the job repeats the delete if R2 does not answer.
+      this.enqueue("purge", r2Key);
+    });
+    return { chunks: chunks.length, atoms };
+  }
+
+  /** Deletes these notes and earlier wordings inside the caller's transaction, after taking the merges with what stays apart. */
+  private dropWorded(w: Worded, now: number, dropped: Dropped): void {
+    this.keepWithheld(() => {
+      const back = w.splits.filter((s) => this.splitMerge(s, now, dropped)).map((s) => s.child);
+      for (const n of [...w.notes, ...w.wordings.map((x) => x.id)]) this.dropNote(n, now, dropped);
+      for (const x of w.wordings) this.dropQuotesOf(x, now, dropped);
+      if (back.length) this.reasonsTouched(back, now);
+    });
+  }
+
+  /** Deletes exactly these notes and atoms, whatever else they were taken from. Inside the caller's transaction. */
+  private dropExactly(client: Client, notes: string[], atoms: string[], now: number, dropped: Dropped): void {
+    const worded = wordedAs(this.sql, notes);
+    this.atoms.forgetWith(notes, dropped.said);
+    dropped.deleted += this.dropAtomsFrom(client, notes, dropped.said);
+    for (const w of worded.wordings) dropped.deleted += this.atoms.forgetWording(w.note, w.until, dropped.said);
+    dropped.deleted += this.atoms.forget(atoms, dropped.said);
+    this.dropWorded(worded, now, dropped);
+  }
+
+  /**
+   * Deletes what says the same words as what just went, from any source, and answers its ids. The words of
+   * these are not followed any further. Inside the caller's transaction.
+   */
+  private dropEqual(client: Client, from: string[], now: number, dropped: Dropped): string[] {
+    const free = this.equalTo(dropped.said).filter((p) => this.mayDropEqual(client, from, p.scope)).map((p) => p.id);
+    if (!free.length) return [];
+    const more: Dropped = { ...dropped, deleted: 0, said: new Set() };
+    this.dropExactly(client, free.filter((id) => !isAtomId(id)), free.filter(isAtomId), now, more);
+    dropped.deleted += more.deleted;
+    return free;
+  }
+
+  /**
+   * Whether the same words may go in this scope when something in `from` was forgotten. The person and an
+   * admin decide for the whole memory. An agent's key reaches no further than what it may read and write,
+   * never past a wall, and not into another project that is open to a colleague right now.
+   */
+  private mayDropEqual(client: Client, from: string[], scope: string): boolean {
+    if (isOwner(client)) return true;
+    if (!can(client, "read", scope) || !can(client, "write", scope)) return false;
+    if (from.includes(scope)) return true;
+    const wall = (s: string) => this.sql.exec("SELECT wall FROM walls WHERE scope = ? ORDER BY wall", s).toArray().map((r) => String(r.wall)).join("\n");
+    if (!from.some((f) => wall(f) === wall(scope))) return false;
+    return !this.sql.exec("SELECT 1 FROM guests WHERE scope = ? AND ended_at IS NULL AND ends_at > ? LIMIT 1", scope, Date.now()).toArray().length;
+  }
+
+  /** For the activity log: in how many places the same words stay after a key deleted them, also where it may not read. */
+  private equalLeft(client: Client, equal: ForgetEqual, dropped: Dropped): { left?: number } {
+    const left = equal === "delete" && !isOwner(client) ? this.equalTo(dropped.said).length : 0;
+    return left ? { left } : {};
+  }
+
+  /** What an answer says about the same words elsewhere, when they were to go too. */
+  private equalSaid(client: Client, equal: ForgetEqual, also: string[]): Pick<Forgotten, "also" | "unchecked"> {
+    if (equal !== "delete") return {};
+    // Not how many there are: that would tell a key what stands in a scope it may not read.
+    return { ...(also.length ? { also } : {}), ...(readsEverything(client) ? {} : { unchecked: true as const }) };
   }
 
   /** Forgets the atoms that were taken from these conversations and notes and from nothing else. */
-  private dropAtomsFrom(client: Client, sources: string[]): number {
-    return this.atoms.forget(this.atoms.takeFrom(sources).filter((a) => can(client, "write", this.atoms.scopeOf(a)!)));
+  private dropAtomsFrom(client: Client, sources: string[], said: Set<string>): number {
+    return this.atoms.forget(this.atoms.takeFrom(sources).filter((a) => can(client, "write", this.atoms.scopeOf(a)!)), said);
   }
 
-  private async forgetAtom(client: Client, id: string): Promise<{ deleted: number }> {
+  private forgetAtom(client: Client, id: string, equal: ForgetEqual): Forgotten {
     const scope = this.atoms.scopeOf(id);
     if (scope === null) return { deleted: 0 };
     if (!can(client, "write", scope)) throw new ForbiddenError(scope);
     return this.ctx.storage.transactionSync(() => {
-      const deleted = this.atoms.forget([id]);
-      this.audit(client, "forget.item", { id });
+      const dropped = nothingDropped();
+      dropped.deleted = this.atoms.forget([id], dropped.said);
+      let also: string[] = [];
+      const chain = equal === "delete" ? this.chainedForget(() => (also = this.dropEqual(client, [scope], Date.now(), dropped))) : null;
+      this.audit(client, "forget.item", { id, ...(also.length ? { chain, also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
+      if (also.length) this.dropOrphanEntities(dropped);
       // A dreamer may have been asked how it relates to others.
       this.dropThoughts();
-      return { deleted };
+      this.afterDrop(dropped);
+      return { deleted: dropped.deleted, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said) };
     });
   }
 
-  /** Extracted notes whose only source is this episode and that no note a person or agent wrote was merged into. */
-  private notesOnlyFrom(episodeId: string): { id: string; scope: string }[] {
-    return this.sql
+  /** Notes and atoms anywhere that hold the same words as what was just forgotten, with the note each lives on in. */
+  private equalTo(said: Set<string>): { id: string; scope: string; into: string | null }[] {
+    const forms = new Set([...said].map(claimForm).filter((f) => f !== ""));
+    const found = new Map(this.atoms.saying([...forms]).map((a) => [a.id, { scope: a.scope, into: null as string | null }]));
+    for (const words of said) {
+      // The first words as a phrase find the candidates, and all of them are compared then.
+      const start = words.slice(0, 200).replace(/\S+$/, (cut) => (words.length > 200 && cut.length < 200 ? "" : cut));
+      for (const r of this.sql
+        .exec("SELECT i.id, i.scope, i.content, i.superseded_by FROM items_fts JOIN items i ON i.rowid = items_fts.rowid WHERE items_fts MATCH ? AND i.kind = 'note'", `"${start.replaceAll('"', " ")}"`)
+        .toArray()) {
+        if (forms.has(claimForm(String(r.content)))) found.set(String(r.id), { scope: String(r.scope), into: r.superseded_by === null ? null : String(r.superseded_by) });
+      }
+    }
+    return [...found].map(([id, f]) => ({ id, ...f }));
+  }
+
+  /** The ones among them this client may read. */
+  private stillSaid(client: Client, said: Set<string>): { still?: string[] } {
+    const found = this.equalTo(said);
+    const ids = new Set(found.map((f) => f.id));
+    // Of notes that took each other's place the current one is enough: forgetting it takes the others.
+    const still = found.filter((f) => can(client, "read", f.scope) && !(f.into !== null && ids.has(f.into))).map((f) => f.id);
+    return still.length ? { still } : {};
+  }
+
+  // ---------------------------------------------------------------- deletion runs (src/deletion.ts, docs/deletion.md)
+
+  /** Only the person or an admin starts a run: text in a conversation could talk an agent into one. */
+  private requireOwner(client: Client): void {
+    this.userId(client);
+    if (!isOwner(client)) throw new Error("only the person or an admin can start a deletion run");
+  }
+
+  /**
+   * What a deletion run would do. The run is carried out and rolled back, so the lists are exact.
+   * `texts: false` leaves every text out, for an admin.
+   */
+  async deletionPreview(client: Client, select: Selection, equal: ForgetEqual = forgetEqual(this.env.FORGET_EQUAL), texts = true, limit = RUN_TARGETS): Promise<DryRun | { status: 409; error: string }> {
+    this.requireOwner(client);
+    const { targets, kept } = find(this.sql, select);
+    const now = batch(this.sql, targets, limit);
+    let out: RunOutcome | null = null;
+    if (now.length) {
+      const undo = new Error("dry run");
+      try {
+        this.chainBeforeRun();
+        this.ctx.storage.transactionSync(() => {
+          out = this.runTargets(client, now, equal);
+          throw undo;
+        });
+      } catch (e) {
+        if (e instanceof RunRefused) return { status: 409, error: e.message };
+        if (e !== undo) throw e;
+      }
+    }
+    const { gone, stays, also, hash } = (out as RunOutcome | null) ?? { gone: [], stays: [], also: [], hash: outcomeHash([], equal, [], []) };
+    const show = (t: Target, why: Why): Listed[] => {
+      const l = describe(this.sql, t, why);
+      if (l && !texts) delete l.text;
+      return l ? [l] : [];
+    };
+    const asked = new Set(now.map((t) => t.id));
+    const equals = new Set(also);
+    const goes = gone.flatMap((t) => show(t, asked.has(t.id) ? "selected" : equals.has(t.id) ? "same_words" : "goes_along"));
+    const listed = new Set([...gone.map((t) => t.id), ...stays.map((s) => s.target.id), ...targets.map((t) => t.id)]);
+    const { near, byMeaning } = await this.similarTo(select, listed);
+    const left = leftovers(this.sql);
+    this.audit(client, "forget.preview", { goes: goes.length });
+    return {
+      hash,
+      equal,
+      targets: now,
+      goes,
+      stays: [...stays, ...kept.filter((k) => !listed.has(k.target.id))].flatMap((s) => show(s.target, s.why)),
+      similar: near.flatMap((s) => show(s.target, s.why)),
+      byMeaning,
+      left: targets.length - now.length,
+      counts: countsOf(goes),
+      leftovers: { merged: left.merged.length, current: left.current.length, unknown: left.unknown.length },
+    };
+  }
+
+  /**
+   * Deletes the list of a dry run, in one transaction. `hash` says what it may delete: when anything else
+   * would go or stay by now, or something on the list reads differently, nothing is deleted. A list that is gone already answers its earlier result.
+   */
+  async deletionRun(client: Client, targets: Target[], equal: ForgetEqual, hash: string): Promise<RunResult | { status: 409; error: string }> {
+    this.requireOwner(client);
+    const before = this.deletionDone(hash);
+    if (before) return { ...before, repeated: true };
+    let out: RunOutcome;
+    try {
+      this.chainBeforeRun();
+      out = this.ctx.storage.transactionSync(() => {
+        const counts = countsOf(targets.flatMap((t) => describe(this.sql, t, "selected") ?? []));
+        const o = this.runTargets(client, targets, equal);
+        if (o.hash !== hash) throw new RunRefused("the memory changed since the dry run, so this would delete something else; make a new dry run");
+        for (const t of o.gone) if (t.kind !== "conversation" && !targets.some((x) => x.id === t.id)) counts[t.kind] = (counts[t.kind] ?? 0) + 1;
+        this.audit(client, "forget.run", { hash, equal, counts, chain: o.chain });
+        if (o.gone.some((t) => t.kind === "order")) this.bumpOrders();
+        this.dropOrphanEntities(o.dropped);
+        this.dropThoughts();
+        return o;
+      });
+    } catch (e) {
+      if (e instanceof RunRefused) return { status: 409, error: e.message };
+      throw e;
+    }
+    this.afterDrop(out.dropped, targets.map((t) => t.id));
+    for (const key of out.raw.slice(0, PURGE_NOW)) await this.purge(key);
+    await this.kick();
+    return { ...this.deletionDone(hash)!, repeated: false };
+  }
+
+  /** The receipt over everything a deletion run deleted, by its hash. */
+  async deletionRunReceipt(client: Client, hash: string): Promise<{ receipt: Receipt } | { status: 404 | 409; error: string }> {
+    this.requireOwner(client);
+    const run = this.deletionEntry(hash);
+    if (!run) return { status: 404, error: "no deletion run with this hash" };
+    const last = this.lastDeleted(run.chain);
+    if (!last) return { status: 404, error: "the write chain has no entries for what this run deleted" };
+    const receipt = this.deletionReceipt(last);
+    if (!receipt) return { status: 409, error: `more than ${RECEIPT_MAX_ENTRIES} writes followed on the same day, too many for one receipt` };
+    this.audit(client, "receipt", { run: hash });
+    return { receipt };
+  }
+
+  private deletionEntry(hash: string): { at: number; counts: RunResult["counts"]; chain: [number, number] | null } | null {
+    const r = this.sql.exec("SELECT at, detail FROM audit WHERE action = 'forget.run' AND json_extract(detail, '$.hash') = ? ORDER BY seq DESC LIMIT 1", hash).toArray()[0];
+    return r ? { at: Number(r.at), ...(JSON.parse(String(r.detail)) as { counts: RunResult["counts"]; chain: [number, number] | null }) } : null;
+  }
+
+  private lastDeleted(chain: [number, number] | null): ChainEntry | null {
+    const r = chain && this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? AND op = 'delete' ORDER BY seq DESC LIMIT 1", chain[0], chain[1]).toArray()[0];
+    return r ? chainEntry(r) : null;
+  }
+
+  private deletionDone(hash: string): Omit<RunResult, "repeated"> | null {
+    const run = this.deletionEntry(hash);
+    if (!run) return null;
+    const days = this.recoveryDays();
+    const count = (query: string) => Number(this.sql.exec(query).toArray()[0]!.n);
+    return {
+      hash, deletedAt: iso(run.at), counts: run.counts, recoveryDays: days, recoveryEnds: recoveryEnds(run.at, days), receipt: this.lastDeleted(run.chain) !== null,
+      pending: { raw: count("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'purge'"), vectors: count("SELECT COUNT(*) AS n FROM outbox WHERE op = 'delete'") },
+    };
+  }
+
+  /** Deletes these targets inside the caller's transaction and says what went and what stays because of another source. */
+  private runTargets(client: Client, targets: Target[], equal: ForgetEqual): RunOutcome {
+    const now = Date.now();
+    const dropped = nothingDropped();
+    const of = (kind: Target["kind"]) => targets.filter((t) => t.kind === kind).map((t) => t.id);
+    const conversations = of("conversation");
+    // What was taken from these conversations, to tell what stays of it.
+    const taken = this.sql
+      .exec("SELECT DISTINCT i.id FROM links l JOIN items i ON i.id = l.src AND +i.kind = 'note' WHERE l.kind = 'derived_from' AND l.dst IN (SELECT value FROM json_each(?))", JSON.stringify(conversations))
+      .toArray().map((r) => String(r.id));
+    const excerpts = new Set(this.sql.exec("SELECT id FROM items WHERE kind = 'chunk' AND episode_id IN (SELECT value FROM json_each(?))", JSON.stringify(conversations)).toArray().map((r) => String(r.id)));
+    const near = this.mergedAround([...taken, ...of("note")]);
+    const raw: string[] = [];
+    const gone: Target[] = [];
+    const scopes = new Set<string>();
+    let also: string[] = [];
+    // How the ones that are not in the chain read before they go. Of the others the chain has it.
+    const states = new Map(targets.map((t) => [`${t.kind}:${t.id}`, stateOf(this.sql, t)]));
+    const summaries = () => this.sql.exec("SELECT scope, label FROM blocks").toArray().map((b): Target => ({ kind: "summary", id: `${b.scope}\n${b.label}` }));
+    const written = summaries().map((t) => ({ t, state: stateOf(this.sql, t) }));
+    const act = () => {
+      for (const id of conversations) {
+        const e = this.sql.exec("SELECT scope, r2_key FROM episodes WHERE id = ?", id).toArray()[0];
+        if (!e) continue;
+        scopes.add(String(e.scope));
+        raw.push(String(e.r2_key));
+        this.dropEpisode(client, id, String(e.r2_key), now, dropped, (act) => act());
+      }
+      this.dropExactly(client, of("note"), of("claim"), now, dropped);
+      for (const kind of ["loop", "summary", "order"] as const) for (const id of of(kind)) if (this.dropPlain(kind, id)) gone.push({ kind, id });
+      if (equal === "delete") also = this.dropEqual(client, [...scopes], now, dropped);
+    };
+    const chain = this.chainedForget(() => this.keepWithheld(act), CHAIN_RUN_BUDGET);
+    // What reflection had written about a project goes with any note of it, and is written again from what is left.
+    const leftOver = new Set(summaries().map((t) => t.id));
+    for (const { t, state } of written) {
+      if (leftOver.has(t.id) || gone.some((g) => g.kind === "summary" && g.id === t.id)) continue;
+      gone.push(t);
+      states.set(`summary:${t.id}`, state);
+    }
+    if (this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length) throw new RunRefused("this is too much for one run; select less");
+    if (chain) {
+      for (const r of this.sql.exec("SELECT ref FROM chain WHERE seq BETWEEN ? AND ? AND op = 'delete' ORDER BY seq", chain[0], chain[1]).toArray()) {
+        const ref = String(r.ref);
+        const id = ref.slice(ref.indexOf(":") + 1);
+        // Its last entry before the run changes with every change of the row.
+        const read = this.sql.exec("SELECT leaf FROM chain WHERE ref = ? AND seq < ? ORDER BY seq DESC LIMIT 1", ref, chain[0]).toArray()[0];
+        states.set(ref, String(read?.leaf ?? ""));
+        if (ref.startsWith("episode:")) gone.push({ kind: "conversation", id });
+        else if (ref.startsWith("atom:")) gone.push({ kind: "claim", id });
+        // An excerpt is one row of its conversation, which is listed itself.
+        else if (ref.startsWith("item:") && !excerpts.has(id)) gone.push({ kind: "note", id });
+      }
+    }
+    const stays = new Map<string, RunOutcome["stays"][number]>();
+    const stay = (id: string, why: Why) => stays.has(id) || stays.set(id, { target: { kind: isAtomId(id) ? "claim" : "note", id }, why });
+    for (const e of this.equalTo(dropped.said)) stay(e.id, "same_words_elsewhere");
+    const here = (ids: string[]) => this.sql.exec("SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)).toArray().map((r) => String(r.id));
+    const went = new Set(gone.map((g) => g.id));
+    for (const id of here(taken)) stay(id, "also_from_elsewhere");
+    for (const tree of near) if (tree.some((id) => went.has(id))) for (const id of here(tree)) stay(id, "other_words");
+    const all = [...stays.values()];
+    const goes = [...refsOf(gone), ...[...states].map(([ref, state]) => `${ref}=${state}`)];
+    return { dropped, raw, gone, also, stays: all, chain, hash: outcomeHash(targets, equal, goes, refsOf(all.map((x) => x.target))) };
+  }
+
+  /** Brings the chain up to date and keeps that, so a dry run and its run see the same entries. */
+  private chainBeforeRun(): void {
+    if (!this.ctx.storage.transactionSync(() => this.chainCatchUp(CHAIN_RUN_BUDGET))) throw new RunRefused("earlier writes are still being written to the chain; try again in a minute");
+  }
+
+  /** The notes merged with each of these, one list per tree. */
+  private mergedAround(notes: string[]): string[][] {
+    const out: string[][] = [];
+    for (const top of new Set(notes.map((n) => topOf(this.sql, n)))) {
+      const tree = [top];
+      for (let i = 0; i < tree.length; i++) {
+        for (const r of this.sql.exec("SELECT l.src FROM links l JOIN items i ON i.id = l.src WHERE l.dst = ? AND l.kind = 'merged_into' AND i.status = 'superseded' AND i.superseded_by = l.dst", tree[i]!).toArray()) {
+          if (!tree.includes(String(r.src))) tree.push(String(r.src));
+        }
+      }
+      if (tree.length > 1) out.push(tree);
+    }
+    return out;
+  }
+
+  /** Deletes a loop, a summary or a standing order. False when it was not there. */
+  private dropPlain(kind: "loop" | "summary" | "order", id: string): boolean {
+    if (kind === "summary") {
+      const [scope, label] = id.split("\n");
+      return this.dropBlock(scope!, label ?? "");
+    }
+    if (kind === "order") {
+      this.sql.exec("DELETE FROM order_strikes WHERE order_id = ?", id);
+      return this.sql.exec("DELETE FROM orders WHERE id = ? RETURNING id", id).toArray().length > 0;
+    }
+    this.dropJournalOf(id);
+    return this.sql.exec("DELETE FROM loops WHERE id = ? RETURNING id", id).toArray().length > 0;
+  }
+
+  /** What may be meant too: close by meaning, or with a longer form of the word. Only offered. */
+  private async similarTo(select: Selection, listed: Set<string>): Promise<{ near: { target: Target; why: Why }[]; byMeaning: boolean }> {
+    const words = select.text ?? select.name;
+    if (words === undefined) return { near: [], byMeaning: true };
+    const out = new Map<string, Why>();
+    for (const id of longerWords(this.sql, words)) if (!listed.has(id)) out.set(id, "longer_word");
+    let near: string[] | null = null;
+    try {
+      const [vector] = await this.embed([words], "search");
+      const scopes = select.scope === undefined ? this.sql.exec("SELECT DISTINCT scope FROM items").toArray().map((r) => String(r.scope)) : [select.scope];
+      near = vector ? await this.vectorSearch(this.meta("user_id")!, vector, scopes) : null;
+    } catch {
+      // Without a model the dry run still stands, and says that this part is missing.
+    }
+    for (const r of this.sql.exec("SELECT x.value AS id, i.kind, i.episode_id FROM json_each(?) x JOIN items i ON i.id = x.value ORDER BY x.key", JSON.stringify(near ?? [])).toArray()) {
+      const id = String(r.kind === "chunk" ? r.episode_id : r.id);
+      if (!listed.has(id) && !out.has(id)) out.set(id, "similar");
+    }
+    const kind = (id: string) => (this.sql.exec("SELECT 1 FROM episodes WHERE id = ?", id).toArray().length ? "conversation" : "note");
+    return { near: [...out].slice(0, SIMILAR_SHOWN).map(([id, why]) => ({ target: { kind: kind(id), id }, why })), byMeaning: near !== null };
+  }
+
+  /** Merged notes that have no conversation of their own any more (src/forget.ts). Ids only; changes nothing. */
+  forgetLeftovers(client: Client): Leftovers {
+    this.userId(client);
+    return leftovers(this.sql);
+  }
+
+  /**
+   * Takes a merge of dreaming apart, inside the transaction of a forget: one of the two notes goes and
+   * the other stays, each with what is its own. True when the merged note is the one that stays.
+   */
+  private splitMerge(s: Split, now: number, out: Dropped): boolean {
+    const top = this.sql.exec("SELECT status, superseded_by FROM items WHERE id = ?", s.top).toArray()[0]!;
+    this.unmerge(s.row, s.top, now);
+    if (!s.stays) return false;
+    if (top.status === "superseded" && top.superseded_by != null) {
+      // What the two said was replaced since, so the note does not come back as current.
+      this.supersede(s.child, String(top.superseded_by), now);
+      return false;
+    }
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, s.child);
+    this.rescore(s.child, now);
+    this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", s.child, now);
+    out.revived.push(s.child);
+    for (const from of s.gone) this.replacedInstead(from, s.child);
+    return true;
+  }
+
+  /** What `from` had replaced is replaced by `to` from now on, which says the same. Merged notes and earlier wordings go with `from`. */
+  private replacedInstead(from: string, to: string): void {
+    const start = (id: string) => {
+      const at = this.sql.exec("SELECT valid_from FROM items WHERE id = ?", id).toArray()[0]?.valid_from;
+      return at == null ? null : Number(at);
+    };
+    for (const p of this.sql
       .exec(
-        `SELECT n.id, n.scope FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' AND n.origin = 'extracted'
-         WHERE l.dst = ? AND l.kind = 'derived_from'
-           AND NOT EXISTS (SELECT 1 FROM links o WHERE o.src = n.id AND o.kind = 'derived_from' AND o.dst != l.dst)
-           AND NOT EXISTS (SELECT 1 FROM links m JOIN items d ON d.id = m.src WHERE m.dst = n.id AND m.kind = 'merged_into' AND d.origin != 'extracted')`,
-        episodeId,
+        `SELECT id, valid_from, valid_to, expired_at, updated_at FROM items p WHERE superseded_by = ?1 AND status = 'superseded'
+           AND NOT EXISTS (SELECT 1 FROM links l WHERE (l.src = p.id AND l.dst = ?1 AND l.kind = 'merged_into') OR (l.src = ?1 AND l.dst = p.id AND l.kind = 'reworded_from'))`,
+        from,
       )
-      .toArray()
-      .map((r) => ({ id: String(r.id), scope: String(r.scope) }));
+      .toArray()) {
+      const begun = p.valid_from == null ? null : Number(p.valid_from);
+      const ended = Number(p.expired_at ?? p.updated_at);
+      // An end the replacement gave the fact moves along; an end date it had on its own stays.
+      const given = p.valid_to != null && Number(p.valid_to) === closeValidity(begun, start(from), ended);
+      this.sql.exec("UPDATE items SET superseded_by = ?, valid_to = ? WHERE id = ?", to, given ? closeValidity(begun, start(to), ended) : p.valid_to!, p.id!);
+      this.link(to, String(p.id), "supersedes", 1, ended);
+    }
+  }
+
+  /** Gives a merged note back what the merge moved, from `top`, the note that holds it now. Its status is left to the caller. */
+  private unmerge(c: MergeRow, top: string, now: number): void {
+    const note = String(c.note);
+    const other = String(c.other);
+    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[] };
+    this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", note, other);
+    const { confirmations } = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
+    // The trust the merge gave the kept note goes back, unless it was raised again since. The same for the notes that one was merged into.
+    type Moved = { id: string; seq: number; trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[] };
+    const chain: Moved[] = [];
+    let trust = d.trust;
+    for (let at: string | null = other; at !== null; ) {
+      this.sql.exec(
+        "UPDATE items SET confirmations = MAX(1, confirmations - ?), trust = CASE WHEN trust = ? THEN ? ELSE trust END, updated_at = ? WHERE id = ?",
+        confirmations!, trust?.[1] ?? "", trust?.[0] ?? "", now, at,
+      );
+      this.rescore(at, now);
+      if (at === top) break;
+      const up: MergeRow | undefined = this.sql.exec("SELECT i.trust, i.superseded_by, c.seq, c.detail FROM items i LEFT JOIN dream_changes c ON c.note = i.id AND c.other = i.superseded_by AND c.action = 'merge' AND c.state = 'done' AND c.undone_at IS NULL WHERE i.id = ? ORDER BY c.seq DESC LIMIT 1", at).toArray()[0];
+      // A merge nobody journalled lists nothing: then everything counts as moved on.
+      const moved = up?.detail == null ? null : (JSON.parse(String(up.detail)) as Omit<Moved, "id" | "seq">);
+      if (moved) chain.push({ ...moved, id: at, seq: Number(up!.seq) });
+      const was = moved?.trust;
+      trust = was && [(TRUST_RANK[was[0]] ?? 0) >= (TRUST_RANK[String(up!.trust)] ?? 0) ? was[0] : String(up!.trust), was[1]];
+      at = up?.superseded_by == null ? null : String(up.superseded_by);
+    }
+    // A later merge moved on only what its kept note did not have yet. The rest stayed where it was, and what the kept note has is its own.
+    const take = <K extends "mentions" | "links" | "reasons">(kind: K, one: NonNullable<Moved[K]>[number]): string => {
+      const key = JSON.stringify(one);
+      for (const m of chain) {
+        const list = (m[kind] ?? []) as unknown[];
+        const at = list.findIndex((x) => JSON.stringify(x) === key);
+        if (at < 0) return m.id;
+        // That merge does not hold it any more, so neither a later forget nor an undo counts it there.
+        list.splice(at, 1);
+      }
+      return top;
+    };
+    for (const e of d.mentions ?? []) this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ? AND entity_id = ?", note, take("mentions", e), e);
+    for (const l of d.links ?? []) this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND dst = ? AND kind = ?", note, take("links", l), l[0], l[1]);
+    for (const r of d.reasons ?? []) this.sql.exec("UPDATE OR IGNORE links SET dst = ? WHERE dst = ? AND src = ? AND kind = 'supports'", note, take("reasons", r), r);
+    for (const { id: _, seq, ...detail } of chain) this.sql.exec("UPDATE dream_changes SET detail = ? WHERE seq = ?", JSON.stringify(detail), seq);
   }
 
   /**
@@ -2801,8 +3432,9 @@ export class MemoryObject extends DurableObject<Env> {
       for (const d of duplicates) if (!doomed.includes(String(d.id))) doomed.push(String(d.id));
     }
     // Not counted: a note and the atom beside it are one memory.
-    this.atoms.forgetWith(doomed);
+    this.atoms.forgetWith(doomed, out.said);
     const gone = JSON.stringify(doomed);
+    for (const w of this.sql.exec("SELECT content FROM items WHERE +kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray()) out.said.add(String(w.content));
     const next =
       row.status === "superseded" && row.superseded_by && this.sql.exec("SELECT 1 FROM items WHERE id = ?", String(row.superseded_by)).toArray().length
         ? String(row.superseded_by)
@@ -2814,13 +3446,16 @@ export class MemoryObject extends DurableObject<Env> {
         gone, gone,
       )
       .toArray();
+    const sources = new Set<string>();
     for (const d of doomed) {
-      for (const l of this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from'", d).toArray()) out.sources.add(String(l.dst));
+      for (const l of this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from'", d).toArray()) if (!out.sources.has(String(l.dst))) sources.add(String(l.dst));
     }
     // Fact keys hold the note's wording on its source excerpts: drop them, they are rebuilt from the notes that stay.
-    for (const ep of out.sources) {
-      this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND kind = 'chunk')", ep);
+    for (const ep of sources) {
+      out.sources.add(ep);
+      this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND +kind = 'chunk')", ep);
     }
+    this.markPlaces(doomed, out);
     const reasons: ReasonEffects = { lost: this.decisionsLosing(doomed), changed: new Set(earlier.map((p) => String(p.id))) };
     for (const d of doomed) {
       // Rollups quote the note: they go with it, including earlier versions.
@@ -2857,9 +3492,9 @@ export class MemoryObject extends DurableObject<Env> {
     out.deleted += doomed.length;
   }
 
-  /** Rebuilds the fact keys a delete touched. `skip` is an episode that was deleted with it. */
-  private afterDrop(dropped: Dropped, skip?: string): void {
-    for (const ep of dropped.sources) if (ep !== skip) this.rebuildFactKeys(ep);
+  /** Rebuilds the fact keys a delete touched. `skip` are conversations that were deleted with it. */
+  private afterDrop(dropped: Dropped, skip: string[] = []): void {
+    for (const ep of dropped.sources) if (!skip.includes(ep)) this.rebuildFactKeys(ep);
     if (dropped.revived.length) this.ctx.storage.transactionSync(() => dropped.revived.forEach((r) => this.refreshFactKeys(r)));
   }
 
@@ -3052,6 +3687,22 @@ export class MemoryObject extends DurableObject<Env> {
       ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
+    };
+  }
+
+  /** Counts for a connection that may read some projects only: nothing about the others, not even how much there is. */
+  scopeStats(client: Client) {
+    const list = JSON.stringify(this.scopes(client));
+    const count = (table: string, where = "1") => Number(this.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where} AND scope IN (SELECT value FROM json_each(?))`, list).toArray()[0]?.n ?? 0);
+    return {
+      episodes: count("episodes"),
+      items: count("items"),
+      notes: count("items", "kind = 'note'"),
+      blocks: count("blocks"),
+      disputed: count("items", "status = 'disputed'"),
+      superseded: count("items", "status = 'superseded'"),
+      archived: count("items", "status = 'archived'"),
+      ...(this.atomsOn ? { atoms: count("atoms", "state = 'active'") } : {}),
     };
   }
 
@@ -3536,17 +4187,16 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private takeCorrections(client: Client, scopes: string[], now: number, session?: string): { lines: string[]; scopes: string[] } {
     if (scopes.length === 0) return { lines: [], scopes: [] };
-    const marks = scopes.map(() => "?").join(", ");
     const rows = this.sql
       .exec(
         `SELECT d.item_id, d.last_at, d.scope, COALESCE(i.id, a.id) AS present, COALESCE(i.content, a.claim) AS content, i.updated_at,
                 COALESCE(i.expired_at, a.expired_at, (SELECT n.expired_at FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')) AS expired_at
          FROM deliveries d LEFT JOIN items i ON i.id = d.item_id LEFT JOIN atoms a ON a.id = d.item_id
-         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (${marks})
+         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (SELECT value FROM json_each(?))
            AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded'
              OR (EXISTS (SELECT 1 FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')))
          ORDER BY d.last_at LIMIT 100`,
-        client.id, ...scopes,
+        client.id, JSON.stringify(scopes),
       )
       .toArray();
     if (rows.length === 0) return { lines: [], scopes: [] };
@@ -3694,20 +4344,33 @@ export class MemoryObject extends DurableObject<Env> {
     this.setMeta("orders_version", String(Number(this.ordersVersion()) + 1));
   }
 
-  /** Orders in the given scopes the client may read, oldest first. */
-  listOrders(client: Client, scopes: string[]): { version: string; orders: (Order & { strikes: number })[] } {
+  /** The scopes orders may be told from. For a call from an agent's conversation walls rule 2 holds, as for notes. */
+  private orderScopes(client: Client, scopes: string[], track?: Tracked): { scopes: string[]; notices: string[] } {
+    const readable = scopes.filter((s) => can(client, "read", s));
+    return track ? admitConversation(readable, this.seenWalls(client, track, Date.now()), this.walls()) : { scopes: readable, notices: [] };
+  }
+
+  /**
+   * Orders in the given scopes the client may read, oldest first. With `track` (an agent's
+   * conversation) a project behind another wall is left out, and the active ones count as given.
+   * Without scopes: every order the client may read, also of a project that holds nothing else.
+   */
+  listOrders(client: Client, scopes: string[] | null, track?: Tracked): { version: string; orders: (Order & { strikes: number })[]; notices?: string[] } {
     this.userId(client);
     this.requireOrders();
-    const readable = scopes.filter((s) => can(client, "read", s));
-    if (!readable.length) return { version: this.ordersVersion(), orders: [] };
+    scopes ??= this.sql.exec("SELECT DISTINCT scope FROM orders").toArray().map((r) => String(r.scope));
+    const { scopes: readable, notices } = this.orderScopes(client, scopes, track);
     const rows = this.sql
       .exec(
         `SELECT o.*, (SELECT COUNT(*) FROM order_strikes s WHERE s.order_id = o.id) AS strikes FROM orders o
-         WHERE o.scope IN (${readable.map(() => "?").join(", ")}) ORDER BY o.created_at, o.id`,
-        ...readable,
+         WHERE o.scope IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.id`,
+        JSON.stringify(readable),
       )
       .toArray();
-    return { version: this.ordersVersion(), orders: rows.map((r) => ({ ...toOrder(r), strikes: Number(r.strikes) })) };
+    if (track) this.recordReads(client, track, rows.filter((r) => r.state === "active").map((r) => String(r.scope)), Date.now());
+    // The counter runs over every project, so only a client that reads them all gets it.
+    const version = readsProjects(client) ? this.ordersVersion() : fnv1a(JSON.stringify(rows.map((r) => [r.id, r.state, r.updated_at])));
+    return { version, orders: rows.map((r) => ({ ...toOrder(r), strikes: Number(r.strikes) })), ...(notices.length ? { notices } : {}) };
   }
 
   /**
@@ -3767,18 +4430,21 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Checks one tool call against the active orders in these scopes. A call an order
    * stops or flags is recorded as a strike: order, connector, tool name and session,
-   * never the call's input.
+   * never the call's input. With `track`, an order of a project behind another wall still
+   * holds, but the answer leaves out which one it is and what it says.
    */
-  checkToolCall(client: Client, scopes: string[], call: ToolCall, session?: string): Decision | null {
+  checkToolCall(client: Client, scopes: string[], call: ToolCall, session?: string, track?: Tracked): Decision | null {
     this.userId(client);
     this.requireOrders();
     const readable = scopes.filter((s) => can(client, "read", s));
     if (!readable.length) return null;
     const orders = this.sql
-      .exec(`SELECT * FROM orders WHERE state = 'active' AND scope IN (${readable.map(() => "?").join(", ")}) ORDER BY created_at, id`, ...readable)
+      .exec("SELECT * FROM orders WHERE state = 'active' AND scope IN (SELECT value FROM json_each(?)) ORDER BY created_at, id", JSON.stringify(readable))
       .toArray()
       .map(toOrder);
-    const decision = evaluate(orders, call);
+    // Of two orders that are equally strict, the one that may be named answers.
+    const open = this.orderScopes(client, readable, track).scopes;
+    const decision = evaluate([...orders.filter((o) => open.includes(o.scope)), ...orders.filter((o) => !open.includes(o.scope))], call);
     if (decision) {
       const now = Date.now();
       this.sql.exec(
@@ -3787,6 +4453,11 @@ export class MemoryObject extends DurableObject<Env> {
       );
       // Strikes are kept for 90 days.
       this.sql.exec("DELETE FROM order_strikes WHERE at < ?", now - 90 * 86_400_000);
+      const scope = orders.find((o) => o.id === decision.order)!.scope;
+      if (!open.includes(scope)) return withheld(decision.action);
+      // Under this conversation's own key only: one connector's hook may speak for several sessions at a time.
+      const wall = wallOf(scope, this.walls());
+      if (track && wall !== null) this.markRead(this.conversationKey(client, track), wall, scope, now);
     }
     return decision;
   }
@@ -3829,6 +4500,18 @@ export class MemoryObject extends DurableObject<Env> {
       .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
   }
 
+  /** The get_context calls since a time (src/touches.ts). They are not in the log above. */
+  starts(client: Client, from: number) {
+    this.userId(client);
+    return starts(this.sql, from);
+  }
+
+  /** The notes one of them was given, by the connector's id and the time of the call. */
+  givenAt(client: Client, by: string, at: number) {
+    this.userId(client);
+    return givenAt(this.sql, by, at, (s) => can(client, "read", s));
+  }
+
   /**
    * Schedules a reflection run (consolidation, decay, profile distillation). Called nightly and from the explorer.
    * `at` runs it as of that time instead of now, for histories replayed from the past (the benchmark on the bench branch).
@@ -3863,6 +4546,16 @@ export class MemoryObject extends DurableObject<Env> {
     this.setMeta("suspended", suspended ? "1" : "0");
     if (was && !suspended) await this.kick(1_000);
     return { userId, suspended };
+  }
+
+  /**
+   * Notes in the person's own audit trail that somebody changed who can reach this memory (src/approvals.ts):
+   * a key issued, approved or ended, an address or stem account changed. `by` is `admin:<id>` or `web:<user id>`.
+   */
+  recordAccessChange(userId: string, by: string, action: string, detail: Record<string, unknown>): void {
+    const client: Client = { id: by, userId, name: by, agent: "admin", provider: "rhizome", grants: { read: [], write: [] } };
+    this.userId(client);
+    this.audit(client, action, detail);
   }
 
   // ------------------------------------------------------------ open loops
@@ -3915,12 +4608,12 @@ export class MemoryObject extends DurableObject<Env> {
   /** Open loops of these scopes that are due now, soonest first, and how many there are. */
   private dueLoops(scopes: string[], now: number): { loops: DueLoop[]; total: number } {
     if (!scopes.length) return { loops: [], total: 0 };
-    const marks = scopes.map(() => "?").join(", ");
-    const where = `closed_at IS NULL AND scope IN (${marks}) AND (due_at IS NULL OR due_at <= ?)`;
-    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM loops WHERE ${where}`, ...scopes, now).toArray()[0]?.n ?? 0);
+    const list = JSON.stringify(scopes);
+    const where = "closed_at IS NULL AND scope IN (SELECT value FROM json_each(?)) AND (due_at IS NULL OR due_at <= ?)";
+    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM loops WHERE ${where}`, list, now).toArray()[0]?.n ?? 0);
     if (!total) return { loops: [], total: 0 };
     const loops = this.sql
-      .exec(`SELECT id, scope, content, due_at FROM loops WHERE ${where} ORDER BY COALESCE(due_at, created_at), id LIMIT ?`, ...scopes, now, DUE_SHOWN)
+      .exec(`SELECT id, scope, content, due_at FROM loops WHERE ${where} ORDER BY COALESCE(due_at, created_at), id LIMIT ?`, list, now, DUE_SHOWN)
       .toArray()
       .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), dueAt: r.due_at == null ? null : Number(r.due_at) }));
     return { loops, total };
@@ -4075,7 +4768,7 @@ export class MemoryObject extends DurableObject<Env> {
           // Notes written directly by agents: merge exact repeats, link the rest. This needs only
           // the stored embedding, so it runs before the index write: when that write fails, the
           // retry finds the embedding in place and would not settle the note again.
-          for (const id of fresh) this.settleNote(id);
+          this.settleNotes(fresh);
           if (fresh.length) this.queueRecords(1_000);
           this.dreamLate(fresh);
         }
@@ -4222,6 +4915,8 @@ export class MemoryObject extends DurableObject<Env> {
   private busy = false;
   /** Counts forgets, so a running job can tell that memory was cut while it awaited something. */
   private forgets = 0;
+  /** Set while keepWithheld runs. */
+  private keeping = false;
 
   private get dreamers(): DreamersMode {
     return dreamersMode(this.env);
@@ -4442,6 +5137,22 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * A job that was running when the object was stopped, for example over the 30 seconds of CPU an
+   * alarm gets, never reached its error handler. The stop counts as a failed try, so the job backs
+   * off and gives up like any other instead of coming first again for ever and blocking the rest.
+   */
+  private countCutOff(): void {
+    const seq = this.meta(RUNNING_JOB);
+    if (seq === null) return;
+    this.sql.exec("DELETE FROM meta WHERE key = ?", RUNNING_JOB);
+    const job = this.sql.exec("SELECT kind, attempts FROM jobs WHERE seq = ?", Number(seq)).toArray()[0];
+    if (!job) return;
+    const attempts = Number(job.attempts) + 1;
+    this.sql.exec("UPDATE jobs SET attempts = ?, not_before = ?, last_error = 'stopped before it was done' WHERE seq = ?", attempts, Date.now() + jobBackoff(attempts), Number(seq));
+    console.error(`job ${job.kind} was stopped before it was done`, attempts);
+  }
+
+  /**
    * Runs one job. Shared by the alarm and by an exchange with a dreamer. A job whose model
    * call waits for a thought is parked: no try is used and no backoff starts, and it runs
    * again from the top when the answer is in. `own` lets the instance's own model answer
@@ -4465,7 +5176,10 @@ export class MemoryObject extends DurableObject<Env> {
     // that is the alarm's to do, never an exchange's.
     if (memo.own === true && how.exchange) return "again";
     this.run = run;
+    // Written to disk before the work: should the object be stopped in the middle of it, the next start counts the try (countCutOff).
+    this.setMeta(RUNNING_JOB, String(seq));
     try {
+      await this.ctx.storage.sync();
       if (kind === "extract" && memo.unpaid && !this.viaDreamer("extract")) {
         // No budget unit was taken for this episode, because a dreamer was to do it. The instance's
         // own model does it after all, so the daily cap counts now. Spent: it waits for tomorrow.
@@ -4515,6 +5229,7 @@ export class MemoryObject extends DurableObject<Env> {
       console.error(`job ${job.kind} ${job.ref} failed`, String(err));
       return "failed";
     } finally {
+      this.sql.exec("DELETE FROM meta WHERE key = ?", RUNNING_JOB);
       this.run = null;
     }
   }
@@ -4656,6 +5371,8 @@ export class MemoryObject extends DurableObject<Env> {
   private dropThoughts(): void {
     this.forgets++;
     this.sql.exec("DELETE FROM thoughts WHERE class != 'exam'");
+    // An error from before parseJsonObject left them out can quote the first words of an answer.
+    this.sql.exec("UPDATE jobs SET last_error = 'Error: model output invalid' WHERE last_error LIKE '%model output invalid%'");
     // Jobs that waited for an answer ask again. A stuck job (see `unusable`) stays where it is:
     // it has no thought, and only another model or version lets it out.
     this.sql.exec("UPDATE jobs SET waiting = 0, not_before = ? WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NULL", Date.now());
@@ -5197,7 +5914,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
       this.nextDreamPass(s);
@@ -5422,13 +6139,16 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
-  /** Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without imported mail and documents. */
-  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true) {
+  /**
+   * Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without
+   * unconfirmed text of others (FOREIGN). `rollups`: only the active rollups of dreaming.
+   */
+  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true, rollups = false) {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
-           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN_IMPORT}`}
+           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN}`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
          ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         JSON.stringify(scopes),
@@ -5757,7 +6477,8 @@ export class MemoryObject extends DurableObject<Env> {
           if (e) this.mention(id, e);
         }
       }
-      for (const id of created) this.linkSimilar(id, now);
+      const near = this.neighbours();
+      for (const id of created) this.linkSimilar(id, now, near);
       // Asked again: an agent may have recorded its atoms while the model was working.
       const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, noted, { registry, prompt, model: this.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now }) : 0;
       this.sql.exec(
@@ -5839,7 +6560,7 @@ export class MemoryObject extends DurableObject<Env> {
   private rebuildFactKeys(episodeId: string, atomic = true): boolean {
     const notes = this.sql
       .exec(
-        `SELECT n.content, e.vec FROM links l JOIN items n ON n.id = l.src AND n.kind = 'note' AND n.status != 'superseded'
+        `SELECT n.content, e.vec FROM links l JOIN items n ON n.id = l.src AND +n.kind = 'note' AND n.status != 'superseded'
          LEFT JOIN embeddings e ON e.item_id = n.id AND e.model = ?
          WHERE l.dst = ? AND l.kind = 'derived_from' LIMIT 50`,
         this.embeddingModel,
@@ -5864,7 +6585,7 @@ export class MemoryObject extends DurableObject<Env> {
       .toArray()
       .map((r) => String(r.dst));
     for (const ep of sources) {
-      this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND kind = 'chunk')", ep);
+      this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND +kind = 'chunk')", ep);
       this.rebuildFactKeys(ep, false);
     }
   }
@@ -5904,7 +6625,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async relatedToEpisode(scope: string, messages: { role: string; content: string }[], body: string) {
     const scopes = [...new Set([scope, "profile"])];
-    // An imported mail or document is not shown to the model that reads the conversation: a fact that
+    // An imported mail or document, or a passage from a website, is not shown to the model that reads the conversation: a fact that
     // repeats a line of it must not give all of it the person's trust, or replace it.
     const pool = this.candidates(scopes, [], false);
     if (pool.length === 0) return [];
@@ -6003,44 +6724,87 @@ export class MemoryObject extends DurableObject<Env> {
     return current;
   }
 
-  /** "similar" edges from one note to its closest neighbours in the same scope. */
-  private linkSimilar(id: string, now: number, pools?: Map<string, ReturnType<MemoryObject["candidates"]>>): void {
-    const row = this.sql
-      .exec("SELECT i.scope, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", id)
-      .toArray()[0];
+  /** The notes a batch can be linked to: those of a note's scope and the profile, read once per scope and not once per note. */
+  private neighbours(): (scope: string) => Candidate[] {
+    let profile: Candidate[] | undefined;
+    return perScope((scope) => {
+      profile ??= this.candidates(["profile"]);
+      return scope === "profile" ? profile : [...this.candidates([scope]), ...profile];
+    });
+  }
+
+  /** "similar" edges from one note to its closest neighbours in its scope and the profile. */
+  private linkSimilar(id: string, now: number, near: (scope: string) => Candidate[]): void {
+    const row = this.sql.exec("SELECT i.scope, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", id).toArray()[0];
     if (!row) return;
     const vec = decodeVector(row.vec as ArrayBuffer);
-    const scope = String(row.scope);
-    // A batch (reflection) shares one candidate list per scope instead of reading all vectors per note.
-    let pool = pools?.get(scope);
-    if (pools && !pool) pools.set(scope, (pool = this.candidates([scope, "profile"])));
-    const candidates = pool ? pool.filter((c) => c.id !== id) : this.candidates([scope, "profile"], [id]);
-    const near = nearest(vec, candidates, 5, LINK_SIMILARITY);
-    for (const n of near) {
+    const pool = near(String(row.scope));
+    for (const n of nearest(vec, pool.filter((c) => c.id !== id), 5, LINK_SIMILARITY)) {
       this.link(id, n.item.id, "similar", n.similarity, now);
     }
   }
 
-  /** A note an agent wrote directly: merge it into an existing equal note, otherwise link it. */
-  private settleNote(id: string): void {
-    const row = this.sql
-      .exec("SELECT i.scope, i.trust, i.status, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", id)
-      .toArray()[0];
-    if (!row || row.status !== "active") return;
-    const now = Date.now();
-    const vec = decodeVector(row.vec as ArrayBuffer);
-    const own = this.sql.exec("SELECT content, origin FROM items WHERE id = ?", id).toArray()[0];
-    const content = String(own?.content ?? "");
-    // Only an equal note merges; a close one with another value stays and gets linked.
-    // Near-equal rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
-    const rollup = own?.origin === "reflection";
-    const dup = nearest(vec, this.candidates([String(row.scope)], [id]), 5, DUPLICATE_SIMILARITY).find((n) =>
-      rollup ? n.item.origin === "reflection" && n.item.status === "active" : sameText(n.item.content, content),
-    );
-    this.ctx.storage.transactionSync(() => {
-      if (dup) this.merge(dup.item.id, id, now);
-      else this.linkSimilar(id, now);
+  /**
+   * Finds the note another one repeats, for a batch that goes through its notes scope by scope.
+   * Only an equal note counts; a close one with another value stays and gets linked. Near-equal
+   * rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
+   *
+   * Equal notes are found by their wording, and only their vectors are read. Reading the vectors
+   * of the whole scope for each note took longer than an alarm may run.
+   */
+  private repeats(threshold: number) {
+    const words = perScope((scope) => {
+      const ids = new Map<string, string[]>();
+      for (const r of this.sql
+        .exec(
+          `SELECT i.id, i.content FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
+           WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
+          this.embeddingModel, scope,
+        )
+        .toArray()) {
+        const key = wording(r.content);
+        const same = ids.get(key);
+        if (same) same.push(String(r.id));
+        else ids.set(key, [String(r.id)]);
+      }
+      return ids;
     });
+    const rollups = perScope((scope) => this.candidates([scope], [], true, true));
+    return {
+      /** The note this one repeats. `active`: a disputed one does not count. */
+      of: (note: { id: string; scope: string; content: string; rollup: boolean; vec: Float32Array }, active: boolean) => {
+        const pool = note.rollup
+          ? rollups(note.scope).filter((c) => c.id !== note.id)
+          : [...this.notesById((words(note.scope).get(wording(note.content)) ?? []).filter((id) => id !== note.id)).values()].filter((c) => !active || c.status === "active");
+        return nearest(note.vec, pool, 1, threshold)[0]?.item ?? null;
+      },
+      /** A note that was merged away is nobody's repeat any more. */
+      gone: (scope: string, id: string) => drop(rollups(scope), id),
+    };
+  }
+
+  /** Notes an agent wrote directly: each is merged into an existing equal note, otherwise linked. */
+  private settleNotes(ids: string[]): void {
+    const repeats = this.repeats(DUPLICATE_SIMILARITY);
+    const near = this.neighbours();
+    for (const r of this.sql
+      .exec(
+        `SELECT i.id, i.scope, i.content, i.origin, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id
+         WHERE i.status = 'active' AND i.id IN (SELECT value FROM json_each(?)) ORDER BY i.scope, i.id`,
+        JSON.stringify(ids),
+      )
+      .toArray()) {
+      const note = { id: String(r.id), scope: String(r.scope), content: String(r.content), rollup: r.origin === "reflection", vec: decodeVector(r.vec as ArrayBuffer) };
+      const now = Date.now();
+      const same = repeats.of(note, false);
+      this.ctx.storage.transactionSync(() => {
+        if (same) this.merge(same.id, note.id, now);
+        else this.linkSimilar(note.id, now, near);
+      });
+      if (!same) continue;
+      if (note.rollup) repeats.gone(note.scope, note.id);
+      drop(near(note.scope), note.id);
+    }
   }
 
   /** Merges `loser` into `survivor`: confirmations add up, the higher trust wins (between rollups the lower), edges move over. */
@@ -6085,8 +6849,15 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Forgotten memories take the names only they mentioned with them. */
-  private dropOrphanEntities(): void {
+  private dropOrphanEntities(dropped?: Dropped): void {
     this.sql.exec("DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM mentions)");
+    // The map keeps a district whose name is gone until its notes are placed again.
+    this.sql.exec("UPDATE map_cells SET label = 'other' WHERE level = 1 AND topic != '~' AND label != 'other' AND topic NOT IN (SELECT id FROM entities)");
+    for (const place of dropped?.places ?? []) {
+      const [scope, topic] = JSON.parse(place) as [string, string];
+      renameTopics(this.sql, scope, [topic], Date.now());
+    }
+    if (dropped) this.sql.exec("DELETE FROM record_labels WHERE label NOT IN (SELECT category FROM records) AND label NOT IN (SELECT label FROM record_tags)");
     // A name on the checklist goes once nothing in its project uses it any more.
     for (const c of this.sql.exec("SELECT seq, scope, note FROM dream_changes WHERE action = ? AND json_extract(detail, '$.kind') = 'name'", CHECKLIST).toArray()) {
       if (!isNamed(this.sql, String(c.scope), String(c.note))) this.sql.exec("DELETE FROM dream_changes WHERE seq = ?", c.seq);
@@ -6469,18 +7240,18 @@ export class MemoryObject extends DurableObject<Env> {
     const changed = "merged" in report ? [] : this.sql
       .exec("SELECT id, scope, content, origin FROM items WHERE kind = 'note' AND status = 'active' AND COALESCE(updated_at, created_at) > ? LIMIT 500", since)
       .toArray();
-    for (const c of changed) {
+    // Active notes only: a disputed note is settleDisputes' to decide (2b).
+    const repeats = this.repeats(0.95);
+    for (const c of byScope(changed)) {
       const row = this.sql.exec("SELECT i.status, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id WHERE i.id = ?", c.id).toArray()[0];
       if (!row || row.status !== "active") continue;
-      // Active notes only: a disputed note is settleDisputes' to decide (2b). Facts merge on equal
-      // wording only; two near-equal rollups of dreaming (summaries, origin 'reflection') still merge.
       const rollup = c.origin === "reflection";
-      const pool = this.candidates([String(c.scope)], [String(c.id)]).filter((x) => x.status === "active" && (!rollup || x.origin === "reflection"));
-      const dup = nearest(decodeVector(row.vec as ArrayBuffer), pool, 5, 0.95).find((n) => rollup || sameText(n.item.content, String(c.content)));
+      const dup = repeats.of({ id: String(c.id), scope: String(c.scope), content: String(c.content), rollup, vec: decodeVector(row.vec as ArrayBuffer) }, true);
       if (!dup) continue;
       // The older note survives, so ids agents already hold stay valid.
-      const [survivor, loser] = String(c.id) < dup.item.id ? [String(c.id), dup.item.id] : [dup.item.id, String(c.id)];
+      const [survivor, loser] = String(c.id) < dup.id ? [String(c.id), dup.id] : [dup.id, String(c.id)];
       this.ctx.storage.transactionSync(() => this.merge(survivor, loser, now));
+      if (rollup) repeats.gone(String(c.scope), loser);
       merged++;
     }
     report.merged ??= merged;
@@ -6505,14 +7276,14 @@ export class MemoryObject extends DurableObject<Env> {
     const linksBefore = Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE kind = 'similar'").toArray()[0]?.n ?? 0);
     const unlinked = "linked" in report ? [] : this.sql
       .exec(
-        `SELECT id FROM items i WHERE kind = 'note' AND status = 'active'
+        `SELECT id, scope FROM items i WHERE kind = 'note' AND status = 'active'
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'similar')
          ORDER BY importance DESC LIMIT 500`,
       )
       .toArray();
-    const pools = new Map<string, ReturnType<MemoryObject["candidates"]>>();
+    const near = this.neighbours();
     this.ctx.storage.transactionSync(() => {
-      for (const r of unlinked) this.linkSimilar(String(r.id), now, pools);
+      for (const r of byScope(unlinked)) this.linkSimilar(String(r.id), now, near);
     });
     report.linked ??= Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE kind = 'similar'").toArray()[0]?.n ?? 0) - linksBefore;
 
@@ -6929,7 +7700,7 @@ export class MemoryObject extends DurableObject<Env> {
     const behind = this.sql
       .exec(
         `SELECT i.id FROM items i, (SELECT json_extract(value, '$.at') AS at, json_extract(value, '$.id') AS cur, value AS st FROM meta WHERE key = 'dream_state') s
-         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND NOT ${FOREIGN_IMPORT}
+         WHERE i.id IN (SELECT value FROM json_each(?1)) AND i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND NOT ${FOREIGN}
            AND (i.created_at < s.at OR (i.created_at = s.at AND i.rowid <= COALESCE((SELECT rowid FROM items WHERE id = s.cur), -1)))
            AND i.id NOT IN (SELECT value FROM json_each(s.st, '$.visited'))`,
         JSON.stringify(ids),
@@ -7010,7 +7781,7 @@ export class MemoryObject extends DurableObject<Env> {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND origin != 'reflection' AND created_at > ? AND NOT (origin = 'import' AND trust = 'tool') LIMIT 1", s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
@@ -7171,7 +7942,7 @@ export class MemoryObject extends DurableObject<Env> {
         let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
             `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
+             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
              ORDER BY i.created_at, i.rowid LIMIT 1`,
@@ -7386,7 +8157,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT}
+         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.embeddingModel,
         id,
@@ -7406,7 +8177,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
-         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN_IMPORT} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
          ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
                   COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
@@ -7423,7 +8194,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN_IMPORT} ORDER BY i.importance DESC LIMIT ?`,
+         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN} ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         scope,
         MAX_CANDIDATES,
@@ -7532,6 +8303,7 @@ export class MemoryObject extends DurableObject<Env> {
         // stays as a row of its own, like a merged duplicate: replaced by the note, no end of
         // validity, never recalled, and reachable from the note over a reworded_from edge.
         const before = newId();
+        const said = wordedFrom(this.sql, w.id);
         this.sql.exec(
           `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
                               origin, importance, confirmations, updated_at, status, superseded_by, valid_from, expired_at, known_from, topic, author)
@@ -7546,7 +8318,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", w.id, now);
         this.refreshFactKeys(w.id);
         // Ids only: the log outlives forget, so it never holds memory text.
-        const change = journal("rewrite", w.id, before, w.why, {}, []);
+        const change = journal("rewrite", w.id, before, w.why, { ...said }, []);
         log("dream.rewrite", { id: w.id, before, change });
         done.rewritten++;
       }
@@ -7617,10 +8389,58 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
-  /** Deletes the rollups that list a note (they quote it); older rollups they replaced become current again. */
+  /** The rollups that quote a note, as far as they were written up to `until`: the ones that list it, and later ones that took their place and kept their entries. */
+  private rollupsOf(noteId: string, until = Number.MAX_SAFE_INTEGER): string[] {
+    return this.sql
+      .exec(
+        `WITH RECURSIVE quoting (id) AS (
+           SELECT l.src FROM links l JOIN items i ON i.id = l.src WHERE l.dst = ? AND l.kind = 'rolls_up' AND i.created_at <= ?
+           UNION SELECT n.id FROM quoting q JOIN items i ON i.id = q.id JOIN items n ON n.id = i.superseded_by
+             WHERE EXISTS (SELECT 1 FROM links l WHERE l.src = n.id AND l.kind = 'rolls_up')
+         ) SELECT id FROM quoting`,
+        noteId, until,
+      )
+      .toArray()
+      .map((r) => String(r.id));
+  }
+
+  /** Notes where these notes and the rollups that quote them stand on the map, before they go. */
+  private markPlaces(ids: string[], out: Dropped): void {
+    const all = JSON.stringify([...ids, ...ids.flatMap((id) => this.rollupsOf(id))]);
+    for (const r of this.sql.exec("SELECT DISTINCT scope, topic FROM items WHERE +kind = 'note' AND id IN (SELECT value FROM json_each(?))", all).toArray()) out.places.add(JSON.stringify([r.scope, r.topic]));
+  }
+
+  /**
+   * An earlier wording goes while its note stays. What was written from it up to then goes too: rollups,
+   * reasons and proposals in the journal, and names that nothing else has. The journal rows themselves
+   * stay, because they tell where wordings came from.
+   */
+  private dropQuotesOf(w: Wording, now: number, out: Dropped): void {
+    this.markPlaces([w.note], out);
+    const reasons: ReasonEffects = { lost: new Map(), changed: new Set() };
+    for (const r of this.rollupsOf(w.note, w.until)) {
+      this.dropRollup(r, now, reasons);
+      this.dropJournalOf(r);
+    }
+    this.settleReasons(reasons, now);
+    // A question about the reasons of a decision and a finding the person set aside are about the note, not its wording.
+    const names = "action NOT IN ('reason', 'missing') AND at <= ? AND EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value = ?)";
+    this.sql.exec(`DELETE FROM dream_changes WHERE state != 'done' AND ${names}`, w.until, w.note);
+    this.sql.exec(`UPDATE dream_changes SET reason = NULL, detail = json_remove(detail, '$.reworded') WHERE ${names}`, w.until, w.note);
+    const texts = this.sql
+      .exec("SELECT content FROM items WHERE id = ?1 OR id IN (SELECT src FROM links WHERE dst = ?1 AND kind = 'merged_into')", w.note)
+      .toArray()
+      .map((r) => String(r.content).toLowerCase());
+    for (const e of this.sql
+      .exec("SELECT e.id, e.name FROM mentions m JOIN entities e ON e.id = m.entity_id WHERE m.ref = ?1 AND NOT EXISTS (SELECT 1 FROM mentions o WHERE o.entity_id = e.id AND o.ref != ?1)", w.note)
+      .toArray()) {
+      if (!texts.some((t) => t.includes(String(e.name).toLowerCase()))) this.sql.exec("DELETE FROM mentions WHERE ref = ? AND entity_id = ?", w.note, e.id!);
+    }
+  }
+
+  /** Deletes the rollups that quote a note; older rollups they replaced become current again. */
   private dropRollupsOf(noteId: string, now: number, reasons: ReasonEffects): void {
-    const rollups = this.sql.exec("SELECT src FROM links WHERE dst = ? AND kind = 'rolls_up'", noteId).toArray().map((r) => String(r.src));
-    for (const r of rollups) {
+    for (const r of this.rollupsOf(noteId)) {
       this.dropRollup(r, now, reasons);
       this.dropJournalOf(r);
     }
@@ -8158,7 +8978,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     // The other kinds are answered on the note itself: Confirm, or Keep and Revise.
     if (kind !== "name" && kind !== "why" && kind !== "loop" && kind !== "quiet") return { settled: false, why: "this one is answered on the note itself" };
-    const words = input.text.trim();
+    const words = visible(input.text).trim();
     if (!words) throw new Error("the answer is empty");
     const made = newId();
     const content =
@@ -8190,7 +9010,7 @@ export class MemoryObject extends DurableObject<Env> {
     const row = this.sql.exec("SELECT scope, content, status FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
     if (!row || !can(client, "read", String(row.scope))) return null;
     if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
-    const words = content.trim();
+    const words = visible(content).trim();
     if (!words) throw new Error("the note is empty");
     if (row.status === "superseded") return { revised: false, why: "the note was replaced already" };
     if (sameText(words, String(row.content))) return { revised: false, why: "the note reads the same" };
@@ -8400,7 +9220,7 @@ export class MemoryObject extends DurableObject<Env> {
       });
       return { answered: true, note: old };
     }
-    const content = input.content.trim();
+    const content = visible(input.content).trim();
     if (!content) throw new Error("the revised decision is empty");
     if (sameText(content, String(this.sql.exec("SELECT content FROM items WHERE id = ?", old).toArray()[0]!.content))) return { answered: false, why: "the decision reads the same; keep it instead" };
     const id = newId();
@@ -8442,6 +9262,13 @@ export class MemoryObject extends DurableObject<Env> {
       if (this.sql.exec("SELECT 1 FROM dream_changes WHERE note = ? AND action = 'rewrite' AND state = 'done' AND undone_at IS NULL AND seq > ?", c.note, c.seq).toArray().length) {
         return "the note was reworded again; undo that change first";
       }
+      const was = JSON.parse(String(c.detail)) as Partial<WordedFrom>;
+      const now = wordedFrom(this.sql, String(c.note));
+      // The earlier wording would then stand for a source that never said it.
+      const since = was.from
+        ? (now.direct && !was.direct) || now.from.some((e) => !was.from!.includes(e))
+        : this.sql.exec("SELECT 1 FROM episodes WHERE id IN (SELECT value FROM json_each(?)) AND created_at > ?", JSON.stringify(now.from), c.at!).toArray().length > 0;
+      if (since) return "the new wording has been said since";
     }
     if (c.action === "kind" && note.note_kind !== (JSON.parse(String(c.detail)) as { after?: string }).after) return "the kind has changed since";
     return null;
@@ -8488,11 +9315,12 @@ export class MemoryObject extends DurableObject<Env> {
     };
     const d = JSON.parse(String(c.detail)) as {
       before?: string; after?: string; members?: string[]; reworded?: string; blocked?: string; content?: string; was?: string; answered?: number; made?: string; rel?: string;
-      import?: { name: string; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
+      import?: { name: string; from?: Assistant; files: number; added: number; skipped: number; kept?: number }; move?: MoveDetail;
     };
     const question = c.state !== "done";
     const rewrite = c.action === "rewrite" && !question;
     const kind = c.action === "kind";
+    const blocked = this.undoBlocked(c);
     // An undone rewrite: the note has its earlier wording again, and the row kept the one taken back.
     const tookBack = rewrite && c.undone_at != null;
     return {
@@ -8517,7 +9345,8 @@ export class MemoryObject extends DurableObject<Env> {
       ...(d.import ? { import: d.import } : {}),
       ...(d.move ? { move: { from: d.move.from, conversations: d.move.conversations.length } } : {}),
       undone_at: c.undone_at == null ? null : iso(c.undone_at),
-      can_undo: this.undoBlocked(c) === null && can(client, "write", String(c.scope)),
+      can_undo: blocked === null && can(client, "write", String(c.scope)),
+      ...(blocked !== null && !question && c.undone_at == null ? { undo_blocked: blocked } : {}),
     };
   }
 
@@ -8538,23 +9367,13 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     const note = String(c.note);
     const other = c.other == null ? "" : String(c.other);
-    const d = JSON.parse(String(c.detail)) as { trust?: [string, string]; mentions?: string[]; links?: [string, string][]; reasons?: string[]; valid_to?: number | null; expired_at?: number | null; before?: string; rel?: string };
+    const d = JSON.parse(String(c.detail)) as { valid_to?: number | null; expired_at?: number | null; before?: string; rel?: string };
     const index = (id: string) => this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
         // The duplicate is a note of its own again, with what the merge moved to the kept note.
-        const dup = this.sql.exec("SELECT confirmations FROM items WHERE id = ?", note).toArray()[0]!;
         this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
-        this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", note, other);
-        // The trust the merge gave the kept note goes back, unless it was raised again since.
-        this.sql.exec(
-          "UPDATE items SET confirmations = MAX(1, confirmations - ?), trust = CASE WHEN trust = ? THEN ? ELSE trust END, updated_at = ? WHERE id = ?",
-          Number(dup.confirmations), d.trust?.[1] ?? "", d.trust?.[0] ?? "", now, other,
-        );
-        for (const e of d.mentions ?? []) this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ? AND entity_id = ?", note, other, e);
-        for (const [dst, kind] of d.links ?? []) this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND dst = ? AND kind = ?", note, other, dst, kind);
-        for (const r of d.reasons ?? []) this.sql.exec("UPDATE OR IGNORE links SET dst = ? WHERE dst = ? AND src = ? AND kind = 'supports'", note, other, r);
-        this.rescore(other, now);
+        this.unmerge(c, other, now);
         this.rescore(note, now);
         this.refreshFactKeys(note);
         this.refreshFactKeys(other);
@@ -8618,7 +9437,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const ids = [...found];
     let left = 0;
-    const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [] };
+    const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [], said: new Set(), places: new Set() };
     let kept = 0;
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       for (const id of ids) {
@@ -8645,7 +9464,7 @@ export class MemoryObject extends DurableObject<Env> {
         left ? null : now, JSON.stringify({ ...d, import: { ...d.import, kept: Number(d.import?.kept ?? 0) + kept } }), seq,
       );
       this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
-      this.dropOrphanEntities();
+      this.dropOrphanEntities(dropped);
       this.dropThoughts();
     }));
     this.afterDrop(dropped);
@@ -8787,15 +9606,22 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Runs a write that can cut a note loose from a held one: forgetting the held note, or undoing a merge or
    * a replacement. What was closed to guests because of that tie stays closed. Inside the caller's transaction.
+   * A write inside another one is covered by the outer one: a deletion run would look once per conversation otherwise.
    */
   private keepWithheld(write: () => void): void {
+    if (this.keeping) return write();
     const hidden = () =>
       this.sql
-        .exec("SELECT DISTINCT from_scope AS scope FROM promotions WHERE state IN ('held', 'released') UNION SELECT DISTINCT i.scope FROM withheld w JOIN items i ON i.id = w.item_id")
+        .exec("SELECT DISTINCT from_scope AS scope FROM promotions WHERE state IN ('held', 'released') UNION SELECT DISTINCT i.scope FROM withheld w CROSS JOIN items i ON i.id = w.item_id")
         .toArray()
         .flatMap((r) => guestView(this.sql, String(r.scope)).hidden);
     const before = hidden();
-    write();
+    this.keeping = true;
+    try {
+      write();
+    } finally {
+      this.keeping = false;
+    }
     if (!before.length) return;
     const after = new Set(hidden());
     for (const id of before) if (!after.has(id)) this.sql.exec("INSERT OR IGNORE INTO withheld (item_id) SELECT id FROM items WHERE id = ?", id);
@@ -8910,6 +9736,16 @@ export class MemoryObject extends DurableObject<Env> {
     return Object.fromEntries(running.map((r) => [String(r.share), walkCounts(this.sql, views.get(String(r.scope))!, String(r.share))]));
   }
 
+  /** For the holder: what became of a handover that is over, as of its end. `ended` is the end in the control database; the earlier one counts. */
+  shareRecord(client: Client, share: string, ended: number, cursor?: string): WalkRecord | null {
+    this.requirePerson(client);
+    const e = this.guestEntry(share);
+    if (!e) return null;
+    const end = Math.min(ended, e.endsAt, e.endedAt ?? ended);
+    if (end <= e.startsAt || end > Date.now()) return null;
+    return walkRecord(this.sql, guestView(this.sql, e.scope, end), share, end, cursor);
+  }
+
   /**
    * What a colleague would see if this project were shared now, for the holder before they decide: built by the same
    * code a guest's read goes through. With it, as counts, what stays closed. Null when the project does not exist.
@@ -9015,14 +9851,15 @@ function toLoop(r: Row) {
 
 /**
  * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
- * from a folder the person brought in there, `agent` reported it. Only the explorer's own sign-in
+ * from a folder the person brought in there, `website` is text they marked on a website and kept,
+ * `agent` reported it. Only the explorer's own sign-in
  * counts for the person: what an agent files as said by them (trust user_explicit) is still the
  * agent's report, and so is a note of a connector that calls itself "web".
  */
-export type SaidBy = "user" | "file" | "agent";
+export type SaidBy = "user" | "file" | "website" | "agent";
 export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
   if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
-  return r.origin === "import" ? "file" : r.origin === "user" ? "user" : "agent";
+  return r.origin === "import" ? "file" : r.origin === "user" || r.origin === "website" ? r.origin : "agent";
 }
 
 function toItem(r: Row, author: Author | null): MemoryItem {

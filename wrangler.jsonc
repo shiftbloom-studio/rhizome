@@ -25,6 +25,8 @@
     // How people sign in: "stem" (default, when empty), "password", "proxy" or "access" (README, "Signing in").
     "AUTH_MODE": "<AUTH_MODE?>",
     "LOGIN_EMAIL": "<LOGIN_EMAIL?>",
+    // Company name: an admin's keys wait for the person's approval (README, "Admins and people"). Empty: off.
+    "COMPANY": "<COMPANY?>",
     "PROXY_AUTH_HEADER": "<PROXY_AUTH_HEADER?>",
     "ACCESS_AUD": "<ACCESS_AUD?>",
     "ACCESS_TEAM_DOMAIN": "<ACCESS_TEAM_DOMAIN?>",
@@ -87,6 +89,7 @@
   // Optional vars DREAMING ("off"), DREAM_MODEL, DREAM_DAILY_LIMIT, DREAM_REVIEW_DAYS: the care pass over all notes (see README). On by default.
   // Optional var DREAMER_PATIENCE_HOURS: with DREAMERS=on, how long a thought waits for a dreamer before the instance's own model answers it (docs/dreamers.md). Default 24.
   // Optional var SHARING ("off"): a person can open one project to one colleague until a date, see docs/sharing.md. On by default.
+  // Optional var FORGET_EQUAL ("delete"): a forget also takes the same words from another source, see docs/deletion.md. Default "keep".
   // Optional var ATOMS ("off"): agents can write atoms, claims with typed fields (docs/atoms.md), and the extraction writes them for conversations without any. Recall and get_context then read them beside the notes. On by default.
   // Optional var ATOM_FIELDS: JSON laid over the default fields of atoms (docs/atoms.md).
   // Optional var ATOM_BACKFILL_DAILY: questions a day the instance's own model gets to give older notes atoms. Default 4, "0" leaves it to dreamers, "off" turns it off (docs/atoms.md).

@@ -63,7 +63,7 @@ function groundOf(c: MapCell): MapCell {
   const { notes, changed } = onFloor(c, "note");
   return {
     ...c, notes, states: less(c.states, (p) => p.states), sources: less(c.sources, (p) => p.sources), ages: less(c.ages, (p) => p.ages),
-    ...(c.said ? { said: { ...c.said, agent: c.said.agent - (c.notes - notes) } } : {}), ...(c.changed === undefined ? {} : { changed }),
+    ...(c.said ? { said: { ...c.said, agent: (c.said.agent ?? 0) - (c.notes - notes) } } : {}), ...(c.changed === undefined ? {} : { changed }),
   };
 }
 

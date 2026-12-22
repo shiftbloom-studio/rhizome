@@ -66,7 +66,7 @@ The MCP tool `record` and `POST /v1/memory/atoms` take up to 50 atoms per call. 
 - `said_by_user`: `true` when the person said it in their own words. The atom gets the higher trust. That covers all of it, so `rationale`, `alternatives` and `blocked_by` hold only what the person said too; the reasons of an agent go into an atom of their own, linked with `supports`. rhizome cannot check this, it has no way to tell whose reason it is. When the person says a claim that an agent had recorded with reasons, the claim gets the person's trust and the server adds `reasons_by: agent`; recall then tells the reason as an agent's. When the person gives reasons of their own with it, theirs take the fields and the agent's stay beside them as `agent_rationale`, `agent_alternatives` and so on. When they give another reason later, the newest by when it was said is told and the earlier ones stay as `earlier_rationale` and so on. Forgetting the conversation a reason came from takes that reason out, and the one before it is told again.
 - `scope`: `profile`, `project` or `private` (the agent's own notes). Left out, it is the project of the call, else `profile`.
 
-`said_by` is not taken from the writer. It says whose hand an atom is in: `user` typed it, `file` came from a file the person brought in, `agent` reported it. Everything written through these two is `agent`, also with `said_by_user`.
+`said_by` is not taken from the writer. It says whose hand an atom is in: `user` typed it, `file` came from a file the person brought in, `website` is text they marked on a website and kept, `agent` reported it. Everything written through these two is `agent`, also with `said_by_user`.
 
 A call is stored as a whole or not at all: if one atom is wrong, the answer lists every problem and nothing is written.
 
@@ -108,7 +108,7 @@ A conversation that comes without atoms (what `remember` wrote does not count as
 - **One set per conversation.** Where an agent recorded atoms with the transcript, under the same session or conversation handle, or without a handle through the same connection within 30 minutes, the extraction writes notes only. An agent that records later than that adds a second set.
 - **Whose words.** `said_by` is `agent`. A claim counts as the person's only when the model quotes them and the server finds that quote in a message they typed, without pasted text. If it does not, there is no atom, only the note. Reasons, alternatives and obstacles that are not in the quote are dropped. The server checks the quote, not whether the claim says more than it. The Claude Code plugin files messages of other agents under the person too, so for its conversations nothing counts as quoted.
 - **Beside the note.** `producer` is `extraction`, `prompt` the version of the prompt, `episode_id` the conversation that was read, and a `source` link names the note that says the same. The atom holds as long as that note does: when the note is replaced, reworded, merged or archived, recall stops showing the atom, and a disputed note makes it disputed. The atom takes the note's place in recall, and use of it counts for the note.
-- **Forgetting.** The note and its atom go together, whichever is forgotten. Forgetting the conversation takes the atom along, also when another conversation keeps the note.
+- **Forgetting.** The note and its atom go together, whichever is forgotten. An atom that an agent also recorded from another conversation has a source of its own: then only the one that was asked for goes, and the answer names the other in `still`. Forgetting the conversation takes the atom along, also when another conversation keeps the note.
 - **Read by a dreamer.** A dreamer that passed the exam question about fields gets the same request and writes notes and atoms in one answer, checked by the same rules; the instance's own model is not asked. If no such dreamer was there lately, or the conversation is too long for its context, a dreamer is asked for facts alone and the conversation gets no atoms. See [dreamers.md](dreamers.md).
 - With `MODELS=off` or `EXTRACTION=off` nothing is extracted.
 
@@ -118,6 +118,7 @@ A note written with `remember` or `POST /v1/memory/notes` gets an atom in the sa
 
 - The claim is the note, and scope, trust, project and `said_by` come from the note and the server; what the agent sends for them is dropped. A field with a wrong value is left out and named in the answer. The note is stored either way.
 - Without fields the atom only repeats its note. Recall then tells the note, and the atom gets no vectors. When a conversation that is read later says the same, the extraction adds the fields that are missing instead of writing a second atom.
+- When the same agent recorded the claim with `record` before, that atom is linked to the note instead of writing a second one. If it was recorded with a transcript, the conversation stays a source of its own. What another agent recorded, or what was confirmed since, is not linked: it is a source of its own, stays when the note is forgotten, and is named in `still`.
 - The atom holds as long as its note does, and both are forgotten together. Fields that came from a conversation go with it: forgetting the conversation takes the atom and leaves the note.
 - A note written by somebody other than the holder of the memory gets no atom.
 
@@ -161,7 +162,7 @@ It is worked out when the card is opened, without a model, and nothing is stored
 - A claim beside a note stands on the note's topic. One without a note stands on the largest topic of its scope that its fields name; `project`, `holder`, `machine` and `agent` do not count as naming one. If there is none, only the scope is given.
 - Up to 12 values are listed, the most frequent ones; a scale runs from low to high.
 - Counting happens when somebody opens it, in the scopes picked there. It asks no model and stores nothing. With 20,000 atoms it takes 0.1 to 0.3 seconds, depending on how many scopes and topics there are.
-- The panel is not there on narrow screens, for a past day, or in a shared project.
+- The panel is not there for a past day, or in a shared project.
 
 Endpoints: [map.md](map.md#endpoints-explorer-signed-in).
 
@@ -196,6 +197,6 @@ This costs no model volume. Once a week, when there are new atoms, it looks at t
 - `contexts`: each combination of context slots once.
 - `cores`, `core_flips`: what claims are about (holder, subject, predicate), where that stands now, and when it changed. Cores span scopes, so nothing from them may be shown without checking the scope of the atom behind it.
 
-Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it, and move them to another scope only through `AtomStore.move`. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes.
+Deleting an atom deletes its values, links, vectors and flips. Names, contexts and cores are shared between atoms, so `AtomStore.forget` (`src/atom-store.ts`) also removes the ones no atom uses any more. Delete atoms only through it, and move them to another scope only through `AtomStore.move`. Forgetting a conversation or a note forgets the atoms that were recorded with it or name it as their `source`, unless they have another source; every other link to it goes. The answer of a forget lists in `still` the notes and atoms with the same words that stay for another source, as far as the client may read them. Only equal wording counts, whatever the case, the spacing and the full stop.
 
 Every write, change and deletion of an atom is in the touch log (`src/touches.ts`) and in the write chain ([write-chain.md](write-chain.md)). `GET /v1/memory/export?section=atoms` pages through atoms with their fields and links; the first page also has the registries they were written under. Cores are not exported: they are worked out from the atoms and span scopes.

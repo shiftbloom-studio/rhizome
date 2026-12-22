@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { AtomCard } from "./AtomCard";
+import { importedFrom } from "./assistants";
 import { ClaimPathView } from "./ClaimPath";
 import { TRUST_COLOR } from "./colors";
 import { DecisionCard } from "./Decision";
@@ -24,13 +25,14 @@ const TRUST_LABEL: Record<string, string> = {
   user_explicit: "you said it",
   user_confirmed: "you confirmed it",
   agent_inference: "an agent concluded it",
-  tool: "from a tool",
+  tool: "from a tool or a website",
 };
 
-/** Whether the person typed a note or an agent reported it. */
+/** Whose hand a note is in. */
 function saidBy(item: MemoryItem): string {
   if (item.saidBy === "user") return "typed by you";
-  if (item.saidBy === "file") return "from a folder you brought in";
+  if (item.saidBy === "file") return importedFrom(item.agent, "from a folder you brought in");
+  if (item.saidBy === "website") return "kept from a website by you";
   return item.trust === "user_explicit" ? `reported by ${item.agent}, as your words` : `reported by ${item.agent}`;
 }
 
@@ -57,12 +59,17 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
   }, [id]);
 
   const forget = async () => {
-    const { receipt, note } = await api.forget(id);
+    const { receipt, note, still, also } = await api.forget(id);
     if (note) {
       onChanged("Fields removed. This is the note they were added to.");
       return onSelect(note);
     }
-    onChanged(detail?.type === "atom" ? "Forgotten, with its fields, links and vectors." : "Forgotten everywhere, including its vectors and the raw conversation.");
+    if (still?.length) {
+      onChanged(`Forgotten. ${still.length > 1 ? `${still.length} other memories say` : "Another memory says"} the same, from another source.`);
+      // Without a receipt to show, open what still says it, so it can be forgotten too.
+      if (!receipt) return onSelect(still[0]!);
+    } else if (also?.length) onChanged(`Forgotten, with ${also.length > 1 ? `${also.length} other memories` : "another memory"} in the same words.`);
+    else onChanged(detail?.type === "atom" ? "Forgotten, with its fields, links and vectors." : "Forgotten everywhere, including its vectors and the raw conversation.");
     // Without an entry in the write chain there is nothing to give a receipt for.
     if (!receipt) return onClose();
     setDetail(null);

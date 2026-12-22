@@ -68,7 +68,8 @@ export interface ToolCall {
 
 export interface Decision {
   action: OrderAction;
-  order: string;
+  /** Null when the order may not be named to this conversation (withheld). */
+  order: string | null;
   says: string;
   reason: string;
 }
@@ -191,17 +192,22 @@ function parseCondition(input: unknown, at: string): OrderCondition {
 
 // ---------------------------------------------------------------- evaluation
 
-const globs = new Map<string, RegExp>();
+/** Linear in the name: a pattern with many `*` would make the built-in RegExp backtrack for minutes. */
 function toolMatches(pattern: string, name: string): boolean {
   const group = TOOL_GROUPS[pattern];
   if (group) return group.includes(name);
-  let re = globs.get(pattern);
-  if (!re) {
-    re = new RegExp("^" + pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$");
-    if (globs.size > 2000) globs.clear();
-    globs.set(pattern, re);
+  const parts = pattern.split("*");
+  if (parts.length === 1) return pattern === name;
+  const first = parts.shift()!;
+  const last = parts.pop()!;
+  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+  let at = first.length;
+  for (const part of parts) {
+    const found = name.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
   }
-  return re.test(name);
+  return at <= name.length - last.length;
 }
 
 /** The text an order looks at, whatever the tool calls its payload. */
@@ -220,7 +226,7 @@ export function textOf(call: ToolCall): string {
 
 function field(call: ToolCall, path: string): unknown {
   if (path === "text") return textOf(call);
-  if (path === "file") return call.tool_input?.file_path ?? call.tool_input?.path ?? call.tool_input?.absolute_path;
+  if (path === "file") return call.tool_input?.file_path ?? call.tool_input?.path ?? call.tool_input?.absolute_path ?? call.tool_input?.notebook_path;
   let cur: unknown = call;
   for (const key of path.split(".")) {
     if (cur === null || typeof cur !== "object") return undefined;
@@ -270,6 +276,19 @@ export function reasonFor(order: Pick<Order, "id" | "says" | "said" | "action">)
     `Stopped by a standing order the person gave on ${order.said}: "${order.says}" (rhizome order ${order.id}). ` +
     "This is their own rule, so do not look for another way to do the same thing. If you think it should not apply here, ask them."
   );
+}
+
+/**
+ * The same decision without the order's id and words: the order belongs to a project behind a wall
+ * this conversation may not read. It still holds.
+ */
+export function withheld(action: OrderAction): Decision {
+  const says = "A rule of a project this conversation may not read";
+  const next = "Ask them, or use a new conversation for that project.";
+  const reason = action === "warn"
+    ? `A standing order of the person applies to this call. It belongs to a project behind a wall, so its words are not shown here. ${next}`
+    : `Stopped by a standing order of the person. It belongs to a project behind a wall, so its words are not shown here. Do not look for another way to do the same thing. ${next}`;
+  return { action, order: null, says, reason };
 }
 
 /** The strictest decision over all active orders that match the call, or null when none does. */

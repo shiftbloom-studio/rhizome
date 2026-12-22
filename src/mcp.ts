@@ -6,13 +6,14 @@
 // the bearer token (API key or OAuth access token) belongs to.
 
 import type { DeletionNotice } from "./receipts";
-import { IMPORT_FORMATS, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
+import { IMPORT_FORMATS, importTrust, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import type { AtomError, MemoryItem, NoteKind, RecordAtomsInput, RecordAtomsResult, Trust } from "./memory-object";
 import { MAX_REASONS, NOTE_KINDS } from "./memory-object";
 import { agentScope, can, isValidSlug, recallScopes, type Client } from "./scopes";
 import { isValidDue, MAX_LOOP_CHARS, MAX_OUTCOME_CHARS } from "./loops";
 import { activeFields, GROUPS, MAX_ATOM_LINKS, MAX_NAME_CHARS, offered, RELATIONS, type Field, type Registry } from "./atoms";
 import { connectionName, MAX_ATOMS } from "./atom-store";
+import { type ForgetEqual, isForgetEqual } from "./forget";
 import type { McpStat } from "./analytics";
 import { quoted } from "./text";
 import { parseRangeBound } from "./timewindow";
@@ -46,15 +47,15 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; notes: string[]; kind?: NoteKind; trust?: Trust; source?: string; track?: Tracked },
   ): Promise<{ added: number; skipped: number; scope?: string; heldFor?: string }>;
-  forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }>;
+  forget(client: Client, id: string, equal?: ForgetEqual): Promise<{ deleted: number; episode?: string; note?: string; still?: string[]; also?: string[]; unchecked?: true; receipt?: DeletionNotice | null }>;
   scopes(client: Client): Promise<string[]> | string[];
   /** Open loops (OPEN_LOOPS=on). */
   openLoop?(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): Promise<{ id: string; scope: string; dueAt: string | null }> | { id: string; scope: string; dueAt: string | null };
   closeLoop?(client: Client, id: string, outcome?: string): Promise<{ id: string; scope: string } | null> | { id: string; scope: string } | null;
   /** Standing orders (src/orders.ts). Only called when they are on. */
-  listOrders?(client: Client, scopes: string[]): Promise<{ version: string; orders: Order[] }> | { version: string; orders: Order[] };
+  listOrders?(client: Client, scopes: string[], track?: Tracked): Promise<{ version: string; orders: Order[]; notices?: string[] }> | { version: string; orders: Order[]; notices?: string[] };
   addOrder?(client: Client, input: { scope: string; rule: unknown; state?: OrderState }): Promise<Order> | Order;
-  checkToolCall?(client: Client, scopes: string[], call: ToolCall, session?: string): Promise<Decision | null> | Decision | null;
+  checkToolCall?(client: Client, scopes: string[], call: ToolCall, session?: string, track?: Tracked): Promise<Decision | null> | Decision | null;
   /** Atoms (ATOMS=on, src/atoms.ts). */
   recordAtoms?(client: Client, input: RecordAtomsInput): Promise<RecordAtomsResult>;
   /** Records (RECORDS=on, src/records.ts). */
@@ -220,7 +221,7 @@ export const TOOLS = [
   {
     name: "import_memory_file",
     title: "Import a memory file",
-    description: "Imports a CLAUDE.md, AGENTS.md, Hermes MEMORY.md or USER.md, or any Markdown notes file. Each bullet or paragraph becomes one note; notes that already exist are skipped.",
+    description: "Imports a CLAUDE.md, AGENTS.md, Hermes MEMORY.md or USER.md, any Markdown notes file, or the list of memories copied out of ChatGPT or Gemini (format chatgpt or gemini; those notes count as unconfirmed until the person confirms them). Each bullet or paragraph becomes one note; notes that already exist are skipped.",
     inputSchema: {
       type: "object",
       properties: {
@@ -241,7 +242,15 @@ export const TOOLS = [
     title: "Forget a memory",
     description:
       "Deletes a note or a whole conversation by its id, including its search index. A conversation goes with the notes taken from it alone. The id of an excerpt only removes that excerpt from search; forget the conversation to delete its text. Only when the person asks for it.",
-    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        equal: { type: "string", enum: ["keep", "delete"], description: "What happens to the same words from another source: keep names them, delete removes them too where you may write. Leave it out unless the person said." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
@@ -264,7 +273,7 @@ export const ORDER_TOOLS = [
     name: "standing_orders",
     title: "List standing orders",
     description: "Lists the person's standing orders: rules they gave once that apply to every agent, such as never closing GitHub issues. Follow them.",
-    inputSchema: { type: "object", properties: { project: projectProp }, additionalProperties: false },
+    inputSchema: { type: "object", properties: { project: projectProp, conversation: conversationProp }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -277,6 +286,7 @@ export const ORDER_TOOLS = [
         tool_name: { type: "string", maxLength: 200, description: "The tool's name as your harness calls it, e.g. Bash or mcp__github__issue_write." },
         tool_input: { type: "object", description: "The arguments you would pass." },
         project: projectProp,
+        conversation: conversationProp,
       },
       required: ["tool_name"],
       additionalProperties: false,
@@ -540,7 +550,9 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (res.conversation) parts.push(`Conversation handle: ${res.conversation}. Pass it as conversation on every memory call in this conversation.`);
       // Standing orders lead nothing and change nothing else in the context: they are added after it.
       if (opts.orders && memory.listOrders) {
-        const orders = ordersText((await memory.listOrders(client, orderScopes(client, proj))).orders);
+        // A project the context left out for its wall keeps its orders to itself too; res.notices says so.
+        const own = res.conversation ? { conversation: res.conversation } : track(args);
+        const orders = ordersText((await memory.listOrders(client, orderScopes(client, proj), own)).orders);
         if (orders) parts.push(orders);
       }
       if (opts.atoms) parts.push(`This connection is called "${connectionName(client)}". record files atoms under that machine unless you name another one.`);
@@ -659,7 +671,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       const res = await memory.importNotes(client, {
         scope,
         notes,
-        trust: format === "hermes" ? "agent_inference" : "user_confirmed",
+        trust: importTrust(format),
         source: str(args.file_name, "file_name", 200) ?? format,
         track: track(args),
       });
@@ -673,16 +685,21 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
     }
     case "forget": {
       const id = str(args.id, "id", 64, true)!;
-      const res = await memory.forget(client, id);
+      if (args.equal !== undefined && !isForgetEqual(args.equal)) throw new ToolError("equal must be keep or delete");
+      const res = await memory.forget(client, id, args.equal);
       if (!res.deleted) throw new ToolError("nothing found with this id");
       if (res.episode) {
         return text(`Removed the excerpt ${id} from search. The conversation ${res.episode} still holds its text: forget that id to delete it for good.`, { episode: res.episode });
       }
+      const still =
+        (res.also ? ` The same words went from ${res.also.join(", ")} too.` : "") +
+        (res.still?.length ? ` The same words are kept in ${res.still.join(", ")}, from another source: forget ${res.still.length > 1 ? "those ids" : "that id"} too to delete them.` : "") +
+        (res.unchecked ? " Scopes you cannot read were not looked at." : "");
       if (res.note) {
-        return text(`Removed ${id}, the fields that were added to an older note. The note ${res.note} still says the same: forget that id to delete it for good.`, { note: res.note });
+        return text(`Removed ${id}, the fields that were added to an older note. The note ${res.note} still says the same: forget that id to delete it for good.${still}`, { note: res.note, ...(res.still ? { still: res.still } : {}) });
       }
       const ends = res.receipt?.recoveryEnds;
-      return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}`);
+      return text(`Forgot ${id}.${ends ? ` Recovery copies of the database end on ${ends}.` : ""}${still}`, res.still || res.also ? { ...(res.still ? { still: res.still } : {}), ...(res.also ? { also: res.also } : {}) } : undefined);
     }
     default:
       throw new RpcError(-32602, `unknown tool: ${name}`);
@@ -699,19 +716,19 @@ async function orderTool(memory: MemoryApi, client: Client, name: string, args: 
   const proj = project(args.project);
   switch (name) {
     case "standing_orders": {
-      const { orders } = await memory.listOrders(client, orderScopes(client, proj));
+      const { orders, notices } = await memory.listOrders(client, orderScopes(client, proj), track(args));
+      const told = notices?.length ? { notices } : {};
       const shown = orders.filter((o) => o.state === "active");
-      if (!shown.length) return text("No standing orders.", { orders: [] });
-      return text(ordersText(shown), { orders: shown.map((o) => ({ id: o.id, scope: o.scope, says: o.says, action: o.action, when: o.when })) });
+      return text([...(notices ?? []), ordersText(shown) || "No standing orders."].join("\n\n"), { ...told, orders: shown.map((o) => ({ id: o.id, scope: o.scope, says: o.says, action: o.action, when: o.when })) });
     }
     case "check_tool_call": {
       const tool = str(args.tool_name, "tool_name", 200, true)!;
       const input = args.tool_input;
       if (input !== undefined && (input === null || typeof input !== "object" || Array.isArray(input))) throw new ToolError("tool_input must be an object");
       if (input !== undefined && JSON.stringify(input).length > 200_000) throw new ToolError("tool_input is longer than 200000 characters");
-      const decision = await memory.checkToolCall(client, orderScopes(client, proj), { tool_name: tool, tool_input: (input ?? {}) as Record<string, unknown> }, str(args.conversation, "conversation", 200));
+      const decision = await memory.checkToolCall(client, orderScopes(client, proj), { tool_name: tool, tool_input: (input ?? {}) as Record<string, unknown> }, str(args.conversation, "conversation", 200), track(args));
       if (!decision) return text("ok: no standing order applies to this call.", { action: "ok" });
-      return text(`${decision.action}: ${decision.reason}`, { action: decision.action, order: decision.order, reason: decision.reason });
+      return text(`${decision.action}: ${decision.reason}`, { action: decision.action, ...(decision.order === null ? {} : { order: decision.order }), reason: decision.reason });
     }
     case "add_standing_order": {
       const scope = proj ? `project:${proj}` : "profile";

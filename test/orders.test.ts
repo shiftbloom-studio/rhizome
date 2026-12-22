@@ -8,6 +8,7 @@ import { mcpResponse, type MemoryApi } from "../src/mcp";
 import { MemoryObject } from "../src/memory-object";
 import { callFromHook, evaluate, hookOutput, parseRule, projectFromPath, unsafePattern, type Order, type OrderRule } from "../src/orders";
 import { DEFAULT_GRANTS, type Client } from "../src/scopes";
+import { ruleOf, samplesOf, type RuleDraft } from "../web/src/ownRule";
 import { fakeD1 } from "./support/fake-d1";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
@@ -138,6 +139,67 @@ describe("evaluate", () => {
     expect(evaluate([node], { tool_name: "Write", tool_input: { file_path: "/r/.nvmrc", content: "22\n" } })?.order).toBe("ord_node");
     expect(evaluate([node], { tool_name: "write_file", tool_input: { file_path: "/r/.nvmrc", content: "26\n" } })).toBeNull();
     expect(evaluate([node], { tool_name: "Edit", tool_input: { file_path: "/r/.nvmrc", new_string: "v22.1.0" } })?.order).toBe("ord_node");
+  });
+});
+
+describe("a rule from the explorer's form", () => {
+  const draft: RuleDraft = { says: "No.", kind: "command", cases: "", tool: "", action: "deny" };
+  const stops = (part: Partial<RuleDraft>, line: string) => {
+    const d = { ...draft, ...part };
+    return evaluate([order(ruleOf(d) as OrderRule, "o1")], samplesOf(d.kind, line)[0]!.call) !== null;
+  };
+
+  it("finds whole words in any order, and leaves look-alikes alone", () => {
+    const push = { cases: "git push --force\ngit push -f" };
+    expect(["git push --force", "git push origin main --force", "git push -f"].map((l) => stops(push, l))).toEqual([true, true, true]);
+    expect(["git push origin main", "git push --follow-tags", "git fetch --force"].map((l) => stops(push, l))).toEqual([false, false, false]);
+    expect(stops(push, "git push --force-with-lease")).toBe(false);
+    expect(["rm x", "a && rm"].map((l) => stops({ cases: "rm" }, l))).toEqual([true, true]);
+    expect(["npm run format", "cat rm-old", "cat old-rm"].map((l) => stops({ cases: "rm" }, l))).toEqual([false, false, false]);
+    expect(stops({ cases: "rm -rf" }, "rm -rf dist")).toBe(true);
+    expect(stops({ cases: "aa.b (x) [y] $z" }, "aa.b (x) [y] $z")).toBe(true);
+    expect(stops({ cases: "aa.b" }, "aaXb")).toBe(false);
+  });
+
+  it("covers files, also in a Codex patch, and other tools by a part of their name", () => {
+    expect(stops({ kind: "file", cases: "migrations/" }, "db/migrations/1.sql")).toBe(true);
+    expect(stops({ kind: "file", cases: "migrations/" }, "src/index.ts")).toBe(false);
+    const files = order(ruleOf({ ...draft, kind: "file", cases: ".env" }) as OrderRule, "o1");
+    const patch = (command: string) => evaluate([files], { tool_name: "apply_patch", tool_input: { command } }) !== null;
+    expect(patch("*** Begin Patch\n*** Update File: app/.env\n+A=1")).toBe(true);
+    expect(patch("*** Begin Patch\n*** Update File: README.md\n+see .env")).toBe(false);
+    const win = "C:\\app\\db\\migrations\\4.sql";
+    for (const cases of ["migrations/", "db/migrations", "db\\migrations"]) {
+      expect(stops({ kind: "file", cases }, win)).toBe(true);
+      expect(stops({ kind: "file", cases }, "/app/db/migrations/4.sql")).toBe(true);
+      const o = order(ruleOf({ ...draft, kind: "file", cases }) as OrderRule, "o1");
+      expect(evaluate([o], { tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Add File: ${win}\n+x` } })).not.toBeNull();
+      expect(evaluate([o], { tool_name: "NotebookEdit", tool_input: { notebook_path: win, new_source: "" } })).not.toBeNull();
+    }
+    const merge = { kind: "tool" as const, tool: "merge pull request", cases: "production" };
+    expect(stops(merge, "mcp__github__merge_pull_request production")).toBe(true);
+    expect(stops(merge, "mcp__github__merge_pull_request staging")).toBe(false);
+    const lines = order(ruleOf({ ...draft, ...merge }) as OrderRule, "o1");
+    expect(evaluate([lines], { tool_name: "merge_pull_request", tool_input: { text: "to\nproduction\nnow" } })).not.toBeNull();
+    expect(stops({ ...merge, cases: "" }, "mcp__github__merge_pull_request")).toBe(true);
+    expect(stops({ ...merge, cases: "" }, "mcp__github__list_pull_requests")).toBe(false);
+  });
+
+  it("never becomes a rule about every call", () => {
+    expect(ruleOf(draft)).toBeTypeOf("string");
+    expect(ruleOf({ ...draft, kind: "file" })).toBeTypeOf("string");
+    for (const tool of [" _ ", "e", "e e e"]) expect(ruleOf({ ...draft, kind: "tool", tool })).toBeTypeOf("string");
+    for (const cases of ["/", "-", "a", "rm\n-"]) for (const kind of ["command", "file"] as const) expect(ruleOf({ ...draft, kind, cases })).toBeTypeOf("string");
+    expect(ruleOf({ ...draft, cases: "rm" })).toBeTypeOf("object");
+    expect(ruleOf({ ...draft, kind: "file", cases: ".env" })).toBeTypeOf("object");
+    expect(ruleOf({ ...draft, kind: "file", cases: "/a.".repeat(50) })).toBeTypeOf("string");
+  });
+
+  it("matches a tool name with many wildcards without backtracking", () => {
+    const o = order({ says: "x", action: "deny", when: [{ tool: `${"*a".repeat(60)}*b` }] }, "o1");
+    const from = performance.now();
+    expect(evaluate([o], { tool_name: "a".repeat(200), tool_input: {} })).toBeNull();
+    expect(performance.now() - from).toBeLessThan(500);
   });
 });
 
@@ -344,5 +406,45 @@ describe("REST and the hook endpoint", () => {
     expect(await (await post("/v1/memory/orders/check", input("/home/me/site"))).json()).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     expect(await (await post("/v1/memory/orders/check", input("/home/me/blog"))).json()).toEqual({});
     expect(await (await post("/v1/memory/orders/check?project=site", input("/tmp"))).json()).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+  });
+
+  it("let the person try a rule without a strike, then save it, see what it stopped and turn it off", async () => {
+    await setup("on");
+    Object.assign(env, { AUTH_MODE: "proxy", PROXY_AUTH_HEADER: "Remote-Email", PROXY_AUTH_SECRET: "p".repeat(32), SESSION_SECRET: "s".repeat(32) });
+    (env.CONTROL_DB as D1Database).prepare("UPDATE users SET email = 'ana@example.com' WHERE id = 'u1'").run();
+    const ui = async (path: string, body?: unknown) => {
+      const res = await call(`/ui/api${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { "remote-email": "ana@example.com", "x-rhizome-proxy-secret": "p".repeat(32), "x-rhizome": "1" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const rule = ruleOf({ says: "Never force-push.", kind: "command", cases: "git push --force", tool: "", action: "deny" }) as OrderRule;
+    const calls = samplesOf("command", "git push origin main --force\ngit push").map((s) => s.call);
+    expect(await ui("/orders/try", { ...rule, calls })).toEqual({ status: 200, body: { results: ["deny", null] } });
+    expect((await ui("/orders/try", { ...rule, calls: [] })).status).toBe(400);
+    expect((await ui("/orders/try", { ...rule, when: [], calls })).status).toBe(400);
+    expect((await ui("/orders")).body).toEqual({ orders: [], strikes: [] });
+
+    const saved = await ui("/orders", { scope: "profile", ...rule });
+    expect(saved.body.state).toBe("active");
+    await ui("/orders/try", { ...rule, calls });
+    const check = async () => (await post("/v1/memory/orders/check", { ...calls[0], session_id: "s1" })).json();
+    expect(await check()).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect((await ui("/orders")).body.strikes).toMatchObject([{ order: saved.body.id, agent: "Claude Code", tool: "Bash", action: "deny" }]);
+    await ui(`/orders/${saved.body.id}/disabled`, {});
+    expect(await check()).toEqual({});
+
+    // A project without a single note, behind a wall: its rule stops calls, so the person sees it and can turn it off.
+    const quiet = await ui("/orders", { scope: "project:quiet", ...rule });
+    const walled = await call("/ui/api/walls/acme", { method: "PUT", headers: { "remote-email": "ana@example.com", "x-rhizome-proxy-secret": "p".repeat(32), "x-rhizome": "1" }, body: JSON.stringify({ scopes: ["project:quiet"] }) });
+    expect(walled.status).toBe(200);
+    const inQuiet = async () => (await post("/v1/memory/orders/check?project=quiet", { ...calls[0], session_id: "s2" })).json();
+    expect(await inQuiet()).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect((await ui("/me")).body.scopes).not.toContain("project:quiet");
+    expect((await ui("/orders")).body.orders).toContainEqual(expect.objectContaining({ id: quiet.body.id, scope: "project:quiet", says: "Never force-push.", state: "active" }));
+    await ui(`/orders/${quiet.body.id}/disabled`, {});
+    expect(await inQuiet()).toEqual({});
   });
 });

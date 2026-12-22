@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: MIT */
+/* The page that deletes (Deletion.tsx), on the paper of project-paper.css. */
+.deletion h1 { overflow-wrap: anywhere; }
+.deletion h2 { outline: none; }
+.deletion header p + p, .deletion section > p, .deletion form > p { margin-top: 10px; }
+.deletion .about { display: block; width: 100%; margin: 0 0 34px; padding: 6px 0 10px; border: 0; border-bottom: 3px solid var(--ink); border-radius: 0; background: none; font: 600 clamp(34px, 6vw, 58px)/1.15 var(--display); letter-spacing: -0.02em; color: var(--root); }
+.deletion select.about { font-size: clamp(24px, 4vw, 38px); }
+.deletion fieldset { display: grid; gap: 12px; margin: 0 0 28px; padding: 0; border: 0; }
+.deletion legend { padding: 0 0 10px; font-weight: 600; }
+.deletion fieldset label { display: flex; align-items: baseline; gap: 10px; }
+.deletion fieldset small { display: block; font-size: 14.5px; color: var(--ink60); }
+.deletion input[type="radio"], .deletion input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--root); transform: translateY(3px); }
+.deletion .narrow { grid-template-columns: repeat(3, auto); justify-content: start; gap: 12px 26px; }
+.deletion .narrow .check { grid-column: 1 / -1; }
+.deletion .narrow select, .deletion .narrow input[type="date"], .deletion #typed { min-width: 0; max-width: 100%; padding: 8px 10px; border: 1px solid var(--ink60); border-radius: 6px; background: #fbf8f6; }
+.deletion .link { padding: 0; border: 0; background: none; color: var(--root); font-size: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.deletion .link:focus-visible, .deletion .about:focus-visible { outline: 2px solid var(--bloom); outline-offset: 3px; }
+.deletion .btn { padding: 10px 20px; font-size: 15px; white-space: normal; }
+.deletion .tick { display: flex; gap: 12px; cursor: pointer; }
+.deletion .trouble { margin: 14px 0; color: var(--root); font-weight: 500; }
+.deletion .busy { margin-top: 28px; }
+.deletion .next { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
+.deletion .next p { flex-basis: 100%; }
+
+.deletion .done ol { list-style: none; margin: 0; padding: 0; }
+.deletion .done ol li { display: block !important; padding: 14px 0; border-top: 1px solid var(--line); }
+.deletion .done ol .says { max-width: none; margin-bottom: 10px; font-size: 20px; font-weight: 500; }
+.deletion .after { font-size: 15px; }
+.deletion .after p + p { margin-top: 6px; }
+
+.deletion .reach ul { max-width: 68ch; list-style: disc; padding-left: 20px; }
+.deletion .reach ul li { display: list-item !important; padding: 4px 0 !important; border: 0 !important; }
+
+/* The one place on the page that deletes: a frame nothing else has. */
+.deletion .confirm { margin-top: 64px; padding: 4px clamp(18px, 4vw, 34px) 30px; border: 2px solid var(--ink); }
+.deletion .confirm h2 { margin: 20px 0 0; padding: 0; border: 0; }
+.deletion .confirm label { display: block; margin: 20px 0 8px; }
+.deletion .confirm #typed { display: block; width: 100%; max-width: 420px; margin-bottom: 16px; }
+
+@media (max-width: 700px) {
+  .deletion .narrow { grid-template-columns: minmax(0, 1fr); }
+  .deletion .narrow label:not(.check) { justify-content: space-between; }
+}

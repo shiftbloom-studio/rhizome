@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, DREAMS_PAGE } from "./api";
 import { regionId } from "./canopyData";
 import { CanopyView } from "./CanopyView";
@@ -15,17 +16,26 @@ import { type Asked, dayOf, endOfDay, lastVisit, type Moment, sayDay, stillHere 
 import { READINGS, type ReadingId, readCity, readGraph } from "./readings";
 import { decodeView, encodeView, openedHash } from "./viewLink";
 import type { DreamChange, Floor, Graph, GraphNode, MapAnswer, MapCell, MapLines, Me, MemoryItem, SearchResult, Wall } from "./types";
+import { Activity } from "./Activity";
 import { Bloom } from "./Bloom";
 import { Walls } from "./Walls";
+import { Keys } from "./Keys";
 import { Orders } from "./Orders";
+import { Rules } from "./Rules";
 import { ReasonDraft } from "./Decision";
 import { Questions } from "./Questions";
 import { Sharing } from "./Sharing";
 import { ClaimCounts, type Counted } from "./ClaimCounts";
 import { Connections } from "./Connections";
 import { Checklist } from "./Checklist";
+import { KeepBookmark } from "./Keep";
+import { FirstVisit, isBlank } from "./FirstVisit";
+import { MemoryPaste } from "./MemoryPaste";
 import { FolderImport, fromDrop, type Picked } from "./FolderImport";
 import { offlineFile } from "./offline";
+import { changesHash } from "./since";
+import { paperHash } from "./paper";
+import { vaultZip } from "./vault";
 import viewerHtml from "./viewer.html?raw";
 
 const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -115,8 +125,13 @@ export function App() {
   const [reviewOnly, setReviewOnly] = useState(opened.review === true);
   const [notice, setNotice] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  // What the person dropped or picked, waiting to be brought in (FolderImport). Without files: the panel to pick them in.
-  const [importing, setImporting] = useState<{ name: string; files: Picked[] } | null>(null);
+  /** Up to 900 px the header's buttons and the side panel are one menu, and "Write a note" shows its form alone. Wider, both always stand. */
+  const [menu, setMenu] = useState<"all" | "note" | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const noteButton = useRef<HTMLButtonElement>(null);
+  const side = useRef<HTMLElement>(null);
+  // What the person dropped or picked, waiting to be brought in (FolderImport). Without files: the panel to pick them in, or with `paste` the one for an assistant's memories.
+  const [importing, setImporting] = useState<{ name: string; files: Picked[]; paste?: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [view, setView] = useState<View>(opened.view ?? savedView);
   const [depth, setDepth] = useState(opened.depth ?? 0);
@@ -125,10 +140,14 @@ export function App() {
   const [lines, setLines] = useState<{ of: readonly MapCell[]; answer: MapLines } | null>(null);
   /** The dream journal while it is open, newest change first, and whether earlier changes may follow. */
   const [journal, setJournal] = useState<{ changes: DreamChange[]; more: boolean } | null>(null);
+  /** An empty memory shows the first steps (FirstVisit.tsx) until the person asks for the map. */
+  const [skipped, setSkipped] = useState(false);
   /** The questions that wait for the person, while their panel is open. */
   const [asking, setAsking] = useState<DreamChange[] | null>(null);
   /** The checklist before a handover while it is open, and the project it looks at (null: the one written to last). */
   const [checking, setChecking] = useState<{ scope: string | null } | null>(null);
+  /** The panel with the person's rules for agents. A note or a search lies over it, so a half-written rule is kept. */
+  const [ruling, setRuling] = useState(false);
   const [readingId, setReadingId] = useState<ReadingId>(openedReading ?? "glance");
   const [picked, setOnly] = useState<ReadonlySet<string>>(() => new Set(openedReading ? opened.only : []));
 
@@ -278,9 +297,12 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        flushSync(() => setMenu(null)); // an open menu hides the search
         searchInput.current?.focus();
       }
       if (e.key === "Escape") {
+        // A dialog opened from the menu closes first, by itself.
+        if (!document.querySelector("dialog[open]")) setMenu(null);
         setSelected(null);
         setResult(null);
       }
@@ -288,6 +310,26 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // What was opened from the menu is what the person wants to see next.
+  useEffect(() => setMenu(null), [selected, result, journal, asking, checking, importing, ruling]);
+  // A window made wide shows the panel anyway, and the map behind it has to answer again. Made narrow, an open dialog
+  // stays in sight only in the open menu: hidden with its button it would still block the page.
+  useEffect(() => {
+    const small = window.matchMedia("(max-width: 900px)");
+    const onChange = () => setMenu(small.matches && document.querySelector(".who dialog[open]") ? "all" : null);
+    small.addEventListener("change", onChange);
+    return () => small.removeEventListener("change", onChange);
+  }, []);
+  // The keyboard goes where the eye goes: into the form, and back to the button that opened it or on to the panel that took its place.
+  useEffect(() => {
+    if (!menu) return;
+    if (menu === "note") side.current?.querySelector<HTMLElement>(".remember textarea")?.focus();
+    return () => {
+      const panel = document.querySelector<HTMLElement>(":is(.results, .detail) .close");
+      (panel ?? (menu === "note" ? noteButton : menuButton).current)?.focus();
+    };
+  }, [menu]);
 
   useEffect(() => {
     if (!notice) return;
@@ -457,6 +499,19 @@ export function App() {
       setNotice(left ? `Taking the import back stopped with ${left.toLocaleString()} ${left === 1 ? "note" : "notes"} left: ${(err as Error).message}. Choose Take back again to go on.` : `This change cannot be taken back: ${(err as Error).message}.`);
     }
   };
+  const toggleRules = () => {
+    setRuling(!ruling || covered);
+    setChecking(null);
+    setJournal(null);
+    setAsking(null);
+    setImporting(null);
+    setSelected(null);
+    setResult(null);
+  };
+  // Another panel was opened: it takes the place.
+  useEffect(() => {
+    if (checking || journal || asking || importing) setRuling(false);
+  }, [checking, journal, asking, importing]);
   const toggleChecklist = () => {
     const projects = scopes?.filter((s) => s.startsWith("project:"));
     setChecking(checking ? null : { scope: projects?.length === 1 ? projects[0]! : null });
@@ -466,7 +521,7 @@ export function App() {
     setSelected(null);
     setResult(null);
   };
-  const openFolder = (picked: { name: string; files: Picked[] }) => {
+  const openFolder = (picked: { name: string; files: Picked[]; paste?: boolean }) => {
     setImporting(picked);
     setChecking(null);
     setJournal(null);
@@ -601,6 +656,9 @@ export function App() {
     }
   };
   const empty = base && base.nodes.length === 0;
+  /** The project to read as a page: the only one picked, else null for the list to pick from. Undefined without any project. */
+  const projects = (scopes ?? me.scopes ?? []).filter((s) => s.startsWith("project:"));
+  const toRead = (me.scopes ?? []).some((s) => s.startsWith("project:")) ? (projects.length === 1 ? projects[0]! : null) : undefined;
 
   return (
     <div
@@ -620,7 +678,19 @@ export function App() {
           <p>Drop a folder or files to bring them in: Markdown, text, PDF, Word, mail</p>
         </div>
       )}
-      <div className="stage">
+      {isBlank(me) && !skipped && !moment && (
+        <FirstVisit
+          mark={<Wordmark />}
+          sharing={me.sharing && <Sharing scopes={[]} onOpenNote={setSelected} />}
+          foot={<Footer signOut={me.signOut} account={me.account} />}
+          onFiles={() => openFolder({ name: "", files: [] })}
+          onPaste={() => openFolder({ name: "", files: [], paste: true })}
+          onFilled={(says) => { if (says) setNotice(says); void load(); }}
+          onSkip={() => setSkipped(true)}
+          reducedMotion={reducedMotion}
+        />
+      )}
+      <div className="stage" inert={menu !== null}>
         {cells && visible && reading && visible.nodes.length > 0 && view === "grove" && (
           <CanopyView
             graph={visible}
@@ -638,7 +708,7 @@ export function App() {
             selected={selected}
             onSelect={setSelected}
             reducedMotion={reducedMotion}
-            rightPanel={Boolean(selected || result || journal || asking || checking)}
+            rightPanel={Boolean(selected || result || journal || asking || checking || ruling)}
             raised={shown?.raised ?? NO_FLOORS}
             floor={floor}
             onFloorChange={setFloor}
@@ -665,12 +735,14 @@ export function App() {
         )}
         {empty && !past && (
           <div className="empty">
-            <p className="label">nothing remembered yet</p>
-            <p>Give an agent an API key and let it write its first episode, or note something about yourself on the left.</p>
+            <p>{isBlank(me) ? "Your map grows with your first note." : "There is no note in the scopes you picked."}</p>
+            {isBlank(me) && <button className="btn" onClick={() => setSkipped(false)}>Show the first steps</button>}
           </div>
         )}
       </div>
 
+      {menu && <div className="menu-veil" onClick={() => setMenu(null)} />}
+      <div className={`chrome${menu ? ` open ${menu}` : ""}`}>
       <header className="bar">
         <Wordmark />
         <form className="search" onSubmit={search} role="search">
@@ -684,23 +756,31 @@ export function App() {
           <kbd>⌘K</kbd>
           <button className="btn" type="submit" disabled={searching}>{searching ? "Searching" : "Search"}</button>
         </form>
-        <div className="who">
+        <div className="quick">
+          <button ref={noteButton} className="btn ghost" onClick={() => setMenu("note")}>Write a note</button>
+          <button ref={menuButton} className="btn ghost" aria-expanded={menu !== null} aria-controls="menu-items menu-panel" onClick={() => setMenu(menu ? null : "all")}>
+            {menu ? "Close" : "Menu"}
+            {!menu && Boolean(stats?.questions) && <span className="count" aria-label={`, ${stats!.questions} ${stats!.questions === 1 ? "question" : "questions"} for you`}>{stats!.questions}</span>}
+          </button>
+        </div>
+        <div className="who" id="menu-items">
           {(stats?.questions || asking) && (
             <button className="btn ghost waiting" onClick={() => (asking && !covered ? setAsking(null) : void openQuestions())} aria-pressed={Boolean(asking) && !covered} title="Decisions whose reason changed, and what dreaming would not decide without you">
               {stats?.questions ? `${stats.questions} ${stats.questions === 1 ? "question" : "questions"} for you` : "Questions"}
             </button>
           )}
           {me.sharing && <Sharing scopes={me.scopes ?? []} onOpenNote={(id) => { setResult(null); setSelected(id); }} />}
+          <Activity onOpenNote={(id) => { setResult(null); setSelected(id); }} />
           <button className="btn ghost" onClick={() => (journal && !covered ? setJournal(null) : void openJournal())} aria-pressed={Boolean(journal) && !covered} title="What dreaming changed in your memory, why, and the way to take a change back">Dream journal</button>
-          {(me.scopes ?? []).some((s) => s.startsWith("project:")) && <button className="btn ghost narrow" onClick={toggleChecklist}>Before you hand over</button>}
-          <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page.">Bring in files</button>
+          <button className="btn ghost" onClick={() => (importing && !importing.files.length ? setImporting(null) : openFolder({ name: "", files: [] }))} title="Bring in Markdown, text, PDF, Word and mail files as notes. You can also drop a folder or files anywhere on the page, or paste what ChatGPT or Gemini remembers.">Bring in files</button>
           <button className="btn ghost" onClick={() => void copyLink()} title="Copy a link that opens the map as it is now: reading, scopes, depth, time, the open note. The link holds no memory content.">Copy link</button>
           <button className="btn ghost" onClick={reflect} title="Merge duplicates, link related notes, tag the projects and tools they name, and rewrite the summaries now">Reflect now</button>
           <span className="label" title={me.email}>{me.email}</span>
         </div>
       </header>
 
-      <aside className="side">
+      <aside className="side" id="menu-panel" ref={side}>
+        <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setMenu(null); setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
         <section>
           <h2 className="label">view</h2>
           <div className="chips" role="group" aria-label="View">
@@ -728,6 +808,7 @@ export function App() {
               </button>
             ))}
           </div>
+          {toRead !== undefined && <p className="read-project"><a href={paperHash(toRead)}>Read a project as a page</a> · <a href={changesHash(toRead)}>What changed since a day</a></p>}
         </section>
         {(disputed > 0 || reviewOnly) && (
           <section>
@@ -810,7 +891,7 @@ export function App() {
         )}
         {/* Claims are counted as they stand today, so not on a past day. */}
         {!past && Boolean(stats?.atoms) && (
-          <ClaimCounts scopes={scopes} onCount={setCounted} onFocus={(s) => cells?.some((c) => c.scope === s) && setWanted(regionId(s))} onSelect={setSelected} />
+          <ClaimCounts scopes={scopes} onCount={setCounted} onFocus={(s) => { if (cells?.some((c) => c.scope === s)) { setMenu(null); setWanted(regionId(s)); } }} onSelect={setSelected} />
         )}
         {stats && (
           <section>
@@ -839,11 +920,13 @@ export function App() {
           </section>
         )}
         <Walls scopes={me.scopes ?? []} onNotice={setNotice} onChanged={() => void load()} />
-        <Orders onNotice={setNotice} />
+        {me.orders && <Orders open={ruling && !covered} onToggle={toggleRules} />}
+        <Keys onNotice={setNotice} />
         <Connections onNotice={setNotice} />
-        <Remember scopes={me.scopes ?? []} onError={(m) => setNotice(`Not saved: ${m}.`)} onSaved={(id, kind) => { setNotice("Saved. It shows up in the graph after a short moment."); if (kind === "decision") setSelected(id); setTimeout(load, 2500); }} />
+        <KeepBookmark onNotice={setNotice} />
         <Footer signOut={me.signOut} account={me.account} onExportError={setNotice} />
       </aside>
+      </div>
 
       {result && !selected && (
         <section className="results" aria-live="polite">
@@ -869,12 +952,16 @@ export function App() {
         </section>
       )}
 
-      {importing && !selected && !result && !journal && !asking && (
+      {importing?.paste && !selected && !result && !journal && !asking && (
+        <MemoryPaste scopes={me.scopes ?? []} onClose={() => setImporting(null)} onDone={(added) => { if (added) void load(); }} />
+      )}
+      {importing && !importing.paste && !selected && !result && !journal && !asking && (
         <FolderImport
           key={importing.name + importing.files.length}
           name={importing.name}
           files={importing.files}
           onPick={openFolder}
+          onPaste={() => openFolder({ name: "", files: [], paste: true })}
           onClose={() => setImporting(null)}
           onDone={(added) => {
             if (added) void load();
@@ -915,13 +1002,15 @@ export function App() {
         />
       )}
 
+      {ruling && <Rules hidden={covered} scopes={me.scopes ?? []} onNotice={setNotice} onClose={() => setRuling(false)} />}
+
       {cells && city && view === "grove" && depth <= 0.5 && !district && <p className="truncated label">{standing.notes.toLocaleString()} {standing.notes === 1 ? standing.one : standing.many}{past ? ` ${clockSays} on ${sayDay(past.day)}` : ""}{standing.unit > 1 ? ` · one leaf stands for about ${standing.unit.toLocaleString()} · open a district to see its own` : ""}</p>}
       {cells && view === "grove" && depth > 0.5 && <p className="truncated label">a line joins the topics whose notes mention the same thing · the more notes, the wider</p>}
       {past && !city && cells && !empty && (view === "graph" || depth <= 0.5) && !drawn?.truncated && <p className="truncated label">{notesIn(cells).toLocaleString()} {notesIn(cells) === 1 ? "note" : "notes"} {clockSays} on {sayDay(past.day)}</p>}
       {(view === "graph" || (!city && depth <= 0.5)) && drawn?.truncated && <p className="truncated label">showing the {drawn.nodes.filter((n) => n.type === "note").length} most important notes</p>}
       {past && (
-        // A small screen has no side panel, so no dial: a link to a past day still needs a way out of it.
-        <p className="past-day label">
+        // On a small screen the dial is in the menu: the map says itself which day it shows.
+        <p className="past-day label" inert={menu !== null}>
           as of {sayDay(past.day)}{" "}
           <button type="button" className="link" onClick={() => { setMoment(null); setDialReset((n) => n + 1); }}>Back to today</button>
         </p>
@@ -943,19 +1032,21 @@ function Wordmark() {
 function Footer({ signOut, account, onExportError }: { signOut?: string | null; account?: string | null; onExportError?: (message: string) => void }) {
   const [exporting, setExporting] = useState(false);
   // Everything this memory holds as one JSON file: notes, summaries, raw conversations, walls, standing orders, activity log.
-  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone.
-  const exportMemory = async (as: "file" | "json") => {
+  // "file": one HTML file with the export inside that opens offline in any browser; "json": the export alone;
+  // "vault": a zip of Markdown files with links, for Obsidian (vault.ts).
+  const exportMemory = async (as: "file" | "json" | "vault") => {
     setExporting(true);
     try {
       const data = await api.exportAll();
       const day = new Date().toISOString().slice(0, 10);
       const blob = as === "file"
         ? new Blob([offlineFile(viewerHtml, data)], { type: "text/html" })
+        : as === "vault" ? new Blob([await vaultZip(data)], { type: "application/zip" })
         : new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = as === "file" ? `rhizome-memory-${day}.html` : `rhizome-export-${day}.json`;
+      a.download = as === "file" ? `rhizome-memory-${day}.html` : as === "vault" ? `rhizome-memory-${day}.zip` : `rhizome-export-${day}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -983,12 +1074,16 @@ function Footer({ signOut, account, onExportError }: { signOut?: string | null; 
         <>
           {" · "}
           <button type="button" className="link" onClick={() => void exportMemory("file")} disabled={exporting} title="Download everything in your memory as one file that opens offline in any browser">{exporting ? "Exporting" : "Export my memory"}</button>
+          {", as "}
+          <button type="button" className="link" onClick={() => void exportMemory("vault")} disabled={exporting} title="A zip of Markdown files, one per note, with the links between them. Unpack it and open the folder in Obsidian or any editor.">Markdown for Obsidian</button>
           {" or as "}
           <button type="button" className="link" onClick={() => void exportMemory("json")} disabled={exporting} title="The same export as plain JSON, for scripts and imports">JSON</button>
           {" · audit trail as "}
           <a href="/ui/api/audit/export" download title="Every read, write, forget and change with its time and agent, as ids and counts without memory text">CSV</a>
           {" or "}
           <a href="/ui/api/audit/export?format=jsonl" download title="The same audit trail, one JSON object per line">JSON Lines</a>
+          {" · "}
+          <a href="#delete">Delete everything about something</a>
         </>
       )}
       {signOut && (
@@ -1024,7 +1119,7 @@ function Remember({ scopes, onSaved, onError }: { scopes: string[]; onSaved: (id
     }
   };
   return (
-    <section>
+    <section className="remember-note">
       <h2 className="label">remember</h2>
       <form className="remember" onSubmit={save}>
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Something every agent should know about you" maxLength={8000} />

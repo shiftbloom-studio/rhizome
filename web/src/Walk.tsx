@@ -5,7 +5,7 @@
 // another device. The holder can look at it and marks nothing.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type SharedDetail, sharing, type Stop, type StopState, type Walk, type WalkCounts, type WalkWritten } from "./sharing";
+import { clock, longDay, type SharedDetail, sharing, type Stop, type StopState, type Walk, type WalkCounts, type WalkWritten } from "./sharing";
 
 /** Pages of 500 stops loaded for the list. */
 const MAX_PAGES = 40;
@@ -35,6 +35,29 @@ export function WalkSum({ counts: c, reader }: { counts: WalkCounts; /** The col
         : `${took} read ${c.takenIn.toLocaleString("en")} of ${c.handedOver.toLocaleString("en")} ${c.handedOver === 1 ? "note" : "notes"}, ${c.open.toLocaleString("en")} still open${why ? `: ${why}` : ""}.`}
     </p>
   );
+}
+
+/** The colleague's own copy of their counts, as a text file. Made in the browser; once the share is over they get nothing more. */
+export function saveCounts(p: { project: string; holder: string; from: string; until: string }, c: WalkCounts): void {
+  const n = (x: number) => x.toLocaleString("en");
+  const text = [
+    `${p.project}, shared by ${p.holder}`,
+    `Open to you from ${longDay(p.from)} until ${longDay(p.until)}`,
+    "",
+    `Notes: ${n(c.handedOver)}`,
+    `Marked as read: ${n(c.takenIn)}`,
+    `Skipped: ${n(c.skipped)}`,
+    `Not marked: ${n(c.open - c.skipped)}`,
+    "",
+    `As of ${longDay(new Date().toISOString())}, ${clock(new Date().toISOString())}. Later marks and new notes are not in this copy.`,
+    "",
+  ].join("\n");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `handover-${p.project.replace(/[^\p{L}\p{N}]+/gu, "-")}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 const TO_DO: ReadonlySet<StopState> = new Set(["open", "changed"]);
