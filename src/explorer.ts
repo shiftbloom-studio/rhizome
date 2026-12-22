@@ -9,6 +9,8 @@ import { mapTime } from "./as-of";
 import type { Env } from "./env";
 import { authMode, signedIn, signInHint, signInProblem, signInUrl } from "./identity";
 import { EXPORT_SECTIONS, isExportSection, MAX_REASONS, type MemoryObject, type Settle } from "./memory-object";
+import { deletionAnswer, previewInput, runInput } from "./deletion";
+import { isForgetEqual } from "./forget";
 import { MAX_NODES } from "./map";
 import { FINDINGS, isFindingKind } from "./checklist";
 import { listClients } from "./auth";
@@ -238,8 +240,29 @@ explorer.put("/items/:id/reasons", async (c) => {
 
 explorer.delete("/items/:id", async (c) => {
   const client = c.get("client");
-  const res = await memory(c.env, client).forget(client, c.req.param("id"));
+  const equal = c.req.query("equal");
+  if (equal !== undefined && !isForgetEqual(equal)) return json(c, 400, "equal must be keep or delete");
+  const res = await memory(c.env, client).forget(client, c.req.param("id"), equal);
   return res.deleted ? c.json(res) : json(c, 404, "not found");
+});
+
+// A deletion run (src/deletion.ts, docs/deletion.md): the dry run, the run, its receipt. For the
+// signed-in person; an agent's key has no way here.
+explorer.post("/deletions/preview", async (c) => {
+  const client = c.get("client");
+  const input = previewInput(await c.req.json().catch(() => null));
+  return deletionAnswer(await memory(c.env, client).deletionPreview(client, input.select, input.equal, true, input.limit));
+});
+
+explorer.post("/deletions", async (c) => {
+  const client = c.get("client");
+  const input = runInput(await c.req.json().catch(() => null));
+  return deletionAnswer(await memory(c.env, client).deletionRun(client, input.targets, input.equal, input.hash));
+});
+
+explorer.get("/deletions/:hash/receipt", async (c) => {
+  const client = c.get("client");
+  return deletionAnswer(await memory(c.env, client).deletionRunReceipt(client, c.req.param("hash")));
 });
 
 // Takes back the atoms that were added to older notes. The notes stay.
