@@ -52,14 +52,38 @@ export function DecisionCard({ detail, onSelect, onReload, onAnswer, onError }: 
         ))}
       </ul>
       {current && (picking
-        ? <ReasonPicker taken={new Set([detail.item.id, ...all.map((r) => r.id)])} onPick={(id) => void save([...all.map((r) => r.id), id])} onClose={() => setPicking(false)} />
+        ? <ReasonPicker taken={new Set([detail.item.id, ...all.map((r) => r.id)])} onPick={(n) => void save([...all.map((r) => r.id), n.id])} onClose={() => setPicking(false)} />
         : <button className="btn ghost pick" onClick={() => setPicking(true)}>Pick a reason</button>)}
     </section>
   );
 }
 
-/** Finds notes by their words and adds the one that is clicked. */
-function ReasonPicker({ taken, onPick, onClose }: { taken: Set<string>; onPick: (id: string) => void; onClose: () => void }) {
+/** The reasons of a decision that is still being written. */
+export function ReasonDraft({ reasons, onChange }: { reasons: MemoryItem[]; onChange: (reasons: MemoryItem[]) => void }) {
+  const [picking, setPicking] = useState(false);
+  return (
+    <div className="reason-draft">
+      <span className="label">rests on</span>
+      {reasons.length > 0 && (
+        <ul className="reasons">
+          {reasons.map((r) => (
+            <li key={r.id}>
+              <span className="reason">{r.content}</span>
+              <button type="button" className="drop" onClick={() => onChange(reasons.filter((x) => x.id !== r.id))} aria-label={`Take out this reason: ${r.content.slice(0, 80)}`} title="Take out this reason">×</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {picking
+        ? <ReasonPicker taken={new Set(reasons.map((r) => r.id))} onPick={(n) => onChange([...reasons, n])} onClose={() => setPicking(false)} />
+        : <button type="button" className="btn ghost pick" onClick={() => setPicking(true)}>Pick a reason</button>}
+      {reasons.length === 0 && !picking && <p className="muted">You are asked again when one of its reasons changes.</p>}
+    </div>
+  );
+}
+
+/** Finds notes by their words and adds the one that is clicked. It also stands inside a form, which its Enter must not send. */
+function ReasonPicker({ taken, onPick, onClose }: { taken: Set<string>; onPick: (note: MemoryItem) => void; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<MemoryItem[] | null>(null);
   useEffect(() => {
@@ -81,15 +105,15 @@ function ReasonPicker({ taken, onPick, onClose }: { taken: Set<string>; onPick: 
   return (
     <div className="picker">
       <div className="picker-head">
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search your notes" aria-label="Search for a reason" autoFocus />
-        <button className="btn ghost" onClick={onClose}>Done</button>
+        <input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.preventDefault()} placeholder="Search your notes" aria-label="Search for a reason" autoFocus />
+        <button type="button" className="btn ghost" onClick={onClose}>Done</button>
       </div>
       {free && free.length === 0 && <p className="muted">No other note matches.</p>}
       {free && free.length > 0 && (
         <ul className="neighbours">
           {free.map((i) => (
             <li key={i.id}>
-              <button onClick={() => onPick(i.id)}>
+              <button type="button" onClick={() => onPick(i)}>
                 <span className="label">{i.noteKind} · {i.scope}</span>
                 <span>{i.content}</span>
               </button>
