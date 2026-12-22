@@ -188,7 +188,7 @@ describe("record", () => {
     const [hidden] = (await record({ project: "site", atoms: [{ claim: "Internal.", mode: "fact" }] })).atoms;
     expect((await record({ project: "site", atoms: [{ claim: "Mine.", mode: "fact" }] }, other)).text).toMatch(/may not write to project:site/);
     expect((await record({ atoms: [{ claim: "Mine.", mode: "fact", links: [{ to: hidden!.id, rel: "source" }] }] }, other)).text).toMatch(/nothing found under/);
-    await expect(mo.forget(other, hidden!.id)).rejects.toThrow();
+    expect(await mo.forget(other, hidden!.id)).toEqual({ deleted: 0 });
     expect(count("atoms")).toBe(1);
   });
 

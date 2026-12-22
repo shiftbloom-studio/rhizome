@@ -73,6 +73,11 @@ An order is in the profile (every project) or in one project. A check looks at t
 profile's orders plus the project's: the `project` you pass, or else the name of the
 folder the agent works in.
 
+[Walls](../README.md) hold for orders too. A conversation that was given something
+from behind one wall is not told the orders of a project behind another. They still
+stop its calls: the answer then says that an order applies, without its words. Pass
+`conversation` on the MCP tools; a hook's session id is used the same way.
+
 ## Who can change orders
 
 * An agent stores an order with the MCP tool `add_standing_order` or `POST /v1/memory/orders`. With `said_by_user: true` (REST: `saidByUser`), meaning you gave the rule in your own words, it is checked right away. Otherwise it waits as **proposed** until you activate it. rhizome cannot verify `said_by_user`: the agent sets it. Because orders only restrict, the worst an agent can do with it is stop calls (its own or other agents'), and you can disable the order in the explorer.
@@ -88,8 +93,8 @@ With standing orders on, the MCP server has three more tools:
 
 | Tool | What it does |
 | --- | --- |
-| `standing_orders` | Lists the active orders for the profile and, with `project`, one project |
-| `check_tool_call` | Checks a call (`tool_name`, `tool_input`) the agent is about to make: `deny`, `ask`, `warn` or `ok` |
+| `standing_orders` | Lists the active orders for the profile and, with `project`, one project. Takes `conversation` |
+| `check_tool_call` | Checks a call (`tool_name`, `tool_input`, `project`, `conversation`) the agent is about to make: `deny`, `ask`, `warn` or `ok` |
 | `add_standing_order` | Stores an order (`says`, `action`, `when`, `project`, `said_by_user`) |
 
 `get_context` ends with the active orders.

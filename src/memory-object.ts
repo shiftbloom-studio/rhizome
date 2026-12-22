@@ -39,9 +39,9 @@ import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
-import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
+import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
-import { agentScope, can, type Client, readsEverything } from "./scopes";
+import { agentScope, can, type Client, readsEverything, readsProjects } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, sha256Hex } from "./ids";
 import { FOREIGN_FILE, parseFolderFile } from "./importers";
@@ -1599,6 +1599,14 @@ export class MemoryObject extends DurableObject<Env> {
     return { ok: true, atoms: written, ...(episode ? { episode } : {}), ...(walled.size ? { walled: [...walled] } : {}) };
   }
 
+  /** Whether this id belongs to a scope the client may neither read nor write: to it, the id is not there. */
+  private hidden(client: Client, id: string): boolean {
+    const row = this.sql
+      .exec("SELECT scope FROM items WHERE id = ?1 UNION ALL SELECT scope FROM episodes WHERE id = ?1 UNION ALL SELECT scope FROM loops WHERE id = ?1 UNION ALL SELECT scope FROM atoms WHERE id = ?1", id)
+      .toArray()[0];
+    return row !== undefined && !can(client, "read", String(row.scope)) && !can(client, "write", String(row.scope));
+  }
+
   /** The atom, note or conversation a link names, if this client may read it. */
   private linkTarget(client: Client, id: string): string | null {
     const scope = isAtomId(id)
@@ -2707,6 +2715,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   async forget(client: Client, id: string): Promise<{ deleted: number; episode?: string; note?: string; receipt?: DeletionNotice | null }> {
     this.userId(client);
+    if (this.hidden(client, id)) return { deleted: 0 };
     if (isLoopId(id)) return this.forgetLoop(client, id);
     if (isAtomId(id)) {
       // An atom from the extraction and its note are one memory: the note would say it again.
@@ -3085,6 +3094,22 @@ export class MemoryObject extends DurableObject<Env> {
       ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
       ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
+    };
+  }
+
+  /** Counts for a connection that may read some projects only: nothing about the others, not even how much there is. */
+  scopeStats(client: Client) {
+    const list = JSON.stringify(this.scopes(client));
+    const count = (table: string, where = "1") => Number(this.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where} AND scope IN (SELECT value FROM json_each(?))`, list).toArray()[0]?.n ?? 0);
+    return {
+      episodes: count("episodes"),
+      items: count("items"),
+      notes: count("items", "kind = 'note'"),
+      blocks: count("blocks"),
+      disputed: count("items", "status = 'disputed'"),
+      superseded: count("items", "status = 'superseded'"),
+      archived: count("items", "status = 'archived'"),
+      ...(this.atomsOn ? { atoms: count("atoms", "state = 'active'") } : {}),
     };
   }
 
@@ -3689,12 +3714,20 @@ export class MemoryObject extends DurableObject<Env> {
     this.setMeta("orders_version", String(Number(this.ordersVersion()) + 1));
   }
 
-  /** Orders in the given scopes the client may read, oldest first. */
-  listOrders(client: Client, scopes: string[]): { version: string; orders: (Order & { strikes: number })[] } {
+  /** The scopes orders may be told from. For a call from an agent's conversation walls rule 2 holds, as for notes. */
+  private orderScopes(client: Client, scopes: string[], track?: Tracked): { scopes: string[]; notices: string[] } {
+    const readable = scopes.filter((s) => can(client, "read", s));
+    return track ? admitConversation(readable, this.seenWalls(client, track, Date.now()), this.walls()) : { scopes: readable, notices: [] };
+  }
+
+  /**
+   * Orders in the given scopes the client may read, oldest first. With `track` (an agent's
+   * conversation) a project behind another wall is left out, and the active ones count as given.
+   */
+  listOrders(client: Client, scopes: string[], track?: Tracked): { version: string; orders: (Order & { strikes: number })[]; notices?: string[] } {
     this.userId(client);
     this.requireOrders();
-    const readable = scopes.filter((s) => can(client, "read", s));
-    if (!readable.length) return { version: this.ordersVersion(), orders: [] };
+    const { scopes: readable, notices } = this.orderScopes(client, scopes, track);
     const rows = this.sql
       .exec(
         `SELECT o.*, (SELECT COUNT(*) FROM order_strikes s WHERE s.order_id = o.id) AS strikes FROM orders o
@@ -3702,7 +3735,10 @@ export class MemoryObject extends DurableObject<Env> {
         JSON.stringify(readable),
       )
       .toArray();
-    return { version: this.ordersVersion(), orders: rows.map((r) => ({ ...toOrder(r), strikes: Number(r.strikes) })) };
+    if (track) this.recordReads(client, track, rows.filter((r) => r.state === "active").map((r) => String(r.scope)), Date.now());
+    // The counter runs over every project, so only a client that reads them all gets it.
+    const version = readsProjects(client) ? this.ordersVersion() : fnv1a(JSON.stringify(rows.map((r) => [r.id, r.state, r.updated_at])));
+    return { version, orders: rows.map((r) => ({ ...toOrder(r), strikes: Number(r.strikes) })), ...(notices.length ? { notices } : {}) };
   }
 
   /**
@@ -3762,9 +3798,10 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Checks one tool call against the active orders in these scopes. A call an order
    * stops or flags is recorded as a strike: order, connector, tool name and session,
-   * never the call's input.
+   * never the call's input. With `track`, an order of a project behind another wall still
+   * holds, but the answer leaves out which one it is and what it says.
    */
-  checkToolCall(client: Client, scopes: string[], call: ToolCall, session?: string): Decision | null {
+  checkToolCall(client: Client, scopes: string[], call: ToolCall, session?: string, track?: Tracked): Decision | null {
     this.userId(client);
     this.requireOrders();
     const readable = scopes.filter((s) => can(client, "read", s));
@@ -3773,7 +3810,9 @@ export class MemoryObject extends DurableObject<Env> {
       .exec("SELECT * FROM orders WHERE state = 'active' AND scope IN (SELECT value FROM json_each(?)) ORDER BY created_at, id", JSON.stringify(readable))
       .toArray()
       .map(toOrder);
-    const decision = evaluate(orders, call);
+    // Of two orders that are equally strict, the one that may be named answers.
+    const open = this.orderScopes(client, readable, track).scopes;
+    const decision = evaluate([...orders.filter((o) => open.includes(o.scope)), ...orders.filter((o) => !open.includes(o.scope))], call);
     if (decision) {
       const now = Date.now();
       this.sql.exec(
@@ -3782,6 +3821,11 @@ export class MemoryObject extends DurableObject<Env> {
       );
       // Strikes are kept for 90 days.
       this.sql.exec("DELETE FROM order_strikes WHERE at < ?", now - 90 * 86_400_000);
+      const scope = orders.find((o) => o.id === decision.order)!.scope;
+      if (!open.includes(scope)) return withheld(decision.action);
+      // Under this conversation's own key only: one connector's hook may speak for several sessions at a time.
+      const wall = wallOf(scope, this.walls());
+      if (track && wall !== null) this.markRead(this.conversationKey(client, track), wall, scope, now);
     }
     return decision;
   }

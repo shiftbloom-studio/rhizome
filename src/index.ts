@@ -8,7 +8,7 @@ import { authenticate, createClient, createKey, createUser, grantsProblem, listC
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import type { Env } from "./env";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
-import { can, isValidScope, isValidSlug, readsEverything, recallScopes, type Client, type Grants } from "./scopes";
+import { can, isValidScope, isValidSlug, readsEverything, readsProjects, recallScopes, type Client, type Grants } from "./scopes";
 import { parseRangeBound } from "./timewindow";
 import { explorer } from "./explorer";
 import { FAVICON, fontCss, fontFile } from "./fonts";
@@ -705,7 +705,10 @@ mem.post("/import", async (c) => {
   return c.json({ scope, added: res.added, skipped: res.skipped }, 201);
 });
 
-mem.get("/stats", async (c) => c.json(await memory(c).stats(c.get("client"))));
+mem.get("/stats", async (c) => {
+  const client = c.get("client");
+  return c.json(readsProjects(client) ? await memory(c).stats(client) : await memory(c).scopeStats(client));
+});
 
 // The write chain (src/chain.ts): hashes over every write, sealed per UTC day. Like the audit
 // section it covers the whole memory, so it needs read access to every scope.
@@ -770,7 +773,7 @@ mem.post("/orders/check", async (c) => {
   if (!call) throw new HttpError(400, "the body must be a hook input with tool_name and tool_input");
   const project = c.req.query("project") ?? projectFromPath(cwdFromHook(input));
   const session = typeof input.session_id === "string" ? input.session_id : typeof input.conversation_id === "string" ? input.conversation_id : undefined;
-  const decision = await memory(c).checkToolCall(client, orderScopes(client, project), call, session);
+  const decision = await memory(c).checkToolCall(client, orderScopes(client, project), call, session, session ? { conversation: session } : undefined);
   return c.json(hookOutput(format, decision));
 });
 
