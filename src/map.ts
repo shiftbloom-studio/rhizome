@@ -64,7 +64,7 @@ export interface MapCell {
   sources: Record<string, number>;
   /** Only on scopes and topics: a building holds one kind. */
   kinds?: Record<string, number>;
-  /** Notes by whose hand they are in (saidBy in memory-object.ts). Absent as of a past day. */
+  /** Notes by whose hand they are in (saidBy in memory-object.ts). Absent as of a past day and in a guest's view. */
   said?: { user: number; file: number; agent: number };
   /**
    * Notes by age: this month, up to half a year, up to a year, and before. Counted by
@@ -83,13 +83,15 @@ export interface MapCell {
 type Value = ArrayBuffer | string | number | null;
 type Row = Record<string, Value>;
 
-/** Every cell of the scopes with its place and names, and no notes counted yet. */
-export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCell> {
+/** Every cell of the scopes with its place and names, and no notes counted yet. With `write` false nothing is stored. */
+export function readCells(sql: SqlStorage, scopes: string[], write = true): Map<string, MapCell> {
   const scopeJson = JSON.stringify(scopes);
+  const sites = new Map<string, [number, number]>();
   // Sites are stored the first time a cell is shown (the triggers that create cells cannot do trigonometry).
   for (const r of sql.exec("SELECT id, ord FROM map_cells WHERE site_x IS NULL AND scope IN (SELECT value FROM json_each(?))", scopeJson).toArray()) {
     const [x, y] = siteOf(Number(r.ord));
-    sql.exec("UPDATE map_cells SET site_x = ?, site_y = ? WHERE id = ?", x, y, r.id);
+    if (!write) sites.set(String(r.id), [x, y]);
+    else sql.exec("UPDATE map_cells SET site_x = ?, site_y = ? WHERE id = ?", x, y, r.id);
   }
   const cells = new Map<string, MapCell>();
   for (const r of sql
@@ -99,7 +101,7 @@ export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCel
     cells.set(String(r.id), {
       id: String(r.id), parent: r.parent == null ? null : String(r.parent), level, scope: String(r.scope),
       ...(r.topic == null ? {} : { topic: String(r.topic) }), ...(r.kind == null ? {} : { kind: String(r.kind) }),
-      label: String(r.label), ord: Number(r.ord), site: [Number(r.site_x), Number(r.site_y)],
+      label: String(r.label), ord: Number(r.ord), site: sites.get(String(r.id)) ?? [Number(r.site_x), Number(r.site_y)],
       notes: 0, states: {}, sources: {}, ...(level === "building" ? {} : { kinds: {} }), ages: { month: 0, half: 0, year: 0, older: 0 },
       from: "", to: "", top: parseTop(r.top),
     });
@@ -107,13 +109,23 @@ export function readCells(sql: SqlStorage, scopes: string[]): Map<string, MapCel
   return cells;
 }
 
+/** The rows of map_counts, counted from the notes themselves and without those in ?3. */
+const COUNTS_WITHOUT = `(
+         SELECT scope, topic, COALESCE(note_kind, 'note') AS kind, status AS state, trust AS source,
+                (CAST(strftime('%Y', t_event / 1000, 'unixepoch') AS INTEGER) - 1970) * 12 + CAST(strftime('%m', t_event / 1000, 'unixepoch') AS INTEGER) - 1 AS month,
+                1 AS n, t_event AS t_min, t_event AS t_max FROM items
+         WHERE kind = 'note' AND scope IN (SELECT value FROM json_each(?1)) AND id NOT IN (SELECT value FROM json_each(?3)))`;
+
 /**
  * The cells of the given scopes with their counts. The answer grows with the number of cells, not
  * with the number of notes. Empty cells are left out but keep their place for when they fill again.
+ *
+ * With `hidden` (a guest's view, src/guest.ts) the counts leave these notes out and nothing is written:
+ * they are counted from the notes themselves, since the kept counters know no single note.
  */
-export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): MapCell[] {
+export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now(), hidden?: string[]): MapCell[] {
   if (scopes.length === 0) return [];
-  const cells = readCells(sql, scopes);
+  const cells = readCells(sql, scopes, !hidden);
   const scopeJson = JSON.stringify(scopes);
   const thisMonth = monthOf(now);
   const t = new Map<string, [number, number]>();
@@ -122,9 +134,9 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
       // The age is summed here and not below: a memory of many years has a row for every month of every building.
       `SELECT scope, topic, kind, state, source,
               CASE WHEN month >= ?2 THEN 'month' WHEN month > ?2 - 6 THEN 'half' WHEN month > ?2 - 12 THEN 'year' ELSE 'older' END AS age,
-              SUM(n) AS n, MIN(t_min) AS t_min, MAX(t_max) AS t_max FROM map_counts
+              SUM(n) AS n, MIN(t_min) AS t_min, MAX(t_max) AS t_max FROM ${hidden ? COUNTS_WITHOUT : "map_counts"}
        WHERE scope IN (SELECT value FROM json_each(?1)) GROUP BY scope, topic, kind, state, source, age`,
-      scopeJson, thisMonth,
+      scopeJson, thisMonth, ...(hidden ? [JSON.stringify(hidden)] : []),
     )
     .toArray()) {
     const scope = String(r.scope), topic = String(r.topic), kind = String(r.kind), state = String(r.state), source = String(r.source);
@@ -144,7 +156,7 @@ export function mapCells(sql: SqlStorage, scopes: string[], now = Date.now()): M
       t.set(id, span ? [Math.min(span[0], lo), Math.max(span[1], hi)] : [lo, hi]);
     }
   }
-  countSaid(sql, cells, scopeJson);
+  if (!hidden) countSaid(sql, cells, scopeJson);
   const out: MapCell[] = [];
   for (const c of cells.values()) {
     const span = t.get(c.id);
@@ -251,7 +263,7 @@ export function cellNotes(
   sql: SqlStorage,
   cellId: string,
   scopes: string[],
-  opts: { cursor?: string; limit?: number } & MapTime = {},
+  opts: { cursor?: string; limit?: number; hidden?: string[] } & MapTime = {},
 ): { cell: string; notes: MapNote[]; next: string | null } | undefined {
   const cell = sql.exec("SELECT scope, topic, kind, level FROM map_cells WHERE id = ?", cellId).toArray()[0];
   if (!cell || Number(cell.level) < 1 || !scopes.includes(String(cell.scope))) return undefined;
@@ -261,12 +273,13 @@ export function cellNotes(
   const { asOf, since } = opts;
   const rows = sql
     .exec(
-      `SELECT id, content, note_kind, trust, ${stateThen(opts, "?7")}, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
+      `SELECT id, content, note_kind, trust, ${stateThen(opts, "?8")}, importance, confirmations, agent, provider, t_event, dreamed_at FROM items
        WHERE kind = 'note' AND scope = ?1 AND topic = ?2 ${byKind ? "AND COALESCE(note_kind, 'note') = ?3" : ""}
-         AND ${onMap(opts, "?7")}
+         AND ${onMap(opts, "?8")}
+         AND id NOT IN (SELECT value FROM json_each(?7))
          AND (?4 IS NULL OR t_event < ?4 OR (t_event = ?4 AND id < ?5))
        ORDER BY t_event DESC, id DESC LIMIT ?6`,
-      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, ...timeArg(opts),
+      cell.scope, cell.topic, byKind ? cell.kind : null, after?.t ?? null, after?.id ?? "", limit + 1, JSON.stringify(opts.hidden ?? []), ...timeArg(opts),
     )
     .toArray();
   const page = rows.slice(0, limit);

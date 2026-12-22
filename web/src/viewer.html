@@ -123,7 +123,7 @@ pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); background: var(--paper
     if (tab === "conversations") return [...D.conversations].sort((a, b) => String(b.at).localeCompare(String(a.at))).filter((c) => inScope(c.scope) && hit(c.agent, JSON.stringify(c.raw)))
       .map((c) => ({ key: "conv/" + c.id, text: preview(c), sub: `${c.scope} · ${c.agent} · ${when(c.at)}` }));
     if (tab === "dreams") return [...D.dreams].reverse().filter((d) => inScope(d.scope) && hit(d.reason, d.action) && (!current || !d.undoneAt))
-      .map((d) => ({ key: "note/" + d.note, text: d.action === "reason" ? `question: a reason was ${d.other ? "replaced" : "forgotten"} for "${items.get(d.note)?.content || "a decision"}"` : `${d.action}: ${d.reason || "no reason given"}`, sub: `${d.scope} · ${d.state}${d.undoneAt ? " · undone" : ""} · ${when(d.at)}`, old: !!d.undoneAt }));
+      .map((d) => ({ key: "note/" + d.note, text: d.action === "missing" ? `checklist, ${d.state}: ${d.reason || items.get(d.note)?.content || d.note}` : d.action === "reason" ? `question: a reason was ${d.other ? "replaced" : "forgotten"} for "${items.get(d.note)?.content || "a decision"}"` : `${d.action}: ${d.reason || "no reason given"}`, sub: `${d.scope} · ${d.state}${d.undoneAt ? " · undone" : ""} · ${when(d.at)}`, old: !!d.undoneAt }));
     return D.loops.map((l) => ({ text: l.content, sub: `loop · ${l.scope} · ${l.closedAt ? "closed " + when(l.closedAt) : l.dueAt ? "due " + when(l.dueAt) : "open"}`, old: !!l.closedAt, s: l.scope, l }))
       .concat(D.orders.map((o) => ({ text: o.says, sub: `standing order · ${o.scope} · ${o.action} · ${o.state}`, s: o.scope, o })))
       .filter((r) => inScope(r.s) && hit(r.text) && (!current || !r.old));
