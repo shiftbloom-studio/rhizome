@@ -326,14 +326,14 @@ Every admin call that passes authentication is logged: who made it (the named ad
 
 ### Admins and people
 
-A person sees every key that opens their memory in the explorer under "keys": its name, what it may read and write, which admin issued it and when it was last used. They can end any of them. When an admin issues a key for someone, or changes someone's address or stem account, that also writes a row into the person's own audit trail.
+A person sees the keys that open their memory in the explorer under "keys": its name, what it may read and write, which admin issued it and when it was last used. They can end any of them. Connectors the person allowed on the consent page are not in this list. When an admin issues a key for someone, or changes someone's address or stem account, that also writes a row into the person's own audit trail.
 
 `COMPANY=<name>` is for a company, where admins and the people whose memories they run are different people. With it:
 
 - A key an admin issues answers `403` until the person approves it in the explorer. That goes for every new key, also a further key of a connector in use and a key another tool writes into the database. Keys issued through rhizome before you set `COMPANY` keep working, and connectors a person allowed on the consent page need nothing more.
-- Changing or removing the address or stem account of a person who has one takes two named admins, each an admin for at least 7 days. The first call answers `202` and changes nothing. The person sees it in the explorer and can stop it. A second admin can approve it from 24 hours to 72 hours after the request, or at once when the person is suspended. The shared `ADMIN_TOKEN` cannot take part.
+- Changing or removing the address or stem account of a person who has one takes two named admins, each an admin for at least 7 days. An admin and the admins they created count as one, so create the ones who should agree with each other with `ADMIN_TOKEN`. The first call answers `202` and changes nothing. The person sees it in the explorer and can stop it. A second admin can approve it from 24 hours to 72 hours after the request, or at once when the person is suspended. The shared `ADMIN_TOKEN` cannot take part.
 
-Create your named admins and move people to stem before you set it. Someone who cannot sign in to the explorer cannot approve a key, so a person made for agents only gets no new keys while `COMPANY` is set. Whoever runs the deployment, its database or your identity provider is outside these rules, as with anything you host.
+Create your named admins and move people to stem before you set it, and keep `ADMIN_TOKEN` with whoever runs the deployment: its holder can create two admins. Someone who cannot sign in to the explorer cannot approve a key, so a person made for agents only gets no new keys while `COMPANY` is set. Whoever runs the deployment, its database or your identity provider is outside these rules, as with anything you host.
 
 | Method | Path | What it does |
 | --- | --- | --- |

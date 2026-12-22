@@ -4,7 +4,7 @@
 ALTER TABLE api_keys ADD COLUMN approved_at INTEGER; -- epoch ms; NULL = not approved, which counts only with COMPANY set
 ALTER TABLE api_keys ADD COLUMN issued_by TEXT;      -- name of the admin who issued it; NULL = nobody through the admin API
 -- Every key that exists now keeps working.
-UPDATE api_keys SET approved_at = created_at;
+UPDATE api_keys SET approved_at = created_at WHERE approved_at IS NULL;
 
 -- With COMPANY set: changing the address or stem account of a person who has one takes two named admins.
 CREATE TABLE link_changes (

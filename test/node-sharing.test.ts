@@ -128,7 +128,7 @@ it("lists what an agent did under its name, without the text of what was forgott
 
   const log = (await as("dora", "/activity?limit=200")).body;
   expect(log.agents.map((a: { name: string }) => a.name)).toEqual(["dora's agent"]);
-  expect(log.activity.map((r: { action: string }) => r.action)).toEqual(["forget.item", "note.add", "note.add", "key.issue", "key.issue"]);
+  expect(log.activity.map((r: { action: string }) => r.action)).toEqual(["forget.item", "note.add", "note.add", "key.issue", "link.changed"]);
   expect(log.texts).toEqual({ [kept]: "The office opens at nine." });
   expect(JSON.stringify(log)).not.toMatch(/door code|bees/);
 });

@@ -3,7 +3,7 @@
 // What an admin can do to a person's way into their memory, and what that person sees and decides.
 //
 // Always: a key an admin issues for a person, and a change of the person's address or stem account, writes
-// a row into that person's own audit trail, and the explorer lists every key that opens their memory.
+// a row into that person's own audit trail, and the explorer lists the keys that open their memory.
 //
 // With COMPANY set, where admins and the people whose memories they run are different people:
 // - a key does nothing until the person approves it in the explorer. This is per key, because an admin can
@@ -19,6 +19,7 @@ import { parseGrants } from "./auth";
 import type { Env } from "./env";
 import { newId } from "./ids";
 import { oneLine } from "./logline";
+import { ACCESS_TOKEN_TTL } from "./oauth";
 import { linkByHand } from "./people";
 
 const HOUR = 3600_000;
@@ -26,7 +27,7 @@ const HOUR = 3600_000;
 export const CHANGE_WAIT = 24 * HOUR;
 /** A change nobody approved by then has lapsed. */
 export const CHANGE_LAPSES = 72 * HOUR;
-/** Both admins must have existed this long, so nobody can make a second admin to agree with themselves. */
+/** Both admins must have existed this long, and neither may come from the other (sameOrigin). */
 export const ADMIN_AGE = 7 * 24 * HOUR;
 
 /**
@@ -47,10 +48,11 @@ export async function tellPerson(env: Env, userId: string, by: string, action: s
 export async function keysOf(env: Env, userId: string, company: boolean, now = Date.now()) {
   const { results } = await env.CONTROL_DB.prepare(
     // Access tokens of a connector the person approved on the consent page are renewed every hour: left out.
+    // The label alone does not tell them apart, because any tool can write it; their short life does.
     `SELECT k.client_id, k.prefix, k.label, k.created_at, k.expires_at, k.last_used_at, k.approved_at, k.issued_by, c.name, c.grants
        FROM api_keys k JOIN clients c ON c.id = k.client_id
       WHERE c.user_id = ? AND k.revoked_at IS NULL AND c.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
-        AND NOT (k.label IS 'oauth' AND k.issued_by IS NULL AND k.approved_at IS NOT NULL)
+        AND NOT (k.label IS 'oauth' AND k.issued_by IS NULL AND k.approved_at IS NOT NULL AND k.expires_at IS NOT NULL AND k.expires_at <= k.created_at + ${ACCESS_TOKEN_TTL})
       ORDER BY k.approved_at IS NOT NULL, k.created_at DESC LIMIT 200`,
   )
     .bind(userId, now)
@@ -127,6 +129,20 @@ async function unfit(env: Env, actor: AdminActor, now: number): Promise<string |
   return now - row.created_at < ADMIN_AGE ? "this takes an admin who has been one for at least 7 days" : null;
 }
 
+/**
+ * Do two named admins go back to the same named admin? Anyone with an admin token can create more admins, so
+ * an admin and those they made (and those made by these) count as one. Admins made with ADMIN_TOKEN stand alone.
+ */
+async function sameOrigin(env: Env, a: string, b: string): Promise<boolean> {
+  const { results } = await env.CONTROL_DB.prepare("SELECT id, created_by FROM admins").all<{ id: string; created_by: string }>();
+  const madeBy = new Map(results.map((r) => [r.id, r.created_by]));
+  const origin = (id: string) => {
+    for (let by = madeBy.get(id); by !== undefined && madeBy.has(by); by = madeBy.get(id)) id = by;
+    return id;
+  };
+  return origin(a) === origin(b);
+}
+
 /** With COMPANY set: does this change need a second admin? Yes once the person has, or had, a way to sign in. */
 export async function needsSecondAdmin(env: Env, userId: string, otherId: string | null): Promise<boolean> {
   if (otherId) return true;
@@ -179,6 +195,7 @@ export async function approveLinkChange(env: Env, actor: AdminActor, id: string,
   if (r.requested_by === actor.id) return refuse(403, "another named admin has to approve this change");
   const requester = await db.prepare("SELECT 1 AS active FROM admins WHERE id = ? AND revoked_at IS NULL").bind(r.requested_by).first();
   if (!requester) return refuse(403, "the admin who asked for this change is not active any more");
+  if (await sameOrigin(env, actor.id, r.requested_by)) return refuse(403, "one of these two admins was created by the other, or both by the same admin: this takes an admin created with ADMIN_TOKEN on their own");
   // Someone who is suspended cannot sign in to stop it, so there is nothing to wait for.
   const { results: people } = await db.prepare("SELECT id, suspended_at FROM users WHERE id IN (?, ?)").bind(r.user_id, r.other_id).all<{ id: string; suspended_at: number | null }>();
   if (now < r.requested_at + CHANGE_WAIT && people.some((p) => p.suspended_at === null)) {
