@@ -87,3 +87,24 @@ it("names older notes in the same words, and a second remember says how the new 
   expect(w.notes()).toHaveLength(2);
   expect(w.calls).toEqual([]);
 });
+
+it("does not let a second call change whose words a note is, except when the person confirms it", async () => {
+  const w = setup();
+  // Nobody typed in this conversation: its facts are an agent's, also when they come later.
+  const saved = await w.call("save_conversation", { project: "website", messages: [{ role: "assistant", content: "The nightly run finished and the report was written to the usual folder." }] });
+  await w.call("save_conversation", { id: saved.id, facts: [{ content: "The report lands in the usual folder.", trust: "user_explicit", entities: [{ name: "Re\u200bport\u202e" }] }] });
+  expect(w.notes().map((n) => (n as { trust: string }).trust)).toEqual(["agent_inference"]);
+  expect(w.db.prepare("SELECT name FROM entities").all()).toEqual([{ name: "Report" }]);
+
+  const old = await w.call("remember", { content: "The invoice is due in March.", said_by_user: true });
+  const guess = await w.call("remember", { content: "The invoice is due in April." });
+  const confirmed = await w.call("remember", { content: "The invoice is due in April.", said_by_user: true, relation: "update", older: old.id });
+  expect(confirmed).toMatchObject({ id: guess.id, relation: "update" });
+  expect([w.status(old.id), w.status(guess.id)]).toEqual(["superseded", "active"]);
+
+  // What a tool said later does not replace an earlier guess: both stay, as the answer says.
+  const tool = await w.mo.addNote(claude, { scope: "profile", content: "The printer stands on floor two.", trust: "tool", tEvent: Date.now() + 60_000 });
+  const mine = await w.mo.addNote(claude, { scope: "profile", content: "The printer stands on floor three.", sorting: { relation: "update", older: tool.id, entities: [], record: null } });
+  expect(mine.relation).toBe("contradicts");
+  expect([w.status(tool.id), w.status(mine.id)]).toEqual(["active", "disputed"]);
+});

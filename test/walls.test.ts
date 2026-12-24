@@ -304,6 +304,16 @@ describe("walls and conversations (rule 2)", () => {
       ["The user charges Acme a day rate of 900 euros.", "profile", "remember"],
       ["Globex should get the same offer.", "project:globex", "remember"],
     ]);
+    // Facts handed in later count what the conversation was given after it was saved.
+    const saved = await tool(mo, claudeCode, "save_conversation", { project: "site", text: "We talked about the site's hosting and then about Acme's offer.", conversation: "sess-b" });
+    await tool(mo, claudeCode, "recall", { query: "budget Orion feature", project: "acme", conversation: "sess-b" });
+    const id = /id (\w+)/.exec(saved.text)![1];
+    const later = await tool(mo, claudeCode, "save_conversation", { id, conversation: "sess-b", facts: [{ content: "The Orion offer includes hosting." }, { content: "The user wants to see offers on Fridays.", scope: "profile" }] });
+    expect(later.text).toContain("2 of them stay behind a wall");
+    expect(mo.listHeld(claudeCode).map((h) => [h.content, h.from, h.to]).slice(2)).toEqual([
+      ["The Orion offer includes hosting.", "project:acme", "project:site"],
+      ["The user wants to see offers on Fridays.", "project:acme", "profile"],
+    ]);
     // A conversation that read no wall writes where it asks to.
     const clean = await tool(mo, cursor, "remember", { content: "The user likes short offers.", scope: "profile", conversation: "sess-c" });
     expect(clean.text).toContain("Remembered in profile");

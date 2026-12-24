@@ -711,11 +711,14 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       const body = str(args.text, "text", 500_000);
       const facts = args.facts === undefined ? undefined : handed(() => parseFacts(args.facts, (s) => (s === "project" && !proj ? null : writeScope(client, s, proj))));
       if (facts && !opts.atoms) for (const f of facts) delete f.atom;
+      // Without a conversation handle, the session id names the conversation. It may not
+      // have been passed on reads, so what the connector read lately counts too.
+      const from: Tracked = args.conversation === undefined ? { ...track({ conversation: args.session_id }), window: true } : track(args);
       const before = str(args.id, "id", 64);
       if (before !== undefined) {
         if (!facts || !memory.readFacts) throw new ToolError("id must be sent with facts: the facts of the conversation you saved before");
         if (messages?.length || body?.trim()) throw new ToolError("id must be sent without messages and text: that conversation is saved already");
-        const res = await memory.readFacts(client, before, facts, track(args));
+        const res = await memory.readFacts(client, before, facts, from);
         if (res === null) throw new ToolError("no conversation with this id that you saved and may write to");
         if (res === "read") throw new ToolError("the facts of this conversation must be sent once, and somebody read it already. Use remember for what is missing");
         return text(`${handedSaid(res.handed, facts)}`, { id: before, scope: res.scope, ...handedOut(res.handed) });
@@ -729,9 +732,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
         sessionId: str(args.session_id, "session_id", 200),
         model: str(args.model, "model", 200),
         ...(facts ? { facts } : {}),
-        // Without a conversation handle, the session id names the conversation. It may not
-        // have been passed on reads, so what the connector read lately counts too.
-        track: args.conversation === undefined ? { ...track({ conversation: args.session_id }), window: true } : track(args),
+        track: from,
       });
       // Over a daily limit the reading waits, so the agent that brought the conversation is asked to do it.
       const waits = { ...(res.waitsUntil ? { facts_wait_until: res.waitsUntil } : {}), ...(res.handed ? handedOut(res.handed) : {}), ...(res.unread ? { unread: true } : {}) };
@@ -957,14 +958,14 @@ const unusable = (ids: string[]) =>
 const relationSaid = (relation: string, note: string) =>
   relation === "same" ? ` Counted as a confirmation of ${note}.` : relation === "update" ? ` It replaces ${note}, which stays as history.` : ` Both it and ${note} stay, marked as disputed until the person or a later note settles it.`;
 
-const handedOut = (h: HandedIn) => ({ facts: h.counts, ...(h.unknown ? { unknown: h.unknown } : {}), ...(h.close ? { close: h.close } : {}) });
+const handedOut = (h: HandedIn) => ({ facts: h.counts, ...(h.held ? { held: h.held } : {}), ...(h.unknown ? { unknown: h.unknown } : {}), ...(h.close ? { close: h.close } : {}) });
 
 /** What became of the facts that came with a conversation, and what is left for the agent to say. */
 function handedSaid(h: HandedIn, facts: HandedFact[]): string {
   if (!facts.length) return "Nothing to keep from it, as you said.";
   const { counts: c } = h;
   const parts = [`${c.new} new`, ...(c.update ? [`${c.update} replaced an older note`] : []), ...(c.contradicts ? [`${c.contradicts} disputed with an older note`] : []), ...(c.same ? [`${c.same} known already`] : [])];
-  return `Your facts are stored: ${parts.join(", ")}.${h.ignored ? ` Left out, not valid here: ${h.ignored.join(", ")}.` : ""}${h.unknown ? unusable(h.unknown) : ""}${h.close ? `\n${closeAsk(h.close)}` : ""}`;
+  return `Your facts are stored: ${parts.join(", ")}.${h.held ? ` ${h.held} of them stay behind a wall until the person releases them: this conversation was given memory from there.` : ""}${h.ignored ? ` Left out, not valid here: ${h.ignored.join(", ")}.` : ""}${h.unknown ? unusable(h.unknown) : ""}${h.close ? `\n${closeAsk(h.close)}` : ""}`;
 }
 
 /** Asks an agent how notes it just wrote relate to older ones that share their words. */
