@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- `INGESTION=dreamer`: from the arrival of a conversation, note or import until it is read, filed and embedded, the instance's own models (Workers AI) are never called, and there is no fallback after `DREAMER_PATIENCE_HOURS`. What waits is saved and found by its words. In this version a dreamer cannot hand in vectors yet, so conversations wait to be read as well. See docs/dreamers.md.
 - The explorer lists the keys that open your memory (connectors you allowed on the consent page are under "connected agents"), who issued each and what it may read, and you can end it there. Keys an admin issues and changes of your address or stem account also appear in your audit trail.
 - `COMPANY=<name>`: keys an admin issues wait for the approval of the person whose memory they open, and changing someone's address or stem account takes two named admins, with a day for the person to stop it. Without it admin keys work at once, as before. Apply control-database migration 0011 before you deploy this version.
 - Bring in what ChatGPT or Gemini remembers about you: copy it there, paste it under "Bring in files" and see what would be kept, what is there already and which lines stay out. Nothing is saved before you say so. Agents and scripts can use the import formats `chatgpt` and `gemini`; notes from them stay unconfirmed until you confirm them.
@@ -59,6 +60,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- With a dreamer and the daily limit on Workers AI: a conversation that was read but found no room for its vectors was tried again with every visit of the dreamer, every few seconds, and nothing else was handed out. It now waits for the next day's volume, and the dreamer goes on with other work.
 - The daily limit on Workers AI (`AI_DAILY_NEURONS`) counts what Workers AI says it billed. Input it had in its cache was counted at the full rate, and calls that timed out as if they had been answered, so the day ended early. Once a conversation finds the volume used up, the ones behind it wait without paying for an embedding first.
 - Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.
 - Forgetting a conversation also deletes notes from it that dreaming had merged into another note. When the kept note is the one that goes, the notes merged into it stand for themselves again. An earlier wording of a note that stays goes too when only the forgotten conversation had said it, with the summaries and journal reasons written from it. Names on the map are read again right away.

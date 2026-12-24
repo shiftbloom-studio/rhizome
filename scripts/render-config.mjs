@@ -41,6 +41,11 @@ if (env.STEM_APP && !/^[a-z][a-z0-9-]{1,39}$/.test(env.STEM_APP)) {
   console.error("STEM_APP must be an app id: lowercase letters, digits and dashes");
   process.exit(1);
 }
+// A typo here would quietly leave what comes in to Workers AI.
+if (env.INGESTION && env.INGESTION !== "dreamer") {
+  console.error('INGESTION must be "dreamer" or empty');
+  process.exit(1);
+}
 config = config.replace(/<([A-Z0-9_]+)\?>/g, (_m, k) => JSON.stringify(env[k] ?? "").slice(1, -1));
 // STEM_SERVICE: name of the stem Worker on the same account. Adds the AppGateway binding STEM.
 if (env.STEM_SERVICE) {
