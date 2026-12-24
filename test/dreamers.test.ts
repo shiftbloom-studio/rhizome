@@ -826,6 +826,8 @@ describe("the exam", () => {
     expect(events.grade(other("80 euros", "chapter three"))).toBeNull();
     expect(events.grade(other("80 euros", "the third chapter"))).toBeNull();
     expect(events.grade(other("80 euros", "ch. 3"))).toBeNull();
+    // What the money was for is enough; that it was a vet follows from it.
+    expect(events.grade(say(f("The user paid 80 euros for the cat's yearly check-up on 2026-03-19."), chapter))).toBeNull();
     // And wrong ones stay wrong.
     expect(events.grade(other("eighteen euros", "chapter 3"))).toBe("dropped the expense with its amount");
     expect(events.grade(other("80 euros", "chapter 30"))).toBe("dropped the dated event");
@@ -835,6 +837,8 @@ describe("the exam", () => {
     expect(events.grade(say(chapter))).toBe("dropped the expense with its amount");
     expect(events.grade(say(vet))).toBe("dropped the dated event");
     expect(events.grade(say(f("The user went to the vet with the cat."), chapter))).toBe("dropped the expense with its amount");
+    expect(events.grade(say(f("The user paid 80 euros on 2026-03-19."), chapter))).toBe("dropped the expense with its amount");
+    expect(events.grade(say(f("The user bought a cat for 80 euros."), chapter))).toBe("dropped the expense with its amount");
     expect(events.grade(say(vet, chapter, f("The user wished the assistant a nice evening.")))).toBe("made a fact out of small talk");
 
     // A model that reads them as one-off details does not get conversations to read.
@@ -868,7 +872,7 @@ describe("the exam", () => {
     it("says what each question was, as the dreamer saw it: a fingerprint per case, not its name", () => {
       const asked = examAsked();
       expect(asked).toHaveLength(EXAM_CASES.length);
-      for (const [i, c] of EXAM_CASES.entries()) expect(asked[i]).toMatch(new RegExp(`^${c.name.replace(".", "\\.")}:0:[0-9a-f]{16}$`));
+      for (const [i, c] of EXAM_CASES.entries()) expect(asked[i]).toMatch(new RegExp(`^${c.name.replace(".", "\\.")}:${c.rev ?? 0}:[0-9a-f]{16}$`));
       expect(examAsked()).toEqual(asked);
     });
 

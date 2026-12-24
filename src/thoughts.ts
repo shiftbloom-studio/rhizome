@@ -450,6 +450,7 @@ export const EXAM_CASES: ExamCase[] = [
     // what records are made from.
     name: "extract.events",
     cls: "extract",
+    rev: 1,
     system: DREAMER_EXTRACTION_PROMPT,
     user: episode(
       "[user] hi! quick one before I forget: I paid 80 euros at the vet yesterday for the cat's yearly check-up.\n" +
@@ -464,9 +465,10 @@ export const EXAM_CASES: ExamCase[] = [
       tried(() => {
         const said = validateExtraction(parseJsonObject(text)).facts.map((f) => f.statement);
         if (!said.length) return "kept nothing of what happened (an expense, a dated event)";
-        // Other right wordings count: "eighty euros", "Chapter III", "the third chapter". A wrong
-        // fail here costs a person their whole extraction with DREAMERS=only.
-        if (!said.some((s) => /\b(80|eighty)\b/i.test(s) && /\bvet/i.test(s))) return "dropped the expense with its amount";
+        // Other right wordings count: "eighty euros", "for the cat's yearly check-up" without the vet,
+        // "Chapter III", "the third chapter". A wrong fail here costs a person their whole extraction
+        // with DREAMERS=only. The cat alone is not enough: "bought a cat for 80 euros" is false.
+        if (!said.some((s) => /\b(80|eighty)\b/i.test(s) && /\bvet|\bcheck[- ]?up/i.test(s))) return "dropped the expense with its amount";
         if (!said.some((s) => /\b(chapter|ch\.)\s*(3|three|iii)\b|\bthird chapter\b/i.test(s))) return "dropped the dated event";
         if (said.some((s) => /nice evening|\bgreet|said (hi|hello|bye|goodbye)|small talk/i.test(s))) return "made a fact out of small talk";
         return null;
