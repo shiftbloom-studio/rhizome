@@ -57,18 +57,28 @@ in, whatever `DREAMERS` says (unset or `off` then counts as `on`):
 
 | Step | Without a dreamer |
 | --- | --- |
-| Reading a conversation, comparing its facts with memory, writing them | The conversation waits. No patience runs out, and the own model never takes over. |
-| Filing notes as records, giving older notes the fields of atoms | Waits. |
+| Reading a conversation, comparing its facts with memory, writing them | Done by the agent that saves it, if it sends its facts. Otherwise the conversation waits. No patience runs out, and the own model never takes over. |
+| Filing notes as records (unless the agent did), giving older notes the fields of atoms | Waits. |
 | Tagging saved and imported notes with the names they mention | Waits. The nightly run leaves it out and does the rest. |
 | Vectors of conversations, notes, imports, claims and record labels | Wait. |
+
+The agent that brings something in is the first to do this work, since it knows the
+conversation. `save_conversation` takes the finished `facts`: each a sentence with its
+scope, who said it, how it relates to an older note, the names it mentions and how to
+count it. `remember` takes the same beside its sentence. rhizome checks every field and
+stores them; nothing is left to read. The rules are those for a model's facts: a guess
+never replaces what the person said, a replaced note stays as history, and an agent
+only changes notes it may read and write in the scope it writes to. A
+conversation saved without facts is answered with the request to send them (`id` and
+`facts`). What no agent reads waits for a dreamer.
 
 What waits is stored and found by its words, costs no try and is read once.
 The explorer says how much waits. A conversation a dreamer cannot answer usably
 after three tries waits for another model (see below).
 
-This version has no way yet for a dreamer to hand in vectors, so with
-`INGESTION=dreamer` conversations are not handed out to be read either: each one is
-read with the facts of the one before it, and those need vectors to be stored.
+Notes are stored before they have a vector. Until then a new fact is compared with
+them by the words they share, and what is close is asked of the dreamer; once the
+vectors are there, dreaming compares them by meaning. This version has no way yet to hand in vectors.
 
 These stay as they are: the vector of a search query and the reranking of what it
 found, because the agent waits for them, and dreaming, the nightly summaries and

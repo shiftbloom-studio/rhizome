@@ -98,7 +98,7 @@ const object = (v: unknown): Record<string, unknown> => (v && typeof v === "obje
  * The atom of a fact, or null when the answer has none for it or it puts words into the person's
  * mouth: then the fact stays a note. A field with a wrong value is left out, not repaired.
  */
-export function atomOf(fact: Pick<ExtractedFact, "statement" | "kind" | "trust" | "atom">, said: Said, valid: { from: number | null; to: number | null }): NormalAtom | null {
+export function atomOf(fact: Pick<ExtractedFact, "statement" | "trust" | "atom"> & { kind: string }, said: Said, valid: { from: number | null; to: number | null }): NormalAtom | null {
   if (!fact.atom) return null;
   const { user_quote: quote, links, ref: _ref, scope: _scope, v: _v, said_by_user: _claimed, ...rest } = fact.atom.raw;
   const words = typeof quote === "string" ? flat(quote) : "";

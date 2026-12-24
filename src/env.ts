@@ -80,7 +80,7 @@ export interface Env {
    */
   DREAMERS?: string;
   /**
-   * "dreamer": what comes in is read, filed and embedded by dreamers alone (docs/dreamers.md). From the
+   * "dreamer": what comes in is read, filed and embedded by the agent that brings it or by dreamers (docs/dreamers.md). From the
    * arrival of a conversation or note until its facts, records, fields and vectors are stored, the
    * instance's own models are never called, whatever DREAMERS and DREAMER_PATIENCE_HOURS say. It waits
    * for a dreamer as long as that takes; meanwhile it is saved and found by its words. Turns DREAMERS on.
