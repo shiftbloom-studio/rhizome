@@ -50,9 +50,34 @@ was seen in the last 30 minutes (two lease times: a dreamer at work calls at
 least once per lease). One that left in the middle of its exam does not make the
 person's jobs wait.
 
+### What comes in only through a dreamer
+
+`INGESTION=dreamer` keeps the instance's own models away from everything on its way
+in, whatever `DREAMERS` says (unset or `off` then counts as `on`):
+
+| Step | Without a dreamer |
+| --- | --- |
+| Reading a conversation, comparing its facts with memory, writing them | The conversation waits. No patience runs out, and the own model never takes over. |
+| Filing notes as records, giving older notes the fields of atoms | Waits. |
+| Vectors of conversations, notes, imports, claims and record labels | Wait. |
+
+What waits is stored and found by its words, costs no try and is read once.
+The explorer says how much waits. A conversation a dreamer cannot answer usably
+after three tries waits for another model (see below).
+
+This version has no way yet for a dreamer to hand in vectors, so with
+`INGESTION=dreamer` conversations are not handed out to be read either: each one is
+read with the facts of the one before it, and those need vectors to be stored.
+
+These stay as they are: the vector of a search query and the reranking of what it
+found, because the agent waits for them, and dreaming, the nightly summaries and
+settling contradictions, which work on what is stored and follow `DREAMERS`.
+
+To go back, unset `INGESTION`. What waits is then done as `DREAMERS` says.
+
 ### What stays on the instance's own model
 
-Embeddings and reranking, in every mode. Recall needs them while the agent waits,
+Without `INGESTION=dreamer`: embeddings and reranking, in every mode. Recall needs them while the agent waits,
 and stored text and the query must be embedded by the same model. On Cloudflare
 that means Workers AI still bills for embedding what you store and each query,
 and for one rerank call per recall; Vectorize, R2, D1 and the Durable Object cost

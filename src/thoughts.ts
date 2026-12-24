@@ -36,11 +36,17 @@ import { RECORDS_PROMPT, recordsInput, validateRecords } from "./records";
 export type DreamersMode = "off" | "on" | "only";
 
 /** DREAMERS: unset or anything else than "on" and "only" is off. */
-export function dreamersMode(env: { DREAMERS?: string; MODELS?: string }): DreamersMode {
+export function dreamersMode(env: { DREAMERS?: string; MODELS?: string; INGESTION?: string }): DreamersMode {
   // MODELS=off: a dreamer runs a model too, so there are none.
   if (modelsOff(env)) return "off";
   const v = (env.DREAMERS ?? "").trim().toLowerCase();
-  return v === "on" || v === "only" ? v : "off";
+  // Without dreamers nobody could read what INGESTION=dreamer leaves to them.
+  return v === "on" || v === "only" ? v : ingestionByDreamer(env) ? "on" : "off";
+}
+
+/** INGESTION=dreamer: what comes in is read, filed and embedded by dreamers alone (Env.INGESTION). */
+export function ingestionByDreamer(env: { INGESTION?: string; MODELS?: string }): boolean {
+  return !modelsOff(env) && (env.INGESTION ?? "").trim().toLowerCase() === "dreamer";
 }
 
 /** Hours a thought waits for a dreamer in "on" mode before the instance's own model answers it. */
@@ -103,6 +109,9 @@ export const EXAM_PRESENT_MS = 2 * LEASE_SECONDS * 1000;
 
 export const WORK_CLASSES = ["extract", "records", "reflect", "settle", "entities", "dream"] as const;
 export type WorkClass = (typeof WORK_CLASSES)[number];
+/** The work on what comes in, which INGESTION=dreamer keeps away from the instance's own models: classes of thoughts, and kinds of jobs. */
+export const INGESTION_CLASSES: readonly WorkClass[] = ["extract", "records"];
+export const INGESTION_JOBS: readonly string[] = ["extract", "type", "backfill", "embed"];
 export type ThoughtClass = WorkClass | "exam";
 
 /** Lower first: what keeps memory fresh goes before dreaming, which never really ends. */

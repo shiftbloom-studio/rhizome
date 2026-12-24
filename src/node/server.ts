@@ -61,6 +61,8 @@ const ai: AiConfig =
 if (provider === "cloudflare" && !noModels && (!ai.accountId || !ai.apiKey)) fail("AI_PROVIDER=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN");
 // The daily limit counts Workers AI's neurons (src/ai-limit.ts). Your own server has none.
 if (provider === "openai") vars.AI_DAILY_NEURONS = "off";
+// A typo here would quietly leave what comes in to the server's own models.
+if (vars.INGESTION && vars.INGESTION !== "dreamer") fail(`INGESTION must be "dreamer" or empty, not "${vars.INGESTION}"`);
 // DREAMERS=only (docs/dreamers.md): dreamers do the generative work and no chat model is ever called.
 const dreamersOnly = (vars.DREAMERS ?? "").trim().toLowerCase() === "only";
 if (provider === "openai" && !noModels) {
@@ -206,6 +208,7 @@ const users = (await control.prepare("SELECT COUNT(*) AS n FROM users").first<{ 
 
 console.log(`rhizome listening on http://${host}:${port}${publicUrl ? ` (public URL ${publicUrl.origin})` : ""}`);
 console.log(`data in ${dataDir}, ${resumed} memory store(s), ${noModels ? "models off" : `AI via ${provider === "openai" ? ai.baseUrl : "Workers AI REST"}`}`);
+if (vars.INGESTION) console.log("ingestion: what comes in waits for a dreamer, the models above are not asked");
 if (vars.DREAMERS) console.log(dreamersOnly ? "dreamers only: generative work waits for a dreamer, no chat model is called" : `dreamers: ${vars.DREAMERS}`);
 const problem = signInProblem(env);
 const mode = authMode(env);

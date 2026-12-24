@@ -124,6 +124,8 @@ export interface Stats {
   compute?: {
     mode: "on" | "only";
     jobs_waiting: number;
+    /** Only with INGESTION=dreamer: texts found by their words alone until a dreamer made their vectors. */
+    texts_waiting?: number;
     /** Jobs whose answers could not be used: they wait for another model or dreamer version. */
     stuck: number;
     open: number;

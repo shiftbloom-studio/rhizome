@@ -837,6 +837,13 @@ export function App() {
             <p className="muted">{dreamingLine(stats.dreaming)}</p>
           </section>
         )}
+        {(stats?.compute?.texts_waiting ?? 0) > 0 && (
+          <section>
+            <p className="muted">
+              {stats!.compute!.texts_waiting!.toLocaleString()} {stats!.compute!.texts_waiting === 1 ? "text waits" : "texts wait"} for a dreamer to make {stats!.compute!.texts_waiting === 1 ? "it" : "them"} searchable by meaning. Everything is saved and can be found by its words.
+            </p>
+          </section>
+        )}
         {stats?.compute && stats.compute.jobs_waiting > 0 && (
           <section>
             <p className="muted">
