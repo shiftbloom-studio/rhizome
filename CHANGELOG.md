@@ -83,6 +83,7 @@ All notable changes to this project are listed here.
 - A background job that is cut off in the middle counts as a failed try. Until now it came first again each time and kept the jobs behind it waiting.
 - Standing orders follow walls like notes do: an order of a walled project still stops a call, and only a conversation that may read the project is told its words. `standing_orders` and `check_tool_call` take `conversation`. A key limited to some projects gets the counts of those from `/v1/memory/stats`.
 - The exam for dreamers no longer turns down a model that names an expense by what it was for ("80 euros for the cat's yearly check-up") and leaves out the vet. Such a model passed everything else and was still given no conversations to read. Every dreamer sits the exam once more after the update.
+- What `save_conversation` and `remember` ask of an agent, such as the facts of a conversation, how a note relates to an older one or the command that makes the vectors, is in the structured result as well (`facts_ask`, `close_ask`, `possible_reasons_ask`, `vectors_ask`). Clients that show the model only that part, such as Claude Code, dropped the request.
 
 ## 2.0.0 - 2026-12-17
 

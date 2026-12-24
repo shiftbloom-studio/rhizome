@@ -17,7 +17,7 @@ function setup() {
   const call = async (name: string, args: Record<string, unknown>, client = claude) => {
     const res = await mcpResponse(mo as unknown as MemoryApi, client, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, "test", undefined, { records: true, handsIn: true });
     const { result } = (await res.json()) as { result: { isError?: boolean; content: { text: string }[]; structuredContent: Record<string, unknown> } };
-    return { error: result.isError === true, text: result.content[0]!.text, ...(result.structuredContent as { id: string; close?: { id: string; older: { id: string }[] }[] }) };
+    return { error: result.isError === true, text: result.content[0]!.text, ...(result.structuredContent as { id: string; facts_ask?: string; close?: { id: string; older: { id: string }[] }[] }) };
   };
   const status = (id: string) => (db.prepare("SELECT status FROM items WHERE id = ?").get(id) as { status: string } | undefined)?.status;
   const notes = () => db.prepare("SELECT content, status, trust, origin FROM items WHERE kind = 'note' ORDER BY rowid").all();
@@ -61,6 +61,7 @@ it("takes the facts of a conversation saved before once, and only from the agent
   const w = setup();
   const saved = await w.call("save_conversation", { project: "website", messages });
   expect(saved.text).toContain(`save_conversation again with id ${saved.id} and facts`);
+  expect(saved.facts_ask).toContain(saved.id);
   expect(w.reads()).toEqual({ n: 1 });
   const facts = [{ content: "The user deploys with Workers Builds." }];
   expect((await w.call("save_conversation", { id: saved.id, facts }, { ...claude, id: "c2" })).error).toBe(true);
