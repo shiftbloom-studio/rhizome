@@ -178,7 +178,7 @@ describe("Node bindings", () => {
     const ask = () => ai.run("m", { messages: [{ role: "user", content: "JSON" }], reasoning_effort: "none", response_format: { type: "json_object" } });
     const ok = () => Response.json({ choices: [{ message: { content: "{}" } }] });
     answer = () => new Response("prompt too long", { status: 400 });
-    await expect(ask()).rejects.toThrow(/HTTP 400 prompt too long/);
+    await expect(ask()).rejects.toThrow(/^m: HTTP 400$/);
     answer = (b) => ("response_format" in b ? new Response("'response_format.type' must be 'json_schema'", { status: 400 }) : ok());
     expect(await ask()).toEqual({ response: "{}" });
     await ask();

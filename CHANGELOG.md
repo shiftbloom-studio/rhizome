@@ -63,6 +63,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- With an OpenAI-compatible server, the logs and the job list no longer hold the start of its answer when it refuses a request, only the model and the status: some servers quote the request there, and with it what a memory holds.
 - With a dreamer and the daily limit on Workers AI: a conversation that was read but found no room for its vectors was tried again with every visit of the dreamer, every few seconds, and nothing else was handed out. It now waits for the next day's volume, and the dreamer goes on with other work.
 - The daily limit on Workers AI (`AI_DAILY_NEURONS`) counts what Workers AI says it billed. Input it had in its cache was counted at the full rate, and calls that timed out as if they had been answered, so the day ended early. Once a conversation finds the volume used up, the ones behind it wait without paying for an embedding first.
 - Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.

@@ -93,7 +93,7 @@ Studio, a hosted provider) instead of Workers AI. Set as build variables:
 
 | Variable | |
 | --- | --- |
-| `AI_BASE_URL` | The https address with `/v1`. Empty, the default: Workers AI. |
+| `AI_BASE_URL` | The https address with `/v1`, as the server answers it itself: redirects are not followed. Empty, the default: Workers AI. |
 | `AI_MODEL` | Its chat model. `EXTRACTION_MODEL`, `REFLECTION_MODEL`, `RECORDS_MODEL` and `DREAM_MODEL` go before it for their work. |
 | `AI_EMBEDDING_MODEL` | bge-m3 under the name it has there, if that server is to make the vectors too, those of search queries included. rhizome compares it with the index's model before the first use and refuses another one. |
 
@@ -120,12 +120,15 @@ What it does:
   agent or dreamer has read. An agent has 15 minutes to hand in the facts of a conversation
   first. Vectors still come from agents and dreamers, unless `AI_EMBEDDING_MODEL` is set.
 - Reranking stays on Workers AI, and so do the vectors of search queries without
-  `AI_EMBEDDING_MODEL`.
+  `AI_EMBEDDING_MODEL`. With it, a search waits 5 seconds for its vector and then goes on
+  with the words alone.
 - `AI_DAILY_NEURONS` does not count these calls. What limits them are
   `EXTRACTION_DAILY_LIMIT` and `DREAM_DAILY_LIMIT`; set a budget at the provider as well.
 
 The server is sent what the work needs: conversations, notes and summaries. Choose one you
-trust with that. The privacy page names its host.
+trust with that. The privacy page names its host. When it refuses a request, the logs and
+the job list say the model and the status only, because the answer may quote what was sent;
+the reason is in the server's own log.
 
 On Node these variables name the server for every call, see `.env.example`.
 
@@ -143,12 +146,13 @@ newer, curl, tar). The script downloads a pinned build of llama.cpp and bge-m3 (
 once), checks both against the checksums it carries, runs them on `127.0.0.1` and sends
 back vectors. `RHIZOME_EMBED_URL`, `RHIZOME_EMBED_MODEL` and `RHIZOME_EMBED_KEY` make it use an
 OpenAI-compatible server instead. The command holds a ticket: good for one hour, for what
-this connection wrote in the last 24 hours and may read, and for nothing but vectors. The
-instance keeps only its hash.
+this connection wrote in the last 24 hours and may read, and for nothing but vectors. Of
+walled projects it covers only those behind the wall the conversation was saved in; a
+dreamer does the others. The instance keeps only its hash.
 
 `POST /v1/compute/vectors` takes vectors and hands out the next texts. The bearer is a
 dreamer's key (every text), a ticket, or the key of an agent (what it wrote in the last
-24 hours).
+24 hours, without walled projects).
 
 ```json
 { "vectors": [{ "id": "i:…", "vector": "<base64>" }], "checks": ["<base64>", "…"], "want": 32 }

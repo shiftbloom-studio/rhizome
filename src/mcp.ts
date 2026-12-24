@@ -45,8 +45,8 @@ export interface MemoryApi {
     client: Client,
     input: { scope: string; sessionId?: string; model?: string; messages?: { role: string; content: string }[]; text?: string; track?: Tracked; facts?: HandedFact[] },
   ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; handed?: HandedIn }>;
-  /** A ticket for the vectors of what this client wrote, when some are missing (src/vectors.ts). */
-  vectorTicket?(client: Client): Promise<{ ticket: string; waiting: number } | null>;
+  /** A ticket for the vectors of what this client wrote, when some are missing (src/vectors.ts). `scope`: where the conversation was saved. */
+  vectorTicket?(client: Client, scope: string): Promise<{ ticket: string; waiting: number } | null>;
   /** The facts of a conversation this client saved before (src/handed.ts). */
   readFacts?(client: Client, id: string, facts: HandedFact[], track?: Tracked): Promise<{ scope: string; handed: HandedIn } | "read" | null>;
   importNotes(
@@ -725,7 +725,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
         const res = await memory.readFacts(client, before, facts, from);
         if (res === null) throw new ToolError("no conversation with this id that you saved and may write to");
         if (res === "read") throw new ToolError("the facts of this conversation must be sent once, and somebody read it already. Use remember for what is missing");
-        const vectors = await vectorsAsk(memory, client, opts);
+        const vectors = await vectorsAsk(memory, client, opts, res.scope);
         return text(`${handedSaid(res.handed, facts)}${vectors.ask}`, { id: before, scope: res.scope, ...handedOut(res.handed), ...vectors.out });
       }
       if (!messages?.length && !body?.trim()) throw new ToolError("messages or text is required");
@@ -740,7 +740,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
         track: from,
       });
       // Over a daily limit the reading waits, so the agent that brought the conversation is asked to do it.
-      const vectors = res.handed ? await vectorsAsk(memory, client, opts) : { ask: "", out: {} };
+      const vectors = res.handed ? await vectorsAsk(memory, client, opts, res.scope ?? scope) : { ask: "", out: {} };
       const waits = { ...vectors.out, ...(res.waitsUntil ? { facts_wait_until: res.waitsUntil } : {}), ...(res.handed ? handedOut(res.handed) : {}), ...(res.unread ? { unread: true } : {}) };
       const send = `Read it yourself now: call save_conversation again with id ${res.id} and facts, what is worth keeping from it.`;
       const reading = res.handed
@@ -975,8 +975,8 @@ function handedSaid(h: HandedIn, facts: HandedFact[]): string {
 }
 
 /** Asks the agent that just handed in its conversation for the vectors of what it wrote, with the command that makes them. */
-async function vectorsAsk(memory: MemoryApi, client: Client, opts: McpOptions): Promise<{ ask: string; out: Record<string, unknown> }> {
-  const res = opts.vectorsAt && memory.vectorTicket ? await memory.vectorTicket(client) : null;
+async function vectorsAsk(memory: MemoryApi, client: Client, opts: McpOptions, scope: string): Promise<{ ask: string; out: Record<string, unknown> }> {
+  const res = opts.vectorsAt && memory.vectorTicket ? await memory.vectorTicket(client, scope) : null;
   if (!res) return { ask: "", out: {} };
   const command = [
     `export RHIZOME_KEY=${res.ticket}; d=$(mktemp -d)`,

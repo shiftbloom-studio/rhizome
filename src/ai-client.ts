@@ -36,6 +36,35 @@ type Input = {
   contexts?: { text: string }[];
 };
 
+/**
+ * A server's refusal. The message goes to logs and to the job list, so it holds the model and the status and
+ * nothing the server wrote: many quote the request in their answer, and with it what a memory holds.
+ */
+class Refusal extends Error {
+  readonly #answer: string;
+
+  constructor(label: string, readonly status: number, answer: string) {
+    super(`${label}: HTTP ${status}${cloudflareCode(answer)}`);
+    this.name = "Refusal";
+    this.#answer = answer;
+  }
+
+  /** True when the server's answer has this field name in it. */
+  names(field: string): boolean {
+    return this.#answer.includes(field);
+  }
+}
+
+/** The number of an error of Cloudflare's REST API, by which src/memory-object.ts tells what is not billed. */
+function cloudflareCode(answer: string): string {
+  try {
+    const code = (JSON.parse(answer) as { errors?: { code?: unknown }[] } | null)?.errors?.[0]?.code;
+    return typeof code === "number" ? ` (${code})` : "";
+  } catch {
+    return "";
+  }
+}
+
 /** label names the call in errors (the model), so the URL with its account ID never reaches logs or results. */
 async function post(url: string, body: unknown, apiKey: string | undefined, timeoutMs: number, label: string, send: Send): Promise<unknown> {
   const res = await send(url, {
@@ -45,8 +74,13 @@ async function post(url: string, body: unknown, apiKey: string | undefined, time
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`${label}: HTTP ${res.status} ${text.slice(0, 300)}`);
-  return JSON.parse(text) as unknown;
+  if (!res.ok) throw new Refusal(label, res.status, text);
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    // The parser's own message quotes the text.
+    throw new Error(`${label}: the answer is not JSON`);
+  }
 }
 
 export class AiClient {
@@ -62,8 +96,8 @@ export class AiClient {
     this.jsonMode = cfg.provider === "openai";
   }
 
-  async run(model: string, input: Input): Promise<unknown> {
-    const timeout = this.cfg.timeoutMs ?? 180_000;
+  async run(model: string, input: Input, timeoutMs?: number): Promise<unknown> {
+    const timeout = timeoutMs ?? this.cfg.timeoutMs ?? 180_000;
     if (this.cfg.provider === "cloudflare") {
       const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(this.cfg.accountId ?? "")}/ai/run/${model}`;
       const res = (await post(url, input, this.cfg.apiKey, timeout, model, this.send)) as { result?: unknown; success?: boolean };
@@ -95,11 +129,10 @@ export class AiClient {
         try {
           res = (await post(`${base}/chat/completions`, body, this.cfg.apiKey, timeout, model, this.send)) as NonNullable<typeof res>;
         } catch (err) {
-          // Some servers and models refuse one of the two: ask again without the one the error names, or
+          // Some servers and models refuse one of the two: ask again without the one the answer names, or
           // without both when it names none. Calls run side by side, so each keeps its own list until it worked.
-          const refusal = [400, 422].some((status) => String(err).includes(`${model}: HTTP ${status} `));
-          if (!refusal || fields.length === 0) throw err;
-          const named = fields.filter((k) => String(err).includes(k));
+          if (!(err instanceof Refusal) || ![400, 422].includes(err.status) || fields.length === 0) throw err;
+          const named = fields.filter((k) => err.names(k));
           dropped.push(...(named.length ? named : fields));
           fields = named.length ? fields.filter((k) => !named.includes(k)) : [];
         }

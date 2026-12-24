@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // AI_BASE_URL on a Worker: the generative work goes to that server, never to Workers AI.
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHECK_TEXTS, CHECK_VECTORS } from "../src/vectors";
 import { MemoryObject } from "../src/memory-object";
@@ -108,6 +109,20 @@ describe("an endpoint in place of Workers AI", () => {
     down = false;
     await w.run(600);
     expect(w.notes()).toHaveLength(1);
+  });
+
+  it("keeps what a server answers out of the log and the job list: it may quote the memory", async () => {
+    const w = setup("quotes.test", { INGESTION: "dreamer" });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const answer of [() => Response.json({ detail: [{ input: "the auditor in Vienna" }] }, { status: 422 }), () => new Response("the auditor in Vienna")]) {
+      vi.stubGlobal("fetch", async () => answer());
+      await w.say();
+      await w.run(60);
+    }
+    const jobs = JSON.stringify(w.db.prepare("SELECT last_error FROM jobs").all());
+    expect(jobs).toContain("big: ");
+    expect(logged).toHaveBeenCalled();
+    expect(jobs + inspect(logged.mock.calls, { depth: 9 })).not.toContain("Vienna");
   });
 
   it("makes the vectors too when it has bge-m3, compared before the first use; another model is refused", async () => {

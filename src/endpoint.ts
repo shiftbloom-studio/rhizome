@@ -11,6 +11,8 @@ import { type DreamersMode, dreamersMode } from "./thoughts";
 import { CHECK_TEXTS, checkable, offCheck } from "./vectors";
 
 const TIMEOUT_MS = 180_000;
+/** A search does not wait longer for its vector: it goes on with the words, as it does when the call fails. */
+const SEARCH_MS = 5_000;
 
 export interface EndpointSettings {
   baseUrl: string;
@@ -41,7 +43,8 @@ export class Endpoint {
     apiKey: string | undefined,
     private readonly workersAi: Ai,
   ) {
-    this.client = new AiClient({ provider: "openai", baseUrl: settings.baseUrl, apiKey, timeoutMs: TIMEOUT_MS });
+    // A redirect is an error like any other: it would send the memory to a host nobody chose, and the privacy page names only this one.
+    this.client = new AiClient({ provider: "openai", baseUrl: settings.baseUrl, apiKey, timeoutMs: TIMEOUT_MS }, (url, init) => fetch(url, { ...init, redirect: "manual" }));
   }
 
   /** True for a call this server answers. The rest (reranking, and vectors without AI_EMBEDDING_MODEL) is for Workers AI. */
@@ -49,7 +52,22 @@ export class Endpoint {
     return input.messages !== undefined || (input.text !== undefined && this.settings.embeddingModel !== "");
   }
 
-  async run(model: string, input: Input): Promise<unknown> {
+  /** For the vector of a search query: an error after SEARCH_MS. A comparison under way goes on for the next search. */
+  readonly forSearch = {
+    run: async (model: string, input: Input): Promise<unknown> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${this.settings.embeddingModel}: no vector within ${SEARCH_MS / 1000} seconds`)), SEARCH_MS);
+      });
+      try {
+        return await Promise.race([this.run(model, input, SEARCH_MS), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+
+  async run(model: string, input: Input, timeoutMs?: number): Promise<unknown> {
     if (!this.takes(input)) return runAi(this.workersAi, model, input);
     if (input.messages) {
       if (!model) throw new Error("AI_BASE_URL is set, but AI_MODEL is not");
@@ -62,7 +80,7 @@ export class Endpoint {
       compared.delete(key);
       throw err;
     });
-    return this.client.run(this.settings.embeddingModel, input);
+    return this.client.run(this.settings.embeddingModel, input, timeoutMs);
   }
 
   /** The index holds vectors of one model. Another one's among them would make search silently wrong. */

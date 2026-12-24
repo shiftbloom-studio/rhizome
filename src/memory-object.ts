@@ -1392,7 +1392,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async callAi<T>(lane: AiLane, model: string, input: AiInput & Record<string, unknown>): Promise<T> {
     // An endpoint of the operator's choice (src/endpoint.ts) is not Workers AI: nothing is counted or refused.
-    if (this.endpoint?.takes(input)) return runAi<T>(this.env.AI, model, input);
+    if (this.endpoint?.takes(input)) return runAi<T>((lane === "search" ? this.endpoint.forSearch : this.endpoint) as unknown as Ai, model, input);
     // INGESTION=dreamer: whatever path led here, no model of the instance touches what comes in.
     const cls = classOfPrompt(String(input.messages?.[0]?.content ?? ""));
     const incoming = INGESTION_JOBS.includes(this.run?.kind ?? "") || (cls !== null && (INGESTION_CLASSES.includes(cls) || cls === "entities"));
@@ -5202,27 +5202,34 @@ export class MemoryObject extends DurableObject<Env> {
       this.atoms.unembeddedTexts(by);
   }
 
-  private writtenBy(client: Client, since: number): WrittenBy {
+  /**
+   * What a connection wrote, as far as one conversation of it may see: the projects outside every wall and those
+   * behind the wall of `savedIn`, where that conversation was saved. The rest waits for a dreamer.
+   */
+  private writtenBy(client: Client, since: number, savedIn?: string): WrittenBy {
+    const walls = this.walls();
+    const own = savedIn === undefined ? null : wallOf(savedIn, walls);
+    const open = (s: string) => [null, own].includes(wallOf(s, walls));
     const scopes = this.sql.exec("SELECT DISTINCT scope FROM items WHERE client_id = ?1 AND created_at >= ?2 UNION SELECT DISTINCT scope FROM atoms WHERE client_id = ?1 AND recorded_at >= ?2", client.id, since).toArray();
-    return { client: client.id, since, scopes: scopes.map((r) => String(r.scope)).filter((s) => can(client, "read", s)) };
+    return { client: client.id, since, scopes: scopes.map((r) => String(r.scope)).filter((s) => can(client, "read", s) && open(s)) };
   }
 
   /**
-   * A ticket for the agent that just handed in its conversation: with it, a script in the agent's shell
-   * embeds what this connection wrote in the last day, and nothing else. Good for an hour; only its hash is
-   * kept. Null when nothing of it waits.
+   * A ticket for the agent that just handed in its conversation, saved in `scope`: with it, a script in the
+   * agent's shell embeds what this connection wrote in the last day, and nothing else (see `writtenBy` for
+   * walls). Good for an hour; only its hash is kept. Null when nothing of it waits.
    */
-  async vectorTicket(client: Client): Promise<{ ticket: string; waiting: number } | null> {
+  async vectorTicket(client: Client, scope: string): Promise<{ ticket: string; waiting: number } | null> {
     this.userId(client);
     if (!this.takesVectors) return null;
     const now = Date.now();
     this.sweepTickets(now);
     this.sameAtomModel();
     const since = now - TICKET_REACH_MS;
-    const waiting = this.countWithoutVector(this.writtenBy(client, since));
+    const waiting = this.countWithoutVector(this.writtenBy(client, since, scope));
     if (!waiting) return null;
     const ticket = newSecret(`${TICKET_PREFIX}${client.id}_`);
-    this.setMeta(`ticket:${await sha256Hex(ticket)}`, JSON.stringify({ client: client.id, since, until: now + TICKET_MS }));
+    this.setMeta(`ticket:${await sha256Hex(ticket)}`, JSON.stringify({ client: client.id, since, scope, until: now + TICKET_MS }));
     return { ticket, waiting };
   }
 
@@ -5241,14 +5248,16 @@ export class MemoryObject extends DurableObject<Env> {
     if (!this.takesVectors) return none;
     const now = Date.now();
     let since = now - TICKET_REACH_MS;
+    let savedIn: string | undefined;
     if (ticket !== undefined) {
       this.sweepTickets(now);
       const held = this.meta(`ticket:${await sha256Hex(ticket)}`);
-      const t = held ? (JSON.parse(held) as { client: string; since: number }) : null;
+      const t = held ? (JSON.parse(held) as { client: string; since: number; scope?: string }) : null;
       if (t?.client !== client.id) return null;
       since = t.since;
+      savedIn = t.scope;
     }
-    const by = client.grants.compute === true ? null : this.writtenBy(client, since);
+    const by = client.grants.compute === true ? null : this.writtenBy(client, since, savedIn);
     this.sameAtomModel();
     const model = this.embeddingModel;
     const binds = this.vectorBinds(by);
