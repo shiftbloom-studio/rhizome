@@ -69,11 +69,11 @@ export function parseSorting(raw: Record<string, unknown>, at = ""): Sorting {
   if (!Array.isArray(list) || list.length > MAX_FACT_ENTITIES) throw new HandedError(`${at}entities must be a list of at most ${MAX_FACT_ENTITIES}`);
   const entities: Sorting["entities"] = [];
   for (const e of list) {
-    const name = typeof e === "string" ? e : isObject(e) && typeof e.name === "string" ? e.name : "";
+    const name = visible(typeof e === "string" ? e : isObject(e) && typeof e.name === "string" ? e.name : "").trim();
     const key = entityKey(name);
     if (!key || name.length > 80) throw new HandedError(`each of ${at}entities needs a name of at most 80 characters`);
     if (entities.some((x) => entityKey(x.name) === key)) continue;
-    entities.push({ name: name.trim(), type: oneOf(isObject(e) ? e.type : undefined, ENTITY_TYPES, `${at}entities type`, "concept") });
+    entities.push({ name, type: oneOf(isObject(e) ? e.type : undefined, ENTITY_TYPES, `${at}entities type`, "concept") });
   }
 
   let record: TypedRecord | null = null;

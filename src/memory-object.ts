@@ -785,6 +785,8 @@ export interface HandedIn {
   counts: Record<"new" | "update" | "contradicts" | "same", number>;
   /** Named notes that could not be used: not there, not current, or in another scope. The fact was stored as new. */
   unknown?: string[];
+  /** Facts that stay behind a wall until the person releases them. */
+  held?: number;
   /** Fields of atoms left out as not valid here. */
   ignored?: string[];
   /** Notes that are stored now, each with older ones that share its words and were not named. */
@@ -1588,6 +1590,11 @@ export class MemoryObject extends DurableObject<Env> {
   async readFacts(client: Client, id: string, facts: HandedFact[], track?: Tracked): Promise<{ scope: string; handed: HandedIn } | "read" | null> {
     this.userId(client);
     const registry = facts.length && this.atomsOn ? await loadRegistry(this.env) : null;
+    const key = this.sql.exec("SELECT r2_key FROM episodes WHERE id = ? AND client_id = ?", id, client.id).toArray()[0]?.r2_key;
+    if (key === undefined) return null;
+    // Who spoke in it caps the trust, as when the facts come with the conversation.
+    const raw = (await (await this.env.EPISODES.get(String(key)))?.json()) as { messages?: { role: string }[] | null } | undefined;
+    const typed = raw !== undefined && (!raw.messages?.length || raw.messages.some((m) => m.role === "user"));
     let out: { scope: string; handed: HandedIn } | "read" | null = null;
     this.ctx.storage.transactionSync(() => {
       const ep = this.sql.exec("SELECT scope, t_event, model FROM episodes WHERE id = ? AND client_id = ?", id, client.id).toArray()[0];
@@ -1600,7 +1607,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("DELETE FROM jobs WHERE kind = 'extract' AND ref = ?", id);
       this.sql.exec("DELETE FROM meta WHERE key = ?", `extraction:${id}`);
       const scope = String(ep.scope);
-      out = { scope, handed: this.writeHanded(client, { id, scope, tEvent: Number(ep.t_event), model: ep.model === null ? null : String(ep.model), typed: true }, facts, registry, track, Date.now()) };
+      out = { scope, handed: this.writeHanded(client, { id, scope, tEvent: Number(ep.t_event), model: ep.model === null ? null : String(ep.model), typed }, facts, registry, track, Date.now()) };
     });
     await this.kick();
     return out;
@@ -1628,8 +1635,11 @@ export class MemoryObject extends DurableObject<Env> {
     const usual = ep.scope.startsWith("project:") || !can(client, "write", "profile") ? ep.scope : "profile";
     facts.forEach((f, n) => {
       const target = f.scope ?? usual;
-      const heldFor = heldTarget(ep.scope, target, walls);
-      const scope = heldFor ? ep.scope : target;
+      // Walls rule 3, as for remember: what the conversation was given from behind a wall by now, also after it
+      // was saved, keeps its facts inside that wall. So does the wall it was saved in.
+      const inside = track ? this.writeInside(client, track, target, now) : null;
+      const heldFor = inside ? target : heldTarget(ep.scope, target, walls);
+      const scope = inside ?? (heldFor ? ep.scope : target);
       if (plans.some((p) => p.fact.scope === scope && sameText(p.fact.statement, f.content))) return;
       const named = f.older === null ? null : this.relatable(client, f.older, scope);
       if (f.older !== null && !named) unknown.push(f.older);
@@ -1675,7 +1685,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.queueRecords(1_000);
     this.audit(client, facts.length ? "extract" : "extract.none", { episodeId: ep.id, ...(facts.length ? { by: "agent", ...(ep.model ? { model: ep.model } : {}), ...counts, entities: seen.size } : {}) });
     const close = this.closeNotes(client, written, track, now);
-    return { counts, ...(unknown.length ? { unknown } : {}), ...(ignored.size ? { ignored: [...ignored] } : {}), ...(close.length ? { close } : {}) };
+    const held = noted.filter(({ n, known }) => !known && plans.find((p) => p.n === n)!.fact.heldFor).length;
+    return { counts, ...(held ? { held } : {}), ...(unknown.length ? { unknown } : {}), ...(ignored.size ? { ignored: [...ignored] } : {}), ...(close.length ? { close } : {}) };
   }
 
   /**
@@ -1756,7 +1767,11 @@ export class MemoryObject extends DurableObject<Env> {
       : undefined;
     if (twice) {
       const id = String(twice.id);
-      const sorted = this.ctx.storage.transactionSync(() => this.sortNote(client, id, input.sorting!, input.model, now));
+      const registry = this.atomsOn ? await loadRegistry(this.env) : null;
+      const sorted = this.ctx.storage.transactionSync(() => {
+        this.raiseTrust(client, id, { ...input, content }, registry, now);
+        return this.sortNote(client, id, input.sorting!, input.model, now);
+      });
       await this.kick();
       return { id, ...where, ...sorted };
     }
@@ -1795,6 +1810,16 @@ export class MemoryObject extends DurableObject<Env> {
     return { id, ...where, ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}), ...sorted, ...(close.length ? { close } : {}) };
   }
 
+  /** A second call with the same words can bring the person's word for them: the note and its atom rise to that trust, and never fall. */
+  private raiseTrust(client: Client, id: string, input: NoteInput, registry: LoadedRegistry | null, now: number): void {
+    const note = this.sql.exec("SELECT trust, note_kind, t_event FROM items WHERE id = ?", id).toArray()[0];
+    const trust = input.trust ?? "agent_inference";
+    if (!note || (TRUST_RANK[trust] ?? 0) <= (TRUST_RANK[String(note.trust)] ?? 0)) return;
+    this.sql.exec("UPDATE items SET trust = ?, updated_at = ? WHERE id = ?", trust, now, id);
+    this.rescore(id, now);
+    if (registry) this.noteAtom(client, id, { ...input, kind: String(note.note_kind) as NoteKind, tEvent: Number(note.t_event) }, registry, now);
+  }
+
   /** Files a note as the agent that wrote it says, and does to the older note it names what the trust ladder allows. Inside the caller's transaction. */
   private sortNote(client: Client, id: string, s: Sorting, model: string | undefined, now: number): { relation?: Relation; unknown?: string } {
     const note = this.sql.exec("SELECT scope, content, trust, t_event FROM items WHERE id = ?", id).toArray()[0]!;
@@ -1810,8 +1835,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!target || target.id === id || (s.relation === "same" && similarity < WORDS_ENOUGH)) return { unknown: s.older };
     const { relation, earlier } = this.ladder(s.relation, String(note.trust), Number(note.t_event), target);
     if (relation === "same") this.merge(target.id, id, now);
-    else if (earlier) this.supersede(id, target.id, now);
-    else if (relation === "update") this.supersede(target.id, id, now);
+    else if (relation === "update") earlier ? this.supersede(id, target.id, now) : this.supersede(target.id, id, now);
     else {
       this.sql.exec("UPDATE items SET status = 'disputed', updated_at = ? WHERE id = ?", now, id);
       this.link(id, target.id, "contradicts", similarity, now);
