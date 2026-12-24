@@ -59,7 +59,6 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
-- The exam for dreamers no longer turns down a model that names an expense by what it was for ("80 euros for the cat's yearly check-up") and leaves out the vet. Such a model passed everything else and was still given no conversations to read. Every dreamer sits the exam once more after the update.
 - Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.
 - Forgetting a conversation also deletes notes from it that dreaming had merged into another note. When the kept note is the one that goes, the notes merged into it stand for themselves again. An earlier wording of a note that stays goes too when only the forgotten conversation had said it, with the summaries and journal reasons written from it. Names on the map are read again right away.
 - The dream journal says why a change can no longer be taken back.
@@ -78,6 +77,7 @@ All notable changes to this project are listed here.
 - The nightly reflection and the import of notes no longer run out of time in a large project. From about 4,000 notes in one project on, a night after many changes could need more than the 30 seconds of CPU Cloudflare gives it, and was then cut off and started over. It reads the notes of a project once now, not once per changed note.
 - A background job that is cut off in the middle counts as a failed try. Until now it came first again each time and kept the jobs behind it waiting.
 - Standing orders follow walls like notes do: an order of a walled project still stops a call, and only a conversation that may read the project is told its words. `standing_orders` and `check_tool_call` take `conversation`. A key limited to some projects gets the counts of those from `/v1/memory/stats`.
+- The exam for dreamers no longer turns down a model that names an expense by what it was for ("80 euros for the cat's yearly check-up") and leaves out the vet. Such a model passed everything else and was still given no conversations to read. Every dreamer sits the exam once more after the update.
 
 ## 2.0.0 - 2026-12-17
 
