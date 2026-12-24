@@ -99,24 +99,23 @@ Studio, a hosted provider) instead of Workers AI. Set as build variables:
 
 To switch it on:
 
-1. Set `AI_BASE_URL` and `AI_MODEL` as build variables (Workers Builds: Settings > Build >
+1. If the server wants a key, store it as a secret: `npx wrangler secret put AI_API_KEY`.
+2. Set `AI_BASE_URL` and `AI_MODEL` as build variables (Workers Builds: Settings > Build >
    Variables) or in `.env.deploy`.
-2. If the server wants a key, store it as a secret: `npx wrangler secret put AI_API_KEY`.
-3. Set `DREAMERS=on` to have a dreamer first and the endpoint after it. With `DREAMERS=only`
-   the endpoint stays unused, so change that value. Without a dreamer, leave it empty.
-4. Deploy.
+3. Deploy.
 
-`DREAMER_PATIENCE_HOURS` says how long a dreamer has before the endpoint takes over
-(default 24, `0`: at once). To switch it off, empty `AI_BASE_URL`, `AI_MODEL` and
-`AI_EMBEDDING_MODEL` and deploy again. Background work then goes to Workers AI unless
-`DREAMERS=only` is set.
+Nothing else has to change: `DREAMERS` and `INGESTION` can stay as they are. To switch it
+off, empty the variables and deploy again. Then `DREAMERS` holds as it is set: `only` keeps
+background work waiting for a dreamer, `on` or `off` lets Workers AI do it.
 
 What it does:
 
 - Every chat call then goes there, and never back to Workers AI. When the server fails, a job is
   tried again for about 44 hours, and after that the explorer counts it as failed.
-- `DREAMERS=on`: a dreamer comes first, and the endpoint does what waited longer than
-  `DREAMER_PATIENCE_HOURS`. `off`: the endpoint does everything. `only`: it is never asked.
+- It works beside a dreamer. For a person with a dreamer that can do the work, the dreamer
+  comes first, and the endpoint does what waited longer than `DREAMER_PATIENCE_HOURS` (with
+  an endpoint the default is 1, `0` means at once). Without a dreamer the endpoint does
+  everything. `DREAMERS=only` keeps work from Workers AI, not from the endpoint.
 - With `INGESTION=dreamer` the endpoint counts as outside, like a dreamer: it reads what no
   agent or dreamer has read. An agent has 15 minutes to hand in the facts of a conversation
   first. Vectors still come from agents and dreamers, unless `AI_EMBEDDING_MODEL` is set.

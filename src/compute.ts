@@ -7,7 +7,7 @@
 
 import { Hono, type Context } from "hono";
 import { authenticate, SuspendedError, TICKET_PREFIX, ticketClient } from "./auth";
-import { endpointSettings } from "./endpoint";
+import { dreamersBeside, endpointSettings } from "./endpoint";
 import { DEFAULT_EMBEDDING_MODEL, type Env } from "./env";
 import type { Client } from "./scopes";
 import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_HOLD_SECONDS, MAX_RESULT_BYTES, MAX_WANT, OTHER_KEY, PROTOCOL, dreamersMode, ingestionByDreamer, parseExchange } from "./thoughts";
@@ -62,7 +62,7 @@ compute.get("/info", (c) =>
     {
       protocol: PROTOCOL,
       name: "rhizome",
-      dreamers: dreamersMode(c.env),
+      dreamers: dreamersBeside(c.env),
       auth: { oauth: { scope: COMPUTE_SCOPE, authorization_server: new URL(c.req.url).origin }, key: true },
       limits: { max_want: MAX_WANT, lease_seconds: LEASE_SECONDS, max_hold_seconds: MAX_HOLD_SECONDS, max_result_bytes: MAX_RESULT_BYTES },
     },

@@ -7,6 +7,7 @@
 
 import { AiClient } from "./ai-client";
 import { type Env, runAi } from "./env";
+import { type DreamersMode, dreamersMode } from "./thoughts";
 import { CHECK_TEXTS, checkable, offCheck } from "./vectors";
 
 const TIMEOUT_MS = 180_000;
@@ -72,13 +73,27 @@ export class Endpoint {
   }
 }
 
-/** The environment as the memory sees it: the endpoint in the place of Workers AI, and its model for all generative work. */
+/** How long a dreamer is waited for when an endpoint is there to go on. Without one it is 24 (src/thoughts.ts). */
+const PATIENCE_HOURS = "1";
+
+/** DREAMERS as it holds beside an endpoint: "only" keeps work from Workers AI, and the endpoint is not Workers AI. */
+export function dreamersBeside(env: Env): DreamersMode {
+  const mode = dreamersMode(env);
+  return mode === "only" && endpointSettings(env) ? "on" : mode;
+}
+
+/**
+ * The environment as the memory sees it: the endpoint in the place of Workers AI, and its model for all
+ * generative work. Setting the endpoint is enough: it works beside a dreamer whatever DREAMERS says.
+ */
 export function withEndpoint(env: Env): Env {
   const settings = endpointSettings(env);
   if (!settings) return env;
   const { model } = settings;
   return {
     ...env,
+    DREAMERS: dreamersBeside(env),
+    DREAMER_PATIENCE_HOURS: env.DREAMER_PATIENCE_HOURS || PATIENCE_HOURS,
     AI: new Endpoint(settings, env.AI_API_KEY, env.AI) as unknown as Ai,
     EXTRACTION_MODEL: env.EXTRACTION_MODEL || model,
     REFLECTION_MODEL: env.REFLECTION_MODEL || model,

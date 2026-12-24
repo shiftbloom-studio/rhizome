@@ -27,8 +27,9 @@ export interface Env {
   AI_DAILY_NEURONS?: string;
   /**
    * An OpenAI-compatible server (base URL with /v1) for the generative work, on a Worker (src/endpoint.ts).
-   * Workers AI then gets no chat call, also not when the server fails. DREAMERS decides whether a dreamer
-   * comes first; with "only" the server is never asked. Not counted in AI_DAILY_NEURONS. Default: none.
+   * Workers AI then gets no chat call, also not when the server fails. It works beside a dreamer, which
+   * comes first for DREAMER_PATIENCE_HOURS (then 1 by default), also with DREAMERS=only. Not counted in
+   * AI_DAILY_NEURONS. Default: none.
    * On Node these variables name the server for every call (see .env.example).
    */
   AI_BASE_URL?: string;

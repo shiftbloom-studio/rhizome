@@ -5,6 +5,7 @@ import { CHECK_TEXTS, CHECK_VECTORS } from "../src/vectors";
 import { MemoryObject } from "../src/memory-object";
 import { LocalD1 } from "../src/node/d1";
 import type { Client } from "../src/scopes";
+import { examined } from "./support/dreamers";
 import { fakeEnv, fakeState } from "./support/fake-do";
 
 const grants = { read: ["profile"], write: ["profile"] };
@@ -38,15 +39,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(host: string, env: Record<string, string>) {
-  const { state, db } = fakeState();
+function setup(host: string, env: Record<string, unknown>, fakes = fakeState()) {
+  const { state, db } = fakes;
   const fake = fakeEnv(() => "{}");
   const d1 = new LocalD1(":memory:");
   d1.migrate("migrations");
   const vars = Object.assign(fake.env, { CONTROL_DB: d1, AI_DAILY_NEURONS: "8000", AI_BASE_URL: `https://${host}/v1`, AI_API_KEY: "k", AI_MODEL: "big", ...env });
   const mo = new MemoryObject(state as never, vars as never);
   return {
-    mo, calls: fake.calls,
+    mo, db, fakes, vars, calls: fake.calls,
     say: () => mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "the quarterly report waits for the auditor in Vienna" }] }),
     run: async (minutes: number) => {
       for (let i = 0; i < 6; i++) {
@@ -71,12 +72,28 @@ describe("an endpoint in place of Workers AI", () => {
     expect(w.calls).toEqual([]);
   });
 
-  it("DREAMERS=only: the endpoint is not asked either", async () => {
+  it("works beside a dreamer, which has an hour to come first, also with DREAMERS=only", async () => {
     const w = setup("only.test", { DREAMERS: "only", INGESTION: "dreamer" });
+    examined(w.db);
     await w.say();
-    await w.run(3 * 24 * 60);
+    await w.run(50);
     expect(asked).toEqual([]);
+    await w.run(20);
+    expect(w.notes()).toEqual([{ content: "The auditor sits in Vienna.", model: "big" }]);
     expect(w.calls).toEqual([]);
+  });
+
+  it("takes over what waited for a dreamer before the endpoint was set", async () => {
+    const only = { DREAMERS: "only", INGESTION: "dreamer" };
+    const before = setup("later.test", { ...only, AI_BASE_URL: "", AI_MODEL: "" });
+    examined(before.db);
+    await before.say();
+    await before.run(3 * 24 * 60);
+    expect(before.notes()).toEqual([]);
+    const after = setup("later.test", { ...only, EPISODES: before.vars.EPISODES }, before.fakes);
+    await after.run(5);
+    expect(after.notes()).toHaveLength(1);
+    expect([...before.calls, ...after.calls]).toEqual([]);
   });
 
   it("a server that fails: the conversation waits, and Workers AI does not step in", async () => {
