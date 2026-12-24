@@ -61,6 +61,8 @@ it("takes the vectors of what an agent wrote with the ticket of its save, and of
   const saved = await w.tool(mine, "save_conversation", conversation);
   const ticket = /rzv_[0-9a-z]+_[0-9a-z]{32}/.exec(saved.content[0]!.text)![0];
   expect(saved.content[0]!.text).toContain(`${HOST}/v1/compute/embed.mjs`);
+  // Clients that show the model only the structured result get the command too.
+  expect(saved.structuredContent.vectors_ask).toContain(ticket);
 
   const asked = await w.vectors(ticket);
   expect(asked.checks).toEqual(CHECK_TEXTS);

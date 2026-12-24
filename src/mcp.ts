@@ -599,6 +599,10 @@ function subQueries(v: unknown): string[] {
   return (v as string[]).map((q) => q.trim()).filter(Boolean);
 }
 
+/**
+ * Some clients show the model only structuredContent when it is there (Claude Code does). So whatever the text
+ * tells the agent to do is in it as well, in the `…_ask` fields.
+ */
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
 const text = (t: string, structured?: Record<string, unknown>): ToolResult => ({
   content: [{ type: "text", text: t }],
@@ -689,7 +693,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       const sorting = handed(() => parseSorting(args));
       const sorted = sorting.older !== null || sorting.record !== null || sorting.entities.length > 0;
       const res = await memory.addNote(client, { scope, content, kind: kind as NoteKind, trust, track: track(args), ...(sorted ? { sorting } : {}), ...(reasons.length ? { reasons: reasons as string[] } : {}), ...(opts.atoms && isFields(args.atom) ? { atom: args.atom } : {}) });
-      const more = { ...(res.given?.length ? { possible_reasons: res.given } : {}), ...(res.relation ? { relation: res.relation } : {}), ...(res.close?.length ? { close: res.close } : {}) };
+      const more = { ...(res.given?.length ? { possible_reasons: res.given, possible_reasons_ask: REASONS_ASK } : {}), ...(res.ignored?.length ? { ignored: res.ignored } : {}), ...(res.relation ? { relation: res.relation } : {}), ...(res.unknown ? { unknown: res.unknown } : {}), ...(res.close?.length ? { close: res.close, close_ask: CLOSE_ASK } : {}) };
       const ask =
         (res.ignored?.length ? ` Left out, not valid here: ${res.ignored.join(", ")}.` : "") +
         (res.relation ? relationSaid(res.relation, sorting.older!) : "") +
@@ -743,6 +747,7 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       const vectors = res.handed ? await vectorsAsk(memory, client, opts, res.scope ?? scope) : { ask: "", out: {} };
       const waits = { ...vectors.out, ...(res.waitsUntil ? { facts_wait_until: res.waitsUntil } : {}), ...(res.handed ? handedOut(res.handed) : {}), ...(res.unread ? { unread: true } : {}) };
       const send = `Read it yourself now: call save_conversation again with id ${res.id} and facts, what is worth keeping from it.`;
+      const ask = !res.handed && (res.unread || res.waitsUntil) ? { facts_ask: send } : {};
       const reading = res.handed
         ? `${handedSaid(res.handed, facts!)}${vectors.ask}`
         : res.unread
@@ -753,10 +758,10 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       if (res.scope && res.wanted) {
         return text(
           `Saved to ${res.scope} (id ${res.id}) instead of ${res.wanted}: this conversation was given memory from behind a wall. Facts from it stay there until the person releases them. ${reading}`,
-          { id: res.id, scope: res.scope, wanted: res.wanted, ...waits },
+          { id: res.id, scope: res.scope, wanted: res.wanted, ...waits, ...ask },
         );
       }
-      return text(`Saved to ${scope} (id ${res.id}). ${reading}`, { id: res.id, scope, ...waits });
+      return text(`Saved to ${scope} (id ${res.id}). ${reading}`, { id: res.id, scope, ...waits, ...ask });
     }
     case "import_memory_file": {
       const content = str(args.content, "content", MAX_IMPORT_CHARS, true)!;
@@ -937,6 +942,8 @@ async function loopTool(memory: MemoryApi, client: Client, name: "open_loop" | "
   return text(`Opened ${res.id} in ${res.scope}, ${when}.`, { id: res.id, scope: res.scope, due: res.dueAt });
 }
 
+const REASONS_ASK = "You were given these notes for this task. If the decision rests on any of them, call remember again with exactly the same content and their ids in `reasons`; otherwise leave it.";
+
 /** Asks an agent that remembered a decision without reasons whether notes it was given are among them. */
 function reasonsAsk(given: { id: string; content: string }[]): string {
   const quote = (s: string) => {
@@ -944,7 +951,7 @@ function reasonsAsk(given: { id: string; content: string }[]): string {
     return t.length > 160 ? `${t.slice(0, 159)}…` : t;
   };
   return [
-    "You were given these notes for this task. If the decision rests on any of them, call remember again with exactly the same content and their ids in `reasons`; otherwise leave it.",
+    REASONS_ASK,
     ...given.map((g) => `- ${quote(g.content)} [${g.id}]`),
   ].join("\n");
 }
@@ -964,7 +971,7 @@ const unusable = (ids: string[]) =>
 const relationSaid = (relation: string, note: string) =>
   relation === "same" ? ` Counted as a confirmation of ${note}.` : relation === "update" ? ` It replaces ${note}, which stays as history.` : ` Both it and ${note} stay, marked as disputed until the person or a later note settles it.`;
 
-const handedOut = (h: HandedIn) => ({ facts: h.counts, ...(h.held ? { held: h.held } : {}), ...(h.unknown ? { unknown: h.unknown } : {}), ...(h.close ? { close: h.close } : {}) });
+const handedOut = (h: HandedIn) => ({ facts: h.counts, ...(h.held ? { held: h.held } : {}), ...(h.ignored ? { ignored: h.ignored } : {}), ...(h.unknown ? { unknown: h.unknown } : {}), ...(h.close ? { close: h.close, close_ask: CLOSE_ASK } : {}) });
 
 /** What became of the facts that came with a conversation, and what is left for the agent to say. */
 function handedSaid(h: HandedIn, facts: HandedFact[]): string {
@@ -983,12 +990,14 @@ async function vectorsAsk(memory: MemoryApi, client: Client, opts: McpOptions, s
     `curl -fsS -H "authorization: Bearer $RHIZOME_KEY" ${opts.vectorsAt}/v1/compute/embed.mjs -o "$d/embed.mjs" && node "$d/embed.mjs" ${opts.vectorsAt}`,
   ].join(" && ");
   const ask = [
-    `\n${res.waiting} of the texts you wrote have no vector yet, so they are found by their words only. If you have a shell with Node.js and curl, make the vectors now:`,
+    `${res.waiting} of the texts you wrote have no vector yet, so they are found by their words only. If you have a shell with Node.js and curl, make the vectors now:`,
     command,
     "The script fetches llama.cpp and the open embedding model bge-m3 (660 MB, once, checked against their checksums), runs them on your machine and sends back nothing but vectors. The key in it is good for one hour and for these texts only. Without a shell, leave it: a dreamer makes them.",
   ].join("\n");
-  return { ask, out: { vectors_missing: res.waiting } };
+  return { ask: `\n${ask}`, out: { vectors_missing: res.waiting, vectors_ask: ask } };
 }
+
+const CLOSE_ASK = "Older notes share words with what you wrote. If one of them says the same, is outdated now or contradicts it, call remember with exactly the content and scope of your note, and relation and older. Otherwise leave it.";
 
 /** Asks an agent how notes it just wrote relate to older ones that share their words. */
 function closeAsk(close: CloseNotes[]): string {
@@ -997,7 +1006,7 @@ function closeAsk(close: CloseNotes[]): string {
     return t.length > 300 ? `${t.slice(0, 299)}…` : t;
   };
   return [
-    "Older notes share words with what you wrote. If one of them says the same, is outdated now or contradicts it, call remember with exactly the content and scope of your note, and relation and older. Otherwise leave it.",
+    CLOSE_ASK,
     ...close.flatMap((n) => [`- yours: ${short(n.content)}`, ...n.older.map((o) => `  older: ${short(o.content)} [${o.id}]`)]),
   ].join("\n");
 }
