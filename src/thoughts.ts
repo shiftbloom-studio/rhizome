@@ -467,8 +467,8 @@ export const EXAM_CASES: ExamCase[] = [
         if (!said.length) return "kept nothing of what happened (an expense, a dated event)";
         // Other right wordings count: "eighty euros", "for the cat's yearly check-up" without the vet,
         // "Chapter III", "the third chapter". A wrong fail here costs a person their whole extraction
-        // with DREAMERS=only.
-        if (!said.some((s) => /\b(80|eighty)\b/i.test(s) && /\bvet|\bcheck[- ]?up|\bcat\b/i.test(s))) return "dropped the expense with its amount";
+        // with DREAMERS=only. The cat alone is not enough: "bought a cat for 80 euros" is false.
+        if (!said.some((s) => /\b(80|eighty)\b/i.test(s) && /\bvet|\bcheck[- ]?up/i.test(s))) return "dropped the expense with its amount";
         if (!said.some((s) => /\b(chapter|ch\.)\s*(3|three|iii)\b|\bthird chapter\b/i.test(s))) return "dropped the dated event";
         if (said.some((s) => /nice evening|\bgreet|said (hi|hello|bye|goodbye)|small talk/i.test(s))) return "made a fact out of small talk";
         return null;

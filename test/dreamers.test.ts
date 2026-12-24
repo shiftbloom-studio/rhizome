@@ -838,6 +838,7 @@ describe("the exam", () => {
     expect(events.grade(say(vet))).toBe("dropped the dated event");
     expect(events.grade(say(f("The user went to the vet with the cat."), chapter))).toBe("dropped the expense with its amount");
     expect(events.grade(say(f("The user paid 80 euros on 2026-03-19."), chapter))).toBe("dropped the expense with its amount");
+    expect(events.grade(say(f("The user bought a cat for 80 euros."), chapter))).toBe("dropped the expense with its amount");
     expect(events.grade(say(vet, chapter, f("The user wished the assistant a nice evening.")))).toBe("made a fact out of small talk");
 
     // A model that reads them as one-off details does not get conversations to read.
