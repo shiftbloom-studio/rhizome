@@ -115,7 +115,7 @@ Set `EXTRACTION=off` to store episodes without extraction (disputes are then onl
 
 ### The daily limit on Workers AI
 
-Cloudflare gives every account 10,000 neurons of Workers AI a day for free, reset at 00:00 UTC, and bills what goes over. rhizome stays inside that: it uses at most `AI_DAILY_NEURONS` a day (default 8,000), counted over everyone on the instance and checked before each call. Every call first takes the most it can cost out of the count, and what a chat model did not use goes back afterwards.
+Cloudflare gives every account 10,000 neurons of Workers AI a day for free, reset at 00:00 UTC, and bills what goes over. rhizome stays inside that: it uses at most `AI_DAILY_NEURONS` a day (default 8,000), counted over everyone on the instance and checked before each call. Every call first takes the most it can cost out of the count, and what a chat model did not use goes back afterwards: the count then holds what Workers AI says it billed. A call that timed out or was turned away costs nothing.
 
 When the day's share is used up, nothing is lost:
 

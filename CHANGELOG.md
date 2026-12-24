@@ -59,6 +59,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- The daily limit on Workers AI (`AI_DAILY_NEURONS`) counts what Workers AI says it billed. Input it had in its cache was counted at the full rate, and calls that timed out as if they had been answered, so the day ended early. Once a conversation finds the volume used up, the ones behind it wait without paying for an embedding first.
 - Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.
 - Forgetting a conversation also deletes notes from it that dreaming had merged into another note. When the kept note is the one that goes, the notes merged into it stand for themselves again. An earlier wording of a note that stays goes too when only the forgotten conversation had said it, with the summaries and journal reasons written from it. Names on the map are read again right away.
 - The dream journal says why a change can no longer be taken back.
