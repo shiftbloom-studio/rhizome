@@ -45,6 +45,24 @@ export async function authenticate(env: Env, key: string, ctx?: { waitUntil(p: P
   return { id: row.id, userId: row.user_id, name: row.name, agent: row.agent, provider: row.provider, grants: parseGrants(row.grants), ...(row.label && row.label !== "oauth" ? { label: row.label } : {}) };
 }
 
+/**
+ * The client an embedding ticket names (MemoryObject.vectorTicket): "rzv_<client>_<secret>". Whether the
+ * ticket is good is for the memory to say, which keeps only its hash.
+ */
+export const TICKET_PREFIX = "rzv_";
+export async function ticketClient(env: Env, ticket: string): Promise<Client | null> {
+  const id = /^rzv_([0-9a-z]{1,64})_[0-9a-z]{32}$/.exec(ticket)?.[1];
+  if (!id) return null;
+  const row = await env.CONTROL_DB.prepare(
+    "SELECT c.id, c.user_id, c.name, c.agent, c.provider, c.grants, u.suspended_at FROM clients c JOIN users u ON u.id = c.user_id WHERE c.id = ? AND c.revoked_at IS NULL",
+  )
+    .bind(id)
+    .first<{ id: string; user_id: string; name: string; agent: string; provider: string; grants: string; suspended_at: number | null }>();
+  if (!row) return null;
+  if (row.suspended_at) throw new SuspendedError();
+  return { id: row.id, userId: row.user_id, name: row.name, agent: row.agent, provider: row.provider, grants: parseGrants(row.grants) };
+}
+
 export function parseGrants(json: string): Grants {
   try {
     const g = JSON.parse(json) as Partial<Grants>;

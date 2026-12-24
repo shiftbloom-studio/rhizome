@@ -897,9 +897,12 @@ export class AtomStore {
   // -------------------------------------------------------------- vectors
 
   /** Atoms without vectors yet, with the two texts that get one. One that recall never tells gets none: 2 sets it aside. */
-  unembedded(limit: number): { id: string; claim: string; frame: string | null }[] {
+  unembedded(limit: number, by: WrittenBy | null = null, ids: string[] | null = null): { id: string; claim: string; frame: string | null }[] {
     this.sql.exec(`UPDATE atoms AS a SET embedded = 2 WHERE a.embedded = 0 AND NOT ${telling("a")}`);
-    return this.rows("SELECT id, claim FROM atoms WHERE embedded = 0 ORDER BY seq LIMIT ?", limit).map((a) => {
+    return this.rows(
+      `SELECT id, claim FROM atoms WHERE ${UNEMBEDDED} AND (?4 IS NULL OR id IN (SELECT value FROM json_each(?4))) ORDER BY seq LIMIT ?5`,
+      by?.client ?? null, by?.since ?? 0, JSON.stringify(by?.scopes ?? []), ids && JSON.stringify(ids), limit,
+    ).map((a) => {
       const parts = this.rows(
         `SELECT v.text FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = ? AND x.field IN ('subject', 'predicate', 'object')
          ORDER BY CASE x.field WHEN 'subject' THEN 0 WHEN 'predicate' THEN 1 ELSE 2 END`,
@@ -907,6 +910,16 @@ export class AtomStore {
       );
       return { id: String(a.id), claim: String(a.claim), frame: parts.length ? parts.map((p) => String(p.text)).join(" · ") : null };
     });
+  }
+
+  /** How many texts of atoms wait for a vector: the claim of each, and its frame when it has one. */
+  unembeddedTexts(by: WrittenBy | null): number {
+    const [row] = this.rows(
+      `SELECT COUNT(*) + COALESCE(SUM(EXISTS (SELECT 1 FROM atom_values x WHERE x.atom_id = a.id AND x.field IN ('subject', 'predicate', 'object') AND x.vocab_id IS NOT NULL)), 0) AS n
+       FROM atoms a WHERE ${UNEMBEDDED} AND ${telling("a")}`,
+      by?.client ?? null, by?.since ?? 0, JSON.stringify(by?.scopes ?? []),
+    );
+    return Number(row?.n ?? 0);
   }
 
   /** Keeps an atom's vectors, unless it was forgotten meanwhile. */
@@ -921,6 +934,16 @@ export class AtomStore {
     this.sql.exec("UPDATE atoms SET embedded = 0 WHERE embedded = 1");
     this.sql.exec("DELETE FROM atom_vectors");
   }
+}
+
+/** Condition on atoms without vectors, for one connection or, with ?1 NULL, for all. Bind ?1 client, ?2 since, ?3 scopes. */
+const UNEMBEDDED = "embedded = 0 AND (?1 IS NULL OR (client_id = ?1 AND recorded_at >= ?2 AND scope IN (SELECT value FROM json_each(?3))))";
+
+/** What one connection wrote since a point in time, in the scopes it may read. */
+export interface WrittenBy {
+  client: string;
+  since: number;
+  scopes: string[];
 }
 
 /** The side a claim takes: its valence, or for something that happened how it turned out. */

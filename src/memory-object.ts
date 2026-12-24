@@ -5,6 +5,7 @@
 
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
+import { TICKET_PREFIX } from "./auth";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, NO_ROOM_FOR_VECTORS, SEARCH_LOT, SHARE, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
@@ -29,7 +30,7 @@ import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
-import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom } from "./atom-store";
+import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom, type WrittenBy } from "./atom-store";
 import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, RUN_TARGETS, type RunResult, type Selection, SIMILAR_SHOWN, stateOf, type Target, type Why } from "./deletion";
 import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
@@ -47,7 +48,7 @@ import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Or
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, isOwner, readsEverything, readsProjects } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
-import { newId, sha256Hex } from "./ids";
+import { newId, newSecret, sha256Hex } from "./ids";
 import { type Assistant, FOREIGN_FILE, type ListedMemory, parseFolderFile } from "./importers";
 import { givenAt, logReads, pruneTouches, starts } from "./touches";
 import { visible } from "./visible";
@@ -191,6 +192,7 @@ import {
   type Extraction,
   type Relation,
 } from "./intel";
+import { EMBED_CHARS, checkable, type VectorsRequest, type VectorsResponse } from "./vectors";
 
 export type Trust = "user_explicit" | "user_confirmed" | "agent_inference" | "tool";
 export const TRUST_LEVELS: Trust[] = ["user_explicit", "user_confirmed", "agent_inference", "tool"];
@@ -848,6 +850,9 @@ export const EXPORT_PAGE_CHARS = 4_000_000;
 /** Atoms per embedding round (each has up to two texts), and rounds per run. */
 const ATOM_EMBED_BATCH = 25;
 const ATOM_EMBED_BATCHES = 20;
+/** An agent's ticket for its vectors: how long it is good, and how far back it reaches. */
+const TICKET_MS = 60 * 60_000;
+const TICKET_REACH_MS = DAY_MS;
 /** Record labels embedded per filing run. */
 const LABELS_PER_RUN = 500;
 
@@ -2002,12 +2007,7 @@ export class MemoryObject extends DurableObject<Env> {
   private async embedAtoms(): Promise<void> {
     if (this.modelsOff) return;
     const model = this.embeddingModel;
-    if (this.meta("atom_vector_model") !== model) {
-      this.ctx.storage.transactionSync(() => {
-        this.atoms.dropVectors();
-        this.setMeta("atom_vector_model", model);
-      });
-    }
+    this.sameAtomModel();
     for (let batch = 0; batch < ATOM_EMBED_BATCHES; batch++) {
       const todo = this.atoms.unembedded(ATOM_EMBED_BATCH);
       if (!todo.length) return;
@@ -2020,6 +2020,16 @@ export class MemoryObject extends DurableObject<Env> {
     }
     // More than one run's worth: this job is deleted when it returns, so another one goes on.
     if (this.atoms.unembedded(1).length) this.enqueue("embed", "atoms", 1_000);
+  }
+
+  /** Vectors of two models cannot be compared: after a change of the model all atoms get theirs again. */
+  private sameAtomModel(): void {
+    const model = this.embeddingModel;
+    if (this.meta("atom_vector_model") === model) return;
+    this.ctx.storage.transactionSync(() => {
+      this.atoms.dropVectors();
+      this.setMeta("atom_vector_model", model);
+    });
   }
 
   /**
@@ -5079,12 +5089,7 @@ export class MemoryObject extends DurableObject<Env> {
             );
             if (i.kind === "note") fresh.push(String(i.id));
           });
-          // Notes written directly by agents: merge exact repeats, link the rest. This needs only
-          // the stored embedding, so it runs before the index write: when that write fails, the
-          // retry finds the embedding in place and would not settle the note again.
-          this.settleNotes(fresh);
-          if (fresh.length) this.queueRecords(1_000);
-          this.dreamLate(fresh);
+          this.embedded(fresh);
         }
         if (items.length) {
           await this.env.VECTORS.upsert(
@@ -5121,6 +5126,164 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
+   * For notes that just got their first vector. Notes written directly by agents: merge exact repeats,
+   * link the rest. This needs only the stored embedding, so it runs before the index write: when that
+   * write fails, the retry finds the embedding in place and would not settle the note again.
+   */
+  private embedded(notes: string[]): void {
+    this.settleNotes(notes);
+    if (notes.length) this.queueRecords(1_000);
+    this.dreamLate(notes);
+  }
+
+  // ------------------------------------------------- vectors from outside (src/vectors.ts)
+
+  /** INGESTION=dreamer: the instance makes no vectors of what comes in, so it takes them. */
+  private get takesVectors(): boolean {
+    return this.ingestsByDreamer && checkable(this.embeddingModel);
+  }
+
+  /** Items without a vector of the current model, for `by` alone or for everyone. Bind ?1 model, ?2 client or NULL, ?3 since, ?4 scopes. */
+  private static readonly UNEMBEDDED = `FROM outbox o JOIN items i ON i.id = o.item_id
+    WHERE o.op = 'upsert' AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = i.id AND e.model = ?1)
+      AND (?2 IS NULL OR (i.client_id = ?2 AND i.created_at >= ?3 AND i.scope IN (SELECT value FROM json_each(?4))))`;
+
+  /** Labels without one, bound the same way: those of `by` are the ones its notes carry. */
+  private static readonly UNEMBEDDED_LABELS = `FROM (SELECT category AS label, item_id FROM records WHERE type != 'none' UNION SELECT label, item_id FROM record_tags) t
+    WHERE t.label NOT IN (SELECT label FROM record_labels WHERE model = ?1)
+      AND (?2 IS NULL OR EXISTS (SELECT 1 FROM items i WHERE i.id = t.item_id AND i.client_id = ?2 AND i.created_at >= ?3 AND i.scope IN (SELECT value FROM json_each(?4))))`;
+
+  private vectorBinds(by: WrittenBy | null): [string, string | null, number, string] {
+    return [this.embeddingModel, by?.client ?? null, by?.since ?? 0, JSON.stringify(by?.scopes ?? [])];
+  }
+
+  /** The texts of an atom, both or none: they are stored together. */
+  private atomTexts(a: { id: string; claim: string; frame: string | null }): { id: string; text: string }[] {
+    const sum = fnv1a(`${a.claim}\n${a.frame ?? ""}`);
+    return [{ id: `a:${a.id}:${sum}:c`, text: a.claim }, ...(a.frame === null ? [] : [{ id: `a:${a.id}:${sum}:f`, text: a.frame }])];
+  }
+
+  /** The next texts that need a vector, at most `limit`: what was written since first, then labels, then atoms. */
+  private textsWithoutVector(limit: number, by: WrittenBy | null): { id: string; text: string }[] {
+    if (limit <= 0) return [];
+    const binds = this.vectorBinds(by);
+    const out = this.sql
+      .exec(
+        `SELECT i.id, i.content ${MemoryObject.UNEMBEDDED} GROUP BY i.id
+         ORDER BY MIN(CASE o.created_at WHEN 0 THEN 2 WHEN ${OUTBOX_IMPORT} THEN 1 ELSE 0 END), MIN(o.seq) LIMIT ?5`,
+        ...binds, limit,
+      )
+      .toArray()
+      .map((r) => ({ id: `i:${r.id}:${fnv1a(String(r.content))}`, text: String(r.content) }));
+    if (out.length < limit) {
+      for (const r of this.sql.exec(`SELECT DISTINCT t.label ${MemoryObject.UNEMBEDDED_LABELS} ORDER BY t.label LIMIT ?5`, ...binds, limit - out.length).toArray()) {
+        out.push({ id: `l:${r.label}`, text: String(r.label) });
+      }
+    }
+    for (const a of out.length < limit ? this.atoms.unembedded(limit - out.length, by) : []) {
+      const texts = this.atomTexts(a);
+      if (out.length + texts.length > limit) break;
+      out.push(...texts);
+    }
+    return out.map((t) => ({ id: t.id, text: t.text.slice(0, EMBED_CHARS) }));
+  }
+
+  /** How many texts wait for a vector. */
+  private countWithoutVector(by: WrittenBy | null): number {
+    const n = (sql: string, ...binds: SqlStorageValue[]) => Number(this.sql.exec(sql, ...binds).toArray()[0]?.n ?? 0);
+    const binds = this.vectorBinds(by);
+    return n(`SELECT COUNT(DISTINCT i.id) AS n ${MemoryObject.UNEMBEDDED}`, ...binds) + n(`SELECT COUNT(DISTINCT t.label) AS n ${MemoryObject.UNEMBEDDED_LABELS}`, ...binds) +
+      this.atoms.unembeddedTexts(by);
+  }
+
+  private writtenBy(client: Client, since: number): WrittenBy {
+    const scopes = this.sql.exec("SELECT DISTINCT scope FROM items WHERE client_id = ?1 AND created_at >= ?2 UNION SELECT DISTINCT scope FROM atoms WHERE client_id = ?1 AND recorded_at >= ?2", client.id, since).toArray();
+    return { client: client.id, since, scopes: scopes.map((r) => String(r.scope)).filter((s) => can(client, "read", s)) };
+  }
+
+  /**
+   * A ticket for the agent that just handed in its conversation: with it, a script in the agent's shell
+   * embeds what this connection wrote in the last day, and nothing else. Good for an hour; only its hash is
+   * kept. Null when nothing of it waits.
+   */
+  async vectorTicket(client: Client): Promise<{ ticket: string; waiting: number } | null> {
+    this.userId(client);
+    if (!this.takesVectors) return null;
+    const now = Date.now();
+    this.sweepTickets(now);
+    this.sameAtomModel();
+    const since = now - TICKET_REACH_MS;
+    const waiting = this.countWithoutVector(this.writtenBy(client, since));
+    if (!waiting) return null;
+    const ticket = newSecret(`${TICKET_PREFIX}${client.id}_`);
+    this.setMeta(`ticket:${await sha256Hex(ticket)}`, JSON.stringify({ client: client.id, since, until: now + TICKET_MS }));
+    return { ticket, waiting };
+  }
+
+  private sweepTickets(now: number): void {
+    this.sql.exec("DELETE FROM meta WHERE key LIKE 'ticket:%' AND json_extract(value, '$.until') <= ?", now);
+  }
+
+  /**
+   * Takes vectors and hands out the next texts. A dreamer's key is for every text; an agent's ticket or key
+   * only for what it wrote itself. The vectors were checked against the instance's model (parseVectors).
+   * Null: the ticket is not good any more.
+   */
+  async handVectors(client: Client, req: VectorsRequest, ticket?: string): Promise<VectorsResponse | null> {
+    this.userId(client);
+    const none = { taken: 0, ignored: req.vectors.map((v) => v.id), texts: [], waiting: 0 };
+    if (!this.takesVectors) return none;
+    const now = Date.now();
+    let since = now - TICKET_REACH_MS;
+    if (ticket !== undefined) {
+      this.sweepTickets(now);
+      const held = this.meta(`ticket:${await sha256Hex(ticket)}`);
+      const t = held ? (JSON.parse(held) as { client: string; since: number }) : null;
+      if (t?.client !== client.id) return null;
+      since = t.since;
+    }
+    const by = client.grants.compute === true ? null : this.writtenBy(client, since);
+    this.sameAtomModel();
+    const model = this.embeddingModel;
+    const binds = this.vectorBinds(by);
+    const sent = new Map(req.vectors.map((v) => [v.id, v.vector]));
+    const done = new Set<string>();
+    const notes: string[] = [];
+    const ids = [...sent.keys()].filter((id) => id.startsWith("i:")).map((id) => id.split(":")[1]!);
+    for (const i of ids.length ? this.sql.exec(`SELECT DISTINCT i.id, i.kind, i.content ${MemoryObject.UNEMBEDDED} AND i.id IN (SELECT value FROM json_each(?5))`, ...binds, JSON.stringify(ids)).toArray() : []) {
+      const id = `i:${i.id}:${fnv1a(String(i.content))}`;
+      const vector = sent.get(id);
+      if (!vector) continue;
+      this.sql.exec(
+        "INSERT INTO embeddings (item_id, model, vec) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET model = excluded.model, vec = excluded.vec",
+        i.id, model, encodeVector(vector),
+      );
+      done.add(id);
+      if (i.kind === "note") notes.push(String(i.id));
+    }
+    this.embedded(notes);
+    const labels = [...sent.keys()].filter((id) => id.startsWith("l:")).map((id) => id.slice(2));
+    for (const l of labels.length ? this.sql.exec(`SELECT DISTINCT t.label ${MemoryObject.UNEMBEDDED_LABELS} AND t.label IN (SELECT value FROM json_each(?5))`, ...binds, JSON.stringify(labels)).toArray() : []) {
+      this.saveLabel(String(l.label), sent.get(`l:${l.label}`)!);
+      done.add(`l:${l.label}`);
+      this.labelCache = null;
+    }
+    const atoms = [...new Set([...sent.keys()].filter((id) => id.startsWith("a:")).map((id) => id.split(":")[1]!))];
+    if (atoms.length) {
+      for (const a of this.atoms.unembedded(atoms.length, by, atoms)) {
+        const parts = this.atomTexts(a).map((t) => ({ id: t.id, vector: sent.get(t.id) }));
+        if (parts.some((p) => !p.vector)) continue;
+        this.atoms.saveVectors(a.id, model, parts[0]!.vector!, parts[1]?.vector ?? null);
+        for (const p of parts) done.add(p.id);
+      }
+      if (!this.atoms.unembedded(1).length) this.sql.exec("DELETE FROM jobs WHERE kind = 'embed'");
+    }
+    // The index write is the outbox's: it finds the stored vectors now.
+    if (done.size) await this.kick(100);
+    return { taken: done.size, ignored: [...sent.keys()].filter((id) => !done.has(id)), texts: this.textsWithoutVector(req.want, by), waiting: this.countWithoutVector(by) };
+  }
+
+  /**
    * Once per OUTBOX_REQUEUE_MS: rows that were set aside get one more try each, and
    * items without a vector of the current embedding model (their row was lost, or the model
    * changed) are queued again. Archived items and the earlier wordings of rewritten notes
@@ -5154,7 +5317,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (this.modelsOff) throw new ModelsOffError();
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += 50) {
-      const part = texts.slice(i, i + 50).map((t) => t.slice(0, 8000));
+      const part = texts.slice(i, i + 50).map((t) => t.slice(0, EMBED_CHARS));
       const emb = await this.callAi<{ data?: number[][] }>(lane, this.embeddingModel, { text: part }).catch((err) => {
         throw err instanceof AiLimit && lane !== "search" ? new AiLimit(err.until, NO_ROOM_FOR_VECTORS) : err;
       });
@@ -6048,6 +6211,7 @@ export class MemoryObject extends DurableObject<Env> {
       exam,
       poll_seconds: done ? 60 : 5,
       done,
+      ...(this.takesVectors ? { vectors: this.countWithoutVector(null) } : {}),
     };
   }
 
@@ -7427,11 +7591,13 @@ export class MemoryObject extends DurableObject<Env> {
       .map((r) => String(r.label));
     if (missing.length === 0) return;
     const vecs = await this.embed(missing);
-    missing.forEach((label, i) =>
-      this.sql.exec(
-        "INSERT INTO record_labels (label, model, vec) VALUES (?, ?, ?) ON CONFLICT (label) DO UPDATE SET model = excluded.model, vec = excluded.vec",
-        label, this.embeddingModel, encodeVector(vecs[i]!),
-      ),
+    missing.forEach((label, i) => this.saveLabel(label, vecs[i]!));
+  }
+
+  private saveLabel(label: string, vector: number[]): void {
+    this.sql.exec(
+      "INSERT INTO record_labels (label, model, vec) VALUES (?, ?, ?) ON CONFLICT (label) DO UPDATE SET model = excluded.model, vec = excluded.vec",
+      label, this.embeddingModel, encodeVector(vector),
     );
   }
 
