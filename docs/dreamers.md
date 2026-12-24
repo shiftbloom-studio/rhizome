@@ -97,7 +97,21 @@ Studio, a hosted provider) instead of Workers AI. Set as build variables:
 | `AI_MODEL` | Its chat model. `EXTRACTION_MODEL`, `REFLECTION_MODEL`, `RECORDS_MODEL` and `DREAM_MODEL` go before it for their work. |
 | `AI_EMBEDDING_MODEL` | bge-m3 under the name it has there, if that server is to make the vectors too, those of search queries included. rhizome compares it with the index's model before the first use and refuses another one. |
 
-The key is a secret: `npx wrangler secret put AI_API_KEY`.
+To switch it on:
+
+1. Set `AI_BASE_URL` and `AI_MODEL` as build variables (Workers Builds: Settings > Build >
+   Variables) or in `.env.deploy`.
+2. If the server wants a key, store it as a secret: `npx wrangler secret put AI_API_KEY`.
+3. Set `DREAMERS=on` to have a dreamer first and the endpoint after it. With `DREAMERS=only`
+   the endpoint stays unused, so change that value. Without a dreamer, leave it empty.
+4. Deploy.
+
+`DREAMER_PATIENCE_HOURS` says how long a dreamer has before the endpoint takes over
+(default 24, `0`: at once). To switch it off, empty `AI_BASE_URL`, `AI_MODEL` and
+`AI_EMBEDDING_MODEL` and deploy again. Background work then goes to Workers AI unless
+`DREAMERS=only` is set.
+
+What it does:
 
 - Every chat call then goes there, and never back to Workers AI. When the server fails, a job is
   tried again for about 44 hours, and after that the explorer counts it as failed.
