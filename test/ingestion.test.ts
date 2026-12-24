@@ -20,7 +20,7 @@ vi.spyOn(Date, "now").mockImplementation(() => now);
 afterAll(() => vi.restoreAllMocks());
 
 function setup(env: Record<string, string>) {
-  const { state, db, storage } = fakeState();
+  const { state, db } = fakeState();
   const fake = fakeEnv((_model, system) => (isExtraction(system) ? FACT : "{}"));
   const d1 = new LocalD1(":memory:");
   d1.migrate("migrations");
@@ -42,7 +42,7 @@ function setup(env: Record<string, string>) {
     fill: (neurons: number) => d1.db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('ai_neurons', ?, 0)").run(`${new Date(now).toISOString().slice(0, 10)}|${neurons}`),
     jobs: () => db.prepare("SELECT kind, waiting, attempts FROM jobs ORDER BY seq").all() as { kind: string; waiting: number; attempts: number }[],
     notes: () => db.prepare("SELECT content FROM items WHERE kind = 'note' ORDER BY rowid").all().map((r) => String((r as { content: string }).content)),
-    alarm: () => storage.getAlarm(),
+    alarm: () => state.storage.getAlarm(),
   };
   return w;
 }
