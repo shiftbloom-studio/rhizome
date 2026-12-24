@@ -59,6 +59,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- The exam for dreamers no longer turns down a model that names an expense by what it was for ("80 euros for the cat's yearly check-up") and leaves out the vet. Such a model passed everything else and was still given no conversations to read. Every dreamer sits the exam once more after the update.
 - Characters that no screen shows, such as tag characters, zero-width spaces and direction overrides, are taken out of a note on its way in: typed, kept from a website, imported or written by an agent. Text could carry a sentence for agents that the person confirming it never saw. Emoji, flags and joiners that scripts need stay.
 - Forgetting a conversation also deletes notes from it that dreaming had merged into another note. When the kept note is the one that goes, the notes merged into it stand for themselves again. An earlier wording of a note that stays goes too when only the forgotten conversation had said it, with the summaries and journal reasons written from it. Names on the map are read again right away.
 - The dream journal says why a change can no longer be taken back.
