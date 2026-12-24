@@ -21,13 +21,17 @@ afterAll(() => vi.restoreAllMocks());
 
 function setup(env: Record<string, string>) {
   const { state, db } = fakeState();
-  const fake = fakeEnv((_model, system) => (isExtraction(system) ? FACT : "{}"));
+  const asked: string[] = [];
+  const fake = fakeEnv((_model, system) => {
+    asked.push(system);
+    return isExtraction(system) ? FACT : "{}";
+  });
   const d1 = new LocalD1(":memory:");
   d1.migrate("migrations");
   const vars = Object.assign(fake.env, { CONTROL_DB: d1, AI_DAILY_NEURONS: "8000", DREAMERS: "on", ...env }) as unknown as Record<string, unknown>;
   const mo = new MemoryObject(state as never, vars as never);
   const w = {
-    mo, db, vars, calls: fake.calls,
+    mo, db, vars, asked, calls: fake.calls,
     say: (text: string) => mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: text }] }),
     run: async (times = 8) => {
       for (let i = 0; i < times; i++) {
@@ -83,6 +87,27 @@ describe("INGESTION=dreamer", () => {
     await w.run();
     expect(w.calls).toEqual([]);
     expect(w.jobs().filter((j) => j.kind === "extract")).toEqual([{ kind: "extract", waiting: 1, attempts: 0 }]);
+  });
+
+  it("leaves the tagging of saved notes to a dreamer: the nightly run goes on without it, and the notes stay in line", async () => {
+    const w = setup({ INGESTION: "dreamer" });
+    await w.mo.addNote(claude, { scope: "profile", content: "The report is due in March." });
+    for (const known of [false, true]) {
+      if (known) examined(w.db);
+      await w.mo.requestReflection(claude);
+      await w.run();
+      now += 25 * HOUR;
+      await w.run();
+      expect(w.asked.filter((s) => s.startsWith("You tag notes"))).toEqual([]);
+      expect(w.db.prepare("SELECT value FROM meta WHERE key = 'entity_cursor'").all()).toEqual([]);
+    }
+    // The nightly run itself is not incoming content: once the dreamer's patience is up it ends as before.
+    expect(w.jobs().filter((j) => j.kind === "reflect")).toEqual([]);
+    delete w.vars.INGESTION;
+    w.db.exec("DELETE FROM dreamers");
+    await w.mo.requestReflection(claude);
+    await w.run();
+    expect(w.asked.filter((s) => s.startsWith("You tag notes"))).not.toEqual([]);
   });
 
   it("keeps a conversation that was read before it was set, and lets the own model store it when it is unset again", async () => {

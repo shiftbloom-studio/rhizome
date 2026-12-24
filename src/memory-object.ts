@@ -787,6 +787,8 @@ export const EXPORT_PAGE_CHARS = 4_000_000;
 /** Atoms per embedding round (each has up to two texts), and rounds per run. */
 const ATOM_EMBED_BATCH = 25;
 const ATOM_EMBED_BATCHES = 20;
+/** Record labels embedded per filing run. */
+const LABELS_PER_RUN = 500;
 
 /** Keys per R2 delete and ids per Vectorize delete while a memory is deleted (R2 takes up to 1000). */
 export const WIPE_BATCH = 500;
@@ -1321,7 +1323,9 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async callAi<T>(lane: AiLane, model: string, input: AiInput & Record<string, unknown>): Promise<T> {
     // INGESTION=dreamer: whatever path led here, no model of the instance touches what comes in.
-    if (this.ingestsByDreamer && lane !== "search" && (lane !== "chat" || INGESTION_JOBS.includes(this.run?.kind ?? ""))) {
+    const cls = classOfPrompt(String(input.messages?.[0]?.content ?? ""));
+    const incoming = INGESTION_JOBS.includes(this.run?.kind ?? "") || (cls !== null && (INGESTION_CLASSES.includes(cls) || cls === "entities"));
+    if (this.ingestsByDreamer && lane !== "search" && (lane !== "chat" || incoming)) {
       throw new Error(`INGESTION=dreamer: the instance's own model was not called (${lane}, ${this.run?.kind ?? "no job"})`);
     }
     const limit = dailyNeurons(this.env);
@@ -7044,7 +7048,6 @@ export class MemoryObject extends DurableObject<Env> {
     const answers = asked as Exclude<(typeof asked)[number], Waiting>[];
     const transient = answers.filter((a) => a === "transient").length;
     const now = Date.now();
-    const labels = new Set<string>();
     let filed = 0;
     this.ctx.storage.transactionSync(() => {
       batches.forEach(({ notes: b }, n) => {
@@ -7065,11 +7068,7 @@ export class MemoryObject extends DurableObject<Env> {
           // INSERT OR REPLACE deleted an older row and its tags (trigger) first.
           if (r && this.sql.exec("SELECT 1 FROM records WHERE item_id = ? AND created_at = ?", note.id, now).toArray().length) {
             filed++;
-            labels.add(r.category);
-            for (const t of r.tags) {
-              labels.add(t);
-              this.sql.exec("INSERT OR IGNORE INTO record_tags (label, item_id) VALUES (?, ?)", t, note.id);
-            }
+            for (const t of r.tags) this.sql.exec("INSERT OR IGNORE INTO record_tags (label, item_id) VALUES (?, ?)", t, note.id);
           }
         });
       });
@@ -7077,7 +7076,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model: this.author(model), notes: total, filed, failed, transient }));
     });
     // INGESTION=dreamer: the records are filed. A query finds them by label once the label has a vector.
-    if (!this.ingestsByDreamer) await this.embedLabels([...labels]);
+    if (!this.ingestsByDreamer) await this.embedLabels();
     // Labels no record uses any more (notes rewritten or deleted) leave the query matching.
     this.sql.exec("DELETE FROM record_labels WHERE label NOT IN (SELECT category FROM records) AND label NOT IN (SELECT label FROM record_tags)");
     this.labelCache = null;
@@ -7100,16 +7099,16 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
-  /** Embeddings for labels that have none for the current model yet. */
-  private async embedLabels(labels: string[]): Promise<void> {
-    if (labels.length === 0) return;
-    const known = new Set(
-      this.sql
-        .exec("SELECT label FROM record_labels WHERE model = ? AND label IN (SELECT value FROM json_each(?))", this.embeddingModel, JSON.stringify(labels))
-        .toArray()
-        .map((r) => String(r.label)),
-    );
-    const missing = labels.filter((l) => !known.has(l));
+  /** Embeddings for the labels in use that have none of the current model yet, also those of records filed while no vectors were made. */
+  private async embedLabels(): Promise<void> {
+    const missing = this.sql
+      .exec(
+        `SELECT label FROM (SELECT category AS label FROM records WHERE type != 'none' UNION SELECT label FROM record_tags)
+         WHERE label NOT IN (SELECT label FROM record_labels WHERE model = ?) ORDER BY label LIMIT ?`,
+        this.embeddingModel, LABELS_PER_RUN,
+      )
+      .toArray()
+      .map((r) => String(r.label));
     if (missing.length === 0) return;
     const vecs = await this.embed(missing);
     missing.forEach((label, i) =>
@@ -7623,9 +7622,12 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Asks the extraction model which entities each note is about, in batches of
    * 20 and at most 100 notes per run. A cursor (created_at, id) remembers how far
-   * it got, so notes without any entity are not sent again.
+   * it got, so notes without any entity are not sent again. These notes came in without a
+   * conversation, so with INGESTION=dreamer only a dreamer sorts them: without one the cursor
+   * stays where it is and a later run goes on from there.
    */
   private async tagNoteEntities(): Promise<number> {
+    if (this.ingestsByDreamer && !this.viaDreamer("entities")) return 0;
     const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     const [cursorAt, cursorId] = (this.meta("entity_cursor") ?? "0|").split("|");
     let at = Number(cursorAt) || 0;

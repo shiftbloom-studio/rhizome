@@ -59,6 +59,7 @@ in, whatever `DREAMERS` says (unset or `off` then counts as `on`):
 | --- | --- |
 | Reading a conversation, comparing its facts with memory, writing them | The conversation waits. No patience runs out, and the own model never takes over. |
 | Filing notes as records, giving older notes the fields of atoms | Waits. |
+| Tagging saved and imported notes with the names they mention | Waits. The nightly run leaves it out and does the rest. |
 | Vectors of conversations, notes, imports, claims and record labels | Wait. |
 
 What waits is stored and found by its words, costs no try and is read once.
