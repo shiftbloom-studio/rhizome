@@ -127,6 +127,10 @@ When the day's share is used up, nothing is lost:
 
 The free volume belongs to the whole account, and rhizome cannot see what your other Workers use. If they use Workers AI as well, give each of them a share so that the sum stays below 10,000. `AI_DAILY_NEURONS=off` removes the limit, and calls over the free volume are then billed. With a small limit (below about 6,000) the nightly summaries of a large memory may not fit and wait for a dreamer. The count is kept in the control database's `settings` table; when it cannot be read, no background call is made. On Node with an OpenAI-compatible server there is no such limit.
 
+### An OpenAI-compatible endpoint
+
+On a Worker, `AI_BASE_URL` with `AI_MODEL` sends the generative work to an OpenAI-compatible server instead of Workers AI, and `AI_EMBEDDING_MODEL` the vectors too. Off by default. See [docs/dreamers.md](docs/dreamers.md#an-endpoint-of-your-own).
+
 ### Without any model
 
 Set `MODELS=off` to run rhizome with no language model at all: nothing calls Workers AI, an OpenAI-compatible server or a dreamer. Notes, keyword search, the map in the explorer, import and export keep working. Off, whatever their own settings say: extraction from conversations, records and `query_records`, settling contradictions, dreaming, the nightly summaries, embeddings and reranking. Recall then finds notes and conversations by their words only. The nightly reflection still does its housekeeping, and the explorer says which parts are off. Notes written meanwhile wait for their vectors, and get them once `MODELS` is unset again. Conversations that were still waiting to be read when you set it wait as well. On Node the server then starts without `EMBEDDING_MODEL`, `EXTRACTION_MODEL` or an AI server.

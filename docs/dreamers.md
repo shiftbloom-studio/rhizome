@@ -86,6 +86,36 @@ settling contradictions, which work on what is stored and follow `DREAMERS`.
 
 To go back, unset `INGESTION`. What waits is then done as `DREAMERS` says.
 
+### An endpoint of your own
+
+A Worker can hand the generative work to an OpenAI-compatible server (vLLM, llama.cpp, LM
+Studio, a hosted provider) instead of Workers AI. Set as build variables:
+
+| Variable | |
+| --- | --- |
+| `AI_BASE_URL` | The https address with `/v1`. Empty, the default: Workers AI. |
+| `AI_MODEL` | Its chat model. `EXTRACTION_MODEL`, `REFLECTION_MODEL`, `RECORDS_MODEL` and `DREAM_MODEL` go before it for their work. |
+| `AI_EMBEDDING_MODEL` | bge-m3 under the name it has there, if that server is to make the vectors too, those of search queries included. rhizome compares it with the index's model before the first use and refuses another one. |
+
+The key is a secret: `npx wrangler secret put AI_API_KEY`.
+
+- Every chat call then goes there, and never back to Workers AI. When the server fails, a job is
+  tried again for about 44 hours, and after that the explorer counts it as failed.
+- `DREAMERS=on`: a dreamer comes first, and the endpoint does what waited longer than
+  `DREAMER_PATIENCE_HOURS`. `off`: the endpoint does everything. `only`: it is never asked.
+- With `INGESTION=dreamer` the endpoint counts as outside, like a dreamer: it reads what no
+  agent or dreamer has read. An agent has 15 minutes to hand in the facts of a conversation
+  first. Vectors still come from agents and dreamers, unless `AI_EMBEDDING_MODEL` is set.
+- Reranking stays on Workers AI, and so do the vectors of search queries without
+  `AI_EMBEDDING_MODEL`.
+- `AI_DAILY_NEURONS` does not count these calls. What limits them are
+  `EXTRACTION_DAILY_LIMIT` and `DREAM_DAILY_LIMIT`; set a budget at the provider as well.
+
+The server is sent what the work needs: conversations, notes and summaries. Choose one you
+trust with that. The privacy page names its host.
+
+On Node these variables name the server for every call, see `.env.example`.
+
 ### Vectors
 
 New vectors land in one index with those the instance made, and are compared with the

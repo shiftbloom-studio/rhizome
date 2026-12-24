@@ -7,6 +7,7 @@
 
 import { Hono, type Context } from "hono";
 import { authenticate, SuspendedError, TICKET_PREFIX, ticketClient } from "./auth";
+import { endpointSettings } from "./endpoint";
 import { DEFAULT_EMBEDDING_MODEL, type Env } from "./env";
 import type { Client } from "./scopes";
 import { LEASE_SECONDS, MAX_EXCHANGE_BYTES, MAX_HOLD_SECONDS, MAX_RESULT_BYTES, MAX_WANT, OTHER_KEY, PROTOCOL, dreamersMode, ingestionByDreamer, parseExchange } from "./thoughts";
@@ -44,8 +45,8 @@ const fail = (c: Ctx, status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 50
 /** A person who lost access in stem: authenticate() says so by throwing SuspendedError (src/auth.ts). */
 const suspended = (err: unknown): err is SuspendedError => err instanceof SuspendedError;
 
-/** Vectors come from outside with INGESTION=dreamer, and only of a model they can be checked against. */
-export const takesVectors = (env: Env) => ingestionByDreamer(env) && checkable(env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL);
+/** Vectors come from outside with INGESTION=dreamer, unless an endpoint makes them, and only of a model they can be checked against. */
+export const takesVectors = (env: Env) => ingestionByDreamer(env) && !endpointSettings(env)?.embeddingModel && checkable(env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL);
 
 export const compute = new Hono<{ Bindings: Env }>();
 

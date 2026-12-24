@@ -58,6 +58,11 @@
     // "off": no model is ever called (no extraction, records, dreaming, summaries, embeddings or reranking). Empty: models on.
     "MODELS": "<MODELS?>",
     "AI_DAILY_NEURONS": "<AI_DAILY_NEURONS?>",
+    // An OpenAI-compatible server for the generative work in place of Workers AI (docs/dreamers.md, "An endpoint of your own"). Empty: Workers AI.
+    "AI_BASE_URL": "<AI_BASE_URL?>",
+    "AI_MODEL": "<AI_MODEL?>",
+    // bge-m3 under its name there, when it is to make the vectors too. Empty: it does not.
+    "AI_EMBEDDING_MODEL": "<AI_EMBEDDING_MODEL?>",
     // "on": recall in a time window also filters Vectorize by event day. Needs the metadata index "day" (number, see README). Empty: off.
     "VECTOR_FILTERS": "<VECTOR_FILTERS?>"
   },
@@ -79,6 +84,7 @@
     { "name": "LOGIN_RATE_LIMITER", "namespace_id": "3102", "simple": { "limit": 10, "period": 60 } }
   ]
   // Secret: ADMIN_TOKEN (wrangler secret put ADMIN_TOKEN). Enables the /v1/admin endpoints.
+  // Secret: AI_API_KEY (wrangler secret put AI_API_KEY), the key for AI_BASE_URL.
   // Secret: POSTHOG_KEY (wrangler secret put POSTHOG_KEY), the PostHog project API key for MCP_ANALYTICS.
   // Sign-in without stem: AUTH_MODE=password with LOGIN_EMAIL, plus the secrets LOGIN_PASSWORD and SESSION_SECRET; AUTH_MODE=proxy with PROXY_AUTH_HEADER, plus the secrets PROXY_AUTH_SECRET and SESSION_SECRET.
   // Secrets for sign-in with stem: STEM_CLIENT_SECRET (from registering the client in stem) and SESSION_SECRET (32+ characters).

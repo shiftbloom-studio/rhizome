@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MIT
+//
+// An OpenAI-compatible server for a Worker's background work (AI_BASE_URL), in place of Workers AI. Every
+// chat call goes to it, and with AI_EMBEDDING_MODEL the embeddings too. There is no way back to Workers AI
+// for those calls: when the server fails, the work waits and is tried again. The Node server has its own
+// setting for the same variables (src/node/server.ts) and does not use this.
+
+import { AiClient } from "./ai-client";
+import { type Env, runAi } from "./env";
+import { CHECK_TEXTS, checkable, offCheck } from "./vectors";
+
+const TIMEOUT_MS = 180_000;
+
+export interface EndpointSettings {
+  baseUrl: string;
+  model: string;
+  /** Empty: the server makes no vectors. */
+  embeddingModel: string;
+}
+
+/** The settings of a Worker's endpoint, or null without one. */
+export function endpointSettings(env: Env): EndpointSettings | null {
+  const baseUrl = (env.AI_BASE_URL ?? "").trim();
+  if (!baseUrl || env.AI instanceof AiClient) return null;
+  return { baseUrl, model: (env.AI_MODEL ?? "").trim(), embeddingModel: (env.AI_EMBEDDING_MODEL ?? "").trim() };
+}
+
+/** Endpoints whose embedding model was compared with the index's, for as long as this isolate lives. */
+const compared = new Map<string, Promise<void>>();
+
+type Input = Parameters<AiClient["run"]>[1];
+
+export class Endpoint {
+  /** Read by `generate` (src/memory-object.ts): this server may be asked for JSON mode. */
+  readonly jsonMode = true;
+  private readonly client: AiClient;
+
+  constructor(
+    readonly settings: EndpointSettings,
+    apiKey: string | undefined,
+    private readonly workersAi: Ai,
+  ) {
+    this.client = new AiClient({ provider: "openai", baseUrl: settings.baseUrl, apiKey, timeoutMs: TIMEOUT_MS });
+  }
+
+  /** True for a call this server answers. The rest (reranking, and vectors without AI_EMBEDDING_MODEL) is for Workers AI. */
+  takes(input: { messages?: unknown; text?: unknown }): boolean {
+    return input.messages !== undefined || (input.text !== undefined && this.settings.embeddingModel !== "");
+  }
+
+  async run(model: string, input: Input): Promise<unknown> {
+    if (!this.takes(input)) return runAi(this.workersAi, model, input);
+    if (input.messages) {
+      if (!model) throw new Error("AI_BASE_URL is set, but AI_MODEL is not");
+      return this.client.run(model, input);
+    }
+    const key = `${this.settings.baseUrl} ${this.settings.embeddingModel}`;
+    const same = compared.get(key) ?? this.compare(model);
+    compared.set(key, same);
+    await same.catch((err) => {
+      compared.delete(key);
+      throw err;
+    });
+    return this.client.run(this.settings.embeddingModel, input);
+  }
+
+  /** The index holds vectors of one model. Another one's among them would make search silently wrong. */
+  private async compare(model: string): Promise<void> {
+    if (!checkable(model)) throw new Error("AI_EMBEDDING_MODEL works only with bge-m3 as EMBEDDING_MODEL");
+    const res = (await this.client.run(this.settings.embeddingModel, { text: [...CHECK_TEXTS] })) as { data: number[][] };
+    if (offCheck(res.data) >= 0) throw new Error("the model in AI_EMBEDDING_MODEL makes other vectors than bge-m3, which the index holds");
+  }
+}
+
+/** The environment as the memory sees it: the endpoint in the place of Workers AI, and its model for all generative work. */
+export function withEndpoint(env: Env): Env {
+  const settings = endpointSettings(env);
+  if (!settings) return env;
+  const { model } = settings;
+  return {
+    ...env,
+    AI: new Endpoint(settings, env.AI_API_KEY, env.AI) as unknown as Ai,
+    EXTRACTION_MODEL: env.EXTRACTION_MODEL || model,
+    REFLECTION_MODEL: env.REFLECTION_MODEL || model,
+    RECORDS_MODEL: env.RECORDS_MODEL || model,
+    DREAM_MODEL: env.DREAM_MODEL || model,
+  };
+}

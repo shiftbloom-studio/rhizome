@@ -3,6 +3,7 @@
 // Imprint and privacy policy in English and German. Operator details come
 // from deploy-time variables (see README); nothing personal is hardcoded.
 
+import { endpointSettings } from "./endpoint";
 import { bloomSvg } from "./bloom";
 import { analyticsHost } from "./analytics";
 import type { Env } from "./env";
@@ -44,6 +45,12 @@ function operator(env: Env): Operator | null {
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
+/** The host of the operator's own AI server (src/endpoint.ts), or "" without one. */
+function aiHost(env: Env): string {
+  const url = endpointSettings(env)?.baseUrl;
+  return url && URL.canParse(url) ? new URL(url).hostname : "";
+}
+
 export function legalPage(kind: LegalKind, env: Env): Response {
   const o = operator(env);
   if (!o) return new Response("Not found", { status: 404 });
@@ -56,7 +63,7 @@ export function legalPage(kind: LegalKind, env: Env): Response {
   const address = `<address>${esc(o.name)}<br>${o.business ? `${esc(o.business)}<br>` : ""}${esc(o.street)}<br>${esc(o.city)}<br>${esc(o.country[lang])}</address>`;
   const host = analyticsHost(env);
   const analytics = host ? (de ? analyticsDe(host) : analyticsEn(host)) : "";
-  const body = isPrivacy ? (de ? privacyDe(address, mail, o, analytics, signInText(env, true)) : privacyEn(address, mail, o, analytics, signInText(env, false))) : imprint(de, address, mail, o);
+  const body = isPrivacy ? (de ? privacyDe(address, mail, o, analytics, signInText(env, true), aiHost(env)) : privacyEn(address, mail, o, analytics, signInText(env, false), aiHost(env))) : imprint(de, address, mail, o);
   const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · rhizome.</title><meta name="robots" content="noindex"><link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/fonts/fonts.css">
@@ -107,7 +114,7 @@ function imprint(de: boolean, address: string, mail: string, o: Operator) {
 <h2>Consumer dispute resolution</h2><p>We are not willing or obliged to take part in dispute resolution proceedings before a consumer arbitration board.</p>`;
 }
 
-function privacyEn(address: string, mail: string, o: Operator, analytics: string, signInText: string) {
+function privacyEn(address: string, mail: string, o: Operator, analytics: string, signInText: string, aiHost: string) {
   return `<p>rhizome is a private memory for AI agents. It stores what the operator's own agents (for example Claude, ChatGPT or Hermes) write into it, so that they know the operator's way of working across tools. Only members of our organisation can open the memory explorer, and only agents with an API key we issued or a connection we approved can read or write memory. There is no tracking or advertising and no analysis of visitors.</p>
 <h2>Controller</h2>${address}<p>Email: ${mail}</p>
 <h2>Hosting</h2>
@@ -115,7 +122,7 @@ function privacyEn(address: string, mail: string, o: Operator, analytics: string
 <h2>Signing in</h2>
 ${signInText}
 <h2>Memory content</h2>
-<p>Memory consists of conversation excerpts, notes and summaries that agents send, the facts and names a language model extracts from them, and vectors that make them searchable. It can contain personal data of the operator and of people mentioned in conversations. The models (bge-m3, bge-reranker, DeepSeek and GLM) run on Workers AI inside Cloudflare's network; rhizome sends no memory to other AI providers on its own. Depending on how this instance is set up, facts and vectors are made outside it instead: by the connected AI app that saves a conversation, or by a program that the person runs on a computer of their own and has signed in. When we connect an AI app such as Claude or ChatGPT (through MCP), the memories it asks for go to that app's provider, under the terms we agreed with that provider. Memory is kept until it is deleted. Deleting an entry removes it, its derived facts, its vectors and the stored raw conversation.</p>
+<p>Memory consists of conversation excerpts, notes and summaries that agents send, the facts and names a language model extracts from them, and vectors that make them searchable. It can contain personal data of the operator and of people mentioned in conversations. The models (bge-m3, bge-reranker, DeepSeek and GLM) run on Workers AI inside Cloudflare's network; rhizome sends no memory to other AI providers on its own. Depending on how this instance is set up, facts and vectors are made outside it instead: by the connected AI app that saves a conversation, or by a program that the person runs on a computer of their own and has signed in.${aiHost ? ` This instance also sends conversations and notes to the language model at ${esc(aiHost)}, which derives facts and summaries from them for us.` : ""} When we connect an AI app such as Claude or ChatGPT (through MCP), the memories it asks for go to that app's provider, under the terms we agreed with that provider. Memory is kept until it is deleted. Deleting an entry removes it, its derived facts, its vectors and the stored raw conversation.</p>
 <p>A person can open one project of their memory to one named colleague until a date they set, for example while they are away. The colleague can read that project's notes, their earlier versions, its open tasks and an overview. They can mark notes as read or skipped, and cannot change a note. The person's profile, their private notes, other projects and the raw conversations are not included. We store who opened which project to whom, one of three purposes and the dates, and we log each read (who, when, which kind of view and, for a single note, its id) in the memory of the person who shared it. The colleague's marks are stored there too, with the note's id and the time, until the note is forgotten or the memory is deleted. That person sees the reads and can end access at any time; without that it ends on the date set. Administrators can see that a share exists and end it.</p>
 <p>The legal basis is our legitimate interest in giving our own AI agents a shared, consistent memory and in running the service securely (Art. 6(1)(f) GDPR). Cloudflare processes the data as our processor under a data processing agreement (Art. 28 GDPR). Cloudflare, Inc. is certified under the EU-U.S. Data Privacy Framework, for which the European Commission has adopted an adequacy decision (Art. 45 GDPR); the agreement also contains the EU standard contractual clauses. More in <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>.</p>
 ${analytics}<h2>Your rights</h2>
@@ -123,7 +130,7 @@ ${analytics}<h2>Your rights</h2>
 <p><strong>You may object at any time, on grounds relating to your particular situation, to the processing of your personal data based on Art. 6(1)(f) GDPR (Art. 21 GDPR).</strong></p>`;
 }
 
-function privacyDe(address: string, mail: string, o: Operator, analytics: string, signInText: string) {
+function privacyDe(address: string, mail: string, o: Operator, analytics: string, signInText: string, aiHost: string) {
   return `<p>rhizome ist ein privates Gedächtnis für KI-Agenten. Es speichert, was die eigenen Agenten des Betreibers (etwa Claude, ChatGPT oder Hermes) hineinschreiben, damit sie seine Arbeitsweise werkzeugübergreifend kennen. Den Memory Explorer können nur Mitglieder unserer Organisation öffnen, lesen und schreiben können nur Agenten mit einem von uns ausgegebenen API-Schlüssel oder einer von uns freigegebenen Verbindung. Es gibt kein Tracking, keine Werbung und keine Auswertung von Besuchern.</p>
 <h2>Verantwortlicher</h2>${address}<p>E-Mail: ${mail}</p>
 <h2>Hosting</h2>
@@ -131,7 +138,7 @@ function privacyDe(address: string, mail: string, o: Operator, analytics: string
 <h2>Anmeldung</h2>
 ${signInText}
 <h2>Gedächtnisinhalte</h2>
-<p>Das Gedächtnis besteht aus Gesprächsausschnitten, Notizen und Zusammenfassungen, die Agenten senden, aus Fakten und Namen, die ein Sprachmodell daraus ableitet, und aus Vektoren, die sie durchsuchbar machen. Es kann personenbezogene Daten des Betreibers und von Personen enthalten, die in Gesprächen vorkommen. Die Modelle (bge-m3, bge-reranker, DeepSeek und GLM) laufen auf Workers AI im Netz von Cloudflare; rhizome sendet von sich aus keine Inhalte an andere KI-Anbieter. Je nach Einrichtung dieser Instanz entstehen Fakten und Vektoren stattdessen außerhalb: durch die verbundene KI-App, die ein Gespräch speichert, oder durch ein Programm, das die Person auf einem eigenen Rechner betreibt und angemeldet hat. Verbinden wir eine KI-App wie Claude oder ChatGPT (über MCP), gehen die Erinnerungen, die sie abruft, an deren Anbieter, zu den Bedingungen, die wir mit diesem Anbieter vereinbart haben. Inhalte bleiben gespeichert, bis sie gelöscht werden. Wird ein Eintrag gelöscht, verschwinden er, die daraus abgeleiteten Fakten, seine Vektoren und das gespeicherte Rohgespräch.</p>
+<p>Das Gedächtnis besteht aus Gesprächsausschnitten, Notizen und Zusammenfassungen, die Agenten senden, aus Fakten und Namen, die ein Sprachmodell daraus ableitet, und aus Vektoren, die sie durchsuchbar machen. Es kann personenbezogene Daten des Betreibers und von Personen enthalten, die in Gesprächen vorkommen. Die Modelle (bge-m3, bge-reranker, DeepSeek und GLM) laufen auf Workers AI im Netz von Cloudflare; rhizome sendet von sich aus keine Inhalte an andere KI-Anbieter. Je nach Einrichtung dieser Instanz entstehen Fakten und Vektoren stattdessen außerhalb: durch die verbundene KI-App, die ein Gespräch speichert, oder durch ein Programm, das die Person auf einem eigenen Rechner betreibt und angemeldet hat.${aiHost ? ` Diese Instanz sendet Gespräche und Notizen außerdem an das Sprachmodell unter ${esc(aiHost)}, das für uns Fakten und Zusammenfassungen daraus ableitet.` : ""} Verbinden wir eine KI-App wie Claude oder ChatGPT (über MCP), gehen die Erinnerungen, die sie abruft, an deren Anbieter, zu den Bedingungen, die wir mit diesem Anbieter vereinbart haben. Inhalte bleiben gespeichert, bis sie gelöscht werden. Wird ein Eintrag gelöscht, verschwinden er, die daraus abgeleiteten Fakten, seine Vektoren und das gespeicherte Rohgespräch.</p>
 <p>Eine Person kann ein Projekt ihres Gedächtnisses bis zu einem selbst gewählten Datum für eine namentlich benannte Kollegin oder einen Kollegen öffnen, etwa während einer Abwesenheit. Diese Person kann die Notizen des Projekts, deren frühere Fassungen, die offenen Aufgaben und eine Übersicht lesen. Sie kann Notizen als gelesen oder übersprungen markieren, aber keine Notiz ändern. Das Profil, die privaten Notizen, andere Projekte und die Rohgespräche gehören nicht dazu. Wir speichern, wer welches Projekt für wen geöffnet hat, einen von drei Zwecken und die Daten, und protokollieren jeden Lesezugriff (wer, wann, welche Ansicht und bei einer einzelnen Notiz deren Kennung) im Gedächtnis der Person, die geteilt hat. Dort liegen auch die Markierungen der Kollegin oder des Kollegen, mit der Kennung der Notiz und dem Zeitpunkt, bis die Notiz vergessen oder das Gedächtnis gelöscht wird. Die Person, die geteilt hat, sieht die Zugriffe und kann die Freigabe jederzeit beenden; sonst endet sie zum gewählten Datum. Administratoren sehen, dass eine Freigabe besteht, und können sie beenden.</p>
 <p>Rechtsgrundlage ist unser berechtigtes Interesse, unseren eigenen KI-Agenten ein gemeinsames, stimmiges Gedächtnis zu geben und den Dienst sicher zu betreiben (Art. 6 Abs. 1 lit. f DSGVO). Cloudflare verarbeitet die Daten als unser Auftragsverarbeiter auf Grundlage eines Auftragsverarbeitungsvertrags (Art. 28 DSGVO). Cloudflare, Inc. ist nach dem EU-U.S. Data Privacy Framework zertifiziert, für das ein Angemessenheitsbeschluss der Europäischen Kommission besteht (Art. 45 DSGVO); der Vertrag enthält zusätzlich die EU-Standardvertragsklauseln. Mehr dazu in der <a href="https://www.cloudflare.com/de-de/privacypolicy/">Datenschutzerklärung von Cloudflare</a>.</p>
 ${analytics}<h2>Deine Rechte</h2>

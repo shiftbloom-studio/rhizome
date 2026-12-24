@@ -6,6 +6,7 @@
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { TICKET_PREFIX } from "./auth";
+import { Endpoint, withEndpoint } from "./endpoint";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, NO_ROOM_FOR_VECTORS, SEARCH_LOT, SHARE, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
@@ -853,6 +854,8 @@ const ATOM_EMBED_BATCHES = 20;
 /** An agent's ticket for its vectors: how long it is good, and how far back it reaches. */
 const TICKET_MS = 60 * 60_000;
 const TICKET_REACH_MS = DAY_MS;
+/** INGESTION=dreamer with an endpoint: how long an agent has to hand in the facts it was asked for before the endpoint reads the conversation. */
+const AGENT_FIRST_MS = 15 * 60_000;
 /** Record labels embedded per filing run. */
 const LABELS_PER_RUN = 500;
 
@@ -872,7 +875,7 @@ export class MemoryObject extends DurableObject<Env> {
   private flags = new FlagCache();
 
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+    super(ctx, withEndpoint(env));
     this.sql = ctx.storage.sql;
     this.atoms = new AtomStore(this.sql);
     this.atomReader = new AtomReader(this.sql);
@@ -1375,12 +1378,12 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Until when new vectors wait for model volume (src/ai-limit.ts). 0 when they never did. */
   private get vectorsWait(): number {
-    return dailyNeurons(this.env) === null || this.ingestsByDreamer ? 0 : Number(this.meta("ai_vectors_wait") ?? 0);
+    return dailyNeurons(this.env) === null || this.ingestsByDreamer || this.endpoint?.settings.embeddingModel ? 0 : Number(this.meta("ai_vectors_wait") ?? 0);
   }
 
   /** Until when the vectors of imported notes wait, because the imports' share of the day is used up. */
   private get importsWait(): number {
-    return dailyNeurons(this.env) === null || this.ingestsByDreamer ? 0 : Number(this.meta("ai_imports_wait") ?? 0);
+    return dailyNeurons(this.env) === null || this.ingestsByDreamer || this.endpoint?.settings.embeddingModel ? 0 : Number(this.meta("ai_imports_wait") ?? 0);
   }
 
   /**
@@ -1388,10 +1391,12 @@ export class MemoryObject extends DurableObject<Env> {
    * Every model call goes through here.
    */
   private async callAi<T>(lane: AiLane, model: string, input: AiInput & Record<string, unknown>): Promise<T> {
+    // An endpoint of the operator's choice (src/endpoint.ts) is not Workers AI: nothing is counted or refused.
+    if (this.endpoint?.takes(input)) return runAi<T>(this.env.AI, model, input);
     // INGESTION=dreamer: whatever path led here, no model of the instance touches what comes in.
     const cls = classOfPrompt(String(input.messages?.[0]?.content ?? ""));
     const incoming = INGESTION_JOBS.includes(this.run?.kind ?? "") || (cls !== null && (INGESTION_CLASSES.includes(cls) || cls === "entities"));
-    if (this.ingestsByDreamer && lane !== "search" && (lane !== "chat" || incoming)) {
+    if (ingestionByDreamer(this.env) && lane !== "search" && (lane !== "chat" || incoming)) {
       throw new Error(`INGESTION=dreamer: the instance's own model was not called (${lane}, ${this.run?.kind ?? "no job"})`);
     }
     const limit = dailyNeurons(this.env);
@@ -1570,16 +1575,17 @@ export class MemoryObject extends DurableObject<Env> {
       const dreamt = this.dreamersTake("extract");
       if (!this.extractionEnabled || text.length < 40 || (!dreamt && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) return;
       const paid = !dreamt && this.takeExtractionBudget();
-      this.enqueue("extract", id, 2_000, paid ? undefined : { unpaid: true });
+      // INGESTION=dreamer: the agent is asked for the facts in the answer to this call, and comes before the endpoint.
+      this.enqueue("extract", id, ingestionByDreamer(this.env) && !dreamt ? AGENT_FIRST_MS : 2_000, paid ? undefined : { unpaid: true });
       if (dreamt) return;
-      const full = dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_chat_wait") ?? 0);
+      const full = dailyNeurons(this.env) === null || this.endpoint ? 0 : Number(this.meta("ai_chat_wait") ?? 0);
       if (!paid) waitsUntil = nextMidnight(now);
       else if (full > now) waitsUntil = full;
     });
     await this.kick();
     return {
       id, chunks: parts.length, ...(inside ? { scope: inside, wanted } : {}), ...(waitsUntil === null ? {} : { waitsUntil: new Date(waitsUntil).toISOString() }),
-      ...(handed ? { handed } : this.ingestsByDreamer ? { unread: true as const } : {}),
+      ...(handed ? { handed } : ingestionByDreamer(this.env) ? { unread: true as const } : {}),
     };
   }
 
@@ -1804,7 +1810,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (reasons.length) this.askAboutReasons(id, now);
       this.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
       if (input.sorting) sorted = this.sortNote(client, id, input.sorting, input.model, now);
-      if (this.ingestsByDreamer && input.track && !input.sorting?.older) close = this.closeNotes(client, [{ id, content, scope: input.scope }], input.track, now);
+      if (ingestionByDreamer(this.env) && input.track && !input.sorting?.older) close = this.closeNotes(client, [{ id, content, scope: input.scope }], input.track, now);
     });
     await this.kick();
     return { id, ...where, ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}), ...sorted, ...(close.length ? { close } : {}) };
@@ -5401,20 +5407,30 @@ export class MemoryObject extends DurableObject<Env> {
     return dreamersMode(this.env);
   }
 
-  /** INGESTION=dreamer: the instance's own models never touch what comes in (src/env.ts). */
+  /** The OpenAI-compatible server that does the generative work in place of Workers AI, when one is set. */
+  private get endpoint(): Endpoint | null {
+    return this.env.AI instanceof Endpoint ? this.env.AI : null;
+  }
+
+  /** INGESTION=dreamer: the instance makes no vectors of what comes in (src/env.ts), unless its endpoint does. */
   private get ingestsByDreamer(): boolean {
-    return ingestionByDreamer(this.env);
+    return ingestionByDreamer(this.env) && !this.endpoint?.settings.embeddingModel;
+  }
+
+  /** INGESTION=dreamer: the instance reads nothing of what comes in. With an endpoint it does, when no dreamer did. */
+  private get readsByDreamer(): boolean {
+    return ingestionByDreamer(this.env) && !this.endpoint;
   }
 
   /** DREAMERS as it holds for one kind of job: INGESTION=dreamer makes it "only" for the work on what comes in. */
   private dreamersFor(kind: string): DreamersMode {
-    return this.ingestsByDreamer && INGESTION_JOBS.includes(kind) ? "only" : this.dreamers;
+    return this.readsByDreamer && INGESTION_JOBS.includes(kind) ? "only" : this.dreamers;
   }
 
   /** SQL condition on parked jobs that the instance's own model takes over when the dreamer's patience is up. */
   private get fallsBack(): string {
     if (this.dreamers !== "on") return "0";
-    return this.ingestsByDreamer ? `kind NOT IN (${INGESTION_JOBS.map(quoteSql).join(", ")})` : "1";
+    return this.readsByDreamer ? `kind NOT IN (${INGESTION_JOBS.map(quoteSql).join(", ")})` : "1";
   }
 
   /**
@@ -5446,7 +5462,7 @@ export class MemoryObject extends DurableObject<Env> {
   /** True when model calls of a class go to a dreamer for this person: always with DREAMERS=only, with INGESTION=dreamer for what comes in, with "on" when a dreamer of theirs can do the class. */
   private dreamersTake(cls: WorkClass): boolean {
     const mode = this.dreamers;
-    return mode === "only" || (this.ingestsByDreamer && INGESTION_CLASSES.includes(cls)) || (mode === "on" && this.dreamerFor(cls));
+    return mode === "only" || (this.readsByDreamer && INGESTION_CLASSES.includes(cls)) || (mode === "on" && this.dreamerFor(cls));
   }
 
   /**
@@ -5835,7 +5851,7 @@ export class MemoryObject extends DurableObject<Env> {
       return;
     }
     // Jobs from before INGESTION or DREAMERS were set: what was left to the instance's own model is a dreamer's again.
-    if (mode === "only" || this.ingestsByDreamer) {
+    if (mode === "only" || this.readsByDreamer) {
       this.sql.exec("UPDATE jobs SET memo = json_remove(memo, '$.own') WHERE kind != 'backfill' AND (?1 OR kind IN (SELECT value FROM json_each(?2))) AND json_extract(memo, '$.own') IS NOT NULL", mode === "only" ? 1 : 0, JSON.stringify(INGESTION_JOBS));
     }
     // A conversation that was read waited for vectors before notes could be stored without them.
@@ -6007,7 +6023,7 @@ export class MemoryObject extends DurableObject<Env> {
         .exec(
           `SELECT COUNT(*) AS n FROM jobs WHERE attempts < ?1 AND (waiting = 1 OR (?2 AND kind NOT IN ('purge', 'embed') AND NOT (kind = 'reflect' AND ref = 'tidy'))
              OR (?3 AND kind IN (SELECT value FROM json_each(?4))))`,
-          MAX_JOB_ATTEMPTS, this.dreamers === "only" ? 1 : 0, this.ingestsByDreamer ? 1 : 0, JSON.stringify(INGESTION_JOBS),
+          MAX_JOB_ATTEMPTS, this.dreamers === "only" ? 1 : 0, this.readsByDreamer ? 1 : 0, JSON.stringify(INGESTION_JOBS),
         )
         .toArray()[0]?.n ?? 0,
     );
@@ -6027,7 +6043,7 @@ export class MemoryObject extends DurableObject<Env> {
     // With DREAMERS=only, a kind of work that no dreamer of the person passed the exam for waits
     // for good. The person has to see that, and why: the reason is the exam's note for the class.
     const unserved: { class: string; open: number; why: string; needs_context?: number; largest_context?: number }[] = [];
-    const only = this.dreamers === "only" ? WORK_CLASSES : this.ingestsByDreamer ? INGESTION_CLASSES : [];
+    const only = this.dreamers === "only" ? WORK_CLASSES : this.readsByDreamer ? INGESTION_CLASSES : [];
     if (only.length) {
       const lately = Date.now() - EXAM_PRESENT_MS;
       const open = this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam' GROUP BY class").toArray();
@@ -6704,7 +6720,7 @@ export class MemoryObject extends DurableObject<Env> {
     // is no longer than the patience, counted from the conversation's arrival.
     if (this.run && !this.run.exchange && this.viaDreamer("extract") && !this.pinned("extract")) throw new Waiting(null, 0, true);
     // One before it found no room in today's model volume: it waits as well, before its embedding is paid for.
-    const full = dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_read_wait") ?? 0);
+    const full = dailyNeurons(this.env) === null || this.endpoint ? 0 : Number(this.meta("ai_read_wait") ?? 0);
     if (full > Date.now() && !this.viaDreamer("extract") && this.meta(`extraction:${episodeId}`) === null) throw new AiLimit(full);
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
@@ -8109,7 +8125,7 @@ export class MemoryObject extends DurableObject<Env> {
    * stays where it is and a later run goes on from there.
    */
   private async tagNoteEntities(): Promise<number> {
-    if (this.ingestsByDreamer && !this.viaDreamer("entities")) return 0;
+    if (this.readsByDreamer && !this.viaDreamer("entities")) return 0;
     const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     const [cursorAt, cursorId] = (this.meta("entity_cursor") ?? "0|").split("|");
     let at = Number(cursorAt) || 0;
