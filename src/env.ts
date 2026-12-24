@@ -26,6 +26,20 @@ export interface Env {
    */
   AI_DAILY_NEURONS?: string;
   /**
+   * An OpenAI-compatible server (base URL with /v1) for the generative work, on a Worker (src/endpoint.ts).
+   * Workers AI then gets no chat call, also not when the server fails. It works beside a dreamer, which
+   * comes first for DREAMER_PATIENCE_HOURS (then 1 by default), also with DREAMERS=only. Not counted in
+   * AI_DAILY_NEURONS. Default: none.
+   * On Node these variables name the server for every call (see .env.example).
+   */
+  AI_BASE_URL?: string;
+  /** Secret. The server's key, sent as a bearer token. */
+  AI_API_KEY?: string;
+  /** The chat model at AI_BASE_URL. EXTRACTION_MODEL, REFLECTION_MODEL, RECORDS_MODEL and DREAM_MODEL go before it for their work. */
+  AI_MODEL?: string;
+  /** bge-m3 under the name it has at AI_BASE_URL. Vectors, also those of search queries, are then made there. Default: they are not. */
+  AI_EMBEDDING_MODEL?: string;
+  /**
    * Days your backups of the database reach back, for deletion receipts (src/receipts.ts). On
    * Cloudflare the platform's own 30 days always count; on Node the default is 0, no copies.
    */

@@ -95,6 +95,31 @@ it("takes the vectors of what an agent wrote with the ticket of its save, and of
   clock.mockRestore();
 });
 
+it("keeps walls: a ticket covers the wall its conversation was saved in, an agent's key none", async () => {
+  const w = await start();
+  const mine = await w.key("claude-code");
+  const save = async (project: string, content: string) => {
+    const saved = await w.tool(mine, "save_conversation", { project, messages: [{ role: "user", content }], facts: [{ content, kind: "fact", trust: "user_explicit" }] });
+    return /rzv_[0-9a-z]+_[0-9a-z]{32}/.exec(saved.content[0]!.text)![0];
+  };
+  const owner = { id: "explorer", userId: "u1", name: "Explorer", agent: "explorer", provider: "local", grants: { read: ["*"], write: ["*"] } } as never;
+  w.mo.setWall(owner, "acme", ["project:acme"]);
+  w.mo.setWall(owner, "globex", ["project:globex"]);
+  const acme = await save("acme", "Acme pays in March.");
+  await save("website", "The site moves in May.");
+  const globex = await save("globex", "Globex pays in April.");
+  const seen = async (k: string) => (await w.vectors(k)).texts.map((t) => t.text).join("\n");
+  for (const [k, sees, not] of [[acme, ["Acme", "site"], ["Globex"]], [globex, ["Globex", "site"], ["Acme"]], [mine, ["site"], ["Acme", "Globex"]]] as const) {
+    const texts = await seen(k);
+    for (const s of sees) expect(texts).toContain(s);
+    for (const s of not) expect(texts).not.toContain(s);
+  }
+  // A known id opens nothing either, and a dreamer does what is left out.
+  const all = await w.vectors(await w.key("dreamer", { read: [], write: [], compute: true }));
+  const foreign = all.texts.find((t) => t.text.includes("Acme"))!;
+  expect(await w.vectors(globex, { vectors: [{ id: foreign.id, vector: vectorOf(foreign.text) }], checks })).toMatchObject({ taken: 0, ignored: [foreign.id] });
+});
+
 it("lets a dreamer work through everything that waits, and merges a repeated note as if the vector were its own", async () => {
   const w = await start();
   const [mine, dreamer] = [await w.key("claude-code"), await w.key("dreamer", { read: [], write: [], compute: true })];

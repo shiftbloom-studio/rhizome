@@ -46,6 +46,17 @@ if (env.INGESTION && env.INGESTION !== "dreamer") {
   console.error('INGESTION must be "dreamer" or empty');
   process.exit(1);
 }
+// Conversations go to this server: no plain http, and no half a setting, which would leave the work undone.
+if (env.AI_BASE_URL || env.AI_MODEL || env.AI_EMBEDDING_MODEL) {
+  let ok = false;
+  try {
+    ok = new URL(env.AI_BASE_URL ?? "").protocol === "https:";
+  } catch {}
+  if (!ok || !env.AI_MODEL) {
+    console.error("AI_BASE_URL must be the https address of an OpenAI-compatible server, e.g. https://ai.example.com/v1, and AI_MODEL the name of its chat model");
+    process.exit(1);
+  }
+}
 config = config.replace(/<([A-Z0-9_]+)\?>/g, (_m, k) => JSON.stringify(env[k] ?? "").slice(1, -1));
 // STEM_SERVICE: name of the stem Worker on the same account. Adds the AppGateway binding STEM.
 if (env.STEM_SERVICE) {

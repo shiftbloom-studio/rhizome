@@ -56,6 +56,11 @@ export function readVector(raw: unknown): number[] | null {
   return Number.isFinite(norm) && norm > 1e-6 ? v.map((x) => x / norm) : null;
 }
 
+/** Which of the check texts has another vector here than bge-m3 gives it, or -1. */
+export function offCheck(vectors: number[][]): number {
+  return CHECK_VECTORS.findIndex((c, i) => !vectors[i] || !(cosine(vectors[i], new Int8Array(bytesOf(c).buffer)) >= ALIKE));
+}
+
 export interface VectorsRequest {
   vectors: { id: string; vector: number[] }[];
   /** How many texts the sender wants next. */
@@ -79,7 +84,7 @@ export function parseVectors(raw: unknown): VectorsRequest | { status: 400 | 422
   if (vectors.length) {
     const checks = Array.isArray(b.checks) && b.checks.length === CHECK_TEXTS.length ? b.checks.map(readVector) : [];
     if (!checks.length || checks.some((c) => !c)) return { status: 400, error: `checks must hold the vectors of the ${CHECK_TEXTS.length} check texts` };
-    const off = checks.findIndex((c, i) => cosine(c!, new Int8Array(bytesOf(CHECK_VECTORS[i]!).buffer)) < ALIKE);
+    const off = offCheck(checks as number[][]);
     if (off >= 0) return { status: 422, error: `check text ${off + 1} has another vector here: use bge-m3 with the vector of its first token, no prefix, and texts in full length` };
   }
   return { vectors, want: Math.min(want, MAX_VECTORS) };

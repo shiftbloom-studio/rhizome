@@ -86,6 +86,52 @@ settling contradictions, which work on what is stored and follow `DREAMERS`.
 
 To go back, unset `INGESTION`. What waits is then done as `DREAMERS` says.
 
+### An endpoint of your own
+
+A Worker can hand the generative work to an OpenAI-compatible server (vLLM, llama.cpp, LM
+Studio, a hosted provider) instead of Workers AI. Set as build variables:
+
+| Variable | |
+| --- | --- |
+| `AI_BASE_URL` | The https address with `/v1`, as the server answers it itself: redirects are not followed. Empty, the default: Workers AI. |
+| `AI_MODEL` | Its chat model. `EXTRACTION_MODEL`, `REFLECTION_MODEL`, `RECORDS_MODEL` and `DREAM_MODEL` go before it for their work. |
+| `AI_EMBEDDING_MODEL` | bge-m3 under the name it has there, if that server is to make the vectors too, those of search queries included. rhizome compares it with the index's model before the first use and refuses another one. |
+
+To switch it on:
+
+1. If the server wants a key, store it as a secret: `npx wrangler secret put AI_API_KEY`.
+2. Set `AI_BASE_URL` and `AI_MODEL` as build variables (Workers Builds: Settings > Build >
+   Variables) or in `.env.deploy`.
+3. Deploy.
+
+Nothing else has to change: `DREAMERS` and `INGESTION` can stay as they are. To switch it
+off, empty the variables and deploy again. Then `DREAMERS` holds as it is set: `only` keeps
+background work waiting for a dreamer, `on` or `off` lets Workers AI do it.
+
+What it does:
+
+- Every chat call then goes there, and never back to Workers AI. When the server fails, a job is
+  tried again for about 44 hours, and after that the explorer counts it as failed.
+- It works beside a dreamer. For a person with a dreamer that can do the work, the dreamer
+  comes first, and the endpoint does what waited longer than `DREAMER_PATIENCE_HOURS` (with
+  an endpoint the default is 1, `0` means at once). Without a dreamer the endpoint does
+  everything. `DREAMERS=only` keeps work from Workers AI, not from the endpoint.
+- With `INGESTION=dreamer` the endpoint counts as outside, like a dreamer: it reads what no
+  agent or dreamer has read. An agent has 15 minutes to hand in the facts of a conversation
+  first. Vectors still come from agents and dreamers, unless `AI_EMBEDDING_MODEL` is set.
+- Reranking stays on Workers AI, and so do the vectors of search queries without
+  `AI_EMBEDDING_MODEL`. With it, a search waits 5 seconds for its vector and then goes on
+  with the words alone.
+- `AI_DAILY_NEURONS` does not count these calls. What limits them are
+  `EXTRACTION_DAILY_LIMIT` and `DREAM_DAILY_LIMIT`; set a budget at the provider as well.
+
+The server is sent what the work needs: conversations, notes and summaries. Choose one you
+trust with that. The privacy page names its host. When it refuses a request, the logs and
+the job list say the model and the status only, because the answer may quote what was sent;
+the reason is in the server's own log.
+
+On Node these variables name the server for every call, see `.env.example`.
+
 ### Vectors
 
 New vectors land in one index with those the instance made, and are compared with the
@@ -100,12 +146,13 @@ newer, curl, tar). The script downloads a pinned build of llama.cpp and bge-m3 (
 once), checks both against the checksums it carries, runs them on `127.0.0.1` and sends
 back vectors. `RHIZOME_EMBED_URL`, `RHIZOME_EMBED_MODEL` and `RHIZOME_EMBED_KEY` make it use an
 OpenAI-compatible server instead. The command holds a ticket: good for one hour, for what
-this connection wrote in the last 24 hours and may read, and for nothing but vectors. The
-instance keeps only its hash.
+this connection wrote in the last 24 hours and may read, and for nothing but vectors. Of
+walled projects it covers only those behind the wall the conversation was saved in; a
+dreamer does the others. The instance keeps only its hash.
 
 `POST /v1/compute/vectors` takes vectors and hands out the next texts. The bearer is a
 dreamer's key (every text), a ticket, or the key of an agent (what it wrote in the last
-24 hours).
+24 hours, without walled projects).
 
 ```json
 { "vectors": [{ "id": "i:…", "vector": "<base64>" }], "checks": ["<base64>", "…"], "want": 32 }
