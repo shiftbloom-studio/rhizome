@@ -6,7 +6,7 @@
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
-import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
+import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, SEARCH_LOT, SHARE, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
 import {
@@ -553,8 +553,8 @@ const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
 /** `last_error` of a conversation that waits because EXTRACTION_DAILY_LIMIT is reached. */
 const CAPPED = `${WAITS}today's conversations are read`;
-/** Workers AI turned the call away (rate limit, no capacity) without running it. */
-const REFUSED_AI_CALL = /\b(429|3040)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
+/** Workers AI gave no answer and bills nothing: turned away (rate limit, no capacity), timed out (3046) or closed (499). */
+const UNBILLED_AI_CALL = /\b(429|499|3040|3046)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
 const SYSTEM_DREAMING = "system:dreaming";
@@ -1321,20 +1321,26 @@ export class MemoryObject extends DurableObject<Env> {
       held = await takeNeurons(this.env, limit, lane, cost);
     } catch (err) {
       // Remembered so that whoever saves the next conversation can be told.
-      if (lane === "chat" && err instanceof AiLimit) this.setMeta("ai_chat_wait", String(err.until));
+      if (lane === "chat" && err instanceof AiLimit) {
+        this.setMeta("ai_chat_wait", String(err.until));
+        // The conversations behind this one wait too (see `extract`), unless it is too long for any day.
+        if (this.run?.kind === "extract" && cost <= limit * SHARE.chat) this.setMeta("ai_read_wait", String(err.until));
+      }
       throw err;
     }
     let res: T;
     try {
       res = await runAi<T>(this.env.AI, model, input);
     } catch (err) {
-      // Turned away before a model ran: nothing is billed. After any other error the estimate stays.
-      if (REFUSED_AI_CALL.test(String(err))) await settleNeurons(this.env, held, 0);
+      // After an error that may have been billed the estimate stays.
+      if (UNBILLED_AI_CALL.test(String(err))) await settleNeurons(this.env, held, 0);
       throw err;
     }
-    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
-    const [sent, wrote] = [Number(usage?.prompt_tokens), Number(usage?.completion_tokens)];
-    if (input.messages && sent > 0 && wrote >= 0) await settleNeurons(this.env, held, neurons(model, sent, wrote));
+    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; neurons?: unknown } } | null)?.usage;
+    const [sent, wrote, billed] = [Number(usage?.prompt_tokens), Number(usage?.completion_tokens), Number(usage?.neurons)];
+    // What Workers AI says it billed: input it had in its cache costs a fraction of the listed rate.
+    if (billed > 0 && Number.isFinite(billed)) await settleNeurons(this.env, held, billed);
+    else if (input.messages && sent > 0 && wrote >= 0) await settleNeurons(this.env, held, neurons(model, sent, wrote));
     return res;
   }
 
@@ -6199,6 +6205,9 @@ export class MemoryObject extends DurableObject<Env> {
     // Until a dreamer comes the job waits without a thought (see `pump`). With DREAMERS=on that
     // is no longer than the patience, counted from the conversation's arrival.
     if (this.run && !this.run.exchange && this.viaDreamer("extract") && !this.pinned("extract")) throw new Waiting(null, 0, true);
+    // One before it found no room in today's model volume: it waits as well, before its embedding is paid for.
+    const full = dailyNeurons(this.env) === null ? 0 : Number(this.meta("ai_read_wait") ?? 0);
+    if (full > Date.now() && !this.viaDreamer("extract") && this.meta(`extraction:${episodeId}`) === null) throw new AiLimit(full);
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
     const raw = (await obj.json()) as {

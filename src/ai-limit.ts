@@ -21,7 +21,7 @@ export const DEFAULT_DAILY_NEURONS = 8_000;
  * what was written, and the last part is for search alone.
  */
 export type AiLane = "import" | "backfill" | "chat" | "index" | "search";
-const SHARE: Record<AiLane, number> = { import: 0.3, backfill: 0.3, chat: 0.85, index: 0.95, search: 1 };
+export const SHARE: Record<AiLane, number> = { import: 0.3, backfill: 0.3, chat: 0.85, index: 0.95, search: 1 };
 
 /** Search takes neurons in small lots, so that most searches do not wait for the control database. */
 export const SEARCH_LOT = 40;

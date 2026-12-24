@@ -237,17 +237,57 @@ describe("a memory at the limit", () => {
     expect(jobs()).toHaveLength(1);
   });
 
-  it("does not count a call that Workers AI turned away", async () => {
+  it.each([
+    "3040: Capacity temporarily exceeded, please try again.",
+    "3046: Request timeout",
+    '{"name":"AiError","internalCode":0,"httpCode":499,"message":"AiError: AiError: Client Closed Request"}',
+  ])("does not count a call that Workers AI did not answer: %s", async (message) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const ai = fake.env.AI as unknown as { run: (model: string, input: { messages?: unknown }) => Promise<unknown> };
     const real = ai.run;
     ai.run = async (model, input) => {
-      if (input.messages) throw new Error("3040: Capacity temporarily exceeded, please try again.");
+      if (input.messages) throw new Error(message);
       return real(model, input);
     };
     await say("the quarterly report waits for the auditor in Vienna");
     await run();
     expect(Number(count(d1)!.split("|")[1])).toBeLessThan(1);
+  });
+
+  it("counts what Workers AI says it billed, not the listed rate for input it had in its cache", async () => {
+    const ai = fake.env.AI as unknown as { run: (model: string, input: { messages?: unknown }) => Promise<object> };
+    const real = ai.run;
+    ai.run = async (model, input) => {
+      const res = await real(model, input);
+      return input.messages ? { ...res, usage: { prompt_tokens: 3_230, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3_200 }, neurons: 2.78 } } : res;
+    };
+    await say("the quarterly report waits for the auditor in Vienna");
+    await run();
+    expect(jobs()).toEqual([]);
+    expect(Number(count(d1)!.split("|")[1])).toBeLessThan(4);
+  });
+
+  it("pays no embedding for conversations behind the one that found the volume used up", async () => {
+    use(6800);
+    for (const city of ["Vienna", "Graz", "Linz", "Salzburg"]) await say(`the quarterly report waits for the auditor in ${city}`);
+    // The vectors of what was said are made first.
+    await run(1);
+    const before = fake.calls.length;
+    await run();
+    expect(jobs()).toEqual(Array(4).fill({ attempts: 0, waiting: 0, not_before: MIDNIGHT }));
+    expect(fake.calls.length - before).toBeLessThanOrEqual(1);
+    now = MIDNIGHT;
+    await run();
+    expect(jobs()).toEqual([]);
+  });
+
+  it("reads the conversations behind one that is too long for any day", async () => {
+    Object.assign(fake.env, { AI_DAILY_NEURONS: "1100" });
+    await say("the quarterly report waits for the auditor in Vienna. ".repeat(500));
+    await say("the auditor also wants the invoices of last March");
+    await run();
+    expect(jobs()).toEqual([{ attempts: 0, waiting: 0, not_before: MIDNIGHT }]);
+    expect(db.prepare("SELECT content FROM items WHERE kind = 'note'").all()).toHaveLength(1);
   });
 
   it("keeps conversations over EXTRACTION_DAILY_LIMIT for the next day", async () => {
