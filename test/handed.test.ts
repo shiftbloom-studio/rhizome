@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+// Facts an agent hands in with its conversation (src/handed.ts): no model is asked, and what is stored
+// already is only changed as far as the trust ladder and the agent's grants allow.
+import { expect, it } from "vitest";
+import { mcpResponse, type MemoryApi } from "../src/mcp";
+import { MemoryObject } from "../src/memory-object";
+import type { Client } from "../src/scopes";
+import { fakeEnv, fakeState } from "./support/fake-do";
+
+const claude: Client = { id: "c1", userId: "u1", name: "Claude Code", agent: "claude-code", provider: "anthropic", grants: { read: ["profile", "project:*"], write: ["profile", "project:*"] } };
+const messages = [{ role: "user", content: "We deploy with Workers Builds from now on, no longer with Actions." }, { role: "assistant", content: "Noted, Workers Builds it is." }];
+
+function setup() {
+  const { state, db } = fakeState();
+  const fake = fakeEnv(() => "{}");
+  const mo = new MemoryObject(state as never, Object.assign(fake.env, { INGESTION: "dreamer", RECORDS: "on" }) as never);
+  const call = async (name: string, args: Record<string, unknown>, client = claude) => {
+    const res = await mcpResponse(mo as unknown as MemoryApi, client, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, "test", undefined, { records: true, handsIn: true });
+    const { result } = (await res.json()) as { result: { isError?: boolean; content: { text: string }[]; structuredContent: Record<string, unknown> } };
+    return { error: result.isError === true, text: result.content[0]!.text, ...(result.structuredContent as { id: string; close?: { id: string; older: { id: string }[] }[] }) };
+  };
+  const status = (id: string) => (db.prepare("SELECT status FROM items WHERE id = ?").get(id) as { status: string } | undefined)?.status;
+  const notes = () => db.prepare("SELECT content, status, trust, origin FROM items WHERE kind = 'note' ORDER BY rowid").all();
+  const run = async () => {
+    for (let i = 0; i < 5; i++) await mo.alarm();
+  };
+  return { mo, db, calls: fake.calls, call, status, notes, run, reads: () => db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'extract'").get() };
+}
+
+it("stores the facts an agent took from its conversation: filed, linked to what they change, and read by nobody else", async () => {
+  const w = setup();
+  const guess = await w.call("remember", { content: "The user deploys with GitHub Actions.", project: "website" });
+  const said = await w.call("remember", { content: "The user deploys on Fridays only.", project: "website", said_by_user: true });
+  const other = await w.call("remember", { content: "The user deploys the shop by hand.", project: "shop" });
+  const saved = await w.call("save_conversation", {
+    project: "website", messages,
+    facts: [
+      { content: "The user deploys with Workers Builds.", kind: "decision", trust: "user_explicit", relation: "update", older: guess.id, entities: [{ name: "Workers Builds", type: "tool" }], filed: { type: "state", category: "Deploy tool" } },
+      { content: "The user deploys on any weekday.", relation: "update", older: said.id },
+      { content: "The user deploys the shop with Workers Builds.", relation: "update", older: other.id },
+    ],
+  });
+  expect(saved.error).toBe(false);
+  expect(w.status(guess.id)).toBe("superseded");
+  // A guess does not replace what the person said, and a note of another project is not touched.
+  expect(w.status(said.id)).toBe("active");
+  expect(w.status(other.id)).toBe("active");
+  expect(saved).toMatchObject({ facts: { new: 1, update: 1, contradicts: 1, same: 0 }, unknown: [other.id] });
+  expect(w.notes().slice(3)).toEqual([
+    { content: "The user deploys with Workers Builds.", status: "active", trust: "user_explicit", origin: "extracted" },
+    { content: "The user deploys on any weekday.", status: "disputed", trust: "agent_inference", origin: "extracted" },
+    { content: "The user deploys the shop with Workers Builds.", status: "active", trust: "agent_inference", origin: "extracted" },
+  ]);
+  await w.run();
+  expect(w.reads()).toEqual({ n: 0 });
+  expect(w.calls).toEqual([]);
+  expect((await w.mo.queryRecords(claude, { scopes: ["project:website"], category: "deploy tool" })).rows.map((r) => r.content)).toEqual(["The user deploys with Workers Builds."]);
+});
+
+it("takes the facts of a conversation saved before once, and only from the agent that saved it", async () => {
+  const w = setup();
+  const saved = await w.call("save_conversation", { project: "website", messages });
+  expect(saved.text).toContain(`save_conversation again with id ${saved.id} and facts`);
+  expect(w.reads()).toEqual({ n: 1 });
+  const facts = [{ content: "The user deploys with Workers Builds." }];
+  expect((await w.call("save_conversation", { id: saved.id, facts }, { ...claude, id: "c2" })).error).toBe(true);
+  // One wrong field: nothing is stored, and the answer names it.
+  expect((await w.call("save_conversation", { id: saved.id, facts: [...facts, { content: "x", kind: "idea" }] })).text).toContain("facts[1].kind must be one of");
+  expect(w.notes()).toEqual([]);
+  expect(await w.call("save_conversation", { id: saved.id, facts })).toMatchObject({ error: false, scope: "project:website" });
+  expect(w.db.prepare("SELECT scope FROM items WHERE kind = 'note'").all()).toEqual([{ scope: "project:website" }]);
+  expect((await w.call("save_conversation", { id: saved.id, facts })).text).toContain("read it already");
+  await w.run();
+  expect(w.notes()).toHaveLength(1);
+  expect(w.reads()).toEqual({ n: 0 });
+  expect(w.calls).toEqual([]);
+});
+
+it("names older notes in the same words, and a second remember says how the new one relates to them", async () => {
+  const w = setup();
+  const old = await w.call("remember", { content: "The report is due in March." });
+  const now = await w.call("remember", { content: "The report is due in April." });
+  expect(now.close).toEqual([{ id: now.id, content: "The report is due in April.", older: [{ id: old.id, content: "The report is due in March." }] }]);
+  const again = await w.call("remember", { content: "The report is due in April.", relation: "update", older: old.id });
+  expect(again).toMatchObject({ id: now.id, relation: "update" });
+  expect([w.status(old.id), w.status(now.id)]).toEqual(["superseded", "active"]);
+  expect(w.notes()).toHaveLength(2);
+  expect(w.calls).toEqual([]);
+});

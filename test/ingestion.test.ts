@@ -83,10 +83,24 @@ describe("INGESTION=dreamer", () => {
     w.db.exec("UPDATE jobs SET memo = json_set(COALESCE(memo, '{}'), '$.own', json('true')) WHERE kind = 'extract'");
     now += 48 * HOUR;
     await w.run();
-    await w.visit();
-    await w.run();
     expect(w.calls).toEqual([]);
     expect(w.jobs().filter((j) => j.kind === "extract")).toEqual([{ kind: "extract", waiting: 1, attempts: 0 }]);
+  });
+
+  it("lets a dreamer read what waits: its facts are compared with notes that have no vector yet, and no model of the instance is asked", async () => {
+    const w = setup({ INGESTION: "dreamer" });
+    examined(w.db);
+    const old = await w.mo.addNote(claude, { scope: "profile", content: "The auditor sits in Graz." });
+    await w.say("the auditor moved from Graz, the auditor sits in Vienna since Monday");
+    await w.run();
+    const { thoughts } = await w.visit();
+    expect(thoughts[0]!.user).toContain("The auditor sits in Graz.");
+    const moved = JSON.stringify({ facts: [{ statement: "The auditor sits in Vienna.", kind: "fact", scope: "profile", trust: "user_explicit", relation: "update", related: 0, entities: [] }], entities: [] });
+    await w.visit({ results: [{ id: thoughts[0]!.id, text: moved }], want: 0 });
+    await w.run();
+    expect(w.db.prepare("SELECT status FROM items WHERE id = ?").get(old.id)).toEqual({ status: "superseded" });
+    expect(w.notes()).toEqual(["The auditor sits in Graz.", "The auditor sits in Vienna."]);
+    expect(w.calls).toEqual([]);
   });
 
   it("leaves the tagging of saved notes to a dreamer: the nightly run goes on without it, and the notes stay in line", async () => {
@@ -110,7 +124,7 @@ describe("INGESTION=dreamer", () => {
     expect(w.asked.filter((s) => s.startsWith("You tag notes"))).not.toEqual([]);
   });
 
-  it("keeps a conversation that was read before it was set, and lets the own model store it when it is unset again", async () => {
+  it("stores a conversation that was read before it was set, without waiting for vectors", async () => {
     const w = setup({});
     examined(w.db);
     await w.say("the quarterly report waits for the auditor in Vienna");
@@ -123,15 +137,9 @@ describe("INGESTION=dreamer", () => {
     w.vars.INGESTION = "dreamer";
     now = MIDNIGHT + 48 * HOUR;
     await w.run();
-    expect((await w.visit()).thoughts).toEqual([]);
-    await w.run();
-    expect(w.calls).toEqual([]);
-    expect(w.notes()).toEqual([]);
-    delete w.vars.INGESTION;
-    await w.run();
     expect(w.notes()).toEqual(["The auditor sits in Vienna."]);
-    // Read once, by the dreamer: the own model only made vectors.
-    expect(w.calls.filter((m) => !m.includes("bge"))).toEqual([]);
+    expect(w.jobs().filter((j) => j.kind === "extract")).toEqual([]);
+    expect(w.calls).toEqual([]);
   });
 });
 

@@ -119,7 +119,7 @@ Cloudflare gives every account 10,000 neurons of Workers AI a day for free, rese
 
 When the day's share is used up, nothing is lost:
 
-* Saving works as before. Conversations wait to be read, and so do records, dreaming and the nightly summaries. A dreamer that can do the work gets it at once; otherwise it runs on the next day's volume. `save_conversation` tells the agent to save what matters itself.
+* Saving works as before. Conversations wait to be read, and so do records, dreaming and the nightly summaries. A dreamer that can do the work gets it at once; otherwise it runs on the next day's volume. `save_conversation` asks the agent for the facts itself.
 * Imports use at most the first 30 %, after everything else that was written, so a large mailbox does not take the day from the rest. It goes on for as many days as it needs.
 * Work that can wait has a smaller share: giving older notes the fields of [atoms](docs/atoms.md#older-notes) stops at 30 %, and at `ATOM_BACKFILL_DAILY` questions per person (default 4).
 * The last 15 % are kept for embeddings and search. When those are gone too, search finds notes and conversations by their words.
@@ -143,7 +143,7 @@ Everything in the list above is generative work that nobody waits for, so it doe
 
 A waiting job is parked, uses no retry attempt and runs again when its answer is in. An answer is stored under a hash of the whole prompt, so it can only be used by the prompt that asked for it. A prompt is fixed when it is first asked, and what its answer says about a note is applied only while that note is still what the prompt showed. `forget` deletes every stored prompt and answer of the person. A new dreamer first sits a short exam with made-up input and only gets the kinds of work its model passed.
 
-**Nothing that comes in reaches the instance's models.** `INGESTION=dreamer` goes further than `DREAMERS=on`: from the arrival of a conversation, note or import until its facts, records, fields and vectors are stored, the instance's own models are never called. There is no fallback after `DREAMER_PATIENCE_HOURS`; the work waits for a dreamer as long as that takes. Meanwhile everything is saved and found by its words. It turns dreamers on if `DREAMERS` is unset. Searching, dreaming and the nightly summaries follow `DREAMERS` as before. See [docs/dreamers.md](docs/dreamers.md#what-comes-in-only-through-a-dreamer).
+**Nothing that comes in reaches the instance's models.** `INGESTION=dreamer` goes further than `DREAMERS=on`: from the arrival of a conversation, note or import until its facts, records, fields and vectors are stored, the instance's own models are never called. There is no fallback after `DREAMER_PATIENCE_HOURS`; the agent that brings something in does the reading itself and sends its facts along, and what it leaves out waits for a dreamer as long as that takes. Meanwhile everything is saved and found by its words. It turns dreamers on if `DREAMERS` is unset. Searching, dreaming and the nightly summaries follow `DREAMERS` as before. See [docs/dreamers.md](docs/dreamers.md#what-comes-in-only-through-a-dreamer).
 
 Without `INGESTION=dreamer`, embeddings and reranking stay on the instance's own model in every mode, because recall needs them while the agent waits. A dreamer signs in through OAuth with the scope `compute`, or with an API key whose grants are `{"read":[],"write":[],"compute":true}`; either way it can exchange thoughts and cannot search or read memory by itself. What a dreamer answers is written into memory after the same checks as a model's answer, so connect only a program and a model you trust. The protocol, the exam and a walk-through on the Node build are in [docs/dreamers.md](docs/dreamers.md).
 
@@ -207,8 +207,8 @@ How to register rhizome in stem, move existing people over and what people see: 
 | --- | --- |
 | `get_context` | Profile, working style and, with a `project`, its summary and most trusted notes. For the start of a task |
 | `recall` | Hybrid search across the profile, the agent's own notes and every project it may read, or one `project`. Optional `queries` (other wordings or parts of the question), a `from`/`to` time range and `as_of` |
-| `remember` | Stores one note. `said_by_user: true` marks it as something the person said, which wins conflicts. `reasons` names the notes a decision rests on; a decision stored without any is answered with the notes this conversation was given that share words with it, and calling again with the same text and `reasons` adds them |
-| `save_conversation` | Stores a conversation verbatim; notes are extracted from it in the background |
+| `remember` | Stores one note. `said_by_user: true` marks it as something the person said, which wins conflicts. `reasons` names the notes a decision rests on; a decision stored without any is answered with the notes this conversation was given that share words with it, and calling again with the same text and `reasons` adds them. `relation` (`same`, `update`, `contradicts`) with `older` says what it does to an older note, `entities` whom and what it is about, `filed` how to count it |
+| `save_conversation` | Stores a conversation verbatim. With `facts`, what the agent took from it is stored right away and no model reads it again; without, notes are extracted from it in the background. `id` with `facts` hands them in for a conversation saved before |
 | `import_memory_file` | Imports a `CLAUDE.md`, `AGENTS.md`, Hermes `MEMORY.md` or `USER.md`, any Markdown notes, or the memories copied out of ChatGPT or Gemini. Each bullet or paragraph becomes a note, and a second import of the same file adds nothing |
 | `forget` | Deletes a note or a conversation by id |
 
@@ -239,7 +239,8 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/v1/memory/episodes` | Store a conversation turn or any text (`messages` or `text`, optional `scope`, `sessionId`, `model`, `tEvent`) |
+| `POST` | `/v1/memory/episodes` | Store a conversation turn or any text (`messages` or `text`, optional `scope`, `sessionId`, `model`, `tEvent`, `facts`) |
+| `POST` | `/v1/memory/episodes/:id/facts` | The facts of a conversation this client saved before and nobody read yet |
 | `POST` | `/v1/memory/notes` | Store a note (`content`, `kind`: preference, decision, fact, learning, note; `trust`) |
 | `POST` | `/v1/memory/atoms` | Store atoms, claims with typed fields (`atoms`, optional `scope`, `project`, `context`, `session`, `transcript`). `ATOMS=off` turns it off, see [docs/atoms.md](docs/atoms.md) |
 | `POST` | `/v1/memory/recall` | Hybrid search (`query`, optional `scopes`, `project`, `limit`, `budgetTokens`, `queries`, `from`, `to`, `asOf`, `features`) |

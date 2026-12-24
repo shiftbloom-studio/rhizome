@@ -16,6 +16,8 @@ import { parseRangeBound } from "./timewindow";
 import { explorer } from "./explorer";
 import { FAVICON, fontCss, fontFile } from "./fonts";
 import { LEGAL_PATHS, legalPage } from "./legal";
+import { HandedError, parseFacts, parseSorting } from "./handed";
+import { ingestionByDreamer } from "./thoughts";
 import { IMPORT_FORMATS, importTrust, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
@@ -127,7 +129,7 @@ app.post("/mcp", async (c) => {
     return rpcError(null, -32700, "parse error");
   }
   const stub = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
+  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", handsIn: ingestionByDreamer(c.env), ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
   if (!analyticsHost(c.env)) return mcpResponse(stub, client, raw, VERSION, undefined, opts);
   // Anonymous usage analytics (MCP_ANALYTICS=on): sent after the answer, never in its way.
   const stats: McpStat[] = [];
@@ -157,6 +159,17 @@ function memory(c: Context<App>) {
   const client = c.get("client");
   return c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
 }
+
+/** Runs a check of what an agent handed in (src/handed.ts); what is wrong is a bad request. */
+function handed<T>(check: () => T): T {
+  try {
+    return check();
+  } catch (err) {
+    throw err instanceof HandedError ? new HttpError(400, err.message) : err;
+  }
+}
+
+const handedFacts = (client: Client, raw: unknown) => handed(() => parseFacts(raw, (s) => writableScope(client, s)));
 
 function writableScope(client: Client, scope: unknown): string {
   const s = typeof scope === "string" && scope ? scope : "profile";
@@ -537,6 +550,7 @@ mem.post("/episodes", async (c) => {
   const b = await body<{
     scope?: string; sessionId?: string; model?: string; tEvent?: string | number;
     messages?: { role: string; content: string }[]; text?: string; metadata?: Record<string, unknown>;
+    facts?: unknown;
   }>(c, 1024 * 1024);
   const scope = writableScope(client, b.scope);
   if (b.messages !== undefined) {
@@ -553,13 +567,24 @@ mem.post("/episodes", async (c) => {
     messages: b.messages?.map((m) => ({ role: m.role.slice(0, 32), content: m.content })),
     text: str(b.text, "text", 500_000),
     metadata: b.metadata,
+    ...(b.facts === undefined ? {} : { facts: handedFacts(client, b.facts) }),
   });
+  return c.json(res, 201);
+});
+
+/** The facts of a conversation this client saved before, from the agent that read it (src/handed.ts). */
+mem.post("/episodes/:id/facts", async (c) => {
+  const client = c.get("client");
+  const b = await body<{ facts?: unknown }>(c, 1024 * 1024);
+  const res = await memory(c).readFacts(client, c.req.param("id"), handedFacts(client, b.facts));
+  if (res === null) throw new HttpError(404, "no conversation with this id that this client saved");
+  if (res === "read") throw new HttpError(409, "this conversation was read already");
   return c.json(res, 201);
 });
 
 mem.post("/notes", async (c) => {
   const client = c.get("client");
-  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown; atom?: unknown }>(c);
+  const b = await body<{ scope?: string; content?: string; kind?: string; trust?: string; model?: string; tEvent?: string | number; reasons?: unknown; atom?: unknown; relation?: unknown; older?: unknown; entities?: unknown; filed?: unknown }>(c);
   const scope = writableScope(client, b.scope);
   const content = str(b.content, "content", 8000)?.trim();
   if (!content) throw new HttpError(400, "content is required");
@@ -575,6 +600,7 @@ mem.post("/notes", async (c) => {
     tEvent: parseTime(b.tEvent),
     reasons: b.reasons as string[] | undefined,
     ...(b.atom && typeof b.atom === "object" && !Array.isArray(b.atom) ? { atom: b.atom as Record<string, unknown> } : {}),
+    ...([b.relation, b.older, b.entities, b.filed].some((v) => v !== undefined) ? { sorting: handed(() => parseSorting(b)) } : {}),
   });
   return c.json(res, 201);
 });
