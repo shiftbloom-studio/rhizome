@@ -60,7 +60,7 @@ in, whatever `DREAMERS` says (unset or `off` then counts as `on`):
 | Reading a conversation, comparing its facts with memory, writing them | Done by the agent that saves it, if it sends its facts. Otherwise the conversation waits. No patience runs out, and the own model never takes over. |
 | Filing notes as records (unless the agent did), giving older notes the fields of atoms | Waits. |
 | Tagging saved and imported notes with the names they mention | Waits. The nightly run leaves it out and does the rest. |
-| Vectors of conversations, notes, imports, claims and record labels | Wait. |
+| Vectors of conversations, notes, imports, claims and record labels | Made by the agent that saves, if it has a shell (see Vectors). Otherwise they wait. |
 
 The agent that brings something in is the first to do this work, since it knows the
 conversation. `save_conversation` takes the finished `facts`: each a sentence with its
@@ -78,13 +78,58 @@ after three tries waits for another model (see below).
 
 Notes are stored before they have a vector. Until then a new fact is compared with
 them by the words they share, and what is close is asked of the dreamer; once the
-vectors are there, dreaming compares them by meaning. This version has no way yet to hand in vectors.
+vectors are there, dreaming compares them by meaning.
 
 These stay as they are: the vector of a search query and the reranking of what it
 found, because the agent waits for them, and dreaming, the nightly summaries and
 settling contradictions, which work on what is stored and follow `DREAMERS`.
 
 To go back, unset `INGESTION`. What waits is then done as `DREAMERS` says.
+
+### Vectors
+
+New vectors land in one index with those the instance made, and are compared with the
+vectors it makes of search queries. So they have to come from the same model, used the
+same way: bge-m3, the vector of its first token, no prefix, texts in full length (cut at
+8,000 characters). With another `EMBEDDING_MODEL` the instance cannot check them and
+answers 404 `vectors_off`.
+
+`save_conversation` with `facts` answers with a command for the agent's shell. It fetches
+`GET /v1/compute/embed.mjs` from the instance, a script without packages (Node.js 22 or
+newer, curl, tar). The script downloads a pinned build of llama.cpp and bge-m3 (660 MB,
+once), checks both against the checksums it carries, runs them on `127.0.0.1` and sends
+back vectors. `RHIZOME_EMBED_URL`, `RHIZOME_EMBED_MODEL` and `RHIZOME_EMBED_KEY` make it use an
+OpenAI-compatible server instead. The command holds a ticket: good for one hour, for what
+this connection wrote in the last 24 hours and may read, and for nothing but vectors. The
+instance keeps only its hash.
+
+`POST /v1/compute/vectors` takes vectors and hands out the next texts. The bearer is a
+dreamer's key (every text), a ticket, or the key of an agent (what it wrote in the last
+24 hours).
+
+```json
+{ "vectors": [{ "id": "i:…", "vector": "<base64>" }], "checks": ["<base64>", "…"], "want": 32 }
+```
+
+- `vectors`: at most 32, each 1,024 32-bit floats, little-endian, in base64. Send back the
+  `id` of the text as it came.
+- `checks`: the vectors of the check texts, in their order, with every delivery. If one is
+  not what the instance's model makes of it (cosine below 0.99), the whole delivery is
+  refused with 422 `other_model` and nothing is stored.
+- `want`: how many texts to hand out, at most 32.
+
+The answer:
+
+```json
+{ "taken": 1, "ignored": [], "texts": [{ "id": "i:…", "text": "…" }], "waiting": 12, "checks": ["…"] }
+```
+
+- `ignored`: ids whose text has changed or is gone, or that somebody else was faster with.
+- `waiting`: how many texts wait in all, with those handed out now.
+- `checks`: the check texts, when the call brought no vectors.
+
+Nothing is leased: a text is handed out until its vector is there. The answer of an exchange
+says in `vectors` how many wait.
 
 ### What stays on the instance's own model
 
@@ -606,6 +651,8 @@ status alone when it does not know the code.
 | 404 | `not_found` | No such compute route. | A fault in the dreamer: stop and report it. |
 | 409 | `protocol` | A protocol number this instance does not speak. The body also has `"supported": [1]`. | Speak a supported version, or stop. |
 | 413 | `too_large` | A result text or the whole body is too large. | Hand in fewer results per call; report a single result that is too large as an error with `retry: false`. |
+| 404 | `vectors_off` | `POST /v1/compute/vectors`: the instance makes its vectors itself (`INGESTION` is unset, or its embedding model is not bge-m3). | Make none. |
+| 422 | `other_model` | The vectors of the check texts are not those of the instance's model. | Stop making vectors: another model, pooling or prefix is in use. |
 | 429 | `slow_down` | The instance's rate limiter, per client. | Wait and call again. |
 | 500 | `internal` | Something failed on the instance. | Call again later with the same results. |
 

@@ -287,6 +287,8 @@ export interface ExchangeResponse {
   exam: ExamResult;
   poll_seconds: number;
   done: boolean;
+  /** Texts that wait for a vector from outside (POST /v1/compute/vectors). Missing when the instance makes its own. */
+  vectors?: number;
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;

@@ -233,6 +233,14 @@ describe("the error answers of the compute routes", () => {
     expect(await see(await call("/v1/compute/anything"))).toEqual([404, "not_found"]);
     expect(await see(await call("/v1/compute/exchange"))).toEqual([404, "not_found"]);
 
+    // Vectors are only taken with INGESTION=dreamer, and only of the instance's own embedding model.
+    const vectors = (body: unknown) => call("/v1/compute/vectors", json(body, dreamer.apiKey));
+    expect(await see(await vectors({}))).toEqual([404, "vectors_off"]);
+    env.INGESTION = "dreamer";
+    const ones = Buffer.from(new Float32Array(1024).fill(1).buffer).toString("base64");
+    expect(await see(await vectors({ vectors: [{ id: "i:x:y", vector: ones }], checks: [ones, ones, ones, ones] }))).toEqual([422, "other_model"]);
+    delete env.INGESTION;
+
     env.RATE_LIMITER = { limit: async () => ({ success: false }) };
     expect(await see(await exchange(hello(), dreamer.apiKey))).toEqual([429, "slow_down"]);
     delete env.RATE_LIMITER;
@@ -270,7 +278,7 @@ describe("the error answers of the compute routes", () => {
 
     // The list is closed: every code that can be answered is in it, and every one in it was seen here.
     expect([...new Set(seen.map(([, code]) => code))].sort(byText)).toEqual([...COMPUTE_ERROR_CODES].sort(byText));
-    expect([...COMPUTE_ERROR_CODES].sort(byText)).toEqual(["bad_body", "bad_key", "dreamer_id_taken", "dreamers_off", "internal", "no_compute_grant", "not_found", "protocol", "slow_down", "suspended", "too_large"]);
+    expect([...COMPUTE_ERROR_CODES].sort(byText)).toEqual(["bad_body", "bad_key", "dreamer_id_taken", "dreamers_off", "internal", "no_compute_grant", "not_found", "other_model", "protocol", "slow_down", "suspended", "too_large", "vectors_off"]);
   });
 });
 

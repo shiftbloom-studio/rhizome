@@ -34,7 +34,7 @@ import { stemProblem, StemUnavailable } from "./stem";
 import { callFromHook, cwdFromHook, HOOK_FORMATS, hookOutput, ordersEnabled, projectFromPath, type HookFormat } from "./orders";
 
 import { FlagCache } from "./flags";
-import { compute } from "./compute";
+import { compute, takesVectors } from "./compute";
 import { oneLine } from "./logline";
 import { memoryOpens } from "./health";
 import { version as VERSION } from "../package.json";
@@ -129,7 +129,7 @@ app.post("/mcp", async (c) => {
     return rpcError(null, -32700, "parse error");
   }
   const stub = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", handsIn: ingestionByDreamer(c.env), ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
+  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", handsIn: ingestionByDreamer(c.env), ...(takesVectors(c.env) ? { vectorsAt: new URL(c.req.url).origin } : {}), ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
   if (!analyticsHost(c.env)) return mcpResponse(stub, client, raw, VERSION, undefined, opts);
   // Anonymous usage analytics (MCP_ANALYTICS=on): sent after the answer, never in its way.
   const stats: McpStat[] = [];
