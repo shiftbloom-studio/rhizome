@@ -9,8 +9,9 @@ import { join } from "node:path";
 const MASK = "[redacted]";
 
 // The parts around a name are counted, so that a long run of them cannot keep the search busy.
-// Most count inside a longer name too, as in clientSecret or PGPASSWORD.
-const SECRET_NAME = String.raw`(?:(?:api|access|private|account)[_-]?key|secret|token|passwd|password|passphrase|pwd|credentials?|(?<=[_-])pass|(?<![A-Za-z0-9])auth)(?:[_.-][A-Za-z0-9]+){0,10}`;
+// Most count inside a longer name too, as in clientSecret or PGPASSWORD. Git's credential.helper
+// names a tool, not a secret.
+const SECRET_NAME = String.raw`(?:(?:api|access|private|account)[_-]?key|secret|token|passwd|password|passphrase|pwd|credentials?(?!\.helper\b)|(?<=[_-])pass|(?<![A-Za-z0-9])auth)(?:[_.-][A-Za-z0-9]+){0,10}`;
 
 const RULES = [
   // Whole blocks, also when the end is cut off.
@@ -28,7 +29,8 @@ const RULES = [
   [/\b((?:Cookie|Set-Cookie|Authorization|X-[\w-]*(?:Key|Token|Secret))["']?\s*:\s*["']?)[^\r\n"']+/gi, `$1${MASK}`],
   // NAME=value, "name": "value", --name value.
   [new RegExp(String.raw`(${SECRET_NAME}["']?\s{0,3}(?:=|:|=>|:=)\s{0,3})(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|[^\s"',;)}\]]{6,})`, "gi"), `$1${MASK}`],
-  [new RegExp(String.raw`(--?[\w.-]{0,40}?${SECRET_NAME}\s+)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'-][^\s"']{3,})`, "gi"), `$1${MASK}`],
+  // The end of `git-credential` is no option: what follows it is a command.
+  [new RegExp(String.raw`((?<!\bgit)--?[\w.-]{0,40}?${SECRET_NAME}\s+)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'-][^\s"']{3,})`, "gi"), `$1${MASK}`],
   // curl -u name:password, mysql -ppassword, sshpass -p password, signed URLs.
   [/(\s(?:-u|--user)[\s=]["']?[^\s:"']{1,100}:)[^\s"']{5,}/g, `$1${MASK}`],
   [/(\b(?:mysql|mariadb)\w*\s(?:[^\r\n|;]{0,200}?\s)?-p|\bsshpass\s+-p\s*)[^\s"']{4,}/g, `$1${MASK}`],

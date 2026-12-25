@@ -1,7 +1,7 @@
 {
   "name": "rhizome-memory",
-  "version": "0.3.1",
-  "description": "Saves your Claude Code sessions to rhizome, your long-term memory, and the claims worth keeping as atoms.",
+  "version": "0.4.0",
+  "description": "Starts Claude Code sessions with what rhizome, your long-term memory, knows about the project, and saves them with the claims worth keeping as atoms.",
   "author": {
     "name": "shiftbloom studio",
     "email": "hi@shiftbloom.studio"
@@ -23,8 +23,14 @@
     "project": {
       "type": "string",
       "title": "Project slug (optional)",
-      "description": "Write to project:<slug> instead of the agent's own scope. Leave empty for the default.",
+      "description": "Write to project:<slug> instead of the agent's own scope, and load that project at the start. Leave empty to write to the agent's own scope and load the project named like the repository.",
       "default": ""
+    },
+    "load_context": {
+      "type": "boolean",
+      "title": "Load context at the start",
+      "description": "Give Claude what rhizome knows about you and the project when a session starts, after /clear and after compaction.",
+      "default": true
     },
     "save_every_turn": {
       "type": "boolean",
