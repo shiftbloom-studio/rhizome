@@ -273,12 +273,12 @@ describe("walls and conversations (rule 2)", () => {
 
   it("hand out a handle from get_context, with walls and without", async () => {
     const withWalls = await tool(mo, cursor, "get_context", { project: "site" });
-    expect(withWalls.conversation).toMatch(/^[0-9a-z]+$/);
+    expect(withWalls.conversation).toMatch(/^rhizome:[0-9a-z]+$/);
     expect(withWalls.text).toContain(`Conversation handle: ${withWalls.conversation}.`);
     mo.setWall(claudeCode, "acme", []);
     mo.setWall(claudeCode, "globex", []);
     const without = await tool(mo, cursor, "get_context", { project: "site" });
-    expect(without.conversation).toMatch(/^[0-9a-z]+$/);
+    expect(without.conversation).toMatch(/^rhizome:[0-9a-z]+$/);
     expect(without.conversation).not.toBe(withWalls.conversation);
     expect((await tool(mo, cursor, "get_context", { project: "site", conversation: "mine" })).conversation).toBeUndefined();
   });
@@ -357,6 +357,21 @@ describe("walls and conversations saved or imported from behind a wall", () => {
     expect(mo.listHeld(claudeCode).map((h) => [h.content, h.to, h.via])).toEqual([["The user charges Acme a day rate of 900 euros.", "profile", "extraction"]]);
     const globex = await tool(mo, cursor, "recall", { query: "day rate euros Orion", project: "globex" });
     expect(globex.text).not.toContain("900 euros");
+  });
+
+  it("save a session where it belongs when other sessions of the same kind read behind a wall", async () => {
+    const messages = [{ role: "user", content: "The site gets a new menu." }];
+    // What the Claude Code plugin sends: every session loads its project at the start and is saved at its end.
+    for (const project of ["site", "globex", "acme"]) {
+      await tool(mo, claudeCode, "get_context", { project, conversation: `claude-code:${project}` });
+      now += 60_000;
+    }
+    const save = (project: string) =>
+      mo.recordAtoms(claudeCode, { scope: `project:${project}`, sessionId: `claude-code:${project}`, track: { conversation: `claude-code:${project}`, window: true }, transcript: { messages }, atoms: [{ claim: `${project} keeps its plan.`, mode: "fact" }] });
+    for (const project of ["site", "globex"]) expect((await save(project)) as object).toMatchObject({ atoms: [{ scope: `project:${project}` }] });
+    // Read in this very session, under the handle rhizome gave: the hook cannot know, so it still counts.
+    await tool(mo, claudeCode, "get_context", { project: "acme" });
+    expect((await save("site")) as object).toMatchObject({ atoms: [{ scope: "project:acme" }] });
   });
 
   it("treat a session id that was not used on reads like the connector's last 30 minutes", async () => {

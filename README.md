@@ -263,7 +263,7 @@ All memory endpoints take `Authorization: Bearer <client api key>`.
 | `GET` | `/v1/memory/chain` | Where the write chain stands: entries, tip, writes not chained yet, the last 30 day seals (needs read access to every scope) |
 | `GET` | `/v1/memory/chain/verify` | Checks the whole write chain and every row against it; answers `ok`, counts and problems by ref, never memory text (needs read access to every scope) |
 | `GET` | `/v1/memory/items/:id/receipt` | The receipt of a note, an excerpt or a conversation's record, or of its deletion (see [Receipts](#receipts); needs read access to every scope) |
-| `GET` | `/v1/memory/me` | The calling client and its grants |
+| `GET` | `/v1/memory/me` | The calling client, its grants and `features` of this server that a hook asks for |
 
 Recall leaves out superseded and archived notes, and returns disputed ones, and ones whose last day has passed, with a lower score. What the person said or confirmed gets a higher one. Every result carries a `confidence` between 0 and 1. A `from`/`to` range (ISO dates; a date as `to` includes that day) limits recall to memories from that time and scores their stored embeddings exactly.
 

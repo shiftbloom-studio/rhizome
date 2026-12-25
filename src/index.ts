@@ -562,7 +562,8 @@ mem.use("*", async (c, next) => {
 
 mem.get("/me", (c) => {
   const { id, name, agent, provider, grants } = c.get("client");
-  return c.json({ id, name, agent, provider, grants });
+  // `sessions`: what one session was given does not count for another one, so a hook may load the context.
+  return c.json({ id, name, agent, provider, grants, features: ["sessions"] });
 });
 
 mem.post("/episodes", async (c) => {

@@ -46,7 +46,7 @@ import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, v
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import type { HandedFact, Sorting } from "./handed";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
-import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
+import { admitConversation, admitNamed, apart, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, mintHandle, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, isOwner, readsEverything, readsProjects } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, newSecret, sha256Hex } from "./ids";
@@ -2407,11 +2407,11 @@ export class MemoryObject extends DurableObject<Env> {
         if (!track.conversation) {
           // Without a handle conversations cannot be told apart: the new handle starts
           // with what this connector was given within WINDOW_MS.
-          track = { conversation: (minted = newId()) };
+          track = { conversation: (minted = mintHandle()) };
           for (const [wall, r] of seen) this.markRead(this.conversationKey(client, track), wall, r.scope, r.at);
         }
       }
-      if (!track.conversation) track = { conversation: (minted = newId()) };
+      if (!track.conversation) track = { conversation: (minted = mintHandle()) };
     }
     const blocks = this.listBlocks(client, scopes);
     // Open loops that are due lead the context and come out of the same budget.
@@ -2567,11 +2567,12 @@ export class MemoryObject extends DurableObject<Env> {
 
   /**
    * The profile and the summary of the named project, when this conversation (or, without a handle, this
-   * connection within WINDOW_MS) was given nothing yet. Many agents recall without ever calling get_context.
+   * connection within WINDOW_MS) was given nothing
+   * within a day (the log is indexed by time only). Many agents recall without ever calling get_context.
    */
   private brief(client: Client, scopes: string[], named: string[], track: Tracked, now: number): Block[] {
     const known = track.conversation
-      ? this.sql.exec("SELECT 1 FROM touches WHERE kind = 'read' AND client_id = ? AND session = ? LIMIT 1", client.id, track.conversation)
+      ? this.sql.exec("SELECT 1 FROM touches WHERE at > ? AND kind = 'read' AND client_id = ? AND session = ? LIMIT 1", now - DAY_MS, client.id, track.conversation)
       : this.sql.exec("SELECT 1 FROM touches WHERE at > ? AND kind = 'read' AND client_id = ? LIMIT 1", now - WINDOW_MS, client.id);
     if (known.toArray().length) return [];
     const from = scopes.filter((s) => s === "profile" || named.includes(s));
@@ -4552,6 +4553,11 @@ export class MemoryObject extends DurableObject<Env> {
     return track.conversation ? `h:${client.id}:${track.conversation}` : `c:${client.id}`;
   }
 
+  /** Beside the connector's key, which every read counts for: the reads that came without a handle. */
+  private unnamedKey(client: Client): string {
+    return `n:${client.id}`;
+  }
+
   /** Walls this conversation was given memory from (walls rule 2). */
   private seenWalls(client: Client, track: Tracked, now: number): Seen {
     const since = track.conversation ? now - HANDLE_TTL_MS : now - WINDOW_MS;
@@ -4563,7 +4569,16 @@ export class MemoryObject extends DurableObject<Env> {
       }
     };
     add(this.conversationKey(client, track), since);
-    if (track.conversation && track.window) add(this.conversationKey(client, {}), now - WINDOW_MS);
+    if (!track.conversation || !track.window) return seen;
+    const own = track.conversation;
+    const others = `h:${client.id}:`;
+    // What the connector was given, by whom it was: without a handle, or under one that can be this session's.
+    for (const r of this.sql.exec("SELECT conversation, wall, scope, last_at FROM wall_reads WHERE last_at > ? ORDER BY last_at", now - WINDOW_MS).toArray()) {
+      const key = String(r.conversation);
+      if (key !== this.unnamedKey(client) && !(key.startsWith(others) && !apart(own, key.slice(others.length)))) continue;
+      const prev = seen.get(String(r.wall));
+      if (!prev || Number(r.last_at) > prev.at) seen.set(String(r.wall), { scope: String(r.scope), at: Number(r.last_at) });
+    }
     return seen;
   }
 
@@ -4581,7 +4596,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (w !== null) byWall.set(w, s);
     }
     if (byWall.size === 0) return;
-    const keys = [...new Set([this.conversationKey(client, track), this.conversationKey(client, {})])];
+    const keys = [track.conversation ? this.conversationKey(client, track) : this.unnamedKey(client), this.conversationKey(client, {})];
     for (const [wall, scope] of byWall) for (const key of keys) this.markRead(key, wall, scope, now);
     this.sql.exec("DELETE FROM wall_reads WHERE last_at < ?", now - HANDLE_TTL_MS);
   }
@@ -4918,7 +4933,10 @@ export class MemoryObject extends DurableObject<Env> {
       if (!open.includes(scope)) return withheld(decision.action);
       // Under this conversation's own key only: one connector's hook may speak for several sessions at a time.
       const wall = wallOf(scope, this.walls());
-      if (track && wall !== null) this.markRead(this.conversationKey(client, track), wall, scope, now);
+      if (track && wall !== null) {
+        this.markRead(this.conversationKey(client, track), wall, scope, now);
+        if (!track.conversation) this.markRead(this.unnamedKey(client), wall, scope, now);
+      }
     }
     return decision;
   }

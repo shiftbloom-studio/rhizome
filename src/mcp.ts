@@ -619,7 +619,10 @@ export function recallText(res: { items: MemoryItem[]; notices?: string[]; corre
 /** The end of the last day a note holds. */
 function lastDay(v: unknown): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
-  const at = typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? parseRangeBound(v.trim(), true) : undefined;
+  const day = typeof v === "string" ? v.trim() : "";
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(day) : NaN;
+  // The round trip refuses days that do not exist, such as February 31.
+  const at = Number.isNaN(start) || new Date(start).toISOString().slice(0, 10) !== day ? undefined : parseRangeBound(day, true);
   if (at === undefined) throw new ToolError("valid_to must be a day, YYYY-MM-DD");
   if (at <= Date.now()) throw new ToolError("valid_to must not be in the past");
   return at;

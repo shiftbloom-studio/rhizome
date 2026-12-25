@@ -52,7 +52,7 @@ describe("get_context for a project", () => {
     expect(text).not.toContain("Only the sounds");
     // The project first, then the profile.
     expect(text.indexOf("reviews in one batch")).toBeLessThan(text.indexOf("writes in German"));
-    expect(text).toMatch(/Conversation handle: \w+\./);
+    expect(text).toMatch(/Conversation handle: rhizome:\w+\./);
     // Without a project nothing is foreign.
     expect((await tool("get_context", {})).text).toContain("Only the sounds");
   });
@@ -82,6 +82,7 @@ describe("get_context for a project", () => {
     expect((await tool("get_context", {})).text).not.toContain("two helpers");
     expect((await tool("recall", { query: "how many helpers" })).structuredContent!.results[0]).toMatchObject({ held_until: "2026-12-21" });
     expect((await tool("remember", { content: "x", valid_to: "2026-12-01" })).text).toContain("must not be in the past");
+    for (const day of ["2026-13-45", "2027-02-31"]) expect((await tool("remember", { content: "x", valid_to: day })).text).toContain("valid_to must be a day");
   });
 });
 

@@ -9,11 +9,13 @@
 // Rule 2: a conversation that was given memory from one wall gets nothing from
 // another. Conversations are told apart by a handle (minted by get_context or the
 // agent's own session id). Without one, the connector counts as inside a wall for
-// WINDOW_MS after it was last given memory from it.
+// WINDOW_MS after it was last given memory from it. So does a session that is saved under
+// an id of its own, except for what other sessions of the same kind were given (`apart`).
 // Rule 3: a fact from a walled conversation stays in its project. Where it wanted
 // to go (usually the profile) is kept as a held promotion until the person
 // releases or dismisses it in the explorer.
 
+import { newId } from "./ids";
 import { isValidSlug } from "./scopes";
 
 /** Wall name -> its project scopes. */
@@ -30,6 +32,29 @@ export interface Tracked {
   conversation?: string;
   /** Also count what the connector was given within WINDOW_MS (for a handle that may not have been used for reads). */
   window?: boolean;
+}
+
+/** In front of the handles get_context mints. A handle without it was chosen by the client. */
+const MINTED = "rhizome:";
+export const mintHandle = (): string => MINTED + newId();
+/** Such a handle says nothing about the session a client saves later under an id of its own. */
+export const isMinted = (handle: string): boolean => handle.startsWith(MINTED);
+
+/** The same in SQL, for a column that holds a handle. */
+export const mintedHandle = (column: string): string => `substr(${column}, 1, ${MINTED.length}) = '${MINTED}'`;
+/** For SQL, 1 when a writer has a name of its own and none that rhizome minted, which would tell it apart exactly. */
+export const ownName = (...handles: (string | null | undefined)[]): 0 | 1 => {
+  const names = handles.filter((h) => h !== undefined && h !== null);
+  return names.length > 0 && !names.some(isMinted) ? 1 : 0;
+};
+
+/**
+ * Two sessions that name themselves in the same way, `claude-code:<id>` for one, but are not the same: what
+ * one was given says nothing about the other. Any other pair of handles can belong to one conversation.
+ */
+export function apart(a: string, b: string): boolean {
+  const kind = (h: string) => h.slice(0, h.indexOf(":") + 1);
+  return a !== b && kind(a) !== "" && kind(a) === kind(b);
 }
 
 /** Wall name -> the scope of that wall this conversation was last given memory from, and when. */

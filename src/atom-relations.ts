@@ -13,7 +13,7 @@ import { ATOM_PREFIX, REASONS_BY, stands, STANCES, telling } from "./atom-store"
 import { DREAM_NEIGHBOUR, negated, numbers, WHY_CHARS } from "./dreaming";
 import { cosine, TRUST_RANK } from "./intel";
 import { ftsQuery } from "./text";
-import { WINDOW_MS } from "./walls";
+import { mintedHandle, ownName, WINDOW_MS } from "./walls";
 
 type Row = Record<string, SqlStorageValue>;
 export type FoundRelation = Exclude<Relation, "source"> | "depends_on";
@@ -301,9 +301,9 @@ export class AtomRelations {
     if (this.lastGiven?.key !== key) {
       const ids = this.rows(
         `SELECT t.item_id AS id FROM (SELECT item_id, kind, session, client_id, at FROM touches WHERE at <= ?1 AND at > ?2 ORDER BY at DESC LIMIT ${GIVEN_ROWS}) t
-         WHERE t.kind = 'read' AND substr(t.item_id, 1, ${ATOM_PREFIX.length}) = '${ATOM_PREFIX}' AND (t.session = ?3 OR (t.client_id = ?4 AND t.at > ?5 AND (t.session IS NULL OR ?3 IS NULL)))
+         WHERE t.kind = 'read' AND substr(t.item_id, 1, ${ATOM_PREFIX.length}) = '${ATOM_PREFIX}' AND (t.session = ?3 OR (t.client_id = ?4 AND t.at > ?5 AND (t.session IS NULL OR ?3 IS NULL OR (?6 AND ${mintedHandle("t.session")}))))
          GROUP BY t.item_id ORDER BY MAX(t.at) DESC LIMIT ${MAX_GIVEN}`,
-        b.recordedAt, b.recordedAt - DAY, b.session, b.client, b.recordedAt - WINDOW_MS,
+        b.recordedAt, b.recordedAt - DAY, b.session, b.client, b.recordedAt - WINDOW_MS, ownName(b.session),
       ).map((r) => String(r.id));
       this.lastGiven = { key, ids };
     }

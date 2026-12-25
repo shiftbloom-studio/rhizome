@@ -139,6 +139,12 @@ describe("atoms in recall", () => {
     const fresh = await record({ claim: "The user really likes tabs.", mode: "preference", holder: "user", frame: { subject: "user", predicate: "likes", object: "tabs" }, valence: 2 }, { sessionId: "s4" });
     expect(db.prepare("SELECT src, dst FROM atom_links WHERE rel = 'depends_on'").all().map((r) => ({ ...r }))).toEqual([{ src: echo.id, dst: a.id }]);
     expect(fresh.outcome).toBe("new");
+    // Given under the handle rhizome minted, handed back by a hook that only knows its own session id.
+    now += DAY;
+    expect(mo.context(client, ["profile"], 1500, { track: {} }).notes.map((n) => n.id)).toContain(a.id);
+    now += 60_000;
+    await record({ ...tabs(1), said_by_user: false, holder: "user" }, { sessionId: "s5" });
+    expect(confirmations()).toBe(2);
   });
 
   it("puts standing atoms into get_context, and nothing that is over, confidential or only happened", async () => {
