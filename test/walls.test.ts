@@ -21,7 +21,8 @@ async function tool(memory: MemoryObject, client: Client, name: string, args: Re
   const res = await mcpResponse(memory as unknown as MemoryApi, client, { jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }, "test");
   const body = (await res.json()) as ToolBody;
   const sc = body.result.structuredContent;
-  return { text: body.result.content[0]!.text, results: sc?.results ?? [], notices: sc?.notices, conversation: sc?.conversation, scope: sc?.scope, heldFor: sc?.heldFor, isError: body.result.isError === true };
+  const text = body.result.content[0]!.text;
+  return { text, results: sc?.results ?? [], notices: sc?.notices, conversation: /Conversation handle: ([^.]+)\./.exec(text)?.[1], scope: sc?.scope, heldFor: sc?.heldFor, isError: body.result.isError === true };
 }
 const count = (rows: { scope: string }[], scope: string) => rows.filter((r) => r.scope === scope).length;
 
@@ -247,7 +248,7 @@ describe("walls and conversations (rule 2)", () => {
 
     const ctxOther = await tool(mo, claudeCode, "get_context", { project: "globex", conversation: "sess-a" });
     expect(ctxOther.text).not.toContain("40,000 euros");
-    expect(ctxOther.notices?.[0]).toContain("Not searched: project:globex");
+    expect(ctxOther.text).toContain("Not searched: project:globex");
 
     const fresh = await tool(mo, claudeCode, "recall", { query: "budget euros", project: "globex", conversation: "sess-b" });
     expect(count(fresh.results, "project:globex")).toBe(1);
@@ -270,15 +271,16 @@ describe("walls and conversations (rule 2)", () => {
     expect(count(later.results, "project:globex")).toBe(1);
   });
 
-  it("hand out a handle from get_context only while walls are set", async () => {
+  it("hand out a handle from get_context, with walls and without", async () => {
     const withWalls = await tool(mo, cursor, "get_context", { project: "site" });
     expect(withWalls.conversation).toMatch(/^[0-9a-z]+$/);
     expect(withWalls.text).toContain(`Conversation handle: ${withWalls.conversation}.`);
     mo.setWall(claudeCode, "acme", []);
     mo.setWall(claudeCode, "globex", []);
     const without = await tool(mo, cursor, "get_context", { project: "site" });
-    expect(without.conversation).toBeUndefined();
-    expect(without.text).not.toContain("Conversation handle");
+    expect(without.conversation).toMatch(/^[0-9a-z]+$/);
+    expect(without.conversation).not.toBe(withWalls.conversation);
+    expect((await tool(mo, cursor, "get_context", { project: "site", conversation: "mine" })).conversation).toBeUndefined();
   });
 
   it("start a handle from get_context with what the connector was given in the last 30 minutes", async () => {

@@ -205,10 +205,11 @@ export const PROFILE_PROMPT = `You maintain the profile that every AI agent of o
 - English, Markdown bullet points grouped under at most five short headings.
 - Only what the notes support. Prefer notes with higher trust and more confirmations; drop superseded ideas.
 - Standing rules ("never", "always") come first, verbatim in meaning.
+- An order that was given for one task or one session is no standing rule: leave it out.
 - No speculation, no flattery, no filler. Maximum 1800 characters.
 Output only the profile.`;
 
-export const PROJECT_PROMPT = `Summarise the decisions, conventions and current state of one project from the remembered notes below, for an AI agent that joins the project. English, Markdown bullet points, newest decisions first, maximum 1200 characters. Only what the notes support. Output only the summary.`;
+export const PROJECT_PROMPT = `Summarise one project from the remembered notes below, for an AI agent that joins the project. English, maximum 1200 characters. Start with one sentence that says what the project is. Then Markdown bullet points: where it stands, with the date of the note that says so; decisions and conventions, newest first; what is still open. When a later note says that something was done, it is not open any more. An order that was given for one task or one session is no convention: leave it out. Only what the notes support. Output only the summary.`;
 
 const KINDS: ExtractedKind[] = ["preference", "decision", "fact", "learning"];
 const SCOPES: ExtractedScope[] = ["profile", "project", "agent"];

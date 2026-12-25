@@ -405,6 +405,22 @@ function bestByCoverage(texts: string[], terms: string[][], max: number): number
     .sort((a, b) => a - b);
 }
 
+/** Added to the score of a note or atom that the person said or confirmed, so it stands above a guess that fits about as well. */
+export const OWN_WORD_BONUS = 0.1;
+/** Taken from the score of what is disputed or past its end date. */
+export const DOUBT_MALUS = 0.1;
+
+/** What trust, a dispute and an end date that has passed add to a score. */
+export function standing(i: { kind: string; trust: string; status: string; validTo: string | null }, now: number): number {
+  const own = i.kind !== "chunk" && (i.trust === "user_explicit" || i.trust === "user_confirmed") ? OWN_WORD_BONUS : 0;
+  return own - (i.status === "disputed" || isOver(i, now) ? DOUBT_MALUS : 0);
+}
+
+/** Whether a memory had an end date and it has passed. */
+export function isOver(i: { validTo: string | null }, now: number): boolean {
+  return i.validTo !== null && Date.parse(i.validTo) <= now;
+}
+
 /** Score of a unit: the reranker's score against the best unit's, and the share of the query's keywords it holds. */
 export function unitScore(rerank: number, maxRerank: number, terms: string[][], text: string): number {
   return 0.7 * (rerank / (maxRerank || 1e-9)) + 0.3 * coverage(terms, text);
@@ -412,9 +428,8 @@ export function unitScore(rerank: number, maxRerank: number, terms: string[][], 
 
 /**
  * Picks units best first until the token budget is spent, with at most
- * `maxCards` cards (a unit's key is its card). Keys in `uncapped` (notes) take
- * none of those places: a note is one line, and counting it would leave
- * conversations out while budget is left. There is no cap per card and no floor
+ * `maxCards` cards (a unit's key is its card; a note is a card of its own, so
+ * the limit holds for the whole answer). There is no cap per card and no floor
  * relative to the best unit: a conversation can bring several turns, and a
  * question spread over many conversations still gets all of them. The best
  * WIDE_UNITS units that have a wider text show it when it fits. The first unit
@@ -424,7 +439,6 @@ export function fillCards<T extends { key: string; text: string; score: number; 
   units: T[],
   budget: number,
   maxCards: number,
-  uncapped?: ReadonlySet<string>,
 ): T[] {
   const order = [...units].sort((a, b) => b.score - a.score);
   const open = new Set<string>();
@@ -434,14 +448,13 @@ export function fillCards<T extends { key: string; text: string; score: number; 
   let widened = 0;
   for (const u of order) {
     const fresh = !open.has(u.key);
-    const takesPlace = fresh && !uncapped?.has(u.key);
-    if (takesPlace && cards >= maxCards) continue;
+    if (fresh && cards >= maxCards) continue;
     const wide = u.wide && widened < WIDE_UNITS && used + cardCost(u.wide, fresh) <= budget ? u.wide : undefined;
     const text = wide ?? u.text;
     const cost = cardCost(text, fresh);
     if (used + cost > budget && out.length > 0) continue;
     used += cost;
-    if (takesPlace) cards++;
+    if (fresh) cards++;
     if (wide) widened++;
     open.add(u.key);
     out.push(wide ? { ...u, text } : u);

@@ -117,6 +117,7 @@ import {
   SIMILARITY_FLOOR,
   splitTurns,
   turnUnits,
+  standing,
   unitPriority,
   unitScore,
   type CardUnit,
@@ -231,6 +232,8 @@ export interface NoteInput {
   author?: Author;
   /** Ids of the notes a decision rests on (kind `decision` only). */
   reasons?: string[];
+  /** When it stops holding, for something that is only meant for a while. */
+  validTo?: number;
   /** Fields for the atom beside the note, as `record` takes them. */
   atom?: Record<string, unknown>;
   /** How it relates to an older note, whom it is about and how it is filed, from the agent that writes it (src/handed.ts). */
@@ -330,6 +333,8 @@ export interface RecallResult {
   corrections?: string[];
   /** Recall step "records": every note filed under the kinds of thing the query asks for (src/records.ts). */
   records?: RecordGroup[];
+  /** The profile and the named project's summary, for a conversation that recalls without having loaded its context. */
+  brief?: string;
 }
 
 export interface RecordGroup {
@@ -527,6 +532,17 @@ const TAKE_BACK_BATCH = 500;
  */
 const OWN_WORDS = `items.trust != 'tool' AND NOT EXISTS (
   SELECT 1 FROM links l JOIN items m ON m.id = l.dst WHERE l.src = items.id AND l.kind = 'rolls_up' AND m.trust = 'tool')`;
+/** Notes whose end date has not passed; `?2` is now. */
+const HOLDS = "(items.valid_to IS NULL OR items.valid_to > ?2)";
+/** Newest notes of a project that lead its part of get_context. */
+const LATEST_NOTES = 5;
+/** Share of the room for notes that a project's own may take before the profile's had their turn. */
+const OWN_SHARE = 0.6;
+/** Notes of other projects about the one get_context is asked for: without a summary they have to say what it is. */
+const ABOUT_NOTES = 8;
+const ABOUT_BESIDE_SUMMARY = 3;
+/** Project summaries one reflection asks a model for. */
+const SUMMARIES_A_NIGHT = 10;
 const SYSTEM_EXTRACTION = "system:extraction";
 /** Whether role "user" means the person typed it. The Claude Code hook also files messages of other agents under it. */
 const whoTyped = (metadata: { source?: unknown } | null | undefined) => metadata?.source !== "claude-code-hook";
@@ -1865,6 +1881,7 @@ export class MemoryObject extends DurableObject<Env> {
       input.atom ?? {}, registry.registry,
     );
     if (!made) return [];
+    if (input.validTo !== undefined) made.atom.core.valid_to = input.validTo;
     made.atom.core.said_by = saidBy({ origin: client.agent === "web" ? "user" : "agent", client_id: client.id });
     try {
       this.ctx.storage.transactionSync(() => {
@@ -1882,13 +1899,13 @@ export class MemoryObject extends DurableObject<Env> {
     const author = input.author && input.author.id !== client.userId ? input.author : null;
     this.sql.exec(
       `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                          origin, importance, updated_at, author)
-       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          origin, importance, updated_at, author, valid_to)
+       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
       client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
       input.website ? "website" : client.agent === "web" ? "user" : "agent",
       importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
-      now, author?.id ?? null,
+      now, author?.id ?? null, input.validTo ?? null,
     );
     if (author) this.sql.exec("INSERT INTO people (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", author.id, author.name);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
@@ -2363,12 +2380,16 @@ export class MemoryObject extends DurableObject<Env> {
    * the most trusted recent notes, without text of tools and other people (recall finds that
    * when it is asked for). Changes only when memory changes, so agents
    * keep their prompt cache.
+   *
+   * With `project`, what belongs to it comes first, with what was noted since its summary was
+   * written on top. Notes of this agent about another project stay out, and notes that other
+   * projects hold about this one come along.
    */
   context(
     client: Client,
     requested: string[],
     budgetTokens = 1500,
-    opts: { track?: Tracked } = {},
+    opts: { track?: Tracked; project?: string } = {},
   ): { text: string; blocks: Block[]; notes: MemoryItem[]; version: string; notices?: string[]; conversation?: string; corrections?: string[] } {
     // Walls rule 2. With walls set, a conversation without a handle gets one here.
     const now = Date.now();
@@ -2390,53 +2411,100 @@ export class MemoryObject extends DurableObject<Env> {
           for (const [wall, r] of seen) this.markRead(this.conversationKey(client, track), wall, r.scope, r.at);
         }
       }
+      if (!track.conversation) track = { conversation: (minted = newId()) };
     }
     const blocks = this.listBlocks(client, scopes);
     // Open loops that are due lead the context and come out of the same budget.
     const due = loopsEnabled(this.flagEnv()) ? this.dueLoops(scopes, now) : { loops: [], total: 0 };
     const dueText = dueSection(due.loops, due.total);
     let used = blocks.reduce((n, b) => n + estimateTokens(b.value) + 8, 0) + (dueText ? estimateTokens(dueText) : 0);
-    const candidates = scopes.length
-      ? this.sql
-          .exec(
-            `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?)) AND ${OWN_WORDS}
-             ORDER BY CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END,
-                      importance DESC, t_event DESC
-             LIMIT 200`,
-            JSON.stringify(scopes),
-          )
-          .toArray()
-          .map((r) => this.item(r))
-      : [];
+    const scope = opts.project === undefined ? undefined : `project:${opts.project}`;
+    const named = scope !== undefined && scopes.includes(scope);
+    // For a project every scope is read on its own, so a long profile does not take the project's places.
+    const groups = named ? scopes.map((s) => [s]) : scopes.length ? [scopes] : [];
+    const standingNotes = (from: string[], order: string, limit: number) =>
+      this.sql
+        .exec(
+          `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?1)) AND ${HOLDS} AND ${OWN_WORDS}
+           ORDER BY ${order} LIMIT ${limit}`,
+          JSON.stringify(from), now,
+        )
+        .toArray()
+        .map((r) => this.item(r));
+    const byTrust = "CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END, importance DESC, t_event DESC";
+    let candidates = groups.flatMap((g) => standingNotes(g, byTrust, 200));
+    if (named) {
+      const have = new Set(candidates.map((c) => c.id));
+      candidates.push(...standingNotes([scope], "t_event DESC", LATEST_NOTES).filter((c) => !have.has(c.id)));
+    }
     // Atoms stand in one order with the notes. What both say in the same words is told once.
     if (scopes.length && this.atomsOn) {
       const said = new Set(candidates.flatMap(tellings));
       const told = new Set(candidates.map((c) => c.id));
       const twin = (a: MemoryItem) => told.has(this.atoms.noteOf(a.id) ?? "");
-      candidates.push(...this.atomReader.standing(scopes, now, 200).filter((a) => !tellings(a).some((t) => said.has(t)) && !twin(a)));
-      const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
-      candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
+      candidates.push(...groups.flatMap((g) => this.atomReader.standing(g, now, 200)).filter((a) => !tellings(a).some((t) => said.has(t)) && !twin(a)));
+    }
+    const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
+    candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
+    const own = new Set<MemoryItem>();
+    let about: MemoryItem[] = [];
+    let since: { notes: number; last: number } | null = null;
+    if (named) {
+      const of = this.projectsOf(candidates.filter((c) => c.scope.startsWith("agent:")), opts.project!);
+      candidates = candidates.filter((c) => of.get(c.id) !== "other");
+      for (const c of candidates) if (c.scope === scope || of.get(c.id) === "this") own.add(c);
+      const summary = blocks.find((b) => b.scope === scope && b.label === "summary");
+      if (summary) {
+        const at = Date.parse(summary.updatedAt);
+        const r = this.sql.exec(`SELECT COUNT(*) AS n, MAX(created_at) AS last FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND created_at > ? AND ${OWN_WORDS}`, scope, at).toArray()[0];
+        if (Number(r?.n ?? 0) > 0) since = { notes: Number(r!.n), last: Number(r!.last) };
+      }
+      // What the summary cannot know yet comes first, whoever noted it: that is where the project stands.
+      const written = summary ? Date.parse(summary.updatedAt) : 0;
+      const latest = new Set([...own].filter((n) => Date.parse(n.tEvent) > written).sort((a, b) => b.tEvent.localeCompare(a.tEvent)).slice(0, LATEST_NOTES));
+      candidates = [...latest, ...candidates.filter((n) => own.has(n) && !latest.has(n)), ...candidates.filter((n) => !own.has(n))];
+      about = this.notesAbout(client, opts.project!, scopes, now, summary ? ABOUT_BESIDE_SUMMARY : ABOUT_NOTES);
     }
     // Atoms get at most half of the room at first, so many of them do not push the notes out; what is left goes to the best of the rest.
+    // The project's own notes get at most OWN_SHARE of it at first, so the profile keeps a place.
     const picked = new Set<MemoryItem>();
+    let forAbout = Math.floor((budgetTokens - used) / 3);
+    for (const n of about) {
+      const cost = estimateTokens(n.content) + 10;
+      if (cost > forAbout) continue;
+      used += cost;
+      forAbout -= cost;
+      picked.add(n);
+    }
     let forAtoms = Math.floor((budgetTokens - used) / 2);
+    let forOwn = Math.floor((budgetTokens - used) * OWN_SHARE);
     for (const spare of [false, true]) {
       for (const n of candidates) {
-        const cost = estimateTokens(n.content) + 6;
-        if (picked.has(n) || used + cost > budgetTokens || (!spare && n.kind === "atom" && cost > forAtoms)) continue;
+        const cost = estimateTokens(n.content) + 10;
+        if (picked.has(n) || used + cost > budgetTokens || (!spare && ((n.kind === "atom" && cost > forAtoms) || (own.has(n) && cost > forOwn)))) continue;
         used += cost;
         if (n.kind === "atom") forAtoms -= cost;
+        if (own.has(n)) forOwn -= cost;
         picked.add(n);
       }
     }
-    const notes = candidates.filter((n) => picked.has(n));
+    about = about.filter((n) => picked.has(n));
+    const mine = candidates.filter((n) => picked.has(n) && own.has(n));
+    const rest = candidates.filter((n) => picked.has(n) && !own.has(n));
+    const notes = [...about, ...mine, ...rest];
     const lines: string[] = [];
     if (dueText) lines.push(dueText);
-    for (const b of blocks) lines.push(`## ${b.label} (${b.scope})\n${b.value}`);
-    if (notes.length) {
-      lines.push("## Remembered notes");
-      for (const n of notes) lines.push(`- [${n.scope}, ${n.noteKind}, ${n.trust}] ${n.content}`);
+    for (const b of blocks) {
+      const newer = since && b.scope === scope && b.label === "summary"
+        ? `\n(${since.notes} ${since.notes === 1 ? "note is" : "notes are"} newer than this summary, the last from ${iso(since.last).slice(0, 10)}. What it calls open or next may be done.)`
+        : "";
+      lines.push(`## ${b.label} (${b.scope}, written ${b.updatedAt.slice(0, 10)})\n${b.value}${newer}`);
     }
+    const told = (n: MemoryItem) => `- [${n.scope}, ${n.noteKind}, ${n.trust}, ${n.tEvent.slice(0, 10)}] ${n.content}`;
+    if (about.length) lines.push(`## About ${opts.project}, noted in other projects`, ...about.map(told));
+    if (mine.length) lines.push(`## Notes of ${opts.project}`, ...mine.map(told));
+    if (rest.length) lines.push("## Remembered notes", ...rest.map(told));
+    if (notes.length) lines.push("Each note has its date. An order that was given for one task ended with that task.");
     const text = lines.join("\n\n");
     // Ledger: corrections first, then this call's notes count as given.
     const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now, track.conversation) : null;
@@ -2454,6 +2522,62 @@ export class MemoryObject extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Which project notes and atoms in an agent's own scope belong to: "this" one or an "other". Read from
+   * the project and repository of an atom, else from the projects a note names. No entry: nothing says so.
+   */
+  private projectsOf(items: MemoryItem[], project: string): Map<string, "this" | "other"> {
+    const key = entityKey(project);
+    const ids = JSON.stringify(items.map((i) => i.id));
+    const names = new Map<string, string[]>();
+    const add = (id: SqlStorageValue | undefined, name: string) => names.set(String(id), [...(names.get(String(id)) ?? []), entityKey(name)]);
+    if (this.atomsOn) {
+      for (const r of this.sql
+        .exec(
+          `SELECT x.atom_id AS id, x.field, COALESCE(c.text, v.text) AS name FROM atom_values x JOIN vocab v ON v.id = x.vocab_id LEFT JOIN vocab c ON c.id = v.canonical
+           WHERE x.field IN ('project', 'repo') AND x.atom_id IN (SELECT value FROM json_each(?))`,
+          ids,
+        )
+        .toArray()) add(r.id, r.field === "repo" ? String(r.name).split("/").at(-1)! : String(r.name));
+    }
+    for (const r of this.sql
+      .exec("SELECT m.ref AS id, e.key FROM mentions m JOIN entities e ON e.id = m.entity_id WHERE e.type = 'project' AND m.ref IN (SELECT value FROM json_each(?))", ids)
+      .toArray()) add(r.id, String(r.key));
+    return new Map([...names].map(([id, list]) => [id, list.includes(key) ? "this" : "other"] as const));
+  }
+
+  /**
+   * Notes about a project that stand in another project the client may read, e.g. what an app is, noted
+   * in the studio's project. Walled projects are left out. The ones that begin with its name come first.
+   */
+  private notesAbout(client: Client, project: string, scopes: string[], now: number, limit: number): MemoryItem[] {
+    const others = admitNamed(this.scopes(client).filter((s) => s.startsWith("project:") && !scopes.includes(s)), [], this.walls()).scopes;
+    if (!others.length) return [];
+    return this.sql
+      .exec(
+        `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?1)) AND ${HOLDS} AND ${OWN_WORDS}
+           AND id IN (SELECT m.ref FROM mentions m JOIN entities e ON e.id = m.entity_id WHERE e.key = ?3)
+         ORDER BY instr(lower(content), ?4) = 1 DESC, CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 ELSE 2 END, importance DESC, t_event DESC
+         LIMIT ?5`,
+        JSON.stringify(others), now, entityKey(project), `${project.toLowerCase()} `, limit,
+      )
+      .toArray()
+      .map((r) => this.item(r));
+  }
+
+  /**
+   * The profile and the summary of the named project, when this conversation (or, without a handle, this
+   * connection within WINDOW_MS) was given nothing yet. Many agents recall without ever calling get_context.
+   */
+  private brief(client: Client, scopes: string[], named: string[], track: Tracked, now: number): Block[] {
+    const known = track.conversation
+      ? this.sql.exec("SELECT 1 FROM touches WHERE kind = 'read' AND client_id = ? AND session = ? LIMIT 1", client.id, track.conversation)
+      : this.sql.exec("SELECT 1 FROM touches WHERE at > ? AND kind = 'read' AND client_id = ? LIMIT 1", now - WINDOW_MS, client.id);
+    if (known.toArray().length) return [];
+    const from = scopes.filter((s) => s === "profile" || named.includes(s));
+    return this.listBlocks(client, from).filter((b) => (b.scope === "profile" ? b.label === "distilled-profile" : b.label === "summary"));
+  }
+
   async recall(client: Client, input: RecallInput): Promise<RecallResult> {
     const userId = this.userId(client);
     const started = Date.now();
@@ -2469,7 +2593,12 @@ export class MemoryObject extends DurableObject<Env> {
     // Ledger: told once, for calls from an agent's conversation about the present (not as of a past time).
     const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started, input.track.conversation) : null;
     if (fixes?.scopes.length && input.track) this.recordReads(client, input.track, fixes.scopes, started);
-    const told = fixes?.lines.length ? { corrections: fixes.lines } : {};
+    const brief = input.track && input.asOf === undefined ? this.brief(client, scopes, input.named ?? [], input.track, started) : [];
+    if (brief.length) this.recordReads(client, input.track!, brief.map((b) => b.scope), started);
+    const told = {
+      ...(fixes?.lines.length ? { corrections: fixes.lines } : {}),
+      ...(brief.length ? { brief: brief.map((b) => `## ${b.label} (${b.scope}, written ${b.updatedAt.slice(0, 10)})\n${b.value}`).join("\n\n") } : {}),
+    };
     const notices = { ...(gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {}), ...told };
     const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
     const budget = input.budgetTokens ?? 2000;
@@ -2563,7 +2692,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     // Step "records": when the query asks for a kind of thing, every note filed under it,
     // not only the most similar ones (src/records.ts).
-    const recordGroups = features.has("records") && this.recordsOn ? this.recordGroups(this.labelsFor(input.query, qvecs), scopes, window, asOf) : [];
+    const recordGroups = features.has("records") && this.recordsOn ? this.recordGroups(this.kindsOnly(this.labelsFor(input.query, qvecs)), scopes, window, asOf) : [];
     // In the fusion the rows rank by how close they are to the query, not by date.
     const recordVecs = this.storedVectors(recordGroups.flatMap((g) => g.rows.map((r) => r.id)));
     const closeness = (id: string) => {
@@ -2656,8 +2785,8 @@ export class MemoryObject extends DurableObject<Env> {
           score:
             0.6 * ((rerank.get(i) ?? 0) / maxRerank) +
             0.3 * ((c.score ?? 0) / maxRrf) +
-            0.1 * c.importance -
-            (c.status === "disputed" ? 0.1 : 0),
+            0.1 * c.importance +
+            standing(c, started),
         }));
       } catch {
         // reranker unavailable: keep fused order
@@ -2666,8 +2795,9 @@ export class MemoryObject extends DurableObject<Env> {
     candidates.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     if (features.has("diversity")) candidates = diversify(candidates);
 
-    // Records take up to RECORD_BUDGET_SHARE of the budget, oldest rows first. Items keep
-    // their own place, so a note can show in both.
+    // Records take up to RECORD_BUDGET_SHARE of the budget and half of the limit: the rows closest
+    // to the query, shown oldest first. Items keep their own place, so a note can show in both.
+    const near = new Set(recordIds.slice(0, Math.min(MAX_RECORD_ROWS, Math.floor(limit / 2))));
     const records: RecordGroup[] = [];
     let recordTokens = 0;
     let recordRows = 0;
@@ -2675,7 +2805,8 @@ export class MemoryObject extends DurableObject<Env> {
       const rows: RecordRow[] = [];
       for (const r of g.rows) {
         const cost = estimateTokens(r.content) + 14;
-        if (recordRows >= MAX_RECORD_ROWS || recordTokens + cost > budget * RECORD_BUDGET_SHARE) break;
+        if (!near.has(r.id)) continue;
+        if (recordTokens + cost > budget * RECORD_BUDGET_SHARE) break;
         recordTokens += cost + (rows.length ? 0 : 16);
         recordRows++;
         rows.push(r);
@@ -2683,12 +2814,13 @@ export class MemoryObject extends DurableObject<Env> {
       if (rows.length) records.push({ ...g, rows });
     }
     const itemBudget = Math.max(budget - recordTokens, 0);
+    const itemLimit = limit - recordRows;
 
     // Feature "turns": the turns of the best conversations compete for the budget.
     // Without the reranker, or when it fails, recall hands out the excerpts as before.
     const cards =
       features.has("turns") && input.cards !== false && input.rerank !== false
-        ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, limit).catch((err) => {
+        ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, itemLimit).catch((err) => {
             if (!(err instanceof AiLimit)) console.error("turn cards failed, recall hands out plain excerpts", String(err));
             return null;
           })
@@ -2697,7 +2829,7 @@ export class MemoryObject extends DurableObject<Env> {
     let used = cards?.used ?? 0;
     if (!cards) {
       for (const c of candidates) {
-        if (items.length >= limit) break;
+        if (items.length >= itemLimit) break;
         const cost = estimateTokens(c.content) + 12;
         if (used + cost > itemBudget && items.length > 0) continue;
         used += cost;
@@ -2720,8 +2852,8 @@ export class MemoryObject extends DurableObject<Env> {
         item.evidence = ev;
       }
     }
-    // Turn cards come in the order things happened, so a later update follows what it changes.
-    if (cards) items.sort((a, b) => a.tEvent.localeCompare(b.tEvent));
+    // Best first. Every line says when it was, so a later update can be told from what it changes.
+    if (cards) items.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
     const now = Date.now();
     const recordShown = records.flatMap((g) => g.rows);
@@ -2779,8 +2911,7 @@ export class MemoryObject extends DurableObject<Env> {
    * was extracted from) are rebuilt from their stored excerpts and split into
    * turns; turns and the notes among the candidates are scored in one reranker
    * call (0.7 reranker, 0.3 keyword coverage) and the best fill the budget,
-   * without a cap per conversation. `limit` caps the conversations; notes take
-   * no place. Each conversation becomes one card with its picked turns in order;
+   * without a cap per conversation. `limit` caps conversations and notes together. Each conversation becomes one card with its picked turns in order;
    * a card carries the id and date of the conversation's best excerpt. Returns
    * null when there is nothing to build cards from, so recall falls back to
    * plain excerpts.
@@ -2873,9 +3004,9 @@ export class MemoryObject extends DurableObject<Env> {
     const maxRerank = Math.max(...rerank.values(), 1e-9);
     const scored = units.map((u, i) => ({
       ...u,
-      score: unitScore(rerank.get(i) ?? 0, maxRerank, terms, u.text) - (notes.get(u.key)?.status === "disputed" ? 0.1 : 0),
+      score: unitScore(rerank.get(i) ?? 0, maxRerank, terms, u.text) + (notes.has(u.key) ? standing(notes.get(u.key)!, Date.now()) : 0),
     }));
-    const picked = fillCards(scored, budget, limit, new Set(notes.keys()));
+    const picked = fillCards(scored, budget, limit);
 
     const byKey = new Map<string, typeof picked>();
     for (const u of picked) byKey.set(u.key, [...(byKey.get(u.key) ?? []), u]);
@@ -6734,7 +6865,7 @@ export class MemoryObject extends DurableObject<Env> {
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
     const raw = (await obj.json()) as {
-      messages?: { role: string; content: string }[] | null; text?: string | null; conversation?: string | null; client?: { name?: string }; metadata?: { source?: unknown } | null;
+      messages?: { role: string; content: string }[] | null; text?: string | null; conversation?: string | null; client?: { name?: string }; metadata?: { source?: unknown; project?: unknown } | null;
     };
     const messages = raw.messages?.length ? raw.messages : [{ role: "text", content: String(raw.text ?? "") }];
     const hasUser = messages.some((m) => m.role === "user");
@@ -6927,7 +7058,7 @@ export class MemoryObject extends DurableObject<Env> {
         client: String(ep.client_id), agent: String(ep.agent), provider: String(ep.provider), model: this.author(model), episode: episodeId, tEvent, now,
       });
       // Asked again: an agent may have recorded its atoms while the model was working.
-      const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, written.noted, { registry, prompt, model: this.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now }) : 0;
+      const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, written.noted, { registry, prompt, model: this.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now, ...(typeof raw.metadata?.project === "string" ? { project: raw.metadata.project } : {}) }) : 0;
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract', ?)",
         now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...written.counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length, ...(atoms ? { atoms } : {}) }),
@@ -7063,10 +7194,10 @@ export class MemoryObject extends DurableObject<Env> {
   private atomsOfFacts(
     ep: Row,
     noted: { fact: PlacedFact; note: string; scope: string; known: boolean; valid: { from: number | null; to: number | null } }[],
-    how: { registry: LoadedRegistry; prompt: string; model: string; name?: string; conversation?: string | null; words: string[]; now: number },
+    how: { registry: LoadedRegistry; prompt: string; model: string; name?: string; conversation?: string | null; words: string[]; now: number; project?: string },
   ): number {
     const scope = String(ep.scope);
-    const said: Said = { words: how.words, at: Number(ep.t_event), registry: how.registry.registry, ...(scope.startsWith("project:") ? { project: scope.slice(8) } : {}) };
+    const said: Said = { words: how.words, at: Number(ep.t_event), registry: how.registry.registry, ...(scope.startsWith("project:") ? { project: scope.slice(8) } : how.project ? { project: how.project } : {}) };
     const client: Client = { id: String(ep.client_id), userId: "", name: how.name ?? String(ep.agent), agent: String(ep.agent), provider: String(ep.provider), grants: { read: [], write: [] } };
     try {
       return this.ctx.storage.transactionSync(() => {
@@ -7647,6 +7778,18 @@ export class MemoryObject extends DurableObject<Env> {
     return pickLabels(scored, query);
   }
 
+  /** Labels without the names of projects, people and organisations: "What is stem?" asks about one thing, not for a list of everything filed under it. */
+  private kindsOnly(labels: string[]): string[] {
+    if (!labels.length) return labels;
+    const names = new Set(
+      this.sql
+        .exec("SELECT key FROM entities WHERE type IN ('project', 'person', 'org') AND key IN (SELECT value FROM json_each(?))", JSON.stringify(labels.map(entityKey)))
+        .toArray()
+        .map((r) => String(r.key)),
+    );
+    return labels.filter((l) => !names.has(entityKey(l)));
+  }
+
   /**
    * Records filed under one label (category or tag), or every record without a label, in the
    * given scopes, oldest first: at most `limit` rows, with the total that matched. A window
@@ -7891,8 +8034,8 @@ export class MemoryObject extends DurableObject<Env> {
       const notes = held ? [] : this.sql
         .exec(
           `SELECT id, content, note_kind, trust, confirmations, t_event FROM items
-           WHERE kind = 'note' AND status = 'active' AND scope = ? AND ${OWN_WORDS} ORDER BY importance DESC LIMIT 200`,
-          scope,
+           WHERE kind = 'note' AND status = 'active' AND scope = ?1 AND ${HOLDS} AND ${OWN_WORDS} ORDER BY importance DESC LIMIT 200`,
+          scope, now,
         )
         .toArray();
       if (!held && notes.length < 3) {
@@ -7946,15 +8089,27 @@ export class MemoryObject extends DurableObject<Env> {
       return true;
     };
     report.profile ??= await write("profile", "distilled-profile", PROFILE_PROMPT, "Written by nightly reflection from the profile notes. Edit the notes, not this block.", 2000);
+    // Projects with notes that changed or ended since their summary was written, the oldest summary first: what
+    // does not fit into one night comes first in the next.
     const projects = this.sql
-      .exec("SELECT DISTINCT scope FROM items WHERE kind = 'note' AND scope LIKE 'project:%' AND COALESCE(updated_at, created_at) > ?", since)
+      .exec(
+        `SELECT i.scope FROM items i LEFT JOIN blocks b ON b.scope = i.scope AND b.label = 'summary'
+         WHERE i.kind = 'note' AND i.scope LIKE 'project:%' GROUP BY i.scope
+         HAVING MAX(COALESCE(i.updated_at, i.created_at)) > COALESCE(MAX(b.updated_at), 0) OR MAX(CASE WHEN i.valid_to <= ? THEN i.valid_to END) > COALESCE(MAX(b.updated_at), 0)
+         ORDER BY COALESCE(MAX(b.updated_at), 0), i.scope`,
+        now,
+      )
       .toArray()
       .map((r) => String(r.scope));
     const summarised = (memo.summarised ??= []) as string[];
     const looked = (memo.projects ??= []) as string[];
-    for (const scope of projects.slice(0, 10)) {
+    for (const scope of projects) {
       if (looked.includes(scope)) continue;
+      // Looking at a project without a reason to write costs no model call and takes no place.
+      if (Number(memo.summaryAsks ?? 0) >= SUMMARIES_A_NIGHT) break;
+      const before = asks;
       if (await write(scope, "summary", PROJECT_PROMPT, "Written by nightly reflection from the project notes.", 1500)) summarised.push(scope);
+      memo.summaryAsks = Number(memo.summaryAsks ?? 0) + asks - before;
       looked.push(scope);
     }
     // Summaries from before foreign text was left out may still quote it, and a project nobody

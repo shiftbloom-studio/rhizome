@@ -43,7 +43,10 @@ let rpcId = 0;
 async function tool(memory: MemoryObject, client: Client, name: string, args: Record<string, unknown>) {
   const res = await mcpResponse(memory as unknown as MemoryApi, client, { jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }, "test");
   const body = (await res.json()) as Body;
-  return { text: body.result.content[0]!.text, corrections: body.result.structuredContent?.corrections };
+  const text = body.result.content[0]!.text;
+  // get_context answers in text only.
+  const told = /^Corrections to memory[\s\S]*?(?=\n\n|$)/.exec(text)?.[0].split("\n");
+  return { text, corrections: body.result.structuredContent?.corrections ?? told };
 }
 
 async function settle(mo: MemoryObject) {

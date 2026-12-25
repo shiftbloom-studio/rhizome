@@ -227,7 +227,7 @@ describe("recall helpers", () => {
     expect(fillCards(mixed, 2000, 8).filter((x) => x.text.length === 400)).toHaveLength(3);
   });
 
-  it("does not count notes against the cap on cards", () => {
+  it("counts notes and conversations against one cap", () => {
     const u = (key: string, score: number) => ({ key, score, text: "x".repeat(400) });
     const notes = ["n1", "n2", "n3", "n4", "n5", "n6"];
     const units = [
@@ -235,11 +235,9 @@ describe("recall helpers", () => {
       u("a", 0.8), u("b", 0.79), u("c", 0.78), u("d", 0.77),
       u("a", 0.05), u("b", 0.04),
     ];
-    // Counted, the six notes leave two places: c and d stay out although budget is left.
+    // The six notes leave two places: c and d stay out although budget is left.
     expect(fillCards(units, 4000, 8).map((x) => x.key)).toEqual([...notes, "a", "b", "a", "b"]);
-    expect(fillCards(units, 4000, 8, new Set(notes)).map((x) => x.key)).toEqual([...notes, "a", "b", "c", "d", "a", "b"]);
-    // The cap still holds for conversations.
-    expect(fillCards(units, 4000, 2, new Set(notes)).map((x) => x.key)).toEqual([...notes, "a", "b", "a", "b"]);
+    expect(fillCards(units, 4000, 2).map((x) => x.key)).toEqual(["n1", "n2"]);
   });
 
   it("widens a window of a reply with the sentences that follow it", () => {
@@ -530,7 +528,7 @@ describe("MemoryObject turn cards", () => {
     await settle();
   });
 
-  it("hands out the best turns, one card per conversation, in the order things happened", async () => {
+  it("hands out the best turns, one card per conversation", async () => {
     const res = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"], budgetTokens: 70 });
     expect(res.items.map((i) => i.parts)).toEqual([
       ["[user] I adopted a cat named Miso last spring.", "[assistant] … Miso is a lovely name. Do you need tips on feeding?"],
@@ -538,7 +536,6 @@ describe("MemoryObject turn cards", () => {
     ]);
     expect(res.items.map((i) => i.kind)).toEqual(["chunk", "chunk"]);
     expect(res.items[0]!.content).toBe(res.items[0]!.parts!.join("\n"));
-    expect(res.items[0]!.tEvent < res.items[1]!.tEvent).toBe(true);
     expect(res.text).toContain("[user] Miso and I moved to Berlin in October.");
 
     // With room for everything, a card shows all of its turns in order.
@@ -594,12 +591,14 @@ describe("MemoryObject turn cards", () => {
     expect(res.items[0]!.content).toContain("The vaccination costs 80 euros.");
   });
 
-  it("does not let notes take the places of conversations", async () => {
+  it("keeps to the limit with notes and conversations together", async () => {
     for (const drink of ["tea", "coffee", "water"]) await mo.addNote(claude, { scope: "profile", content: `Miso the cat likes ${drink}.` });
     await settle();
-    const res = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"], limit: 2, budgetTokens: 4000 });
-    expect(res.items.filter((i) => i.kind === "chunk")).toHaveLength(2);
-    expect(res.items.filter((i) => i.kind === "note").length).toBeGreaterThanOrEqual(3);
+    const res = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"], limit: 4, budgetTokens: 4000 });
+    expect(res.items).toHaveLength(4);
+    expect(new Set(res.items.map((i) => i.kind))).toEqual(new Set(["chunk", "note"]));
+    // Best first.
+    expect(res.items.map((i) => i.score)).toEqual(res.items.map((i) => i.score).sort((a, b) => b! - a!));
   });
 
   it("keeps notes and other conversations next to one very long conversation", async () => {
@@ -628,8 +627,8 @@ describe("MemoryObject turn cards", () => {
     await mo.addNote(claude, { scope: "profile", content: "The user's cat Miso lives in Berlin." });
     await settle();
     const res = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"] });
-    expect(res.items.map((i) => i.kind)).toEqual(["chunk", "chunk", "note"]);
-    expect(res.items[2]!.parts).toBeUndefined();
+    expect(res.items.map((i) => i.kind)).toEqual(["note", "chunk", "chunk"]);
+    expect(res.items[0]!.parts).toBeUndefined();
 
     const plain = await mo.recall(claude, { query: "Where does my cat Miso live?", scopes: ["profile"], features: ["turns"], cards: false });
     expect(plain.items.some((i) => i.parts)).toBe(false);

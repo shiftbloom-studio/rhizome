@@ -151,7 +151,7 @@ describe("atoms in recall", () => {
     await record({ claim: "Only for this agent.", mode: "rule", scope: "private" });
     const res = mo.context(client, ["profile"], 1500, { track: track("s1") });
     expect(res.notes.map((n) => n.id)).toEqual([rule.id, note.id]);
-    expect(res.text).toContain("- [profile, rule, user_explicit] Never push to main.");
+    expect(res.text).toMatch(/- \[profile, rule, user_explicit, \d{4}-\d\d-\d\d\] Never push to main\./);
     expect(Number(db.prepare("SELECT COUNT(*) AS n FROM touches WHERE item_id = ? AND kind = 'read' AND via = 'context'").get(rule.id)!.n)).toBe(1);
   });
 });
