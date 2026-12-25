@@ -107,6 +107,13 @@ describe("recall over MCP", () => {
       expect(rows.length + out!.results.length).toBeLessThanOrEqual(6);
       if (!listed) expect(out!.results[0]!.content).toContain("sign-in service");
     }
+    // The extraction may have filed the project as a tool. Its scope still says that it is one.
+    db.exec("UPDATE entities SET type = 'tool' WHERE key = 'stem'");
+    file("stem");
+    expect((await tool("recall", { query: "What is stem?", limit: 6 })).structuredContent!.records).toBeDefined();
+    await tool("remember", { content: "Tokens last ten minutes.", scope: "project", project: "stem" });
+    file("stem");
+    expect((await tool("recall", { query: "What is stem?", limit: 6 })).structuredContent!.records).toBeUndefined();
   });
 
   it("brings the profile and the project's summary once to an agent that never called get_context", async () => {

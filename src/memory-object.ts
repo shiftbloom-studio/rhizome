@@ -2693,7 +2693,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     // Step "records": when the query asks for a kind of thing, every note filed under it,
     // not only the most similar ones (src/records.ts).
-    const recordGroups = features.has("records") && this.recordsOn ? this.recordGroups(this.kindsOnly(this.labelsFor(input.query, qvecs)), scopes, window, asOf) : [];
+    const recordGroups = features.has("records") && this.recordsOn ? this.recordGroups(this.kindsOnly(client, this.labelsFor(input.query, qvecs)), scopes, window, asOf) : [];
     // In the fusion the rows rank by how close they are to the query, not by date.
     const recordVecs = this.storedVectors(recordGroups.flatMap((g) => g.rows.map((r) => r.id)));
     const closeness = (id: string) => {
@@ -7796,8 +7796,8 @@ export class MemoryObject extends DurableObject<Env> {
     return pickLabels(scored, query);
   }
 
-  /** Labels without the names of projects, people and organisations: "What is stem?" asks about one thing, not for a list of everything filed under it. */
-  private kindsOnly(labels: string[]): string[] {
+  /** Labels without the names of projects, people and organisations: "What is stem?" asks about one thing, not for a list of everything filed under it. A project counts by its scope too, since its entity may be on file as a tool. */
+  private kindsOnly(client: Client, labels: string[]): string[] {
     if (!labels.length) return labels;
     const names = new Set(
       this.sql
@@ -7805,6 +7805,7 @@ export class MemoryObject extends DurableObject<Env> {
         .toArray()
         .map((r) => String(r.key)),
     );
+    for (const s of this.scopes(client)) if (s.startsWith("project:")) names.add(entityKey(s.slice("project:".length)));
     return labels.filter((l) => !names.has(entityKey(l)));
   }
 
