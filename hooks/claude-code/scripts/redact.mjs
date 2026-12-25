@@ -9,8 +9,9 @@ import { join } from "node:path";
 const MASK = "[redacted]";
 
 // The parts around a name are counted, so that a long run of them cannot keep the search busy.
-// Most count inside a longer name too, as in clientSecret or PGPASSWORD.
-const SECRET_NAME = String.raw`(?:(?:api|access|private|account)[_-]?key|secret|token|passwd|password|passphrase|pwd|credentials?|(?<=[_-])pass|(?<![A-Za-z0-9])auth)(?:[_.-][A-Za-z0-9]+){0,10}`;
+// Most count inside a longer name too, as in clientSecret or PGPASSWORD. Git's credential.helper
+// and its git-credential programs are names of tools, not of secrets.
+const SECRET_NAME = String.raw`(?:(?:api|access|private|account)[_-]?key|secret|token|passwd|password|passphrase|pwd|(?<!\bgit-)credentials?(?!\.helper\b)|(?<=[_-])pass|(?<![A-Za-z0-9])auth)(?:[_.-][A-Za-z0-9]+){0,10}`;
 
 const RULES = [
   // Whole blocks, also when the end is cut off.

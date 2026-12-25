@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 //
-// rhizome hook for Claude Code (Stop, PreCompact, SessionEnd). Saves what is new in a session to
-// rhizome. When the server takes atoms, Claude writes them from the same stretch, see README.md.
+// rhizome hook for Claude Code (SessionStart, Stop, PreCompact, SessionEnd). Starts a session with
+// what rhizome knows about the project and saves what is new in it. When the server takes atoms,
+// Claude writes them from the same stretch, see README.md.
 //
-// The hook itself only starts a detached copy of this script and returns, so Claude Code never
-// waits for the network or a model. Everything after that is logged to ~/.claude/rhizome-hook.log;
-// no error reaches the session.
+// SessionStart waits for rhizome, for a few seconds at most. To save, the hook only starts a
+// detached copy of this script and returns, so Claude Code never waits for the network or a model.
+// Everything after that is logged to ~/.claude/rhizome-hook.log; no error stops the session.
 
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -26,6 +27,8 @@ const SHORT_CHARS = 600; // below this and without a tool call, a stretch waits 
 const MAX_SOURCES = 10; // conversations that atoms name when they come from messages saved before
 const MAX_CLAIMS = 40; // of a session, shown to the model again
 const TIMEOUT_MS = 15_000;
+const START_TIMEOUT_MS = 4_000; // for everything a session start asks, because the person waits for it
+const MAX_CONTEXT = 9_900; // Claude Code puts longer hook output into a file that Claude may never read
 const ASK_AGAIN_MS = 3_600_000; // how long "this server has no atoms" is believed
 const LOCK_STALE_MS = 20 * 60_000;
 
@@ -68,6 +71,7 @@ function loadConfig() {
     key: opt("API_KEY") || env.RHIZOME_KEY || file.key || "",
     scope: env.RHIZOME_SCOPE || file.scope || "",
     project: opt("PROJECT") || env.RHIZOME_PROJECT || file.project || "",
+    context: [opt("LOAD_CONTEXT"), env.RHIZOME_CONTEXT, file.context].every((v) => (v ?? "") === "" || on(v)),
     minMessages: Number(env.RHIZOME_MIN_MESSAGES || file.minMessages || 2),
     // As a plugin Stop only saves when the option is on; set up by hand, the Stop hook is the option.
     everyTurn: !env.CLAUDE_PLUGIN_ROOT || on(opt("SAVE_EVERY_TURN") || env.RHIZOME_SAVE_EVERY_TURN || file.saveEveryTurn || ""),
@@ -92,6 +96,7 @@ async function hook() {
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
   const event = String(input.hook_event_name || "SessionEnd");
   const cfg = loadConfig();
+  if (event === "SessionStart") return begin(input, cfg);
 
   // Stop and PreCompact have something to do for every turn, or for atoms.
   const save = event === "SessionEnd" || (event === "Stop" && cfg.everyTurn);
@@ -117,6 +122,33 @@ async function hook() {
   }
 }
 
+/** Hands Claude what rhizome knows before the first prompt. A resumed session has it already. */
+async function begin(input, cfg) {
+  if (!cfg.context || ["resume", "fork"].includes(input.source)) return;
+  if (!cfg.url || !cfg.key) return log("not set up, no context loaded");
+  const cwd = input.cwd || process.cwd();
+  const project = cfg.project || slug((repoOf(cwd) ?? "").split("/").pop() || basename(cwd));
+  const args = { ...(project ? { project } : {}), ...(input.session_id ? { conversation: `claude-code:${input.session_id}` } : {}) };
+  let out;
+  try {
+    const answer = await api(cfg, "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_context", arguments: args } }, START_TIMEOUT_MS);
+    const text = (answer.result?.content ?? []).map((c) => c.text ?? "").join("\n").trim();
+    if (answer.error || answer.result?.isError || !text) throw new Error(`get_context: ${answer.error?.message || text || "empty answer"}`);
+    const intro = `From rhizome, the person's long-term memory, loaded when this session started${project ? ` (project "${project}")` : ""}. It answers get_context, so do not call that again for this project. Call recall for anything more specific.`;
+    const all = `${intro}\n\n${text}`;
+    const cut = `\n\n[Cut here. Call get_context for the rest.${args.conversation ? ` Conversation handle: ${args.conversation}` : ""}]`;
+    out = { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: all.length > MAX_CONTEXT ? all.slice(0, MAX_CONTEXT - cut.length) + cut : all } };
+  } catch (e) {
+    const why = String(e.message || e).slice(0, 160);
+    log(`no context loaded: ${why}`);
+    out = { systemMessage: `rhizome: no context loaded, ${why}` };
+  }
+  process.stdout.write(JSON.stringify(out) + "\n");
+}
+
+/** A name as rhizome writes projects. */
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48).replace(/^-|-$/g, "");
+
 /** Shown in the transcript as a notice. Only Stop: PreCompact would hand it to the summary, SessionEnd drops it. */
 function show(event, text) {
   if (event === "Stop") process.stdout.write(JSON.stringify({ systemMessage: text }) + "\n");
@@ -129,12 +161,12 @@ function knownWithoutAtoms(cfg) {
 
 // ------------------------------------------------------------------ in the background
 
-async function api(cfg, method, path, body) {
+async function api(cfg, method, path, body, timeout = TIMEOUT_MS) {
   const res = await fetch(cfg.url + path, {
     method,
     headers: { authorization: `Bearer ${cfg.key}`, "content-type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeout),
   });
   const text = await res.text();
   if (res.ok) return JSON.parse(text);

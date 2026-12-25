@@ -31,7 +31,7 @@ Keep only what somebody would want to know in a month:
 - facts about the project that are not obvious from its code
 - what is still open or was promised
 
-Leave out: progress reports, what was read or listed, routine edits and test runs, what any developer knows, what the code or its history already says. Ask of each atom: would somebody who has the repository find this in its files or with git log? Then leave it out, like "The fix was committed on branch fix/x", "parse() now returns null for empty input" or "The tests were extended". Why it was done that way, or what went wrong on the way, is not in there. Most stretches hold 0 to 8 atoms. An empty list is a good answer.
+Leave out: orders for the task at hand ("only the sounds for now", "wait with the push"), which are no standing rules, progress reports, what was read or listed, routine edits and test runs, what any developer knows, what the code or its history already says. Ask of each atom: would somebody who has the repository find this in its files or with git log? Then leave it out, like "The fix was committed on branch fix/x", "parse() now returns null for empty input" or "The tests were extended". Why it was done that way, or what went wrong on the way, is not in there. Most stretches hold 0 to 8 atoms. An empty list is a good answer.
 
 Rules:
 - One claim per atom, one English sentence that names its subject and is clear without the record: no "it", "this change", "the user asked".

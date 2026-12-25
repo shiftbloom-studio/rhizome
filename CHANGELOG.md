@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 ### Added
+- The Claude Code plugin loads what rhizome knows about the project when a session starts, after `/clear` and after compaction, so Claude no longer has to think of calling `get_context`. It waits four seconds at most, and `RHIZOME_CONTEXT=off` turns it off. See hooks/claude-code/README.md.
 - `INGESTION=dreamer`: from the arrival of a conversation, note or import until it is read, filed and embedded, the instance's own models (Workers AI) are never called, and there is no fallback after `DREAMER_PATIENCE_HOURS`. What waits is saved and found by its words. See docs/dreamers.md.
 - Agents can hand in what they read themselves: `save_conversation` takes `facts` (sentence, kind, scope, who said it, how it relates to an older note, entities, how to count it), so no model reads the conversation again. `id` with `facts` does the same for a conversation saved before. `remember` takes `relation` with `older`, `entities` and `filed`. With `INGESTION=dreamer` the server asks agents to do this and names older notes in the same words. Over HTTP: `facts` in `POST /v1/memory/episodes`, and `POST /v1/memory/episodes/:id/facts`.
 - `AI_BASE_URL`, `AI_MODEL` and the secret `AI_API_KEY`: a Worker can send the generative work to an OpenAI-compatible server instead of Workers AI, and with `AI_EMBEDDING_MODEL` the vectors too. Off by default. See docs/dreamers.md, "An endpoint of your own".

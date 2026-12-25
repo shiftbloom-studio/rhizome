@@ -1,8 +1,8 @@
 # rhizome for Claude Code
 
-A Claude Code plugin that saves your sessions to rhizome. When your rhizome takes [atoms](../../docs/atoms.md) (the default, unless `ATOMS=off`), it also has Claude write down the claims worth keeping: what was decided and why, what you asked for, what failed and what was learned.
+A Claude Code plugin that starts your sessions with what rhizome knows about the project, and saves them to rhizome when they end. When your rhizome takes [atoms](../../docs/atoms.md) (the default, unless `ATOMS=off`), it also has Claude write down the claims worth keeping: what was decided and why, what you asked for, what failed and what was learned.
 
-It never holds Claude Code up. The hook starts a copy of itself in the background and returns; on our machine that took about 40 ms. Network, model and errors stay in the background, and what happened is in `~/.claude/rhizome-hook.log`.
+Saving never holds Claude Code up. The hook starts a copy of itself in the background and returns; on our machine that took about 40 ms. Network, model and errors stay in the background, and what happened is in `~/.claude/rhizome-hook.log`.
 
 **Atoms cost model calls on your own Claude account**, one for most saves. That only happens while your rhizome takes atoms (`ATOMS=on`, the default). One setting stops it: switch off "Record atoms" under `/plugin`, or set `RHIZOME_ATOMS=off`. Sessions are saved either way.
 
@@ -10,11 +10,14 @@ It never holds Claude Code up. The hook starts a copy of itself in the backgroun
 
 | Hook | Without atoms | With atoms |
 | --- | --- | --- |
+| `SessionStart` | loads the context | the same |
 | `SessionEnd` | saves the conversation | saves the conversation with its atoms |
 | `PreCompact` | nothing | the same, for what is new since the last save |
 | `Stop` | nothing, unless "Save after every turn" is on | the same, once 20 tool calls have come together, or after every turn with that option |
 
 Each run takes up where the last one ended, so nothing is sent twice. If rhizome cannot be reached, nothing is marked as saved and the next event of that session tries again. If the model gives no usable answer, the conversation is saved without atoms when the session ends. A session that ends while rhizome is away is saved when you resume it, not before.
+
+`SessionStart` runs for a new session, after `/clear` and after compaction. It calls `get_context` and puts the answer in front of Claude, so the memory is there without Claude having to think of it. The project is the one you set, else the name of the git repository, else the folder's name, written as a slug (`My.App` becomes `my-app`); without notes on that project you get your profile. This is the one hook that Claude Code waits for, four seconds at most. If rhizome does not answer, the session starts without the context and says so. Switch it off with "Load context at the start" or `RHIZOME_CONTEXT=off`.
 
 Whether the server takes atoms is asked before any model runs. A server that does not is asked again after an hour.
 
@@ -33,7 +36,7 @@ A model writes these claims, so some will be trivial, half right or soon out of 
 
 ## What leaves the machine
 
-To rhizome: the text of your messages and Claude's replies, the atoms, the folder's name, `owner/name` of the git remote (never its URL), the session id and the model's name. Commands and file paths go to the model only, though an atom can mention them. Tool output (also of commands you run with `!`), file contents, thinking and sub-agents are never read into either. What you paste is part of your message.
+To rhizome at the start of a session: the project's name and the session id. To rhizome when it saves: the text of your messages and Claude's replies, the atoms, the folder's name, `owner/name` of the git remote (never its URL), the session id and the model's name. Commands and file paths go to the model only, though an atom can mention them. Tool output (also of commands you run with `!`), file contents, thinking and sub-agents are never read into either. What you paste is part of your message.
 
 Credentials are masked first, for rhizome and for the model: known token formats, private keys, logins in URLs and in `curl -u` or `mysql -p`, signatures of signed URLs, authorization headers and cookies, values given to names like `API_KEY`, `clientSecret`, `DB_PASS` or `--token`, "the password is …" when it has a digit or a special character, long random strings, and every value that the environment or the folder's `.env` and `.dev.vars` files keep under such a name.
 
@@ -54,6 +57,7 @@ By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.js
 ```json
 {
   "hooks": {
+    "SessionStart": [{ "matcher": "startup|clear|compact", "hooks": [{ "type": "command", "command": "node /path/to/rhizome/hooks/claude-code/scripts/rhizome-hook.mjs", "timeout": 10 }] }],
     "PreCompact": [{ "hooks": [{ "type": "command", "command": "node /path/to/rhizome/hooks/claude-code/scripts/rhizome-hook.mjs", "timeout": 10 }] }],
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node /path/to/rhizome/hooks/claude-code/scripts/rhizome-hook.mjs", "timeout": 10 }] }]
   }
@@ -64,7 +68,8 @@ By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.js
 | --- | --- | --- | --- |
 | rhizome URL | `RHIZOME_URL` | `url` | |
 | API key | `RHIZOME_KEY` | `key` | |
-| Project slug | `RHIZOME_PROJECT` | `project` | the agent's own scope |
+| Project slug | `RHIZOME_PROJECT` | `project` | saves to the agent's own scope, loads the project named like the repository |
+| Load context at the start | `RHIZOME_CONTEXT` | `context` | on; off as soon as one of the three says so |
 | Save after every turn | `RHIZOME_SAVE_EVERY_TURN` | `saveEveryTurn` | off |
 | Record atoms | `RHIZOME_ATOMS` | `atoms` | on; off as soon as one of the three says so |
 | Model for atoms | `RHIZOME_ATOMS_MODEL` | `atomsModel` | `sonnet` |
@@ -74,6 +79,10 @@ By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.js
 | | `RHIZOME_CLAUDE` | `claude` | the `claude` that runs the session, else the one in `PATH`; on Windows the program behind a package manager's launcher |
 
 `RHIZOME_HOOK_DEBUG=1` prints what would be sent instead of sending it. It still asks the server and the model.
+
+## From 0.3
+
+Sessions now start with what rhizome knows about you and the project. That text goes to Claude like anything else in the session and takes up to about 2,500 tokens of it. Switch off "Load context at the start" if you do not want that. Set up by hand, nothing changes until you add the `SessionStart` hook.
 
 ## From 0.2
 
