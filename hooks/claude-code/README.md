@@ -17,7 +17,7 @@ Saving never holds Claude Code up. The hook starts a copy of itself in the backg
 
 Each run takes up where the last one ended, so nothing is sent twice. If rhizome cannot be reached, nothing is marked as saved and the next event of that session tries again. If the model gives no usable answer, the conversation is saved without atoms when the session ends. A session that ends while rhizome is away is saved when you resume it, not before.
 
-`SessionStart` runs for a new session, after `/clear` and after compaction. It calls `get_context` and puts the answer in front of Claude, so the memory is there without Claude having to think of it. The project is the one you set, else the name of the git repository, else the folder's name, written as a slug (`My.App` becomes `my-app`); without notes on that project you get your profile. This is the one hook that Claude Code waits for, four seconds at most. If rhizome does not answer, the session starts without the context and says so. Switch it off with "Load context at the start" or `RHIZOME_CONTEXT=off`.
+`SessionStart` runs for a new session, after `/clear` and after compaction. It calls `get_context` and puts the answer in front of Claude, so the memory is there without Claude having to think of it. The project is the one you set, else the name of the git repository, else the folder's name, written as a slug (`My.App` becomes `my-app`); without notes on that project you get your profile. This is the one hook that Claude Code waits for, four seconds at most. If rhizome does not answer, the session starts without the context and says so. The same goes for a rhizome that does not list `sessions` under `features` in `GET /v1/memory/me`: with [walls](../../README.md) it could not tell what one session read from what another did, and would save sessions in the wrong project. Update it first. Switch it off with "Load context at the start" or `RHIZOME_CONTEXT=off`.
 
 Whether the server takes atoms is asked before any model runs. A server that does not is asked again after an hour.
 
@@ -81,6 +81,8 @@ By hand, without the plugin: put the URL and key into `~/.claude/rhizome-hook.js
 `RHIZOME_HOOK_DEBUG=1` prints what would be sent instead of sending it. It still asks the server and the model.
 
 ## From 0.3
+
+Update your rhizome before the plugin; with an older one sessions are saved as before and start without context.
 
 Sessions now start with what rhizome knows about you and the project. That text goes to Claude like anything else in the session and takes up to about 2,500 tokens of it. Switch off "Load context at the start" if you do not want that. Set up by hand, nothing changes until you add the `SessionStart` hook.
 

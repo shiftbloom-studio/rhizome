@@ -25,6 +25,8 @@ describe("redact", () => {
     ["a login on a command line", "curl -u admin:tiny-word https://example.com", "tiny-word"],
     ["JSON", '{"password": "tiny word"}', "tiny word"],
     ["an option", "deploy --api-key tinyword --dry-run", "tinyword"],
+    ["a name that git only shares", "git-credentials: tiny-word", "tiny-word"],
+    ["an option with that name", "deploy --git-credentials tiny-word", "tiny-word"],
     ["prose", "the password is Sommer2026! for now", "Sommer2026"],
     ["prose without a verb, in German", "mit Passwort Sommer2026! anmelden", "Sommer2026"],
     ["a key cut off in the middle", `-----BEGIN OPENSSH PRIVATE KEY-----\n${key("")}`, key("")],
@@ -117,7 +119,7 @@ it("lets Claude Code go on at once when rhizome does not answer", () => {
 
 describe("the start of a session", () => {
   /** Runs the hook against a rhizome that answers `get_context` with this result. */
-  async function start(result, input = {}, more = {}) {
+  async function start(result, input = {}, more = {}, me = { features: ["sessions"] }) {
     const home = mkdtempSync(join(tmpdir(), "hook-"));
     const cwd = join(home, "folder");
     mkdirSync(join(cwd, ".git"), { recursive: true });
@@ -126,6 +128,7 @@ describe("the start of a session", () => {
     const server = createServer(async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
+      if (req.url === "/v1/memory/me") return res.end(JSON.stringify(me));
       got.push(JSON.parse(body).params);
       res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
     });
@@ -146,12 +149,19 @@ describe("the start of a session", () => {
     expect(got).toEqual([{ name: "get_context", arguments: { project: "my-app", conversation: "claude-code:s" } }]);
     expect(out.hookSpecificOutput.hookEventName).toBe("SessionStart");
     expect(out.hookSpecificOutput.additionalContext).toContain("## Notes of my-app");
+    expect(out.hookSpecificOutput.additionalContext).toContain("Conversation handle: claude-code:s.");
     expect(out.hookSpecificOutput.additionalContext.length).toBeLessThan(10_000);
   });
 
   it("says so when there is no context, and lets the session start", async () => {
     const { out } = await start({ ...says("rhizome could not read"), isError: true });
     expect(out).toEqual({ systemMessage: "rhizome: no context loaded, get_context: rhizome could not read" });
+  });
+
+  it("reads nothing from a rhizome that would mix up the sessions behind its walls", async () => {
+    const { got, out } = await start(says("x"), {}, {}, { agent: "claude" });
+    expect(got).toEqual([]);
+    expect(out.systemMessage).toContain("older than the plugin");
   });
 
   it("asks nothing when switched off, for a resumed session, or for the one that writes atoms", async () => {

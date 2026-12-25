@@ -125,18 +125,23 @@ async function hook() {
 /** Hands Claude what rhizome knows before the first prompt. A resumed session has it already. */
 async function begin(input, cfg) {
   if (!cfg.context || ["resume", "fork"].includes(input.source)) return;
-  if (!cfg.url || !cfg.key) return log("not set up, no context loaded");
+  if (!cfg.url || !cfg.key || !input.session_id) return log("not set up, no context loaded");
   const cwd = input.cwd || process.cwd();
   const project = cfg.project || slug((repoOf(cwd) ?? "").split("/").pop() || basename(cwd));
-  const args = { ...(project ? { project } : {}), ...(input.session_id ? { conversation: `claude-code:${input.session_id}` } : {}) };
+  const conversation = `claude-code:${input.session_id}`; // The id the session is saved under.
+  const until = Date.now() + START_TIMEOUT_MS;
+  const ask = (method, path, body) => api(cfg, method, path, body, Math.max(1, until - Date.now()));
   let out;
   try {
-    const answer = await api(cfg, "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_context", arguments: args } }, START_TIMEOUT_MS);
+    // An older rhizome would count this read for every session of the key, and save them all behind its wall.
+    const me = await ask("GET", "/v1/memory/me");
+    if (!me.features?.includes("sessions")) throw new Error("this rhizome is older than the plugin, update it to load context at the start");
+    const answer = await ask("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_context", arguments: { ...(project ? { project } : {}), conversation } } });
     const text = (answer.result?.content ?? []).map((c) => c.text ?? "").join("\n").trim();
     if (answer.error || answer.result?.isError || !text) throw new Error(`get_context: ${answer.error?.message || text || "empty answer"}`);
-    const intro = `From rhizome, the person's long-term memory, loaded when this session started${project ? ` (project "${project}")` : ""}. It answers get_context, so do not call that again for this project. Call recall for anything more specific.`;
+    const intro = `From rhizome, the person's long-term memory, loaded when this session started${project ? ` (project "${project}")` : ""}. It answers get_context, so do not call that again for this project. Call recall for anything more specific. Conversation handle: ${conversation}. Pass it as conversation on every rhizome call in this session.`;
     const all = `${intro}\n\n${text}`;
-    const cut = `\n\n[Cut here. Call get_context for the rest.${args.conversation ? ` Conversation handle: ${args.conversation}` : ""}]`;
+    const cut = "\n\n[Cut here. Call get_context for the rest.]";
     out = { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: all.length > MAX_CONTEXT ? all.slice(0, MAX_CONTEXT - cut.length) + cut : all } };
   } catch (e) {
     const why = String(e.message || e).slice(0, 160);
