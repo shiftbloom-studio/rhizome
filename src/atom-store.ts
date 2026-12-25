@@ -16,7 +16,7 @@ import { REASONS, fold, MAX_NAME_CHARS, registryJson, type AtomValue, type Loade
 import { newId } from "./ids";
 import { closeValidity, importance, TRUST_RANK } from "./intel";
 import type { Client } from "./scopes";
-import { WINDOW_MS } from "./walls";
+import { mintedHandle, ownName, WINDOW_MS } from "./walls";
 
 /** Atom ids carry a prefix, so forget can tell them from notes, loops and episodes. */
 export const ATOM_PREFIX = "atom_";
@@ -514,8 +514,8 @@ export class AtomStore {
     return this.rows(
       `SELECT 1 AS x FROM atoms a WHERE a.producer = 'agent'
          AND NOT EXISTS (SELECT 1 FROM atom_links bl JOIN items bn ON bn.id = bl.dst WHERE bl.src = a.id AND bl.rel = 'source' AND bl.set_by = 'server' AND bl.created_at <= a.recorded_at) AND (a.episode_id = ?1 OR EXISTS (SELECT 1 FROM atom_links l WHERE l.src = a.id AND l.dst = ?1 AND l.rel = 'source')
-         OR (a.client_id = ?2 AND (a.session IN (SELECT value FROM json_each(?3)) OR (a.recorded_at BETWEEN ?4 AND ?5 AND (a.session IS NULL OR ?3 = '[]'))))) LIMIT 1`,
-      episode.id, episode.client, JSON.stringify(handles), episode.at - WINDOW_MS, episode.at + WINDOW_MS,
+         OR (a.client_id = ?2 AND (a.session IN (SELECT value FROM json_each(?3)) OR (a.recorded_at BETWEEN ?4 AND ?5 AND (a.session IS NULL OR ?3 = '[]' OR (?6 AND ${mintedHandle("a.session")})))))) LIMIT 1`,
+      episode.id, episode.client, JSON.stringify(handles), episode.at - WINDOW_MS, episode.at + WINDOW_MS, ownName(...handles),
     ).length > 0;
   }
 
@@ -558,14 +558,15 @@ export class AtomStore {
 
   /**
    * Atoms that match and that recall or get_context had given to this conversation before (touch log). Reads
-   * without a handle count for the connection within WINDOW_MS, as with walls.
+   * without a handle count for the connection within WINDOW_MS, as with walls. So do reads under a handle
+   * rhizome minted, when the writer names itself: a hook that saves the session does not know that handle.
    */
   private givenBefore(b: AtomBatch, match: string, ...args: SqlStorageValue[]): string[] {
     const handles = JSON.stringify([b.session, b.conversation].filter((s) => s !== undefined));
     return this.rows(
       `SELECT DISTINCT a.id FROM atoms a JOIN touches t ON t.item_id = a.id AND t.kind = 'read'
-       WHERE ${match} AND (t.session IN (SELECT value FROM json_each(?)) OR (t.client_id = ? AND t.at > ? AND (t.session IS NULL OR ? = '[]')))`,
-      ...args, handles, b.client.id, b.now - WINDOW_MS, handles,
+       WHERE ${match} AND (t.session IN (SELECT value FROM json_each(?)) OR (t.client_id = ? AND t.at > ? AND (t.session IS NULL OR ? = '[]' OR (? AND ${mintedHandle("t.session")}))))`,
+      ...args, handles, b.client.id, b.now - WINDOW_MS, handles, ownName(b.session, b.conversation),
     ).map((r) => String(r.id));
   }
 

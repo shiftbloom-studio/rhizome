@@ -45,6 +45,7 @@ Rules for atom:
 - When trust is user_explicit, atom starts with user_quote: the person's own words from a [user] message that say this, one passage copied exactly, in their language. Without it the atom is thrown away. The statement may say no more than the quote. What an assistant proposed or reasoned is never the person's: give it a fact of its own.
 - With user_quote, ${REASONS.slice(0, 3).join(", ")} hold only words copied from it.
 - links: how this fact relates to others in "facts", as {"to":<position of the other fact in the list, from 0>,"rel":"${LINKS.join("|")}"}, read from this fact: because (its cause), supports (it is a reason for the other).
+- An order for the task at hand ("only the sounds for now", "at most two helpers", "wait") is no rule: leave the whole fact out. When it holds until a known day, keep it with that day in valid_to.
 - Never write passwords, keys or tokens.
 Fields:
 ${askable(registry).map(guide).join("\n")}`;

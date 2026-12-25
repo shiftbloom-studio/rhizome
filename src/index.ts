@@ -8,6 +8,7 @@ import { authenticate, createClient, createKey, createUser, grantsProblem, listC
 import { adminByToken, ADMIN_TOKEN_PREFIX, BREAK_GLASS, createAdmin, listAdminAudit, listAdmins, recordAdminCall, revokeAdmin, successorExpiry, targetFromPath, userDeletedAt, type AdminActor } from "./admins";
 import { approveLinkChange, needsSecondAdmin, openLinkChanges, requestLinkChange, stopLinkChange, tellPerson } from "./approvals";
 import { companyName, type Env } from "./env";
+import { newId } from "./ids";
 import { deletionAnswer, DeletionError, previewInput, runInput } from "./deletion";
 import { isForgetEqual } from "./forget";
 import { EXPORT_SECTIONS, ForbiddenError, isExportSection, NOTE_KINDS, TRUST_LEVELS, type NoteKind, type Trust } from "./memory-object";
@@ -21,7 +22,7 @@ import { ingestionByDreamer } from "./thoughts";
 import { IMPORT_FORMATS, importTrust, MAX_IMPORT_CHARS, parseMemoryFile, type ImportFormat } from "./importers";
 import { analyticsHost, sendStats, type McpStat } from "./analytics";
 import { loopsEnabled } from "./loops";
-import { atomErrorText, mcpResponse, rpcError } from "./mcp";
+import { atomErrorText, failure, mcpResponse, rpcError, type MemoryApi } from "./mcp";
 import { loadRegistry } from "./atoms";
 import { atomsEnabled } from "./atom-store";
 import { endShareAsAdmin, listSharesForAdmin, ShareError } from "./shares";
@@ -104,6 +105,21 @@ app.route("/", signin);
 // ---------------------------------------------------------------------- mcp
 
 app.post("/mcp", async (c) => {
+  try {
+    return await mcp(c);
+  } catch (err) {
+    if (err instanceof SuspendedError) throw err;
+    // Whatever failed around the tool call (sign-in check, settings) is said in the client's own protocol:
+    // a bare 500 reaches the agent as an empty error.
+    const ref = newId().slice(-8);
+    console.error(`mcp request failed (${ref}):`, err);
+    const id = await c.req.json().then((m) => (m as { id?: unknown } | null)?.id, () => null);
+    const known = typeof id === "string" || typeof id === "number";
+    return rpcError(known ? id : null, -32603, failure(err, ref), known ? 200 : 503);
+  }
+});
+
+async function mcp(c: Context<App>): Promise<Response> {
   const client = await authenticate(c.env, bearer(c), c.executionCtx);
   if (!client) {
     return new Response(JSON.stringify({ error: "invalid_token", error_description: "missing or invalid access token" }), {
@@ -128,19 +144,23 @@ app.post("/mcp", async (c) => {
   } catch {
     return rpcError(null, -32700, "parse error");
   }
-  const stub = c.env.MEMORY.get(c.env.MEMORY.idFromName(`user:${client.userId}`));
-  const opts = { loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", handsIn: ingestionByDreamer(c.env), ...(takesVectors(c.env) ? { vectorsAt: new URL(c.req.url).origin } : {}), ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
+  // A stub that threw stays broken, so another try needs a new one.
+  const again = () => memoryOf(c.env, client.userId);
+  const stub = again();
+  const opts = { again, loops: loopsEnabled(c.env), orders: ordersEnabled(c.env), records: c.env.RECORDS === "on", handsIn: ingestionByDreamer(c.env), ...(takesVectors(c.env) ? { vectorsAt: new URL(c.req.url).origin } : {}), ...(atomsEnabled(c.env) ? { atoms: (await loadRegistry(c.env)).registry } : {}) };
   if (!analyticsHost(c.env)) return mcpResponse(stub, client, raw, VERSION, undefined, opts);
   // Anonymous usage analytics (MCP_ANALYTICS=on): sent after the answer, never in its way.
   const stats: McpStat[] = [];
   const res = await mcpResponse(stub, client, raw, VERSION, (s) => stats.push(s), { ...opts, intent: true });
   if (stats.length) c.executionCtx.waitUntil(sendStats(c.env, stats, client, { serverVersion: VERSION, userAgent: c.req.header("user-agent") }));
   return res;
-});
+}
 // Stateless server: no server-initiated stream and no sessions to end.
 app.on(["GET", "DELETE"], "/mcp", () => new Response(null, { status: 405, headers: { allow: "POST" } }));
 
 // ------------------------------------------------------------------ helpers
+
+const memoryOf = (env: Env, userId: string): MemoryApi => env.MEMORY.get(env.MEMORY.idFromName(`user:${userId}`));
 
 function bearer(c: Context<App>): string {
   const h = c.req.header("authorization") ?? "";
@@ -542,7 +562,8 @@ mem.use("*", async (c, next) => {
 
 mem.get("/me", (c) => {
   const { id, name, agent, provider, grants } = c.get("client");
-  return c.json({ id, name, agent, provider, grants });
+  // `sessions`: what one session was given does not count for another one, so a hook may load the context.
+  return c.json({ id, name, agent, provider, grants, features: ["sessions"] });
 });
 
 mem.post("/episodes", async (c) => {

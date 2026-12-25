@@ -49,6 +49,11 @@ All notable changes to this project are listed here.
 - Below ground the map draws what topics share as a metro map: one line for each thing that notes on several topics mention, wider the more notes do. Floors and lines follow the time dial and the chosen scopes, and `GET /ui/api/map/lines` returns the lines.
 
 ### Changed
+- `recall` keeps to `limit` for its whole answer, records and notes included, and hands out the best match first instead of the oldest. What the person said or confirmed ranks higher. The MCP tool's default limit is 12 (was 8, which only counted conversations).
+- `get_context` with a `project` starts with that project: the date of its summary and how many notes are newer, its latest notes, and what other projects noted about it. The agent's own notes about other projects are left out. Every note has its date.
+- `get_context` always returns a conversation handle, not only with walls. It answers in text only, because some clients show the model nothing else once there is structured content.
+- An agent that recalls without having called `get_context` gets the profile and the project's summary with its first recall. Claude Code is asked to load both tools from the start.
+- Project summaries say what the project is and where it stands. A project that found no place in one night's reflection comes first in the next; it used to wait until somebody wrote to it again.
 - Extraction and dreaming on Workers AI use DeepSeek V4.1 Flash 1214 instead of 1017, at the same price. Cloudflare answers requests for 1017 with 1214 from 2026-12-28, so a setting that names 1017 keeps working.
 - Workers AI has a daily limit: rhizome uses at most `AI_DAILY_NEURONS` a day (default 8,000 of the 10,000 neurons an account has for free), checked before each call. Work over it waits for a dreamer or the next day, search falls back to words, and the explorer says what waits. **If you pay for more on purpose, set `AI_DAILY_NEURONS=off`.** Nothing changes with an OpenAI-compatible server.
 - Conversations over `EXTRACTION_DAILY_LIMIT` are read on a later day or by a dreamer. They were stored and never read.
@@ -63,6 +68,10 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- With walls set, a session that was saved under its own id landed behind the wall that another session of the same agent had read within 30 minutes. Sessions named alike, such as `claude-code:<id>`, now count only for themselves. `GET /v1/memory/me` lists this as the feature `sessions`.
+- "What is <project>?" listed everything filed under that name, oldest first, instead of the note that answers it.
+- Orders for a single task no longer become standing rules: the extraction and the summaries leave them out, `get_context` leaves out notes whose last day has passed, and `remember` takes that day as `valid_to`.
+- An MCP call that fails says what kind of cause it had, with a reference to the log. A failure before the tool ran reached agents as an empty error. A read whose connection to the memory broke off is tried once more.
 - With an OpenAI-compatible server, the logs and the job list no longer hold the start of its answer when it refuses a request, only the model and the status: some servers quote the request there, and with it what a memory holds.
 - With a dreamer and the daily limit on Workers AI: a conversation that was read but found no room for its vectors was tried again with every visit of the dreamer, every few seconds, and nothing else was handed out. It now waits for the next day's volume, and the dreamer goes on with other work.
 - The daily limit on Workers AI (`AI_DAILY_NEURONS`) counts what Workers AI says it billed. Input it had in its cache was counted at the full rate, and calls that timed out as if they had been answered, so the day ended early. Once a conversation finds the volume used up, the ones behind it wait without paying for an embedding first.
