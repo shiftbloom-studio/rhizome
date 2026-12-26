@@ -7510,9 +7510,9 @@ export class MemoryObject extends DurableObject<Env> {
           : [...this.notesById((words(note.scope).get(wording(note.content)) ?? []).filter((id) => id !== note.id)).values()].filter((c) => !active || c.status === "active");
         const near = nearest(note.vec, pool, note.rollup ? 5 : 1, threshold).map((n) => n.item);
         if (!note.rollup) return near[0] ?? null;
-        // Two lists of one kind are close without saying the same: one goes only when the other names all of its notes.
+        // Two lists of one kind are close without saying the same: one goes only when the other names all of its notes and has all of its entries.
         const own = listed(note.id);
-        return near.find((c) => { const theirs = new Set(listed(c.id)); return own.every((id) => theirs.has(id)); }) ?? null;
+        return near.find((c) => { const theirs = new Set(listed(c.id)); return own.every((id) => theirs.has(id)) && keepsEntries(note.content, c.content); }) ?? null;
       },
       /** A note that was merged away is nobody's repeat any more. */
       gone: (scope: string, id: string) => drop(rollups(scope), id),

@@ -356,7 +356,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       continue;
     }
     if (text.length > ROLLUP_CHARS) {
-      const page = nextPage(text, replaces, picked);
+      const page = nextPage(text, replaces, picked, notes);
       if (page) plan.rollups.push({ ...page, ...why(u) });
       else reject(`rollup: ${members.size} members, ${text.length} characters`);
       continue;
@@ -367,27 +367,47 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
   return plan;
 }
 
+/** The title of a list without what marks it as a further part. */
+const titleOf = (content: string) => content.trim().split("\n")[0]!.trim().replace(/(?: \(continued\))?:?$/, "");
+
 /**
  * What to write when a list no longer fits: the lists it was to replace stay, and only the new
- * entries are written, into the shortest of them or, when that is full too, into a list of their own.
- * An entry counts as new when no earlier list has the line and it carries the date of a note none of
- * them lists. Null when a line cannot be placed like that, e.g. because an old entry was reworded.
+ * entries are written, into the shortest part of the list or, when that is full too, into a part of
+ * its own. The parts are the lists the model named and the others of its group with the same title.
+ * An entry is new when no part has the line and it belongs to a note with its date that no part has
+ * an entry for. A line that fits no such note is an old entry in other words and is left out: the
+ * parts keep theirs. Only notes that got an entry are listed, so the others can still get theirs.
+ * Null when nothing is new.
  */
-function nextPage(text: string, lists: DreamNote[], picked: DreamNote[]): Omit<DreamPlan["rollups"][number], "why"> | null {
+function nextPage(text: string, named: DreamNote[], picked: DreamNote[], notes: DreamNote[]): Omit<DreamPlan["rollups"][number], "why"> | null {
   const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
-  const [title = "", ...entries] = lines(text);
-  const old = new Set(lists.flatMap((r) => lines(r.content).map((l) => l.toLowerCase())));
-  const fresh = entries.filter((l) => !old.has(l.toLowerCase()));
-  const listed = new Set(lists.flatMap((r) => r.rollupOf ?? []));
-  const added = picked.filter((n) => !n.rollupOf && !listed.has(n.id));
-  if (!fresh.length || fresh.length > added.length || !fresh.every((l) => added.some((n) => l.includes(day(n.t))))) return null;
-  const last = lists.reduce((a, b) => (b.content.length < a.content.length ? b : a));
+  const titles = new Set([text, ...named.map((r) => r.content)].map((c) => titleOf(c).toLowerCase()));
+  const parts = notes.filter((n) => n.rollupOf && (named.includes(n) || titles.has(titleOf(n.content).toLowerCase())));
+  const old = new Set(parts.flatMap((r) => lines(r.content).map((l) => l.toLowerCase())));
+  const unlisted = lines(text).slice(1).filter((l) => !old.has(l.toLowerCase()));
+  const left = picked.filter((n) => !n.rollupOf && !parts.some((r) => r.rollupOf!.includes(n.id) && r.content.includes(day(n.t))));
+  // Each line goes with one note. Where a day has several, the pair with the most words in common comes first.
+  const pairs = unlisted.flatMap((line) => {
+    const said = wordSet(line);
+    return left.filter((n) => line.includes(day(n.t))).map((n) => ({ line, n, shared: [...wordSet(n.content)].filter((w) => said.has(w)).length }));
+  });
+  const entryOf = new Map<DreamNote, string>();
+  const placed = new Set<string>();
+  for (const { line, n } of pairs.sort((a, b) => b.shared - a.shared)) {
+    if (entryOf.has(n) || placed.has(line)) continue;
+    entryOf.set(n, line);
+    placed.add(line);
+  }
+  const added = [...entryOf.keys()];
+  if (!added.length) return null;
+  const fresh = unlisted.filter((l) => placed.has(l));
+  const last = parts.reduce((a, b) => (b.content.length < a.content.length ? b : a));
   const grown = [last.content, ...fresh].join("\n");
   const t = Math.max(...added.map((n) => n.t));
   if (grown.length <= ROLLUP_CHARS) {
     return { members: [...new Set([...(last.rollupOf ?? []), ...added.map((n) => n.id)])], replaces: [last.id], content: grown, t: Math.max(t, last.t), page: true };
   }
-  const own = [`${title.replace(/(?: \(continued\))?:?$/, "")} (continued):`, ...fresh].join("\n");
+  const own = [`${titleOf(text)} (continued):`, ...fresh].join("\n");
   return own.length <= ROLLUP_CHARS ? { members: added.map((n) => n.id), replaces: [], content: own, t, page: true } : null;
 }
 

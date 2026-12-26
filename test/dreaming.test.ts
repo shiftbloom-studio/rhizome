@@ -121,16 +121,28 @@ describe("planDream guards", () => {
     const page = (from: number, to: number, title = "Races run:") => [title, ...Array.from({ length: to - from + 1 }, (_, i) => entry(from + i))].join("\n");
     const last = Array.from({ length: 31 }, (_, i) => i + 1).findLast((to) => page(1, to).length <= ROLLUP_CHARS)!;
     const full = note("full", page(1, last), "2023-01-28", { rollupOf: ["x", "y"] });
-    const next = note("n", "The user ran a race along the river.", `2023-01-${last + 1}`);
-    const more = note("m", "The user ran one more race along the river.", `2023-01-${last + 2}`);
+    const next = note("n", `The user ran race number ${last + 1} along the river.`, `2023-01-${last + 1}`);
+    const more = note("m", `The user ran race number ${last + 2} along the river.`, `2023-01-${last + 2}`);
     // The full list stays, and one new entry is enough for the next.
-    const first = planDream({ rollups: [{ members: [0, 1], text: page(1, last + 1) }] }, [full, { ...next, content: `${next.content} Number ${last + 1}.` }]);
+    const first = planDream({ rollups: [{ members: [0, 1], text: page(1, last + 1) }] }, [full, next]);
     expect(first).toMatchObject({ rejected: [], rollups: [{ members: ["n"], replaces: [], content: page(last + 1, last + 1, "Races run (continued):"), page: true }] });
     // The next entry goes into the one that has room.
     const second = note("second", first.rollups[0]!.content, `2023-01-${last + 1}`, { rollupOf: ["n"] });
-    const third = planDream({ rollups: [{ members: [0, 1, 2], text: page(1, last + 2) }] }, [full, second, { ...more, content: `${more.content} Number ${last + 2}.` }]);
+    const third = planDream({ rollups: [{ members: [0, 1, 2], text: page(1, last + 2) }] }, [full, second, more]);
     expect(third).toMatchObject({ rejected: [], rollups: [{ members: ["n", "m"], replaces: ["second"], content: page(last + 1, last + 2, "Races run (continued):") }] });
-    // Nothing new, or an entry in other words: nothing is written, and both lists stay.
+    // The model names only the full list: the other part has the entry already and is the one that grows.
+    const unnamed = planDream({ rollups: [{ members: [0, 2, 3], text: [page(1, last), entry(last + 1), entry(last + 2)].join("\n") }] }, [full, second, next, more]);
+    expect(unnamed).toMatchObject({ rejected: [], rollups: [{ members: ["n", "m"], replaces: ["second"], content: page(last + 1, last + 2, "Races run (continued):") }] });
+    // A list of another kind with the same notes does not stand in the way.
+    const shoes = note("shoes", `Shoes worn out:\n${entry(last + 1)}`, `2023-01-${last + 1}`, { rollupOf: ["n"] });
+    expect(planDream({ rollups: [{ members: [0, 2], text: page(1, last + 1) }] }, [full, shoes, next]).rollups).toMatchObject([{ members: ["n"], replaces: [] }]);
+    // A note without an entry is not listed yet, also one of the same day, and gets its entry later.
+    const twin = { ...more, id: "twin", content: "The user bought new shoes.", t: next.t };
+    expect(planDream({ rollups: [{ members: [0, 1, 2, 3], text: page(1, last + 1) }] }, [full, next, more, twin]).rollups).toMatchObject([{ members: ["n"] }]);
+    // An old entry in other words is left out and does not hold up the new one, also one of the same day.
+    const reworded = page(1, last + 1).replace("- Race number 3 along", "- The race number 3 along").replace(entry(last + 1), `- Another race (2023-01-${last + 1})\n${entry(last + 1)}`);
+    expect(planDream({ rollups: [{ members: [0, 1], text: reworded }] }, [full, next]).rollups).toMatchObject([{ members: ["n"], content: page(last + 1, last + 1, "Races run (continued):") }]);
+    // Nothing new, or only an entry in other words: nothing is written, and both lists stay.
     for (const text of [page(1, last + 1), page(1, last + 1).replace("- Race number 3 along", "- The race number 3 along")]) {
       expect(planDream({ rollups: [{ members: [0, 1], text }] }, [full, second]).rollups).toEqual([]);
     }
