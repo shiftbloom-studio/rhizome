@@ -2,7 +2,7 @@
 // Dreaming: the guards on what the model proposes (src/dreaming.ts) and the care
 // pass in the MemoryObject (cursor, budget, idle wait, audit, rollups, forget).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, names, negated, numbers, planDream, type DreamNote } from "../src/dreaming";
+import { DREAM_IDLE_MS, DREAM_PROMPT, dreamInput, names, negated, numbers, planDream, ROLLUP_CHARS, type DreamNote } from "../src/dreaming";
 import { PROFILE_PROMPT } from "../src/intel";
 import { recallText } from "../src/mcp";
 import { DREAM_LATE, MemoryObject } from "../src/memory-object";
@@ -114,6 +114,26 @@ describe("planDream guards", () => {
     const plan = planDream({ merge: [{ keep: 2, drop: [1] }] }, group);
     expect(plan.merge).toEqual([]);
     expect(plan.rejected).toEqual(["merge b into c: would replace more trusted wording"]);
+  });
+
+  it("goes on in another rollup when the list no longer fits", () => {
+    const entry = (i: number) => `- Race number ${i} along the river, in the rain, with a friend from work and a medal at the end (2023-01-${String(i).padStart(2, "0")})`;
+    const page = (from: number, to: number, title = "Races run:") => [title, ...Array.from({ length: to - from + 1 }, (_, i) => entry(from + i))].join("\n");
+    const last = Array.from({ length: 31 }, (_, i) => i + 1).findLast((to) => page(1, to).length <= ROLLUP_CHARS)!;
+    const full = note("full", page(1, last), "2023-01-28", { rollupOf: ["x", "y"] });
+    const next = note("n", "The user ran a race along the river.", `2023-01-${last + 1}`);
+    const more = note("m", "The user ran one more race along the river.", `2023-01-${last + 2}`);
+    // The full list stays, and one new entry is enough for the next.
+    const first = planDream({ rollups: [{ members: [0, 1], text: page(1, last + 1) }] }, [full, { ...next, content: `${next.content} Number ${last + 1}.` }]);
+    expect(first).toMatchObject({ rejected: [], rollups: [{ members: ["n"], replaces: [], content: page(last + 1, last + 1, "Races run (continued):"), page: true }] });
+    // The next entry goes into the one that has room.
+    const second = note("second", first.rollups[0]!.content, `2023-01-${last + 1}`, { rollupOf: ["n"] });
+    const third = planDream({ rollups: [{ members: [0, 1, 2], text: page(1, last + 2) }] }, [full, second, { ...more, content: `${more.content} Number ${last + 2}.` }]);
+    expect(third).toMatchObject({ rejected: [], rollups: [{ members: ["n", "m"], replaces: ["second"], content: page(last + 1, last + 2, "Races run (continued):") }] });
+    // Nothing new, or an entry in other words: nothing is written, and both lists stay.
+    for (const text of [page(1, last + 1), page(1, last + 1).replace("- Race number 3 along", "- The race number 3 along")]) {
+      expect(planDream({ rollups: [{ members: [0, 1], text }] }, [full, second]).rollups).toEqual([]);
+    }
   });
 
   it("does not replace a rollup with one that drops its entries", () => {
@@ -617,6 +637,30 @@ describe("dreaming in the MemoryObject", () => {
     await settle();
     expect(db.prepare("SELECT status FROM items WHERE id = 'trips'").get()).toEqual({ status: "active" });
     expect(db.prepare("SELECT COUNT(*) AS n FROM items WHERE origin = 'reflection' AND status = 'active' AND content LIKE 'Weddings%'").get()).toEqual({ n: 1 });
+  });
+
+  it("merges two lists that read alike only when one names all notes of the other", async () => {
+    const list = (id: string, date: string, notes: string[]) => {
+      db.prepare(
+        `INSERT INTO items (id, kind, scope, content, note_kind, trust, client_id, agent, provider, t_event, created_at, origin)
+         VALUES (?, 'note', 'profile', ?, 'fact', 'agent_inference', 'system:dreaming', 'rhizome', 'dreaming', 0, ?, 'reflection')`,
+      ).run(id, `Marathons finished abroad:\n- Lisbon (${date})`, now);
+      db.prepare("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)").run(id, now);
+      for (const n of notes) db.prepare("INSERT INTO links (src, dst, kind, weight, created_at) VALUES (?, ?, 'rolls_up', 1, 0)").run(id, n);
+    };
+    const notes = db.prepare("SELECT id FROM items WHERE content LIKE '%wedding of%' ORDER BY t_event").all().map((r) => String(r.id));
+    list("list-a", "2021-05-01", [notes[0]!, notes[1]!]);
+    list("list-b", "2021-09-12", [notes[2]!]);
+    list("list-c", "2021-09-12", [notes[2]!, notes[1]!]);
+    await settle();
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const state = db.prepare("SELECT id, status, superseded_by FROM items WHERE id LIKE 'list-%' ORDER BY id").all();
+    expect(state).toEqual([
+      { id: "list-a", status: "active", superseded_by: null },
+      { id: "list-b", status: "superseded", superseded_by: "list-c" },
+      { id: "list-c", status: "active", superseded_by: null },
+    ]);
   });
 
   it("forgetting a note deletes the rollups that list it", async () => {

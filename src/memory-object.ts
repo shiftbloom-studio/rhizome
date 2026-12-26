@@ -150,6 +150,8 @@ import {
   DREAM_IDLE_MS,
   DREAM_NEIGHBOUR,
   DREAM_PROMPT,
+  ROLLUP_MIN,
+  ROLLUPS_SHOWN,
   dreamInput,
   keepsEntries,
   planDream,
@@ -7498,13 +7500,18 @@ export class MemoryObject extends DurableObject<Env> {
       return ids;
     });
     const rollups = perScope((scope) => this.candidates([scope], [], true, true));
+    const listed = (id: string) => this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'rolls_up'", id).toArray().map((l) => String(l.dst));
     return {
       /** The note this one repeats. `active`: a disputed one does not count. */
       of: (note: { id: string; scope: string; content: string; rollup: boolean; vec: Float32Array }, active: boolean) => {
         const pool = note.rollup
           ? rollups(note.scope).filter((c) => c.id !== note.id)
           : [...this.notesById((words(note.scope).get(wording(note.content)) ?? []).filter((id) => id !== note.id)).values()].filter((c) => !active || c.status === "active");
-        return nearest(note.vec, pool, 1, threshold)[0]?.item ?? null;
+        const near = nearest(note.vec, pool, note.rollup ? 5 : 1, threshold).map((n) => n.item);
+        if (!note.rollup) return near[0] ?? null;
+        // Two lists of one kind are close without saying the same: one goes only when the other names all of its notes.
+        const own = listed(note.id);
+        return near.find((c) => { const theirs = new Set(listed(c.id)); return own.every((id) => theirs.has(id)); }) ?? null;
       },
       /** A note that was merged away is nobody's repeat any more. */
       gone: (scope: string, id: string) => drop(rollups(scope), id),
@@ -7993,8 +8000,8 @@ export class MemoryObject extends DurableObject<Env> {
       const rollup = c.origin === "reflection";
       const dup = repeats.of({ id: String(c.id), scope: String(c.scope), content: String(c.content), rollup, vec: decodeVector(row.vec as ArrayBuffer) }, true);
       if (!dup) continue;
-      // The older note survives, so ids agents already hold stay valid.
-      const [survivor, loser] = String(c.id) < dup.id ? [String(c.id), dup.id] : [dup.id, String(c.id)];
+      // The older note survives, so ids agents already hold stay valid. Of two rollups the one that names all notes does.
+      const [survivor, loser] = !rollup && String(c.id) < dup.id ? [String(c.id), dup.id] : [dup.id, String(c.id)];
       this.ctx.storage.transactionSync(() => this.merge(survivor, loser, now));
       if (rollup) repeats.gone(String(c.scope), loser);
       merged++;
@@ -8761,6 +8768,9 @@ export class MemoryObject extends DurableObject<Env> {
         ids = [seedId, ...near.map((n) => n.item.id)];
       }
       let group = this.dreamGroup(ids);
+      // What is out already keeps the numbers its answer uses.
+      let shown = ROLLUPS_SHOWN;
+      if (!flight) group = group.filter((n) => !n.rollupOf || (shown -= n.content.length) >= 0);
       if (!flight && busy.size) {
         // A rollup that lists a note of a neighbourhood that is out stays with that neighbourhood.
         group = group.filter((n) => n.id === seedId || !n.rollupOf?.some((id) => busy.has(id)));
@@ -9114,7 +9124,7 @@ export class MemoryObject extends DurableObject<Env> {
         }
         // Members merged a moment ago are listed by the note they were merged into.
         const members = [...new Set(u.members.map((id) => this.currentVersion(id)))].filter((id) => this.isActive(id));
-        if (members.length < 2) continue;
+        if (members.length < (u.page ? 1 : ROLLUP_MIN)) continue;
         // An earlier rollup outside the group is replaced only when the new one lists all of its
         // notes and keeps all of its entries; sharing a note or two is not the same category.
         const replaces = new Set(u.replaces);
@@ -9316,7 +9326,7 @@ export class MemoryObject extends DurableObject<Env> {
     plan.kind = plan.kind.filter((k) => !kinds.has(k.id) || (said(`kind ${k.id}`), false));
     // A rollup is the same one again when it shares two notes with one the person removed.
     const lists = undone.filter((r) => r.action === "rollup").map((r) => new Set(((JSON.parse(String(r.detail)) as { members?: string[] }).members ?? []).map(String)));
-    plan.rollups = plan.rollups.filter((u) => !lists.some((l) => u.members.filter((id) => l.has(id)).length >= 2) || (said("rollup"), false));
+    plan.rollups = plan.rollups.filter((u) => !lists.some((l) => u.members.filter((id) => l.has(id)).length >= Math.min(2, u.members.length)) || (said("rollup"), false));
   }
 
   // ------------------------------------------------------- relations of atoms
