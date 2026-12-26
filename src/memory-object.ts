@@ -8066,7 +8066,8 @@ export class MemoryObject extends DurableObject<Env> {
       // replaces what reflection wrote.
       const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
       if (owner && owner.updated_by !== SYSTEM_REFLECTION) return false;
-      const fingerprint = held?.x ?? fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).join("\n"));
+      // Sorted: importance decays every night, and another order of the same notes is no reason to write again.
+      const fingerprint = held?.x ?? fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).sort().join("\n"));
       if (!held && this.meta(`digest:${scope}:${label}`) === fingerprint) return false;
       const input = held ? held.user : notes
         .map((n) => `- (${n.note_kind}, ${n.trust}, confirmed ${n.confirmations}x, ${iso(n.t_event).slice(0, 10)}) ${n.content}`)
