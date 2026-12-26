@@ -715,14 +715,26 @@ describe("dreaming in the MemoryObject", () => {
       expect(status(later, other)).toEqual(["superseded", "superseded"]);
     });
 
+    it("finds a replacement by a job that waited and carries an earlier time than the list", () => {
+      const kept = list([rachel, emily, jenna], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
+      inner().supersede(jenna, party, now - 6 * 3_600_000);
+      inner().settleRollups();
+      expect(status(kept)).toEqual(["superseded"]);
+    });
+
     it("leaves a list in use that the person confirmed after the replacement", async () => {
       const kept = list([rachel, emily, jenna], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
       correct();
       inner().settleRollups();
       expect(status(kept)).toEqual(["superseded"]);
       await mo.confirm(claude, kept);
+      now += 60_000;
       inner().settleRollups();
       expect(status(kept)).toEqual(["active"]);
+      // Also in the version dreaming adds an entry to.
+      const more = list([rachel, emily, jenna, idOf("green tea")], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14\n- 2023-02-01", [kept]);
+      upgrade();
+      expect(status(kept, more)).toEqual(["superseded", "active"]);
     });
 
     it("does not write a list that quotes a note replaced while the model was thinking", async () => {
