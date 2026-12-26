@@ -77,20 +77,20 @@ interface List {
   active: boolean;
   /** Its notes when it was written. */
   members: string[];
-  /** Every note its text quotes, with the time since when a replacement makes the text outdated. */
+  /** Every note its text quotes. A replacement before `since` does not make the text outdated: the person confirmed it after that. */
   quotes: { note: string; since: number }[];
-  /** When the person confirmed it, 0 when they did not: replacements before that do not count. */
+  /** When the person confirmed it, 0 when they did not. */
   confirmed: number;
 }
 
 /** The lists that are in use or were taken out of use, newest first, with what they quote. */
 function readLists(sql: SqlStorage): Map<string, List> {
   const lists = new Map<string, List>();
-  // The link carries the time the text was written. updated_at also moves when another list is merged
-  // into this one, so it only counts for a list in use that the person confirmed.
+  // A list links to notes that were current when it was written, so any replacement came later. Its
+  // own time says nothing about that: a job that waited for a dreamer replaces with the time it was asked.
   for (const r of sql
     .exec(
-      `SELECT i.id, i.status, l.dst, l.created_at AS since, CASE WHEN i.status = 'active' AND i.trust = 'user_confirmed' THEN i.updated_at END AS confirmed
+      `SELECT i.id, i.status, l.dst, CASE WHEN i.status = 'active' AND i.trust = 'user_confirmed' THEN i.updated_at END AS confirmed
        FROM items i INDEXED BY items_rollups JOIN links l ON l.src = i.id AND l.kind = 'rolls_up'
        WHERE i.kind = 'note' AND i.origin = 'reflection' AND (i.status = 'active' OR (i.status = 'superseded' AND i.superseded_by IS NULL))
        ORDER BY i.id DESC`,
@@ -99,34 +99,39 @@ function readLists(sql: SqlStorage): Map<string, List> {
     const id = String(r.id);
     const list = lists.get(id) ?? { active: r.status === "active", members: [], quotes: [], confirmed: Number(r.confirmed ?? 0) };
     list.members.push(String(r.dst));
-    list.quotes.push({ note: String(r.dst), since: Number(r.since) });
+    list.quotes.push({ note: String(r.dst), since: list.confirmed });
     lists.set(id, list);
   }
   // A list kept every entry of the ones it took the place of, also of a note that was replaced by
   // then: it links to the newer note, and its text still quotes the older one. A merged list is
-  // different, its text went.
-  const next = new Map<string, string>();
-  const earlier: { id: string; note: string; since: number }[] = [];
+  // different, its text went. What the person confirmed in an earlier list stands in the later ones:
+  // updated_at is when it was replaced, and what was replaced after the confirmation had taken it out
+  // of use before that.
+  const next = new Map<string, { id: string; confirmed: number }>();
+  const earlier: { id: string; note: string }[] = [];
   for (const r of sql
     .exec(
-      `SELECT i.id, i.superseded_by AS next, l.dst, l.created_at AS since
+      `SELECT i.id, i.superseded_by AS next, l.dst, CASE WHEN i.trust = 'user_confirmed' THEN i.updated_at END AS confirmed
        FROM items i INDEXED BY items_rollups LEFT JOIN links l ON l.src = i.id AND l.kind = 'rolls_up'
          AND EXISTS (SELECT 1 FROM items m WHERE m.id = l.dst AND m.status = 'superseded')
        WHERE i.kind = 'note' AND i.origin = 'reflection' AND i.status = 'superseded' AND i.superseded_by IS NOT NULL
          AND NOT EXISTS (SELECT 1 FROM links g WHERE g.src = i.id AND g.dst = i.superseded_by AND g.kind = 'merged_into')`,
     )
     .toArray()) {
-    next.set(String(r.id), String(r.next));
-    if (r.dst != null) earlier.push({ id: String(r.id), note: String(r.dst), since: Number(r.since) });
+    next.set(String(r.id), { id: String(r.next), confirmed: Number(r.confirmed ?? 0) });
+    if (r.dst != null) earlier.push({ id: String(r.id), note: String(r.dst) });
   }
   for (const e of earlier) {
     let id = e.id;
+    let since = 0;
     const seen = new Set<string>();
-    while (next.has(id) && !seen.has(id)) {
+    for (let step = next.get(id); step && !seen.has(id); step = next.get(id)) {
       seen.add(id);
-      id = next.get(id)!;
+      since = Math.max(since, step.confirmed);
+      id = step.id;
     }
-    lists.get(id)?.quotes.push({ note: e.note, since: e.since });
+    const list = lists.get(id);
+    list?.quotes.push({ note: e.note, since: Math.max(since, list.confirmed) });
   }
   return lists;
 }
@@ -136,7 +141,7 @@ export function rollupChanges(sql: SqlStorage): RollupChanges {
   const lists = readLists(sql);
   const fate = fates(sql, [...lists.values()].flatMap((l) => l.quotes.map((q) => q.note)));
   const current = (members: string[]) => [...new Set(members.map((m) => fate.get(m)?.current ?? m))];
-  const outdated = (l: List) => [...new Set(l.quotes.filter((q) => (fate.get(q.note)?.replaced?.at ?? -1) >= Math.max(q.since, l.confirmed)).map((q) => q.note))];
+  const outdated = (l: List) => [...new Set(l.quotes.filter((q) => (fate.get(q.note)?.replaced?.at ?? -1) >= q.since).map((q) => q.note))];
   const out: RollupChanges = { retire: [], restore: [] };
   const inUse = new Map<string, Set<string>>();
   for (const [id, l] of lists) {

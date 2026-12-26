@@ -4502,8 +4502,10 @@ export class MemoryObject extends DurableObject<Env> {
       this.rescore(id, now);
       this.audit(client, "note.confirm", { id });
     });
+    // Read before the alarm is set: the note can be forgotten while that is waited for.
+    const confirmed = this.item(this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0]!);
     await this.kick();
-    return this.item(this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0]!);
+    return confirmed;
   }
 
   /** The person's walls, name -> project scopes. Empty when walls are off. */
