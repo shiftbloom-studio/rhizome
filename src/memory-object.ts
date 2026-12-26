@@ -1723,7 +1723,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!can(client, "read", scope) || !can(client, "write", scope)) return null;
     const id = this.mergedInto(isAtomId(given) ? (this.atoms.noteOf(given) ?? given) : given);
     const r = this.sql
-      .exec(`SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from FROM items i WHERE i.id = ? AND i.kind = 'note' AND i.scope = ? AND i.status IN ${RECALLABLE} AND NOT ${FOREIGN}`, id, scope)
+      .exec(`SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from FROM items i WHERE i.id = ? AND i.kind = 'note' AND i.scope = ? AND i.status IN ${RECALLABLE} AND NOT ${FOREIGN} AND i.origin != 'reflection'`, id, scope)
       .toArray()[0];
     return r ? noteFace(r) : null;
   }
@@ -1744,7 +1744,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
-         WHERE items_fts MATCH ? AND i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope = ? AND NOT ${FOREIGN} ORDER BY bm25(items_fts) LIMIT 24`,
+         WHERE items_fts MATCH ? AND i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope = ? AND NOT ${FOREIGN} AND i.origin != 'reflection' ORDER BY bm25(items_fts) LIMIT 24`,
         match, scope,
       )
       .toArray()
@@ -6834,15 +6834,16 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
-   * Notes of the given scopes with their embeddings, for exact similarity. `foreign` false: without
-   * unconfirmed text of others (FOREIGN). `rollups`: only the active rollups of dreaming.
+   * Notes of the given scopes with their embeddings, for exact similarity. `derived` false: only what a
+   * single fact may repeat or replace, so without unconfirmed text of others (FOREIGN) and without the
+   * rollups of dreaming. `rollups`: only the active rollups of dreaming.
    */
-  private candidates(scopes: string[], excludeIds: string[] = [], foreign = true, rollups = false) {
+  private candidates(scopes: string[], excludeIds: string[] = [], derived = true, rollups = false) {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i ${this.vectorJoin} embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
-           AND i.id NOT IN (SELECT value FROM json_each(?)) ${foreign ? "" : `AND NOT ${FOREIGN}`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
+           AND i.id NOT IN (SELECT value FROM json_each(?)) ${derived ? "" : `AND NOT ${FOREIGN} AND i.origin != 'reflection'`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
          ORDER BY i.importance DESC LIMIT ?`,
         this.embeddingModel,
         JSON.stringify(scopes),
@@ -7480,7 +7481,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Finds the note another one repeats, for a batch that goes through its notes scope by scope.
    * Only an equal note counts; a close one with another value stays and gets linked. Near-equal
-   * rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
+   * rollups of dreaming (origin 'reflection') are summaries and still merge with each other, never
+   * with a note, also when an agent saves the text of one.
    *
    * Equal notes are found by their wording, and only their vectors are read. Reading the vectors
    * of the whole scope for each note took longer than an alarm may run.
@@ -7491,7 +7493,7 @@ export class MemoryObject extends DurableObject<Env> {
       for (const r of this.sql
         .exec(
           `SELECT i.id, i.content FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-           WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
+           WHERE i.kind = 'note' AND i.origin != 'reflection' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
           this.embeddingModel, scope,
         )
         .toArray()) {
@@ -8084,7 +8086,8 @@ export class MemoryObject extends DurableObject<Env> {
       // replaces what reflection wrote.
       const owner = this.sql.exec("SELECT updated_by FROM blocks WHERE scope = ? AND label = ?", scope, label).toArray()[0];
       if (owner && owner.updated_by !== SYSTEM_REFLECTION) return false;
-      const fingerprint = held?.x ?? fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).join("\n"));
+      // Sorted: importance decays every night, and another order of the same notes is no reason to write again.
+      const fingerprint = held?.x ?? fnv1a(notes.map((n) => `${n.content}|${n.trust}|${n.confirmations}`).sort().join("\n"));
       if (!held && this.meta(`digest:${scope}:${label}`) === fingerprint) return false;
       const input = held ? held.user : notes
         .map((n) => `- (${n.note_kind}, ${n.trust}, confirmed ${n.confirmations}x, ${iso(n.t_event).slice(0, 10)}) ${n.content}`)
