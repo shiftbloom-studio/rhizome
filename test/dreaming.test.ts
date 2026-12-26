@@ -634,6 +634,22 @@ describe("dreaming in the MemoryObject", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM links WHERE dst = ? AND kind = 'rolls_up'").get(member.dst)).toEqual({ n: 0 });
   });
 
+  it("never lets one fact replace a rollup or lend it the person's trust", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const list = () => db.prepare("SELECT id, content, status, trust, confirmations FROM items WHERE origin = 'reflection' AND status = 'active'").all() as { id: string }[];
+    const before = list();
+    expect(before).toHaveLength(1);
+    for (const relation of ["same", "update"] as const) {
+      const said = await mo.addNote(claude, {
+        scope: "profile", content: `Weddings attended by the user (${relation}): 2023-03-12, 2023-06-03 and 2023-10-14.`, kind: "fact", trust: "user_explicit", tEvent: day("2023-11-05"),
+        sorting: { older: before[0]!.id, relation, entities: [], record: null },
+      });
+      expect(db.prepare("SELECT status, trust FROM items WHERE id = ?").get((said as { id: string }).id)).toEqual({ status: "active", trust: "user_explicit" });
+    }
+    expect(list()).toEqual(before);
+  });
+
   it("waits until the person has been away, then dreams on its own", async () => {
     // beforeEach's writes are under ten minutes old: nothing yet.
     expect(dreamInputs).toHaveLength(0);

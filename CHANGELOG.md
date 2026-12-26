@@ -69,6 +69,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- A single fact could be filed as a repeat or an update of a summary dreaming wrote. The summary then counted as something the person had said, or gave way to that one fact. New facts are now compared with notes only.
 - With walls set, a session that was saved under its own id landed behind the wall that another session of the same agent had read within 30 minutes. Sessions named alike, such as `claude-code:<id>`, now count only for themselves. `GET /v1/memory/me` lists this as the feature `sessions`.
 - "What is <project>?" listed everything filed under that name, oldest first, instead of the note that answers it.
 - Orders for a single task no longer become standing rules: the extraction and the summaries leave them out, `get_context` leaves out notes whose last day has passed, and `remember` takes that day as `valid_to`.
