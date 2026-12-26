@@ -6,6 +6,7 @@
 // the one it replaces. Such a list is taken out of use, without a model, and dreaming reads its notes
 // again and writes a new one. Nothing is deleted: the list keeps the time in which it was true, and it
 // comes back when the replacement is undone. A merged note is no reason, its text says the same.
+import { keepsEntries } from "./dreaming";
 
 /** What became of a note a rollup lists. */
 interface Fate {
@@ -44,52 +45,123 @@ function fates(sql: SqlStorage, ids: string[]): Map<string, Fate> {
   return out;
 }
 
+/**
+ * Which of these notes were replaced, for a list written from them and from the lists in `from`. What
+ * a list names that the person confirmed after the replacement does not count: it stands, by their word.
+ */
+export function replacedNotes(sql: SqlStorage, members: string[], from: string[]): string[] {
+  const fate = fates(sql, members);
+  const gone = members.filter((m) => fate.get(m)?.replaced);
+  if (!gone.length) return [];
+  const stands = sql
+    .exec(
+      `SELECT l.dst, i.updated_at AS at FROM items i JOIN links l ON l.src = i.id AND l.kind = 'rolls_up'
+       WHERE i.trust = 'user_confirmed' AND i.id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(from),
+    )
+    .toArray();
+  return gone.filter((m) => !stands.some((s) => s.dst === m && Number(s.at) > fate.get(m)!.replaced!.at));
+}
+
 export interface RollupChanges {
   /** Lists to take out of use: when they stopped being true (null: they never were), the replaced notes, and the notes to read again. */
   retire: { id: string; ended: number | null; replaced: string[]; again: string[] }[];
-  /** Lists that were taken out of use and are right again, with the shorter ones written since that they stand in for. */
-  restore: { id: string; instead: string[] }[];
+  /**
+   * Lists that were taken out of use and are right again, with the shorter ones they stand in for, and
+   * their notes to read again when another list names some of them too and neither covers the other.
+   */
+  restore: { id: string; instead: string[]; again: string[] }[];
 }
 
-/** Compares every rollup that is in use, or was taken out of use, with the notes it lists. Changes nothing. */
-export function rollupChanges(sql: SqlStorage): RollupChanges {
-  const lists = new Map<string, { active: boolean; updated: number; members: string[] }>();
+interface List {
+  active: boolean;
+  /** Its notes when it was written. */
+  members: string[];
+  /** Every note its text quotes, with the time since when a replacement makes the text outdated. */
+  quotes: { note: string; since: number }[];
+  /** When the person confirmed it, 0 when they did not: replacements before that do not count. */
+  confirmed: number;
+}
+
+/** The lists that are in use or were taken out of use, newest first, with what they quote. */
+function readLists(sql: SqlStorage): Map<string, List> {
+  const lists = new Map<string, List>();
+  // The link carries the time the text was written. updated_at also moves when another list is merged
+  // into this one, so it only counts for a list in use that the person confirmed.
   for (const r of sql
     .exec(
-      `SELECT i.id, i.status, i.updated_at, l.dst FROM items i INDEXED BY items_rollups JOIN links l ON l.src = i.id AND l.kind = 'rolls_up'
+      `SELECT i.id, i.status, l.dst, l.created_at AS since, CASE WHEN i.status = 'active' AND i.trust = 'user_confirmed' THEN i.updated_at END AS confirmed
+       FROM items i INDEXED BY items_rollups JOIN links l ON l.src = i.id AND l.kind = 'rolls_up'
        WHERE i.kind = 'note' AND i.origin = 'reflection' AND (i.status = 'active' OR (i.status = 'superseded' AND i.superseded_by IS NULL))
        ORDER BY i.id DESC`,
     )
     .toArray()) {
     const id = String(r.id);
-    const list = lists.get(id) ?? { active: r.status === "active", updated: Number(r.updated_at ?? 0), members: [] };
+    const list = lists.get(id) ?? { active: r.status === "active", members: [], quotes: [], confirmed: Number(r.confirmed ?? 0) };
     list.members.push(String(r.dst));
+    list.quotes.push({ note: String(r.dst), since: Number(r.since) });
     lists.set(id, list);
   }
-  const fate = fates(sql, [...lists.values()].flatMap((l) => l.members));
+  // A list kept every entry of the ones it took the place of, also of a note that was replaced by
+  // then: it links to the newer note, and its text still quotes the older one. A merged list is
+  // different, its text went.
+  const next = new Map<string, string>();
+  const earlier: { id: string; note: string; since: number }[] = [];
+  for (const r of sql
+    .exec(
+      `SELECT i.id, i.superseded_by AS next, l.dst, l.created_at AS since
+       FROM items i INDEXED BY items_rollups LEFT JOIN links l ON l.src = i.id AND l.kind = 'rolls_up'
+         AND EXISTS (SELECT 1 FROM items m WHERE m.id = l.dst AND m.status = 'superseded')
+       WHERE i.kind = 'note' AND i.origin = 'reflection' AND i.status = 'superseded' AND i.superseded_by IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM links g WHERE g.src = i.id AND g.dst = i.superseded_by AND g.kind = 'merged_into')`,
+    )
+    .toArray()) {
+    next.set(String(r.id), String(r.next));
+    if (r.dst != null) earlier.push({ id: String(r.id), note: String(r.dst), since: Number(r.since) });
+  }
+  for (const e of earlier) {
+    let id = e.id;
+    const seen = new Set<string>();
+    while (next.has(id) && !seen.has(id)) {
+      seen.add(id);
+      id = next.get(id)!;
+    }
+    lists.get(id)?.quotes.push({ note: e.note, since: e.since });
+  }
+  return lists;
+}
+
+/** Compares every rollup that is in use, or was taken out of use, with the notes it quotes. Changes nothing. */
+export function rollupChanges(sql: SqlStorage): RollupChanges {
+  const lists = readLists(sql);
+  const fate = fates(sql, [...lists.values()].flatMap((l) => l.quotes.map((q) => q.note)));
   const current = (members: string[]) => [...new Set(members.map((m) => fate.get(m)?.current ?? m))];
+  const outdated = (l: List) => [...new Set(l.quotes.filter((q) => (fate.get(q.note)?.replaced?.at ?? -1) >= Math.max(q.since, l.confirmed)).map((q) => q.note))];
   const out: RollupChanges = { retire: [], restore: [] };
   const inUse = new Map<string, Set<string>>();
   for (const [id, l] of lists) {
     if (!l.active) continue;
-    // A list the person confirmed after the replacement stands, by their word.
-    const gone = l.members.filter((m) => (fate.get(m)?.replaced?.at ?? -1) >= l.updated);
+    const gone = outdated(l);
     if (!gone.length) {
       inUse.set(id, new Set(current(l.members)));
       continue;
     }
     const ends = gone.map((m) => fate.get(m)!.replaced!.ended);
-    out.retire.push({ id, ended: ends.includes(null) ? null : Math.min(...(ends as number[])), replaced: gone, again: current(l.members) });
+    out.retire.push({ id, ended: ends.includes(null) ? null : Math.min(...(ends as number[])), replaced: gone, again: current([...l.members, ...gone]) });
   }
-  // The newest first. Two lists with two notes in common are the same list: the one that names more stays.
+  const text = (id: string) => String(sql.exec("SELECT content FROM items WHERE id = ?", id).toArray()[0]?.content ?? "");
+  // One list covers another when it names all of its notes and keeps all of its entries, as when
+  // dreaming writes one. Notes in common alone say nothing: a wedding can be on two lists.
+  const covers = (a: string, of: Set<string>, b: string, these: Set<string>) => [...these].every((m) => of.has(m)) && keepsEntries(text(b), text(a));
   for (const [id, l] of lists) {
-    if (l.active || l.members.some((m) => fate.get(m)?.replaced)) continue;
+    if (l.active || outdated(l).length) continue;
     const members = new Set(current(l.members));
-    const same = [...inUse].filter(([, s]) => [...members].filter((m) => s.has(m)).length >= 2);
-    if (same.some(([, s]) => s.size >= members.size || [...s].some((m) => !members.has(m)))) continue;
-    for (const [other] of same) inUse.delete(other);
+    const near = [...inUse].filter(([, s]) => [...s].some((m) => members.has(m)));
+    if (near.some(([other, s]) => covers(other, s, id, members))) continue;
+    const instead = near.filter(([other, s]) => covers(id, members, other, s)).map(([other]) => other);
+    for (const other of instead) inUse.delete(other);
     inUse.set(id, members);
-    out.restore.push({ id, instead: same.map(([other]) => other) });
+    out.restore.push({ id, instead, again: near.length > instead.length ? [...members] : [] });
   }
   return out;
 }

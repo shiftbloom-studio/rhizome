@@ -43,7 +43,7 @@ import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, placeScopes, placeSummaries, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
 import { addFloors, floorsOf, mapLines, type Floor } from "./floors";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
-import { rollupChanges } from "./rollups";
+import { replacedNotes, rollupChanges } from "./rollups";
 import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
 import type { HandedFact, Sorting } from "./handed";
 import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
@@ -4470,7 +4470,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** The person confirms a memory: it becomes trusted and, if it was disputed, wins the dispute. */
-  confirm(client: Client, id: string): MemoryItem | null {
+  async confirm(client: Client, id: string): Promise<MemoryItem | null> {
     this.userId(client);
     const row = this.sql.exec("SELECT * FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
     if (!row) return null;
@@ -4502,6 +4502,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.rescore(id, now);
       this.audit(client, "note.confirm", { id });
     });
+    await this.kick();
     return this.item(this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0]!);
   }
 
@@ -8892,7 +8893,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.paused', ?)", now, SYSTEM_DREAMING, JSON.stringify({ rejected: today.rejected, changes: today.changes, model: this.author(model) }));
       }
       this.setMeta("dream_day", JSON.stringify(today));
-      if (applied === 0) continue;
+      if (applied === 0 && !done.again.length) continue;
       report.merged += done.merged;
       report.superseded += done.superseded;
       report.rewritten += done.rewritten;
@@ -9014,7 +9015,6 @@ export class MemoryObject extends DurableObject<Env> {
   /** Applies a checked dreaming plan in one transaction, with an audit row per change (what it was before). */
   private applyDream(plan: DreamPlan, group: string[], scope: string, model: string, now: number) {
     const done = { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, again: [] as string[] };
-    const replaced = new Set<string>();
     const log = (action: string, detail: unknown) =>
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, ?, ?)", now, SYSTEM_DREAMING, action, JSON.stringify(detail));
     // The dream journal (dream_changes): the reason and what undo puts back. Returns the row's
@@ -9072,7 +9072,6 @@ export class MemoryObject extends DurableObject<Env> {
         if (!this.isActive(s.old) || !this.isActive(s.new)) continue;
         const was = this.sql.exec("SELECT valid_to, expired_at FROM items WHERE id = ?", s.old).toArray()[0]!;
         this.supersede(s.old, s.new, now);
-        replaced.add(s.old);
         const change = journal("supersede", s.old, s.new, s.why, { valid_to: was.valid_to ?? null, expired_at: was.expired_at ?? null }, []);
         log("dream.supersede", { old: s.old, new: s.new, change });
         done.superseded++;
@@ -9111,8 +9110,8 @@ export class MemoryObject extends DurableObject<Env> {
         done.kinds++;
       }
       for (const u of plan.rollups) {
-        // The text still lists a note that was replaced a moment ago: its notes are read again without that one.
-        if (u.members.some((id) => replaced.has(id))) {
+        // The text still lists a note that was replaced, in this plan or while the model was thinking: its notes are read again without that one.
+        if (replacedNotes(this.sql, u.members, u.replaces).length) {
           done.again.push(...u.members.map((id) => this.currentVersion(id)).filter((id) => this.isActive(id)));
           log("dream.rejected", ["rollup: lists a note that was just replaced"]);
           continue;
@@ -9198,7 +9197,8 @@ export class MemoryObject extends DurableObject<Env> {
         for (const id of r.again) again.add(id);
         log("dream.retire", { id: r.id, replaced: r.replaced });
       }
-      for (const { id, instead } of restore) {
+      for (const { id, instead, again: beside } of restore) {
+        for (const note of beside) again.add(note);
         this.sql.exec("UPDATE items SET status = 'active', valid_to = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, id);
         for (const other of instead) this.supersede(other, id, now, false);
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
