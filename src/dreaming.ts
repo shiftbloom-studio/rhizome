@@ -29,9 +29,11 @@ export const DREAM_IDLE_MS = 10 * 60_000;
 /** A merge needs the two notes at least this close; a replacement at least this. */
 export const MERGE_SIMILARITY = 0.8;
 export const SUPERSEDE_SIMILARITY = 0.5;
-/** Rollups have at least this many members and at most this many characters. */
+/** Rollups have at least this many members and at most this many characters. A longer list goes on in another rollup (nextPage). */
 export const ROLLUP_MIN = 2;
 export const ROLLUP_CHARS = 1500;
+/** Characters of rollups shown in one neighbourhood: the model writes them all again, and its answer has an end. */
+export const ROLLUPS_SHOWN = 3 * ROLLUP_CHARS;
 
 const KINDS = ["preference", "decision", "fact", "learning", "note"] as const;
 
@@ -74,7 +76,8 @@ export interface DreamPlan {
   supersede: { old: string; new: string; why?: string }[];
   rewrite: { id: string; content: string; why?: string }[];
   kind: { id: string; kind: string; why?: string }[];
-  rollups: { members: string[]; replaces: string[]; content: string; t: number; why?: string }[];
+  /** `page`: the list goes on from a full one, so a single new entry is enough for it. */
+  rollups: { members: string[]; replaces: string[]; content: string; t: number; why?: string; page?: true }[];
   /** Proposals the guards turned down, with the reason, for the audit log. */
   rejected: string[];
   /**
@@ -110,7 +113,7 @@ export function dreamInput(notes: DreamNote[]): string {
       const of = n.rollupOf?.map((id) => index.get(id)).filter((x) => x !== undefined);
       const head = n.rollupOf ? `ROLLUP${of?.length ? ` of ${of.join(", ")}` : ""}` : `${n.kind}, ${n.trust}`;
       // One line per note: a rollup's lines are joined with " | ".
-      return `${i}. (${day(n.t)}, ${head}) ${oneLine(n.content.slice(0, n.rollupOf ? 1500 : 800))}`;
+      return `${i}. (${day(n.t)}, ${head}) ${oneLine(n.content.slice(0, n.rollupOf ? ROLLUP_CHARS : 800))}`;
     })
     .join("\n");
 }
@@ -329,7 +332,7 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
     for (const n of picked) if (!n.rollupOf) members.set(n.id, n);
     // An earlier rollup's members stay listed even when they are outside this group.
     for (const old of replaces) for (const id of old.rollupOf!) if (!members.has(id)) members.set(id, notes.find((n) => n.id === id));
-    if (!text || text.length > ROLLUP_CHARS || members.size < ROLLUP_MIN) {
+    if (!text || (text.length > ROLLUP_CHARS && !replaces.length) || members.size < ROLLUP_MIN) {
       if (text) reject(`rollup: ${members.size} members, ${text.length} characters`);
       continue;
     }
@@ -352,10 +355,60 @@ export function planDream(raw: unknown, notes: DreamNote[]): DreamPlan {
       reject(`rollup: would drop entries of rollup ${lost.id}`);
       continue;
     }
+    if (text.length > ROLLUP_CHARS) {
+      const page = nextPage(text, replaces, picked, notes);
+      if (page) plan.rollups.push({ ...page, ...why(u) });
+      else reject(`rollup: ${members.size} members, ${text.length} characters`);
+      continue;
+    }
     const t = Math.max(...picked.map((n) => n.t));
     plan.rollups.push({ members: [...members.keys()], replaces: replaces.map((n) => n.id), content: text, t, ...why(u) });
   }
   return plan;
+}
+
+/** The title of a list without what marks it as a further part. */
+const titleOf = (content: string) => content.trim().split("\n")[0]!.trim().replace(/(?: \(continued\))?:?$/, "");
+
+/**
+ * What to write when a list no longer fits: the lists it was to replace stay, and only the new
+ * entries are written, into the shortest part of the list or, when that is full too, into a part of
+ * its own. The parts are the lists the model named and the others of its group with the same title.
+ * An entry is new when no part has the line and it belongs to a note with its date that no part has
+ * an entry for. A line that fits no such note is an old entry in other words and is left out: the
+ * parts keep theirs. Only notes that got an entry are listed, so the others can still get theirs.
+ * Null when nothing is new.
+ */
+function nextPage(text: string, named: DreamNote[], picked: DreamNote[], notes: DreamNote[]): Omit<DreamPlan["rollups"][number], "why"> | null {
+  const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
+  const titles = new Set([text, ...named.map((r) => r.content)].map((c) => titleOf(c).toLowerCase()));
+  const parts = notes.filter((n) => n.rollupOf && (named.includes(n) || titles.has(titleOf(n.content).toLowerCase())));
+  const old = new Set(parts.flatMap((r) => lines(r.content).map((l) => l.toLowerCase())));
+  const unlisted = lines(text).slice(1).filter((l) => !old.has(l.toLowerCase()));
+  const left = picked.filter((n) => !n.rollupOf && !parts.some((r) => r.rollupOf!.includes(n.id) && r.content.includes(day(n.t))));
+  // Each line goes with one note. Where a day has several, the pair with the most words in common comes first.
+  const pairs = unlisted.flatMap((line) => {
+    const said = wordSet(line);
+    return left.filter((n) => line.includes(day(n.t))).map((n) => ({ line, n, shared: [...wordSet(n.content)].filter((w) => said.has(w)).length }));
+  });
+  const entryOf = new Map<DreamNote, string>();
+  const placed = new Set<string>();
+  for (const { line, n } of pairs.sort((a, b) => b.shared - a.shared)) {
+    if (entryOf.has(n) || placed.has(line)) continue;
+    entryOf.set(n, line);
+    placed.add(line);
+  }
+  const added = [...entryOf.keys()];
+  if (!added.length) return null;
+  const fresh = unlisted.filter((l) => placed.has(l));
+  const last = parts.reduce((a, b) => (b.content.length < a.content.length ? b : a));
+  const grown = [last.content, ...fresh].join("\n");
+  const t = Math.max(...added.map((n) => n.t));
+  if (grown.length <= ROLLUP_CHARS) {
+    return { members: [...new Set([...(last.rollupOf ?? []), ...added.map((n) => n.id)])], replaces: [last.id], content: grown, t: Math.max(t, last.t), page: true };
+  }
+  const own = [`${titleOf(text)} (continued):`, ...fresh].join("\n");
+  return own.length <= ROLLUP_CHARS ? { members: added.map((n) => n.id), replaces: [], content: own, t, page: true } : null;
 }
 
 /** True when every number and date of an earlier rollup is still in the new text. */
