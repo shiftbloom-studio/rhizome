@@ -135,7 +135,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
           {detail.item.status !== "active" && (
             <p className={`status ${detail.item.status}`}>
               {detail.item.status === "disputed" && "This contradicts another memory. Confirm the one that is right."}
-              {detail.item.status === "superseded" && "Replaced by a newer memory. Recall returns the newer one."}
+              {detail.item.status === "superseded" && (detail.item.supersededBy ? "Replaced by a newer memory. Recall returns the newer one." : "No longer used: a memory this summary lists was replaced. Dreaming writes a new one.")}
               {detail.item.status === "archived" && "Archived after a year without use. Still stored, no longer recalled."}
             </p>
           )}
