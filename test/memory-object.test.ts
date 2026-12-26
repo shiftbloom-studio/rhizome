@@ -236,7 +236,7 @@ describe("MemoryObject pipeline", () => {
     expect(n[1]).toMatchObject({ status: "disputed", trust: "agent_inference" });
     expect(db.prepare("SELECT kind FROM links WHERE src = ? AND dst = ?").get(String(n[1]!.id), String(n[0]!.id))).toEqual({ kind: "contradicts" });
 
-    const confirmed = mo.confirm(web, String(n[1]!.id));
+    const confirmed = await mo.confirm(web, String(n[1]!.id));
     expect(confirmed).toMatchObject({ status: "active", trust: "user_confirmed" });
     n = notes();
     expect(n[0]).toMatchObject({ status: "superseded", superseded_by: n[1]!.id });
@@ -273,7 +273,7 @@ describe("MemoryObject pipeline", () => {
     const past = await mo.recall(claude, { query: "AGPL license", scopes: ["profile"], rerank: false, features: ["keys"], asOf: old.valid_from + 1 });
     expect(past.items.map((i) => i.content)).toContain("The user wants the AGPL license for every project.");
     // Confirmed again, the old note gets its keys back.
-    mo.confirm(web, old.id);
+    await mo.confirm(web, old.id);
     expect(keys()).toContain("The user wants the AGPL license for every project.");
   });
 
@@ -305,7 +305,7 @@ describe("MemoryObject pipeline", () => {
       return extractionInputs.at(-1)!;
     };
     expect(await say("which license does every repository have now")).not.toContain("A website says");
-    mo.confirm(claude, id);
+    await mo.confirm(claude, id);
     await settle(mo);
     expect(await say("and which license does every repository get next")).toContain("A website says");
   });
@@ -360,7 +360,7 @@ describe("MemoryObject pipeline", () => {
     await mo.addEpisode(hermes, { scope: "profile", messages: [{ role: "assistant", content: "I think APACHE fits better for these repositories overall" }] });
     await settle(mo);
     const [first, second] = notes() as [Record<string, unknown>, Record<string, unknown>];
-    mo.confirm(web, String(second.id));
+    await mo.confirm(web, String(second.id));
     const loser = db.prepare("SELECT status, valid_to, expired_at FROM items WHERE id = ?").get(String(first.id)) as Record<string, unknown>;
     expect(loser).toMatchObject({ status: "superseded", valid_to: null });
     expect(loser.expired_at).toBeTypeOf("number");

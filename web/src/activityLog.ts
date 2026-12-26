@@ -144,6 +144,8 @@ export function says(e: Entry, times = 1): string {
     case "dream.rewrite": return "reworded a note so it stands on its own";
     case "dream.kind": return "filed a note under another kind";
     case "dream.rollup": return `wrote a summary of ${count(list(d.members).length, "note")}`;
+    case "dream.retire": return "stopped using a summary, because a note it lists was replaced";
+    case "dream.restore": return "brought a summary back that is right again";
     case "dream.relate": case "dream.relations": return "linked memories that belong together";
     case "dream.ask": case "reason.ask": return "asked you a question";
     case "dispute.settle": return "settled a contradiction";
