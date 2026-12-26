@@ -45,8 +45,8 @@ describe("the holder's checklist", () => {
     expect(look().lists.conflict.items).toHaveLength(1);
     expect(look().finds).toMatchObject({ notes: 11, decisions: 3 });
 
-    mo.confirm(me, claim);
-    mo.confirm(me, a);
+    await mo.confirm(me, claim);
+    await mo.confirm(me, a);
     expect(refs("source")).toEqual([`why:${bare}`]);
     expect(refs("conflict")).toEqual([]);
   });

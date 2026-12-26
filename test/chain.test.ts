@@ -63,7 +63,7 @@ describe("write chain", () => {
     await mo.chainStatus(web);
     expect(entries()).toEqual(["start", "add"]);
 
-    mo.confirm(web, id);
+    await mo.confirm(web, id);
     expect(entries()).toEqual(["start", "add", "change"]);
 
     const before = db.prepare("SELECT salt FROM chain_heads WHERE key = ?").get(`item:${id}`) as { salt: string };
