@@ -69,6 +69,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- A summary dreaming wrote from several notes ("Bikes owned: ...") kept its old entry after one of its notes was replaced, and every later version had to keep it too. Such a summary is now taken out of use within seconds, without a model, and dreaming writes a new one from the notes that are left. Nothing is deleted, and it comes back when the replacement is undone. The first run after the upgrade does this for summaries that are out of date already.
 - With walls set, a session that was saved under its own id landed behind the wall that another session of the same agent had read within 30 minutes. Sessions named alike, such as `claude-code:<id>`, now count only for themselves. `GET /v1/memory/me` lists this as the feature `sessions`.
 - "What is <project>?" listed everything filed under that name, oldest first, instead of the note that answers it.
 - Orders for a single task no longer become standing rules: the extraction and the summaries leave them out, `get_context` leaves out notes whose last day has passed, and `remember` takes that day as `valid_to`.

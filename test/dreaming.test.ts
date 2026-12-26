@@ -634,6 +634,46 @@ describe("dreaming in the MemoryObject", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM links WHERE dst = ? AND kind = 'rolls_up'").get(member.dst)).toEqual({ n: 0 });
   });
 
+  it("takes a rollup out of use when a note it lists is replaced, writes it again, and brings it back", async () => {
+    await mo.requestReflection(claude, day("2023-11-01"));
+    await settle();
+    const lists = () => db.prepare("SELECT id, content, status, superseded_by, valid_to FROM items WHERE origin = 'reflection' ORDER BY id").all() as { id: string; content: string; status: string; superseded_by: string | null; valid_to: number | null }[];
+    const inUse = () => lists().filter((r) => r.status === "active").map((r) => r.content);
+    expect(inUse()).toEqual(["Weddings attended:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14"]);
+    const [list] = lists();
+    const jenna = String(db.prepare("SELECT id FROM items WHERE content LIKE '%Jenna%'").get()!.id);
+    // The person says it was no wedding: at once the old list is not recalled any more, without a model.
+    const asked = dreamInputs.length;
+    const { id: party } = (await mo.addNote(claude, {
+      scope: "profile", content: "The party of cousin Jenna in the garden was a birthday.", kind: "fact", trust: "user_explicit", tEvent: day("2023-11-05"), sorting: { older: jenna, relation: "update", entities: [], record: null },
+    } as never)) as { id: string };
+    now += 5_000;
+    await mo.alarm();
+    expect(dreamInputs.length).toBe(asked);
+    expect(inUse()).toEqual([]);
+    // It was true until then, so a question about the time before still finds it.
+    expect(lists()[0]).toMatchObject({ id: list!.id, status: "superseded", superseded_by: null, valid_to: day("2023-11-05") });
+    // Dreaming reads the remaining notes again, and the new list leaves the replaced entry out.
+    await mo.requestReflection(claude, day("2023-11-06"));
+    await settle();
+    expect(inUse()).toEqual(["Weddings attended:\n- 2023-03-12\n- 2023-06-03"]);
+    // The correction is taken back: the first list is right again and stands in for the shorter one.
+    await mo.forget(claude, party);
+    await settle();
+    expect(inUse()).toEqual([list!.content]);
+    // Forgetting a wedding still deletes every list that quotes it, in use or not.
+    await mo.forget(claude, jenna);
+    expect(lists().some((r) => r.content.includes("2023-10-14"))).toBe(false);
+  });
+
+  it("does not write a rollup from a list that names a note replaced in the same answer", async () => {
+    const [old, next] = ["hospital", "clinic"].map((w) => String(db.prepare("SELECT id FROM items WHERE content LIKE ?").get(`%${w}%`)!.id));
+    const note = (id: string) => ({ id, content: "", kind: "fact", trust: "user_explicit", t: 0, vec: [1] });
+    const plan = { merge: [], supersede: [{ old, new: next }], rewrite: [], kind: [], rollups: [{ members: [old, next], replaces: [], content: "Jobs:\n- hospital\n- clinic", t: 0 }], rejected: [], ask: [] };
+    const done = (mo as never as { applyDream(p: unknown, g: string[], s: string, m: string, n: number): { superseded: number; rollups: number; again: string[] } }).applyDream(plan, [note(old!).id, note(next!).id], "profile", "m", now);
+    expect(done).toMatchObject({ superseded: 1, rollups: 0, again: [next, next] });
+  });
+
   it("waits until the person has been away, then dreams on its own", async () => {
     // beforeEach's writes are under ten minutes old: nothing yet.
     expect(dreamInputs).toHaveLength(0);
