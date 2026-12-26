@@ -666,6 +666,90 @@ describe("dreaming in the MemoryObject", () => {
     expect(lists().some((r) => r.content.includes("2023-10-14"))).toBe(false);
   });
 
+  describe("lists and replaced notes", () => {
+    const inner = () => mo as never as {
+      applyDream(p: unknown, g: string[], s: string, m: string, n: number): { again: string[] };
+      supersede(o: string, n: string, now: number): void;
+      merge(s: string, l: string, now: number): void;
+      settleRollups(): string[];
+    };
+    const idOf = (w: string) => String(db.prepare("SELECT id FROM items WHERE content LIKE ? AND origin != 'reflection' AND status = 'active'").get(`%${w}%`)!.id);
+    const list = (members: string[], content: string, replaces: string[] = []) => {
+      const before = new Set(db.prepare("SELECT id FROM items").all().map((r) => r.id));
+      inner().applyDream({ merge: [], supersede: [], rewrite: [], kind: [], rollups: [{ members, replaces, content, t: day("2023-10-14") }], rejected: [], ask: [] }, [], "profile", "m", now);
+      now += 60_000;
+      return String(db.prepare("SELECT id FROM items WHERE origin = 'reflection'").all().find((r) => !before.has(r.id))!.id);
+    };
+    const status = (...ids: string[]) => ids.map((id) => db.prepare("SELECT status FROM items WHERE id = ?").get(id)!.status);
+    let rachel: string, emily: string, jenna: string, party: string;
+    beforeEach(async () => {
+      [rachel, emily, jenna] = [idOf("Rachel"), idOf("Emily"), idOf("Jenna")];
+      ({ id: party } = (await mo.addNote(claude, { scope: "profile", content: "The party of cousin Jenna in the garden was a birthday.", kind: "fact", trust: "user_explicit", tEvent: day("2023-11-05") })) as { id: string });
+      now += 60_000;
+    });
+    const correct = () => {
+      inner().supersede(jenna, party, now);
+      now += 60_000;
+    };
+    /** As after the upgrade: nothing was settled when the note was replaced. */
+    const upgrade = () => {
+      db.prepare("DELETE FROM meta WHERE key = 'rollups_due'").run();
+      return inner().settleRollups();
+    };
+
+    it("finds lists that were outdated before the upgrade, also rewritten and merged ones", () => {
+      const first = list([emily, jenna], "Weddings:\n- 2023-06-03\n- 2023-10-14");
+      const other = list([emily, jenna], "Guests:\n- Emily 70\n- Jenna 80");
+      const short = list([emily, rachel], "Guests so far:\n- Emily 70\n- Rachel 90");
+      correct();
+      // The next night's version had to keep the old entry, and links to the note that replaced it.
+      const later = list([rachel, emily, party], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14", [first]);
+      // Merging another list into one is not the person confirming it.
+      inner().merge(other, short, now);
+      now += 60_000;
+      expect(status(later, other)).toEqual(["active", "active"]);
+      expect(upgrade()).toEqual(expect.arrayContaining([rachel, emily, party]));
+      expect(status(later, other)).toEqual(["superseded", "superseded"]);
+      // They stay out of use until the replacement is undone.
+      upgrade();
+      expect(status(later, other)).toEqual(["superseded", "superseded"]);
+    });
+
+    it("leaves a list in use that the person confirmed after the replacement", async () => {
+      const kept = list([rachel, emily, jenna], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
+      correct();
+      inner().settleRollups();
+      expect(status(kept)).toEqual(["superseded"]);
+      await mo.confirm(claude, kept);
+      inner().settleRollups();
+      expect(status(kept)).toEqual(["active"]);
+    });
+
+    it("does not write a list that quotes a note replaced while the model was thinking", async () => {
+      await settle();
+      duringCall = correct;
+      await mo.requestReflection(claude, day("2023-11-06"));
+      await settle();
+      const inUse = db.prepare("SELECT content FROM items WHERE origin = 'reflection' AND status = 'active'").all().map((r) => String(r.content));
+      expect(inUse).toHaveLength(1);
+      expect(inUse[0]).toContain("2023-06-03");
+      expect(inUse[0]).not.toContain("2023-10-14");
+    });
+
+    it("brings a list back beside lists of another kind that share its notes", async () => {
+      const weddings = list([rachel, emily, jenna], "Weddings attended:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
+      const gardens = list([rachel, emily], "Gardens rented:\n- 2023-03-12 (paid 450)\n- 2023-06-03 (paid 450)");
+      const more = list([rachel, emily, idOf("green tea")], "Done outside:\n- 2023-03-12\n- 2023-06-03\n- tea");
+      correct();
+      inner().settleRollups();
+      expect(status(weddings, gardens, more)).toEqual(["superseded", "active", "active"]);
+      await mo.forget(claude, party);
+      // Dreaming reads the notes again, so it can put lists of one kind together.
+      expect(inner().settleRollups()).toEqual(expect.arrayContaining([rachel, emily, jenna]));
+      expect(status(weddings, gardens, more)).toEqual(["active", "active", "active"]);
+    });
+  });
+
   it("does not write a rollup from a list that names a note replaced in the same answer", async () => {
     const [old, next] = ["hospital", "clinic"].map((w) => String(db.prepare("SELECT id FROM items WHERE content LIKE ?").get(`%${w}%`)!.id));
     const note = (id: string) => ({ id, content: "", kind: "fact", trust: "user_explicit", t: 0, vec: [1] });

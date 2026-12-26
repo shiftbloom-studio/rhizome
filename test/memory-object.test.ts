@@ -236,7 +236,7 @@ describe("MemoryObject pipeline", () => {
     expect(n[1]).toMatchObject({ status: "disputed", trust: "agent_inference" });
     expect(db.prepare("SELECT kind FROM links WHERE src = ? AND dst = ?").get(String(n[1]!.id), String(n[0]!.id))).toEqual({ kind: "contradicts" });
 
-    const confirmed = mo.confirm(web, String(n[1]!.id));
+    const confirmed = await mo.confirm(web, String(n[1]!.id));
     expect(confirmed).toMatchObject({ status: "active", trust: "user_confirmed" });
     n = notes();
     expect(n[0]).toMatchObject({ status: "superseded", superseded_by: n[1]!.id });
