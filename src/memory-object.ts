@@ -7468,7 +7468,8 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Finds the note another one repeats, for a batch that goes through its notes scope by scope.
    * Only an equal note counts; a close one with another value stays and gets linked. Near-equal
-   * rollups of dreaming (origin 'reflection') are summaries and still merge with each other.
+   * rollups of dreaming (origin 'reflection') are summaries and still merge with each other, never
+   * with a note, also when an agent saves the text of one.
    *
    * Equal notes are found by their wording, and only their vectors are read. Reading the vectors
    * of the whole scope for each note took longer than an alarm may run.
@@ -7479,7 +7480,7 @@ export class MemoryObject extends DurableObject<Env> {
       for (const r of this.sql
         .exec(
           `SELECT i.id, i.content FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-           WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
+           WHERE i.kind = 'note' AND i.origin != 'reflection' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
           this.embeddingModel, scope,
         )
         .toArray()) {
