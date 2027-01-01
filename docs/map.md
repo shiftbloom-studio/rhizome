@@ -139,8 +139,3 @@ With 1M notes and 14,231 summaries (1.1M mentions; node:sqlite):
 | 40 lines (74 KB) | 589 ms | 579 ms |
 
 With 1,500 notes each of them takes at most 17 ms.
-
-## Next steps
-
-1. Page through a topic's notes in a list next to the map (`/map/notes`).
-

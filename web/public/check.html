@@ -265,7 +265,7 @@ if (typeof document !== "undefined") (() => {
       parts.push(facts(Object.keys(f).filter((k) => k !== "content" && k !== "kind").map((k) => [LABEL[k] ?? k, TIMES.has(k) && typeof f[k] === "number" ? when(f[k]) : f[k]])));
       parts.push(h("h2", {}, "What that means"),
         h("p", {}, `The ${excerpt ? "excerpt" : name} read exactly like this when it was recorded on ${when(res.entry.at)}. Changing the text, a detail or the date afterwards would lead to a different seal.`),
-        h("p", {}, "The time comes from the server that keeps the memory. No outside service has confirmed it. The receipt says nothing about whether the text is true, or whether a newer version exists by now."));
+        h("p", {}, "The time comes from the server that keeps the memory. The receipt covers the wording and the date of this version."));
     }
     const hist = !deletion && r.history && typeof r.history === "object" ? r.history : null;
     parts.push(h("h2", {}, "In the chain"), facts([

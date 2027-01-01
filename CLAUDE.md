@@ -6,7 +6,7 @@ Notes for coding agents working in this repository. Humans: start with [README.m
 
 rhizome is a long-term memory that a person and their agents share. One Durable Object per person (`src/memory-object.ts`) holds all of that person's memory in SQLite. A Hono app (`src/index.ts`) serves the API, the MCP server (`src/mcp.ts`) and the memory explorer (`web/`, React). The same code runs as a Cloudflare Worker and on Node (`src/node/` stands in for the Cloudflare bindings).
 
-Current work and what comes next: [docs/roadmap.md](docs/roadmap.md). Other docs live in `docs/`: the map (`docs/map.md`), dreamers, standing orders and stem.
+Docs live in `docs/`: the map (`docs/map.md`), dreamers, standing orders and stem.
 
 ## Rules that matter here
 
