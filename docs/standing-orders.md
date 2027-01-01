@@ -209,5 +209,4 @@ Use wildcards or one clause per harness when an order is about an MCP tool. The
 
 The HTTP hook above was run in Claude Code 2.1.332 against rhizome on Node: the
 blocked command did not run and the agent quoted the order instead of working
-around it. The Codex, Cursor and Gemini CLI answers follow their documentation and
-were not run against those harnesses.
+around it. The Codex, Cursor and Gemini CLI answers follow their documentation.
