@@ -404,7 +404,7 @@ rhizome runs in two places. Both use the same code, API and MCP server.
 | Models | Workers AI | any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, OpenAI), or Workers AI over REST |
 | Nightly reflection | cron trigger | timer in the process |
 
-The Node version uses small stand-ins for the Cloudflare bindings (`src/node/`), so nothing in the memory logic differs. It is meant for one person or a small group: vector search scans every vector of a person, which is quick for tens of thousands of memories.
+The Node version uses small stand-ins for the Cloudflare bindings (`src/node/`), so nothing in the memory logic differs. Vector search scans every vector of a person, which is quick for tens of thousands of memories.
 
 ### Run it without Cloudflare
 

@@ -32,7 +32,7 @@ Before anything is sent:
 - Such an atom keeps a reason, a rejected alternative or an obstacle only if it stands in that quote. Claude's reasons are left out of it, or come as an atom of their own that counts as reported by the agent.
 - If the server finds fault with single atoms, those are left out and the rest is sent.
 
-A model writes these claims, so some will be trivial, half right or soon out of date. They are filed as reported by an agent, never as typed by you.
+A model writes these claims. They are filed as reported by an agent, never as typed by you.
 
 ## What leaves the machine
 

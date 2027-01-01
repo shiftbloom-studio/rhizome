@@ -28,8 +28,8 @@ Code: `src/receipts.ts` (format), `MemoryObject.receipt`, `web/public/check.html
 
 - Receipts exist for notes, excerpts and conversations' records.
 - One receipt carries up to 100,000 entries. When a row's latest write was followed by more than that on the same day, as on the day a memory with more than 100,000 rows is upgraded, the row gets its receipt after its next change.
-- A deletion receipt lists notes, excerpts and conversations' records. Atoms are kept outside the chain.
-- The chain shows that the record was not changed after its day was sealed. The dates are the server's. Say "check", not "prove".
+- A deletion receipt lists the notes, excerpts, conversations' records and atoms that a forget removed. Atoms are chained like notes.
+- The chain shows that the record was not changed after its day was sealed. The dates are the server's.
 - The episode's metadata and its excerpts are hashed. The raw conversation copy in object storage is kept outside the chain.
 - Every change to a block is chained. Earlier block values (`block_versions`) are kept outside the chain.
 - After a forget, the chain keeps the ref, its times and how often it changed. It keeps no text and no salt.
