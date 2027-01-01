@@ -11,7 +11,7 @@ Standing orders are on by default. Turn them off with `STANDING_ORDERS=off`
 rhizome behaves exactly as without them: no extra MCP tools, nothing added to
 `get_context`, and the endpoints below answer 404.
 
-## What rhizome does and what it doesn't
+## How rules are enforced
 
 rhizome stores the orders, lists them for agents and answers a check for one tool
 call. It does not sit between an agent and its tools. A call is only stopped where

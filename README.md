@@ -14,8 +14,6 @@ It was built for Cloudflare: one Durable Object per person, Vectorize for semant
 
 The same code also runs on your own machine. `npm run local` or `docker compose up` starts it on Node with SQLite files and any OpenAI-compatible model server, such as Ollama or LM Studio. See [Run it without Cloudflare](#run-it-without-cloudflare).
 
-> Status: version 1.0. Store and find, fact extraction with conflict resolution, nightly reflection, a 3D memory explorer and a remote MCP server for Claude, ChatGPT and other MCP clients work. So do the map as of any past day, sharing a project with a colleague and receipts that check themselves offline. An outside timestamp for the daily seals comes next. See [Roadmap](#roadmap).
-
 ## Features
 
 - The memory as a map in the browser. It can show any past day, and it marks what is new since your last visit.
@@ -296,11 +294,11 @@ curl -X POST https://memory.example.com/v1/memory/recall \
 
 ### Write chain
 
-Every write to a memory is chained: adding, changing or deleting a note, a conversation excerpt, a summary block or a conversation's record gives one entry with its time, a ref (`item:<id>`, `episode:<id>`, or a random `block:<…>`), the operation and a hash that covers the entry before it. Each finished UTC day gets a seal over its last entry and the seal before it, made at the first write or background run after midnight. Changing an old entry, or cutting the chain short, breaks every hash after it, so the chain lets anyone check that the record was not changed afterwards. It does not yet show that the dates are true: that needs an outside timestamp on the seals, which is planned.
+Every write to a memory is chained: adding, changing or deleting a note, a conversation excerpt, a summary block or a conversation's record gives one entry with its time, a ref (`item:<id>`, `episode:<id>`, or a random `block:<…>`), the operation and a hash that covers the entry before it. Each finished UTC day gets a seal over its last entry and the seal before it, made at the first write or background run after midnight. Changing an old entry, or cutting the chain short, breaks every hash after it, so the chain lets anyone check that the record was not changed afterwards. The dates are the ones of the server that keeps the memory.
 
 The chain holds no memory text. A row's entry carries SHA-256 over a random salt and the row's fields; the salt is kept next to the row and deleted with it. Forgetting stays a real delete: the chain keeps a `delete` entry for the ref, and without the salt nothing in it can be tied to the text again, not even by guessing. What the chain does keep after a forget is the ref, its times and how often it changed. Reads (recall counts, importance, when dreaming last looked) are not writes and are not chained.
 
-A memory that existed before the chain gets a start entry when it is upgraded and one `present` entry per row it holds, dated that day: nothing earlier is rewritten or back-dated. Writes are chained right after the call that made them, as a rule in its transaction; writes from the background work (extraction, dreaming, reflection) at the end of each background run. The hash formats, limits and next steps are in [docs/write-chain.md](docs/write-chain.md).
+A memory that existed before the chain gets a start entry when it is upgraded and one `present` entry per row it holds, dated that day: nothing earlier is rewritten or back-dated. Writes are chained right after the call that made them, as a rule in its transaction; writes from the background work (extraction, dreaming, reflection) at the end of each background run. The hash formats and what receipts cover are in [docs/write-chain.md](docs/write-chain.md).
 
 Cost: about 0.15 ms of CPU and half a kilobyte of storage per chained write, and a few more rows written (measured on the Node build).
 
@@ -308,7 +306,7 @@ Cost: about 0.15 ms of CPU and half a kilobyte of storage per chained write, and
 
 "Receipt" in the detail panel saves a note as one HTML file that prints on paper and checks itself offline. It holds the note's text and details, its salt, and the chain entries from the note's latest write to the seal of that day. If the text, a detail or the date was changed after the day was sealed, the check fails. A receipt saved on the day of the write has no seal yet; save it again after midnight UTC.
 
-`/check.html` on your rhizome is the same page without a receipt: save it once, and it checks any receipt without a network. Whoever sends you a receipt could also have built a whole chain to go with it, so compare its seal with one you got another way: an earlier receipt from that day or later, or `GET /v1/memory/chain`. As with the chain itself, no outside service confirms the dates yet.
+`/check.html` on your rhizome is the same page without a receipt: save it once, and it checks any receipt without a network. Whoever sends you a receipt could also have built a whole chain to go with it, so compare its seal with one you got another way: an earlier receipt from that day or later, or `GET /v1/memory/chain`. The dates in a receipt are the ones of the server that keeps the memory.
 
 A receipt names the ids and times of the other writes of that day, never their text. Give it only to people who may read the note.
 
@@ -505,25 +503,6 @@ A rhizome Worker can deploy with Workers Builds on every push to `main`, and no 
 ## Costs
 
 On Node the costs are your machine's. On Cloudflare, measured list prices on Workers AI and Vectorize (November 2026). An idle memory costs only storage, roughly $0.20 a month after a year of heavy use. Active use is dominated by fact extraction, about $0.0006 per short episode with DeepSeek V4.1 Flash, and by the nightly reflection, which only calls GLM 5.3 when notes changed. Filing records costs about 4 neurons per note with Llama 4 Scout (measured on a batch of ten). Details in [docs/m0-spike.md](docs/m0-spike.md). With `DREAMERS=only`, extraction, reflection, records and dreaming no longer call Workers AI; what remains there is embedding what you store and each query, and one rerank call per recall.
-
-## Roadmap
-
-What is being built now, and what comes next: [docs/roadmap.md](docs/roadmap.md).
-
-| Milestone | Scope |
-| --- | --- |
-| M0 | Spike: model comparison, FTS5 in Durable Objects, Vectorize latency ([results](docs/m0-spike.md)) |
-| M1 | Store and find: gateway, MemoryObject with scopes, R2, Vectorize, hybrid recall, API keys |
-| **0.2** | **First parts of M4, M6 and M9: extraction with conflict resolution, links, decay, nightly reflection, 3D memory explorer behind Access** |
-| **M2** | **Remote MCP server with OAuth for Claude, ChatGPT and other MCP clients; import of CLAUDE.md and Hermes memory files (0.3)** |
-| M3 | Evaluation harness (LongMemEval, LOCOMO, own data) in CI. LongMemEval runs from the [`bench` branch](https://github.com/shiftbloom-studio/rhizome/tree/bench/bench) |
-| M4 | Fact extraction and update resolver (add, update, invalidate) via Queues |
-| M5 | Bi-temporal knowledge graph, entity resolution, as-of queries |
-| M6 | Reflection and dreaming: profile distillation, decay, communities, block rewriting |
-| M7 | Retrieval v2: query planning, deep mode, feedback |
-| M8 | Procedural memory (skills) and a Hermes memory provider plugin |
-| M9 | Memory explorer UI and a memory proxy for any OpenAI- or Anthropic-compatible client |
-| M10 | Hosted version and control plane |
 
 ## Contributing
 
