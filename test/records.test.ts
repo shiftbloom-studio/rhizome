@@ -4,7 +4,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mcpResponse } from "../src/mcp";
 import { MemoryObject } from "../src/memory-object";
-import { aggregate, normalizeLabel, pickLabels, RECORDS_PROMPT, recordsSection, validateRecords, type RecordRow } from "../src/records";
+import { normalizeLabel, pickLabels, RECORDS_PROMPT, recordsSection, validateRecords, type RecordRow } from "../src/records";
 import { MIGRATIONS } from "../src/schema";
 import { LocalVectorIndex } from "../src/node/vectors";
 import type { Client } from "../src/scopes";
@@ -59,12 +59,9 @@ describe("records helpers", () => {
     id, scope: "profile", type: "event", category: "bike repair", tags: [], quantity, unit, date, content: `note ${id}`, trust: "user_explicit", status: "active", sources: [],
   });
 
-  it("counts, sums per unit and names the latest", () => {
-    const rows = [row("a", "2023-01-02T00:00:00.000Z", 85, "USD"), row("b", "2023-05-01T00:00:00.000Z", 40.5, "USD"), row("c", "2023-03-01T00:00:00.000Z", null, null), row("d", "2023-02-01T00:00:00.000Z", 2, "hours")];
-    expect(aggregate(rows, "count")).toEqual({ count: 4 });
-    expect(aggregate(rows, "sum")).toEqual({ sums: [{ unit: "USD", total: 125.5 }, { unit: "hours", total: 2 }], withoutQuantity: 1 });
-    expect(aggregate(rows, "latest")).toEqual({ latest: "b", date: "2023-05-01T00:00:00.000Z" });
-    expect(recordsSection([{ label: "bike repair", total: 4, rows: rows.slice(0, 2) }])).toBe(
+  it("lists the rows of a label with its total", () => {
+    const rows = [row("a", "2023-01-02T00:00:00.000Z", 85, "USD"), row("b", "2023-05-01T00:00:00.000Z", 40.5, "USD")];
+    expect(recordsSection([{ label: "bike repair", total: 4, rows }])).toBe(
       'Records filed as "bike repair" (4 on file, 2 shown, oldest first):\n- 2023-01-02 [a] (event · 85 USD) note a\n- 2023-05-01 [b] (event · 40.5 USD) note b',
     );
   });
@@ -178,10 +175,10 @@ describe("MemoryObject records", () => {
     await remember("The user paid $85 for a bike repair on 2023-07-15.", "New brake pads on my bike came to $40 on 2023-09-01.", "A flat tyre: the bike shop fixed it for free.");
     await mo.addNote(claude, { scope: "project:other", content: "The team paid $999 for a bike repair on 2023-08-01.", kind: "fact" });
     await settle(mo);
-    const res = await mo.queryRecords(claude, { scopes: ["profile"], category: "Bike Repair" });
+    const res = await mo.queryRecords(claude, { scopes: ["profile"], category: "Bike Repair", op: "sum" });
     expect(res.labels).toEqual(["bike repair"]);
     expect(res.total).toBe(3);
-    expect(aggregate(res.rows, "sum")).toEqual({ sums: [{ unit: "USD", total: 125 }], withoutQuantity: 1 });
+    expect(res.sums).toEqual({ sums: [{ unit: "USD", total: 125 }], withoutQuantity: 1 });
     const byQuery = await mo.queryRecords(claude, { scopes: ["profile", "project:other"], query: "what did my bike repairs cost" });
     expect(byQuery.total).toBe(4);
     // total counts every match, rows stop at the limit.
@@ -218,6 +215,61 @@ describe("MemoryObject records", () => {
     expect(out.content[0]!.text).toMatch(/^Sum \("bike repair"\): 125 USD\.\n- 2023-07-15/);
     expect(out.structuredContent).toMatchObject({ total: 2, sums: [{ unit: "USD", total: 125 }] });
     expect(out.structuredContent.rows).toHaveLength(2);
+  });
+
+  /** Files `n` notes without a model, one a day from 2024-01-01 on. */
+  const file = async (n: number, category: string, of: { scope?: string; tag?: string; quantity?: number | null; unit?: string | null; from?: number } = {}) => {
+    for (let i = 0; i < n; i++) {
+      const { id } = await mo.addNote(claude, { scope: of.scope ?? "profile", content: `${category} ${of.scope ?? ""} no. ${i + 1}`, kind: "fact" });
+      db.prepare("INSERT INTO records (item_id, type, category, tags, quantity, unit, occurred_at, model, created_at) VALUES (?, 'event', ?, ?, ?, ?, ?, 'test', 0)")
+        .run(id, category, of.tag ?? "", of.quantity === undefined ? 1 : of.quantity, of.unit === undefined ? "hours" : of.unit, Date.UTC(2024, 0, (of.from ?? 0) + i + 1));
+      if (of.tag) db.prepare("INSERT INTO record_tags (label, item_id) VALUES (?, ?)").run(of.tag, id);
+    }
+  };
+  const query = async (args: Record<string, unknown>) => {
+    const res = (await (await mcpResponse(mo, claude, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "query_records", arguments: args } }, "test", undefined, { records: true })).json()) as {
+      result: { content: { text: string }[]; structuredContent: { total: number; latest?: string | null; rows: { id: string; date: string; scope: string }[] } };
+    };
+    return { ...res.result.structuredContent, text: res.result.content[0]!.text };
+  };
+
+  it("counts, sums and finds the latest over every row, not over the first 500", async () => {
+    await file(501, "work");
+    await file(1, "work", { quantity: 2.5, unit: "USD", from: 501 });
+    await file(1, "work", { quantity: null, unit: null, from: -1 });
+    expect(await query({ category: "work", op: "count" })).toMatchObject({ total: 503, count: 503 });
+    const sum = await query({ category: "work", op: "sum" });
+    expect(sum).toMatchObject({ total: 503, sums: [{ unit: "hours", total: 501 }, { unit: "USD", total: 2.5 }], withoutQuantity: 1 });
+    expect(sum.text).toMatch(/^Sum \("work"\): 501 hours, 2\.5 USD; 1 of 503 rows have no amount\. 50 of 503 rows shown, oldest first\.\n/);
+    expect(sum.rows).toHaveLength(50);
+    const latest = await query({ op: "latest", limit: 2 });
+    expect(latest).toMatchObject({ total: 503, date: new Date(Date.UTC(2024, 0, 502)).toISOString() });
+    expect(latest.rows.map((r) => r.date)).toEqual([502, 501].map((d) => new Date(Date.UTC(2024, 0, d)).toISOString()));
+    expect(latest.latest).toBe(latest.rows[0]!.id);
+    // A window and a kind without rows.
+    expect(await query({ category: "work", op: "sum", from: "2024-01-01", to: "2024-01-31" })).toMatchObject({ total: 31, sums: [{ unit: "hours", total: 31 }], withoutQuantity: 0 });
+    expect(await query({ category: "concert", op: "sum" })).toMatchObject({ total: 0, sums: [], withoutQuantity: 0 });
+    expect(await query({ category: "concert", op: "latest" })).toMatchObject({ total: 0, latest: null });
+  });
+
+  it("counts a note under two asked-for categories once, also past 500 rows", async () => {
+    await file(510, "wedding", { tag: "wedding party" });
+    await file(40, "wedding party", { from: 510 });
+    // Both labels are as close to the question as it gets.
+    vi.spyOn(mo as unknown as { labelsFor(): string[] }, "labelsFor").mockReturnValue(["wedding", "wedding party", "funeral"]);
+    expect(await query({ query: "weddings", op: "count" })).toMatchObject({ labels: ["wedding", "wedding party"], total: 550, count: 550 });
+    expect(await query({ query: "weddings", op: "sum" })).toMatchObject({ sums: [{ unit: "hours", total: 550 }] });
+  });
+
+  it("marks a wall as read when a sum covers its rows without listing them", async () => {
+    await file(60, "work");
+    await file(1, "work", { scope: "project:acme", from: 60 });
+    mo.setWall(claude, "acme", ["project:acme"]);
+    mo.setWall(claude, "globex", ["project:globex"]);
+    const sum = await query({ category: "work", op: "sum", project: "acme", conversation: "sess-a", limit: 5 });
+    expect(sum).toMatchObject({ total: 61, sums: [{ unit: "hours", total: 61 }] });
+    expect(sum.rows.every((r) => r.scope === "profile")).toBe(true);
+    expect((await query({ category: "work", project: "globex", conversation: "sess-a" })).text).toContain("Not searched: project:globex");
   });
 
   it("files a note again when its text changes, and drops the record with the note", async () => {
