@@ -5,7 +5,7 @@
 // kind instead of the ten most similar ones, and agents can count, sum and list with
 // sources. A cheap model files the notes in batches after extraction; the note text
 // stays the source of truth and a record is dropped whenever its note changes.
-// Everything here is pure; src/memory-object.ts wires it to SQLite and Workers AI.
+// Everything here is pure; src/memory/records.ts wires it to SQLite and Workers AI.
 import { foreignNotice, quoted } from "./text";
 
 /** Fast instruct model, outside the paid models' per-minute limit. */

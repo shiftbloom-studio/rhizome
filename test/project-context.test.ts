@@ -94,7 +94,7 @@ describe("recall over MCP", () => {
     const file = (category: string) => {
       db.exec("DELETE FROM records; DELETE FROM record_labels");
       db.exec(`INSERT INTO records (item_id, type, category, model, created_at) SELECT id, 'event', '${category}', 'm', 1 FROM items WHERE kind = 'note'`);
-      const inside = mo as unknown as { labelCache: null; saveLabel(label: string, vector: number[]): void };
+      const inside = mo.records as unknown as { labelCache: null; saveLabel(label: string, vector: number[]): void };
       inside.labelCache = null;
       inside.saveLabel(category, embedText(category));
     };
