@@ -20,16 +20,16 @@
     "setup": "npm ci && npm ci --prefix web"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.13",
+    "@hono/node-server": "^2.2.0",
     "hono": "^5.0.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261128.1",
+    "@cloudflare/workers-types": "^5.20261227.1",
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.177.0"
   },
   "engines": {
     "node": ">=26"
