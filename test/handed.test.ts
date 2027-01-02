@@ -10,10 +10,10 @@ import { fakeEnv, fakeState } from "./support/fake-do";
 const claude: Client = { id: "c1", userId: "u1", name: "Claude Code", agent: "claude-code", provider: "anthropic", grants: { read: ["profile", "project:*"], write: ["profile", "project:*"] } };
 const messages = [{ role: "user", content: "We deploy with Workers Builds from now on, no longer with Actions." }, { role: "assistant", content: "Noted, Workers Builds it is." }];
 
-function setup() {
+function setup(env: Record<string, string> = { INGESTION: "dreamer" }) {
   const { state, db } = fakeState();
   const fake = fakeEnv(() => "{}");
-  const mo = new MemoryObject(state as never, Object.assign(fake.env, { INGESTION: "dreamer", RECORDS: "on" }) as never);
+  const mo = new MemoryObject(state as never, Object.assign(fake.env, { RECORDS: "on", ...env }) as never);
   const call = async (name: string, args: Record<string, unknown>, client = claude) => {
     const res = await mcpResponse(mo as unknown as MemoryApi, client, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, "test", undefined, { records: true, handsIn: true });
     const { result } = (await res.json()) as { result: { isError?: boolean; content: { text: string }[]; structuredContent: Record<string, unknown> } };
@@ -75,6 +75,36 @@ it("takes the facts of a conversation saved before once, and only from the agent
   expect(w.notes()).toHaveLength(1);
   expect(w.reads()).toEqual({ n: 0 });
   expect(w.calls).toEqual([]);
+});
+
+it("says what becomes of a conversation saved without facts, and promises a reading only when there is a job for it", async () => {
+  const short = [{ role: "user", content: "Thanks!" }];
+  const soon = "within a minute";
+  const cases: [Record<string, string>, typeof messages, string, number][] = [
+    [{}, messages, soon, 1],
+    [{}, short, "it is too short", 0],
+    [{ MODELS: "off" }, messages, "turned off here", 0],
+    [{ MODELS: "off", INGESTION: "dreamer" }, messages, "turned off here", 0],
+    [{ EXTRACTION: "off" }, messages, "turned off here", 0],
+    [{ EXTRACTION_DAILY_LIMIT: "0" }, messages, "turned off here", 0],
+    [{ DREAMERS: "only" }, messages, "It waits for a dreamer", 1],
+    [{ INGESTION: "dreamer" }, messages, "Otherwise it waits for a dreamer", 1],
+    [{ INGESTION: "dreamer" }, short, "it is too short", 0],
+    [{ INGESTION: "dreamer", AI_BASE_URL: "https://chat.test/v1", AI_MODEL: "big" }, messages, "Otherwise a model reads it in about 15 minutes", 1],
+  ];
+  for (const [env, said, answer, n] of cases) {
+    const w = setup(env);
+    const saved = await w.call("save_conversation", { project: "website", messages: said });
+    const at = JSON.stringify([env, said.length]);
+    expect(saved.text, at).toContain(answer);
+    if (answer !== soon) expect(saved.text, at).not.toContain(soon);
+    expect(w.reads(), at).toEqual({ n });
+    if (n) continue;
+    // Nobody reads it, so the agent can: what it hands in is kept.
+    expect(saved.facts_ask, at).toContain(saved.id);
+    expect(await w.call("save_conversation", { id: saved.id, facts: [{ content: "The user deploys with Workers Builds." }] }), at).toMatchObject({ error: false });
+    expect(w.notes(), at).toHaveLength(1);
+  }
 });
 
 it("names older notes in the same words, and a second remember says how the new one relates to them", async () => {

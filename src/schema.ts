@@ -1053,4 +1053,49 @@ export const MIGRATIONS: string[] = [
   `
   CREATE INDEX items_rollups ON items (scope, topic) WHERE kind = 'note' AND origin = 'reflection';
   `,
+  // 30: own_end keeps the end date a note or atom had before it was replaced. valid_to of a replaced row is
+  // then the earlier of that date and the start of its replacement, and empty for a merged duplicate, whose
+  // text lives on. Without a replacement own_end is empty and valid_to is the row's own end.
+  // For notes replaced before this migration:
+  // - A valid_to that is the start (closed) or the time (replaced_at) of the replacement was given by it. Any
+  //   other one is the note's own.
+  // - When the replacement was forgotten since, a later one took its place, and the link to that one is
+  //   younger than the replacement (moved). A valid_to from before then is what the forgotten one gave, unless
+  //   the note has no start: then it was saved with an end date.
+  // - A note saved with an end date counts from when it was said, as of this version; also as a replacement,
+  //   and also when Confirm lifted its end, which left it without both dates.
+  // Nothing is lost: own_end holds the value valid_to had, or valid_to had the time of the replacement.
+  `
+  ALTER TABLE items ADD COLUMN own_end INTEGER;
+  ALTER TABLE atoms ADD COLUMN own_end INTEGER;
+  UPDATE items SET own_end = CASE WHEN r.own THEN valid_to END, valid_to = CASE WHEN r.merged THEN NULL ELSE MIN(valid_to, r.start) END
+    FROM (
+      SELECT c.id, c.merged, c.start,
+             c.merged OR (c.valid_to NOT IN (c.closed, c.replaced_at) AND (c.valid_from IS NULL OR NOT (c.moved AND c.valid_to <= MIN(c.start, c.replaced_at)))) AS own
+      FROM (
+        SELECT e.*, MAX(COALESCE(e.valid_from, e.next_was), e.next_was) AS closed, MAX(COALESCE(e.begun, e.next_from), e.next_from) AS start FROM (
+          SELECT o.id, o.valid_from, o.valid_to,
+                 COALESCE(o.expired_at, o.updated_at, o.created_at) AS replaced_at,
+                 COALESCE(o.valid_from, CASE WHEN o.valid_to > o.t_event THEN o.t_event END) AS begun,
+                 COALESCE(n.valid_from, o.expired_at, o.updated_at, o.created_at) AS next_was,
+                 COALESCE(n.valid_from, CASE WHEN COALESCE(n.valid_to, n.t_event + 1) > n.t_event THEN n.t_event END, o.expired_at, o.updated_at, o.created_at) AS next_from,
+                 EXISTS (SELECT 1 FROM links l WHERE l.src = o.id AND l.dst = o.superseded_by AND l.kind = 'merged_into') AS merged,
+                 EXISTS (SELECT 1 FROM links l WHERE l.src = o.superseded_by AND l.dst = o.id AND l.kind = 'supersedes' AND l.created_at > o.expired_at) AS moved
+          FROM items o LEFT JOIN items n ON n.id = o.superseded_by
+          WHERE o.status = 'superseded' AND o.superseded_by IS NOT NULL AND o.valid_to IS NOT NULL
+        ) AS e
+      ) AS c
+    ) AS r
+    WHERE items.id = r.id AND (r.own OR items.valid_to > r.start);
+  UPDATE items SET valid_from = t_event WHERE kind = 'note' AND valid_from IS NULL AND COALESCE(own_end, valid_to, t_event + 1) > t_event;
+  UPDATE atoms SET own_end = valid_to, valid_to = CASE WHEN r.merged THEN NULL ELSE MIN(valid_to, r.closed) END
+    FROM (
+      SELECT e.id, e.merged, MAX(COALESCE(e.valid_from, e.at), e.at) AS closed FROM (
+        SELECT o.id, o.valid_from, COALESCE(n.valid_from, n.occurred_at, o.expired_at, o.recorded_at) AS at, COALESCE(n.claim_key = o.claim_key, 0) AS merged
+        FROM atoms o LEFT JOIN atoms n ON n.id = o.superseded_by
+        WHERE o.state = 'superseded' AND o.superseded_by IS NOT NULL AND o.valid_to IS NOT NULL
+      ) AS e
+    ) AS r
+    WHERE atoms.id = r.id AND (r.merged OR atoms.valid_to != r.closed);
+  `,
 ];

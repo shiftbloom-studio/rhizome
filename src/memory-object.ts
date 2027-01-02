@@ -137,8 +137,11 @@ import {
   recordsInput,
   normalizeLabel,
   recordsSection,
+  recordSums,
   validateRecords,
+  type RecordOp,
   type RecordRow,
+  type RecordSums,
   type RecordType,
   type TypedRecord,
 } from "./records";
@@ -176,6 +179,7 @@ import {
   aiText,
   capTrust,
   closeValidity,
+  earlierEnd,
   cosine,
   decodeVector,
   encodeVector,
@@ -1532,7 +1536,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- writes
 
-  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; handed?: HandedIn }> {
+  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; skipped?: "off" | "short"; dreamer?: true; handed?: HandedIn }> {
     const userId = this.userId(client);
     const text = input.messages?.length ? transcript(input.messages) : (input.text ?? "").trim();
     if (!text) throw new Error("episode is empty");
@@ -1565,6 +1569,9 @@ export class MemoryObject extends DurableObject<Env> {
     const chunking = input.chunking ?? (this.env.CHUNKING === "rounds" ? "rounds" : "fixed");
     const parts = chunking === "rounds" && input.messages?.length ? roundChunks(input.messages) : chunk(text);
     let waitsUntil: number | null = null;
+    // What the answer says about the reading: nobody does it and why, or it is a dreamer's.
+    let skipped: "off" | "short" | undefined;
+    let dreamt = false;
     let handed: HandedIn | undefined;
     const registry = input.facts?.length && this.atomsOn ? await loadRegistry(this.env) : null;
     this.ctx.storage.transactionSync(() => {
@@ -1591,8 +1598,11 @@ export class MemoryObject extends DurableObject<Env> {
       // A dreamer's compute is the person's own: the daily cap on the instance's model is not touched.
       // The job remembers that, so the cap still counts if the instance's own model ends up doing it.
       // Over the cap the job is kept too: it waits for the next day, or for a dreamer (see runJob).
-      const dreamt = this.dreamersTake("extract");
-      if (!this.extractionEnabled || text.length < 40 || (!dreamt && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) return;
+      const dreamers = this.dreamersTake("extract");
+      if (!this.extractionEnabled || (!dreamers && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) skipped = "off";
+      else if (text.length < 40) skipped = "short";
+      if (skipped) return;
+      dreamt = dreamers;
       const paid = !dreamt && this.takeExtractionBudget();
       // INGESTION=dreamer: the agent is asked for the facts in the answer to this call, and comes before the endpoint.
       this.enqueue("extract", id, ingestionByDreamer(this.env) && !dreamt ? AGENT_FIRST_MS : 2_000, paid ? undefined : { unpaid: true });
@@ -1604,7 +1614,8 @@ export class MemoryObject extends DurableObject<Env> {
     await this.kick();
     return {
       id, chunks: parts.length, ...(inside ? { scope: inside, wanted } : {}), ...(waitsUntil === null ? {} : { waitsUntil: new Date(waitsUntil).toISOString() }),
-      ...(handed ? { handed } : ingestionByDreamer(this.env) ? { unread: true as const } : {}),
+      ...(handed ? { handed } : skipped || ingestionByDreamer(this.env) ? { unread: true as const } : {}),
+      ...(skipped ? { skipped } : {}), ...(dreamt ? { dreamer: true as const } : {}),
     };
   }
 
@@ -1900,15 +1911,18 @@ export class MemoryObject extends DurableObject<Env> {
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
   private insertNote(client: Client, id: string, input: NoteInput, now: number): void {
     const author = input.author && input.author.id !== client.userId ? input.author : null;
+    const at = input.tEvent ?? now;
+    // It holds from when it was said, like an extracted fact. Only the start of what had ended by then is unknown.
+    const from = input.validTo !== undefined && input.validTo <= at ? null : at;
     this.sql.exec(
       `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                          origin, importance, updated_at, author, valid_to)
-       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          origin, importance, updated_at, author, valid_from, valid_to)
+       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
-      client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
+      client.id, client.agent, client.provider, input.model ?? null, at, now,
       input.website ? "website" : client.agent === "web" ? "user" : "agent",
-      importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
-      now, author?.id ?? null, input.validTo ?? null,
+      importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: at }, now),
+      now, author?.id ?? null, from, input.validTo ?? null,
     );
     if (author) this.sql.exec("INSERT INTO people (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", author.id, author.name);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
@@ -3800,7 +3814,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.supersede(s.child, String(top.superseded_by), now);
       return false;
     }
-    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, s.child);
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, s.child);
     this.setMeta("rollups_due", "1");
     this.rescore(s.child, now);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", s.child, now);
@@ -3817,16 +3831,16 @@ export class MemoryObject extends DurableObject<Env> {
     };
     for (const p of this.sql
       .exec(
-        `SELECT id, valid_from, valid_to, expired_at, updated_at FROM items p WHERE superseded_by = ?1 AND status = 'superseded'
+        `SELECT id, valid_from, valid_to, own_end, expired_at, updated_at FROM items p WHERE superseded_by = ?1 AND status = 'superseded'
            AND NOT EXISTS (SELECT 1 FROM links l WHERE (l.src = p.id AND l.dst = ?1 AND l.kind = 'merged_into') OR (l.src = ?1 AND l.dst = p.id AND l.kind = 'reworded_from'))`,
         from,
       )
       .toArray()) {
       const begun = p.valid_from == null ? null : Number(p.valid_from);
       const ended = Number(p.expired_at ?? p.updated_at);
-      // An end the replacement gave the fact moves along; an end date it had on its own stays.
-      const given = p.valid_to != null && Number(p.valid_to) === closeValidity(begun, start(from), ended);
-      this.sql.exec("UPDATE items SET superseded_by = ?, valid_to = ? WHERE id = ?", to, given ? closeValidity(begun, start(to), ended) : p.valid_to!, p.id!);
+      // The end moves along with the replacement, and never past an end date the fact had on its own. What was never true has none.
+      const end = p.valid_to == null ? null : earlierEnd(p.own_end == null ? null : Number(p.own_end), closeValidity(begun, start(to), ended));
+      this.sql.exec("UPDATE items SET superseded_by = ?, valid_to = ? WHERE id = ?", to, end, p.id!);
       this.link(to, String(p.id), "supersedes", 1, ended);
     }
   }
@@ -3907,8 +3921,7 @@ export class MemoryObject extends DurableObject<Env> {
         : null;
     const earlier = this.sql
       .exec(
-        `SELECT p.id, p.valid_from, p.valid_to, p.expired_at, s.valid_from AS next_from FROM items p JOIN items s ON s.id = p.superseded_by
-         WHERE p.status = 'superseded' AND p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
+        `SELECT p.id FROM items p WHERE p.status = 'superseded' AND p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
         gone, gone,
       )
       .toArray();
@@ -3937,17 +3950,8 @@ export class MemoryObject extends DurableObject<Env> {
         this.link(next, pid, "supersedes", 1, now);
         continue;
       }
-      // An end the replacement gave the fact is lifted; an end date the fact had on its own stays.
-      const closed = closeValidity(
-        p.valid_from == null ? null : Number(p.valid_from),
-        p.next_from == null ? null : Number(p.next_from),
-        Number(p.expired_at ?? now),
-      );
-      const ownEnd = p.valid_to != null && Number(p.valid_to) !== closed;
-      this.sql.exec(
-        "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = CASE WHEN ? THEN valid_to ELSE NULL END, expired_at = NULL WHERE id = ?",
-        ownEnd ? 1 : 0, pid,
-      );
+      // The end the replacement gave the fact is lifted; an end date the fact had on its own counts again.
+      this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL WHERE id = ?", pid);
       this.setMeta("rollups_due", "1");
       out.revived.push(pid);
     }
@@ -4482,7 +4486,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
       // A replaced note the person confirms is current again; an end date the fact had on its own stays.
       this.sql.exec(
-        `UPDATE items SET valid_to = CASE WHEN status = 'superseded' THEN NULL ELSE valid_to END, expired_at = NULL,
+        `UPDATE items SET valid_to = CASE WHEN status = 'superseded' THEN own_end ELSE valid_to END, own_end = NULL, expired_at = NULL,
            status = 'active', superseded_by = NULL, updated_at = ?, confirmations = confirmations + 1 WHERE id = ?`,
         now, id,
       );
@@ -7427,19 +7431,24 @@ export class MemoryObject extends DurableObject<Env> {
    * Replaces a note with a newer one. The old note stays, so the history of how a
    * memory changed can still be read: it gets status superseded, its record
    * expires now and, for an update over time (`endValidity`), its validity
-   * interval closes where the new note's starts.
+   * interval closes where the new note's starts, or at its own end date when that
+   * is earlier. `own_end` keeps that date for when the note becomes current again.
    */
   private supersede(oldId: string, newId_: string, now: number, endValidity = true): void {
-    const old = this.sql.exec("SELECT valid_from FROM items WHERE id = ?", oldId).toArray()[0];
+    const old = this.sql.exec("SELECT status, valid_from, valid_to, own_end FROM items WHERE id = ?", oldId).toArray()[0];
     const next = this.sql.exec("SELECT valid_from FROM items WHERE id = ?", newId_).toArray()[0];
-    const validTo = endValidity
-      ? closeValidity(old?.valid_from == null ? null : Number(old.valid_from), next?.valid_from == null ? null : Number(next.valid_from), now)
+    const again = old?.status === "superseded";
+    const own = again ? old.own_end : old?.valid_to;
+    const ownEnd = own == null ? null : Number(own);
+    const closed = endValidity
+      ? earlierEnd(ownEnd, closeValidity(old?.valid_from == null ? null : Number(old.valid_from), next?.valid_from == null ? null : Number(next.valid_from), now))
       : null;
+    // What was replaced before keeps the end it got then.
+    const validTo = again && old.valid_to != null ? Number(old.valid_to) : closed;
     this.sql.exec(
-      `UPDATE items SET status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?),
-         valid_to = CASE WHEN ? IS NULL THEN valid_to ELSE COALESCE(valid_to, ?) END
+      `UPDATE items SET status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?), valid_to = ?, own_end = ?
        WHERE id = ?`,
-      newId_, now, now, validTo, validTo, oldId,
+      newId_, now, now, validTo, ownEnd, oldId,
     );
     this.link(newId_, oldId, "supersedes", 1, now);
     this.setMeta("rollups_due", "1");
@@ -7560,8 +7569,12 @@ export class MemoryObject extends DurableObject<Env> {
       "UPDATE items SET trust = ?, confirmations = confirmations + ?, updated_at = ? WHERE id = ?",
       trust, Number(l.confirmations), now, survivor,
     );
-    // A merged duplicate is still true (it lives on in the survivor); only its record expires.
-    this.sql.exec("UPDATE items SET status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?) WHERE id = ?", survivor, now, now, loser);
+    // A merged duplicate is still true (it lives on in the survivor); only its record expires. An end date of its own waits in own_end.
+    this.sql.exec(
+      `UPDATE items SET own_end = CASE WHEN status = 'superseded' THEN own_end ELSE valid_to END, valid_to = NULL,
+         status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?) WHERE id = ?`,
+      survivor, now, now, loser,
+    );
     this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ?", survivor, loser);
     this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND kind IN ('derived_from', 'similar')", survivor, loser);
     // The survivor says the same, so it is the reason, or the decision, from now on. Nothing is its own reason.
@@ -7830,34 +7843,46 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
-   * Records filed under one label (category or tag), or every record without a label, in the
-   * given scopes, oldest first: at most `limit` rows, with the total that matched. A window
-   * limits by when the thing happened (the record's date, else the note's). As of a past time
-   * only notes true then count, as in recall. Notes in `skip` are left out.
+   * Records filed under any of the labels (category or tag), or every record without labels, in
+   * the given scopes, oldest first or `newest` first: at most `limit` rows. The total, the scopes
+   * and the sums per unit (`sum`) cover every match, and a note under two labels counts once. A
+   * window limits by when the thing happened (the record's date, else the note's). As of a past
+   * time only notes true then count, as in recall. Notes in `skip` are left out.
    */
   private recordQuery(
-    label: string | null,
+    labels: string[] | null,
     scopes: string[],
-    opts: { window?: { from: number; to: number }; asOf?: number; type?: RecordType; skip?: string[]; limit: number },
-  ): { rows: RecordRow[]; total: number } {
+    opts: { window?: { from: number; to: number }; asOf?: number; type?: RecordType; skip?: string[]; newest?: boolean; sum?: boolean; limit: number },
+  ): { rows: RecordRow[]; total: number; scopes: string[]; sums?: RecordSums } {
     const cond = recallCondition("i", undefined, opts.asOf);
     const when = "COALESCE(r.occurred_at, i.valid_from, i.t_event)";
     const where = `FROM records r JOIN items i ON i.id = r.item_id
-       WHERE r.type != 'none' ${label !== null ? "AND (r.category = ? OR r.item_id IN (SELECT item_id FROM record_tags WHERE label = ?))" : ""}
+       WHERE r.type != 'none' ${labels ? "AND (r.category IN (SELECT value FROM json_each(?)) OR r.item_id IN (SELECT item_id FROM record_tags WHERE label IN (SELECT value FROM json_each(?))))" : ""}
          AND i.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
          ${opts.window ? `AND ${when} >= ? AND ${when} < ?` : ""} ${opts.type ? "AND r.type = ?" : ""}
          AND i.id NOT IN (SELECT value FROM json_each(?))`;
     const args = [
-      ...(label !== null ? [label, label] : []), JSON.stringify(scopes), ...cond.args,
+      ...(labels ? [JSON.stringify(labels), JSON.stringify(labels)] : []), JSON.stringify(scopes), ...cond.args,
       ...(opts.window ? [opts.window.from, opts.window.to] : []), ...(opts.type ? [opts.type] : []), JSON.stringify(opts.skip ?? []),
     ];
-    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n ${where}`, ...args).toArray()[0]?.n ?? 0);
-    if (total === 0) return { rows: [], total };
+    const counts = this.sql.exec(`SELECT i.scope, COUNT(*) AS n ${where} GROUP BY i.scope`, ...args).toArray();
+    const total = counts.reduce((n, c) => n + Number(c.n), 0);
+    const found = { total, scopes: counts.map((c) => String(c.scope)) };
+    const sums = opts.sum
+      ? recordSums(
+          this.sql
+            .exec(`SELECT COALESCE(r.unit, '') AS unit, SUM(r.quantity) AS total, COUNT(r.quantity) AS amounts, COUNT(*) AS n ${where} GROUP BY COALESCE(r.unit, '') ORDER BY MIN(${when})`, ...args)
+            .toArray()
+            .map((u) => ({ unit: String(u.unit), total: Number(u.total ?? 0), amounts: Number(u.amounts), rows: Number(u.n) })),
+        )
+      : undefined;
+    if (total === 0 || opts.limit === 0) return { rows: [], ...found, ...(sums ? { sums } : {}) };
+    const order = opts.newest ? "at DESC, i.rowid DESC" : "at, i.rowid";
     const rows = this.sql
-      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY at, i.rowid LIMIT ?`, ...args, opts.limit)
+      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY ${order} LIMIT ?`, ...args, opts.limit)
       .toArray()
       .map((r) => this.recordRow(r));
-    return { rows, total };
+    return { rows, ...found, ...(sums ? { sums } : {}) };
   }
 
   private recordRow(r: Row): RecordRow {
@@ -7886,7 +7911,7 @@ export class MemoryObject extends DurableObject<Env> {
     const seen: string[] = [];
     const groups: RecordGroup[] = [];
     for (const label of labels) {
-      const { rows, total } = this.recordQuery(label, scopes, { window, asOf, skip: seen, limit: MAX_RECORD_ROWS });
+      const { rows, total } = this.recordQuery([label], scopes, { window, asOf, skip: seen, limit: MAX_RECORD_ROWS });
       if (rows.length === 0) continue;
       seen.push(...rows.map((r) => r.id));
       groups.push({ label, total, rows });
@@ -7897,12 +7922,13 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Records for an agent (MCP query_records): by category, or the categories a query asks
    * for, or every record in the scopes. Rows come with the episodes they were taken from;
-   * `total` counts every match, `rows` holds at most `limit` (500) of them.
+   * `total` and, for the op sum, `sums` cover every match; `rows` holds at most `limit` (500)
+   * of them, oldest first, or newest first for the op latest.
    */
   async queryRecords(
     client: Client,
-    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; limit?: number; track?: Tracked },
-  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; notices?: string[] }> {
+    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; op?: RecordOp; limit?: number; track?: Tracked },
+  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; sums?: RecordSums; notices?: string[] }> {
     this.userId(client);
     const now = Date.now();
     const walls = this.walls();
@@ -7912,35 +7938,29 @@ export class MemoryObject extends DurableObject<Env> {
     const scopes = second ? second.scopes : gate.scopes;
     const notices = [...gate.notices, ...(second?.notices ?? [])];
     const told = notices.length ? { notices } : {};
-    if (scopes.length === 0) return { labels: [], rows: [], total: 0, ...told };
+    const none = { labels: [], rows: [], total: 0, ...(input.op === "sum" ? { sums: recordSums([]) } : {}), ...told };
+    if (scopes.length === 0) return none;
     const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
     const window = input.from !== undefined || input.to !== undefined ? { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER } : undefined;
     let labels: string[] = [];
     if (input.category) labels = [normalizeLabel(input.category)].filter(Boolean);
     else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query], "search").catch(() => [] as number[][]));
-    let rows: RecordRow[] = [];
-    let total = 0;
-    if (labels.length) {
-      const seen: string[] = [];
-      const found: string[] = [];
-      for (const l of labels) {
-        const res = this.recordQuery(l, scopes, { window, type: input.type, skip: seen, limit: limit - rows.length });
-        // Labels are shared across scopes: only name the ones with rows this call may read.
-        if (res.total > 0) found.push(l);
-        total += res.total;
-        rows.push(...res.rows);
-        seen.push(...res.rows.map((r) => r.id));
-        if (rows.length >= limit) break;
-      }
-      rows.sort((a, b) => a.date.localeCompare(b.date));
-      labels = found;
-    } else if (!input.category && !input.query) ({ rows, total } = this.recordQuery(null, scopes, { window, type: input.type, limit }));
+    const all = !input.category && !input.query;
+    if (!labels.length && !all) {
+      this.audit(client, "records.query", { scopes, labels, rows: 0, total: 0 });
+      return none;
+    }
+    const match = { window, type: input.type };
+    const { rows, total, scopes: read, sums } = this.recordQuery(all ? null : labels, scopes, { ...match, newest: input.op === "latest", sum: input.op === "sum", limit });
+    // Labels are shared across scopes: only name the ones with rows this call may read.
+    labels = labels.filter((l) => (labels.length === 1 ? total : this.recordQuery([l], scopes, { ...match, limit: 0 }).total) > 0);
     this.audit(client, "records.query", { scopes, labels, rows: rows.length, total });
     if (input.track) {
-      this.recordReads(client, input.track, rows.map((r) => r.scope), now);
+      // A count or a sum tells of rows that are not listed too: every scope behind it was read.
+      this.recordReads(client, input.track, read, now);
       if (this.ledgerOn) this.recordDeliveries(client, rows, now);
     }
-    return { labels, rows, total, ...told };
+    return { labels, rows, total, ...(sums ? { sums } : {}), ...told };
   }
 
   /**
@@ -9284,7 +9304,7 @@ export class MemoryObject extends DurableObject<Env> {
   private dropRollup(r: string, now: number, reasons: ReasonEffects): void {
     for (const [d, scopes] of this.decisionsLosing([r])) reasons.lost.set(d, new Set([...(reasons.lost.get(d) ?? []), ...scopes]));
     for (const p of this.sql.exec("SELECT id FROM items WHERE superseded_by = ?", r).toArray()) reasons.changed.add(String(p.id));
-    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL WHERE superseded_by = ?", r);
     this.setMeta("rollups_due", "1");
     this.dropDerived(r);
     this.sql.exec("DELETE FROM items WHERE id = ?", r);
@@ -10202,7 +10222,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
         // The duplicate is a note of its own again, with what the merge moved to the kept note.
-        this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
+        this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
         this.unmerge(c, other, now);
         this.rescore(note, now);
         this.refreshFactKeys(note);
@@ -10210,7 +10230,7 @@ export class MemoryObject extends DurableObject<Env> {
         index(note);
       } else if (c.action === "supersede") {
         this.sql.exec(
-          "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = ?, expired_at = ?, updated_at = ? WHERE id = ?",
+          "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = ?, own_end = NULL, expired_at = ?, updated_at = ? WHERE id = ?",
           d.valid_to ?? null, d.expired_at ?? null, now, note,
         );
         this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'supersedes'", other, note);

@@ -549,9 +549,12 @@ describe("MemoryObject pipeline", () => {
     await mo.addEpisode(claude, { scope: "profile", messages: [{ role: "user", content: "VERCEL hosted the homepage until the first of November" }] });
     await settle(mo);
     const vercel = notes().find((n) => String(n.content).includes("Vercel"))!;
-    const later = await mo.addNote(claude, { scope: "profile", content: "The homepage runs on Cloudflare Workers.", kind: "fact" });
+    const later = await mo.addNote(claude, {
+      scope: "profile", content: "The homepage runs on Cloudflare Workers.", kind: "fact", trust: "user_explicit",
+      sorting: { relation: "update", older: String(vercel.id), entities: [], record: null },
+    });
     await settle(mo);
-    db.prepare("UPDATE items SET status = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?").run(later.id, now, String(vercel.id));
+    expect(validity.get(String(vercel.id))).toMatchObject({ status: "superseded" });
     await mo.forget(web, later.id);
     expect(validity.get(String(vercel.id))).toEqual({ status: "active", valid_to: Date.parse("2026-11-01") });
   });
