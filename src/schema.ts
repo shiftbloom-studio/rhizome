@@ -987,7 +987,7 @@ export const MIGRATIONS: string[] = [
   // when. The control database holds the same share; a read needs both. `wanted` is the scope a loop
   // was meant for when a wall kept it in its project: such a loop is personal. For loops from before,
   // the walls of today are the only sign, so an open one in a walled project counts as personal.
-  // `withheld` keeps notes closed to guests whose tie to a held note is gone (MemoryObject.keepWithheld).
+  // `withheld` keeps notes closed to guests whose tie to a held note is gone (Guests.keepWithheld).
   `
   CREATE TABLE guests (
     share     TEXT PRIMARY KEY,

@@ -282,7 +282,7 @@ export class Imports extends Part {
     let left = 0;
     const dropped: Dropped = { deleted: 0, sources: new Set(), revived: [], said: new Set(), places: new Set() };
     let kept = 0;
-    this.ctx.storage.transactionSync(() => this.memory.keepWithheld(() => {
+    this.ctx.storage.transactionSync(() => this.memory.guests.keepWithheld(() => {
       for (const id of ids) {
         const n = this.sql.exec("SELECT scope FROM items WHERE id = ? AND kind = 'note'", id).toArray()[0];
         if (!n) continue;
@@ -293,7 +293,7 @@ export class Imports extends Part {
           kept++;
           continue;
         }
-        this.memory.dropNote(id, now, dropped);
+        this.memory.forgetting.dropNote(id, now, dropped);
       }
       this.sql.exec("DELETE FROM imported_files WHERE rowid IN (SELECT value FROM json_each(?))", JSON.stringify(files));
       const rest = this.sql.exec("SELECT COUNT(*) AS files, SUM(json_array_length(ids)) AS notes FROM imported_files WHERE change = ?", seq).toArray()[0]!;
@@ -310,7 +310,7 @@ export class Imports extends Part {
       this.memory.notes.dropOrphanEntities(dropped);
       this.memory.thoughts.dropThoughts();
     }));
-    this.memory.afterDrop(dropped);
+    this.memory.forgetting.afterDrop(dropped);
     if (!left) this.memory.jobs.queueRecords();
     await this.memory.jobs.kick();
     return left ? { undone: false, left } : { undone: true };

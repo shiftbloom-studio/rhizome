@@ -145,7 +145,7 @@ export class Jobs extends Part {
    */
   async alarm(): Promise<void> {
     // Being deleted: the deletion is the only work left (wipeStep).
-    if (this.memory.wiping) return this.memory.wipeStep();
+    if (this.memory.wiper.wiping) return this.memory.wiper.wipeStep();
     const userId = this.memory.meta("user_id");
     if (!userId) return;
     // The write chain needs no model and runs for suspended memories too: what was written gets chained and sealed.

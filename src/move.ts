@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Moving a note out of a project into the person's profile, so that nothing of it can be read in the
-// project any more. Here is what belongs to such a move; MemoryObject.relocate carries it out.
+// project any more. Here is what belongs to such a move; Moves.relocate carries it out.
 //
 //   the note         with its duplicates, earlier wordings and whole version history: moves
 //   conversations    it was taken from, or that say it word for word: leave the project for the
