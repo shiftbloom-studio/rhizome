@@ -153,9 +153,9 @@ export class HandedVectors extends Part {
     this.memory.outbox.embedded(notes);
     const labels = [...sent.keys()].filter((id) => id.startsWith("l:")).map((id) => id.slice(2));
     for (const l of labels.length ? this.sql.exec(`SELECT DISTINCT t.label ${HandedVectors.UNEMBEDDED_LABELS} AND t.label IN (SELECT value FROM json_each(?5))`, ...binds, JSON.stringify(labels)).toArray() : []) {
-      this.memory.saveLabel(String(l.label), sent.get(`l:${l.label}`)!);
+      this.memory.records.saveLabel(String(l.label), sent.get(`l:${l.label}`)!);
       done.add(`l:${l.label}`);
-      this.memory.labelCache = null;
+      this.memory.records.labelCache = null;
     }
     const atoms = [...new Set([...sent.keys()].filter((id) => id.startsWith("a:")).map((id) => id.split(":")[1]!))];
     if (atoms.length) {

@@ -290,7 +290,7 @@ export class Jobs extends Part {
       else if (kind === "dream") await this.memory.dream(ref);
       else if (kind === "relate") await this.memory.relateByDreamer(ref);
       else if (kind === "backfill") await this.memory.backfill.fillAtoms(ref === "own");
-      else if (kind === "type") await this.memory.fileRecords(ref);
+      else if (kind === "type") await this.memory.records.fileRecords(ref);
       else if (kind === "embed") await this.memory.writes.embedAtoms();
       else if (kind === "purge") await this.env.EPISODES.delete(ref);
       this.sql.exec("DELETE FROM jobs WHERE seq = ?", job.seq);

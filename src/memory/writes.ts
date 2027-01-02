@@ -213,7 +213,7 @@ export class Writes extends Part {
       const f = facts[n]!;
       const { statement, scope, trust } = plans.find((p) => p.n === n)!.fact;
       if (known) continue;
-      if (f.record) this.memory.putRecord(note, null, f.record, ep.model ?? client.agent, now);
+      if (f.record) this.memory.records.putRecord(note, null, f.record, ep.model ?? client.agent, now);
       if (plans.find((p) => p.n === n)!.relation === "new") written.push({ id: note, content: statement, scope });
       if (!registry) continue;
       const from = f.validFrom === null ? {} : { valid_from: new Date(f.validFrom).toISOString() };
@@ -222,7 +222,7 @@ export class Writes extends Part {
       const atom = { ...f.atom, ...(f.validFrom !== null || f.validTo !== null ? { time: { ...from, ...to, ...(typeof given === "object" ? given : {}) } } : {}) };
       for (const i of this.noteAtom(client, note, { scope, content: statement, kind: f.kind, trust, tEvent: f.validFrom ?? ep.tEvent, track, model: ep.model ?? undefined, atom }, registry, now)) ignored.add(i);
     }
-    this.memory.labelCache = null;
+    this.memory.records.labelCache = null;
     const keyed = plans.filter((p) => !born.has(p.n));
     this.memory.extraction.storeFactKeys(ep.id, keyed.map((p) => p.fact.statement), [], false);
     this.memory.jobs.queueRecords(1_000);
@@ -349,8 +349,8 @@ export class Writes extends Part {
     const note = this.sql.exec("SELECT scope, content, trust, t_event FROM items WHERE id = ?", id).toArray()[0]!;
     for (const e of this.memory.notes.upsertEntities(s.entities, Number(note.t_event)).values()) this.memory.notes.mention(id, e);
     if (s.record) {
-      this.memory.putRecord(id, null, s.record, model ?? client.agent, now);
-      this.memory.labelCache = null;
+      this.memory.records.putRecord(id, null, s.record, model ?? client.agent, now);
+      this.memory.records.labelCache = null;
       this.memory.jobs.queueRecords(1_000);
     }
     if (!s.older || !s.relation) return {};

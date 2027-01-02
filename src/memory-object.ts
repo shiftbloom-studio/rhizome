@@ -6,85 +6,39 @@
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
 import { withEndpoint } from "./endpoint";
-import { DEFAULT_RERANK_MODEL, type Env } from "./env";
+import type { Env } from "./env";
 import { AiLimit } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
-import { loadRegistry } from "./atoms";
-import { AtomCounts } from "./atom-counts";
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
-import { AtomStore, claimForm, isAtomId, tellings } from "./atom-store";
-import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, RUN_TARGETS, type RunResult, type Selection, SIMILAR_SHOWN, stateOf, type Target, type Why } from "./deletion";
+import { AtomStore, claimForm, isAtomId } from "./atom-store";
+import { batch, describe, type DryRun, find, type Listed, outcomeHash, RUN_TARGETS, type RunResult, type Selection, stateOf, type Target, type Why } from "./deletion";
 import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
-import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
+import { AtomReader } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { guestWalk, walkCounts, walkRecord, writeAsGuest, type GuestWrite, type WalkCounts, type WalkRecord, type Written } from "./walk";
 import type { ChainEntry } from "./chain";
 import { recoveryEnds, RECEIPT_MAX_ENTRIES, type Receipt } from "./receipts";
-import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
-import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, placeScopes, placeSummaries, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
-import { addFloors, floorsOf, mapLines, type Floor } from "./floors";
+import type { MapTime } from "./as-of";
+import { placeSummaries, rebuildMap, renameTopics, scopeCell } from "./map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { replacedNotes, rollupChanges } from "./rollups";
 import { TOLD_TTL_MS, UNTOLD_TTL_MS } from "./ledger";
 import type { HandedFact } from "./handed";
 import type { Decision, Order, OrderState, ToolCall } from "./orders";
-import { admitConversation, admitNamed, HANDLE_TTL_MS, isWallableScope, mintHandle, wallOf, WINDOW_MS, type Tracked, type Walls } from "./walls";
+import { HANDLE_TTL_MS, isWallableScope, wallOf, WINDOW_MS, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, isOwner, readsEverything } from "./scopes";
-import { byCodeUnit, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, rrf } from "./text";
+import { byCodeUnit, FOREIGN, foreignNotice } from "./text";
 import { newId } from "./ids";
 import type { Assistant, ListedMemory } from "./importers";
-import { givenAt, logReads, pruneTouches, starts } from "./touches";
+import { pruneTouches } from "./touches";
 import { visible } from "./visible";
 import { finishUserDeletion, type AdminActor } from "./admins";
 import { Waiting, type ExamResult, type ExchangeRequest, type ExchangeResponse } from "./thoughts";
 import { CHECKLIST, checklist, findingText, FINDINGS, type FindingKind, MAX_FINDINGS, nameKey, settledKey } from "./checklist";
-import { dueSection, isLoopId, loopsEnabled } from "./loops";
-import {
-  CARD_EPISODES,
-  cardLines,
-  confidence,
-  diversify,
-  fillCards,
-  cardCost,
-  joinExcerpts,
-  keywordCoverage,
-  keywordTerms,
-  MAX_CARD_UNITS,
-  NOTE_SOURCE_EPISODES,
-  parseFeatures,
-  shouldAbstain,
-  shareUnits,
-  SIMILARITY_FLOOR,
-  splitTurns,
-  turnUnits,
-  standing,
-  unitPriority,
-  unitScore,
-  type CardUnit,
-  scopeGroups,
-} from "./recall";
-import { parseTimeWindow } from "./timewindow";
-import {
-  DEFAULT_RECORDS_MODEL,
-  MAX_RECORD_ROWS,
-  pickLabels,
-  RECORD_BUDGET_SHARE,
-  RECORDS_BATCH,
-  RECORDS_PARALLEL,
-  RECORDS_PROMPT,
-  RECORDS_VOCABULARY,
-  recordsInput,
-  normalizeLabel,
-  recordsSection,
-  recordSums,
-  validateRecords,
-  type RecordOp,
-  type RecordRow,
-  type RecordSums,
-  type RecordType,
-  type TypedRecord,
-} from "./records";
+import { isLoopId, loopsEnabled } from "./loops";
+import { keywordCoverage, keywordTerms } from "./recall";
+import type { RecordOp, RecordRow, RecordSums, RecordType } from "./records";
 import {
   DEFAULT_DREAM_MODEL,
   DREAM_DAILY_LIMIT,
@@ -114,10 +68,7 @@ import {
   TRUST_RANK,
   closeValidity,
   earlierEnd,
-  cosine,
   decodeVector,
-  encodeVector,
-  entityKey,
   importance,
   nearest,
   parseJsonObject,
@@ -144,18 +95,15 @@ import type {
   NoteInput,
   NoteKind,
   ReasonAnswer,
-  RecallEvidence,
   RecallInput,
   RecallResult,
   RecordAtomsInput,
   RecordAtomsResult,
-  RecordGroup,
   Settle,
   Trust,
 } from "./memory/types";
 import {
   CHAIN_FLUSH_BATCH,
-  CHAIN_PAGE,
   DAY_MS,
   type Dropped,
   ForbiddenError,
@@ -164,24 +112,16 @@ import {
   MAX_JOB_ATTEMPTS,
   MAX_REASONS,
   OWN_WORDS,
-  type Pin,
   type PinRef,
-  RECALLABLE,
   type ReasonEffects,
   type Row,
   SYSTEM_DREAMING,
   SYSTEM_REFLECTION,
-  TYPE_IMPORTS,
   chainEntry,
   fnv1a,
   iso,
   nothingDropped,
-  recallCondition,
-  saidBy,
   sameText,
-  toBlock,
-  toBlockVersion,
-  toOrder,
 } from "./memory/shared";
 import { WriteChain } from "./memory/write-chain";
 import { Models } from "./memory/models";
@@ -196,8 +136,13 @@ import { Writes } from "./memory/writes";
 import { FactExtraction } from "./memory/extraction";
 import { Imports } from "./memory/imports";
 import { Blocks } from "./memory/blocks";
+import { Search } from "./memory/search";
+import { Briefing } from "./memory/briefing";
 import { ProjectWalls } from "./memory/walls";
 import { Ledger } from "./memory/ledger";
+import { Records } from "./memory/records";
+import { Explorer } from "./memory/explorer";
+import { Export } from "./memory/export";
 import { Orders } from "./memory/orders";
 import { Loops } from "./memory/loops";
 
@@ -220,13 +165,6 @@ export {
 } from "./memory/types";
 export { ForbiddenError, MAX_REASONS, isExportSection, sameText } from "./memory/shared";
 export { jobBackoff } from "./memory/jobs";
-
-interface RecallWindow {
-  from: number;
-  to: number;
-  source: "agent" | "query";
-  text?: string;
-}
 
 /** What a deletion run did, or in a dry run would do. */
 interface RunOutcome {
@@ -262,13 +200,6 @@ const CHAIN_RUN_BUDGET = 40_000;
 const PURGE_NOW = 40;
 /** Disputed pairs per reflection run that go to the model, in one request. */
 const MAX_DISPUTES = 20;
-/** Newest notes of a project that lead its part of get_context. */
-const LATEST_NOTES = 5;
-/** Share of the room for notes that a project's own may take before the profile's had their turn. */
-const OWN_SHARE = 0.6;
-/** Notes of other projects about the one get_context is asked for: without a summary they have to say what it is. */
-const ABOUT_NOTES = 8;
-const ABOUT_BESIDE_SUMMARY = 3;
 /** Project summaries one reflection asks a model for. */
 const SUMMARIES_A_NIGHT = 10;
 /**
@@ -276,9 +207,6 @@ const SUMMARIES_A_NIGHT = 10;
  * most memories by a thousandth or two a night; writing each step would rewrite the whole memory nightly.
  */
 const IMPORTANCE_LAG = 0.01;
-const SYSTEM_RECORDS = "system:records";
-/** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
-const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
 const SYSTEM_REASONS = "system:reasons";
 /** Seeds looked at per dreaming run, including ones with no close neighbours (no model call). */
 const DREAM_SEEDS_PER_RUN = 300;
@@ -372,11 +300,6 @@ function byScope(rows: Row[]): Row[] {
   return rows.toSorted((a, b) => (String(a.scope) < String(b.scope) ? -1 : String(a.scope) > String(b.scope) ? 1 : 0));
 }
 
-/** Characters of raw conversation per export page (see exportSection). */
-export const EXPORT_PAGE_CHARS = 4_000_000;
-/** Record labels embedded per filing run. */
-const LABELS_PER_RUN = 500;
-
 /** Keys per R2 delete and ids per Vectorize delete while a memory is deleted (R2 takes up to 1000). */
 export const WIPE_BATCH = 500;
 /** How long one alarm of a deletion works before the next alarm takes over. */
@@ -385,24 +308,10 @@ const WIPE_STEP_MS = 15_000;
 const WIPE_PHASES = ["raw", "purges", "vectors", "outbox", "control"] as const;
 type WipePhase = (typeof WIPE_PHASES)[number];
 
-function toLoop(r: Row) {
-  return {
-    id: String(r.id),
-    scope: String(r.scope),
-    content: String(r.content),
-    dueAt: r.due_at == null ? null : iso(r.due_at),
-    agent: String(r.agent),
-    provider: String(r.provider),
-    createdAt: iso(r.created_at),
-    closedAt: r.closed_at == null ? null : iso(r.closed_at),
-    outcome: r.outcome == null ? null : String(r.outcome),
-  };
-}
-
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
   atoms: AtomStore;
-  private atomReader: AtomReader;
+  atomReader: AtomReader;
 
   private flags = new FlagCache();
   // The parts of this memory (src/memory/). Each one reads and writes the same storage.
@@ -419,8 +328,13 @@ export class MemoryObject extends DurableObject<Env> {
   readonly extraction = new FactExtraction(this, this.ctx, this.env);
   readonly imports = new Imports(this, this.ctx, this.env);
   readonly blocks = new Blocks(this, this.ctx, this.env);
+  readonly search = new Search(this, this.ctx, this.env);
+  readonly briefing = new Briefing(this, this.ctx, this.env);
   readonly projectWalls = new ProjectWalls(this, this.ctx, this.env);
   readonly ledger = new Ledger(this, this.ctx, this.env);
+  readonly records = new Records(this, this.ctx, this.env);
+  readonly explorer = new Explorer(this, this.ctx, this.env);
+  readonly exports = new Export(this, this.ctx, this.env);
   readonly orders = new Orders(this, this.ctx, this.env);
   readonly loops = new Loops(this, this.ctx, this.env);
 
@@ -520,780 +434,6 @@ export class MemoryObject extends DurableObject<Env> {
     );
     // Every audited write is chained right here, in the same transaction when the caller has one.
     this.writeChain.chainFlush(CHAIN_FLUSH_BATCH);
-  }
-
-  // ----------------------------------------------------------------- reads
-
-  /**
-   * The cache-friendly core for a system prompt: blocks of the given scopes plus
-   * the most trusted recent notes, without text of tools and other people (recall finds that
-   * when it is asked for). Changes only when memory changes, so agents
-   * keep their prompt cache.
-   *
-   * With `project`, what belongs to it comes first, with what was noted since its summary was
-   * written on top. Notes of this agent about another project stay out, and notes that other
-   * projects hold about this one come along.
-   */
-  context(
-    client: Client,
-    requested: string[],
-    budgetTokens = 1500,
-    opts: { track?: Tracked; project?: string } = {},
-  ): { text: string; blocks: Block[]; notes: MemoryItem[]; version: string; notices?: string[]; conversation?: string; corrections?: string[] } {
-    // Walls rule 2. With walls set, a conversation without a handle gets one here.
-    const now = Date.now();
-    let track = opts.track;
-    let minted: string | undefined;
-    let notices: string[] = [];
-    let scopes = requested;
-    if (track) {
-      const walls = this.projectWalls.walls();
-      if (Object.keys(walls).length) {
-        const seen = this.projectWalls.seenWalls(client, track, now);
-        const gate = admitConversation(requested, seen, walls);
-        scopes = gate.scopes;
-        notices = gate.notices;
-        if (!track.conversation) {
-          // Without a handle conversations cannot be told apart: the new handle starts
-          // with what this connector was given within WINDOW_MS.
-          track = { conversation: (minted = mintHandle()) };
-          for (const [wall, r] of seen) this.projectWalls.markRead(this.projectWalls.conversationKey(client, track), wall, r.scope, r.at);
-        }
-      }
-      if (!track.conversation) track = { conversation: (minted = mintHandle()) };
-    }
-    const blocks = this.blocks.listBlocks(client, scopes);
-    // Open loops that are due lead the context and come out of the same budget.
-    const due = loopsEnabled(this.flagEnv()) ? this.loops.dueLoops(scopes, now) : { loops: [], total: 0 };
-    const dueText = dueSection(due.loops, due.total);
-    let used = blocks.reduce((n, b) => n + estimateTokens(b.value) + 8, 0) + (dueText ? estimateTokens(dueText) : 0);
-    const scope = opts.project === undefined ? undefined : `project:${opts.project}`;
-    const named = scope !== undefined && scopes.includes(scope);
-    // For a project every scope is read on its own, so a long profile does not take the project's places.
-    const groups = named ? scopes.map((s) => [s]) : scopes.length ? [scopes] : [];
-    const standingNotes = (from: string[], order: string, limit: number) =>
-      this.sql
-        .exec(
-          `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?1)) AND ${HOLDS} AND ${OWN_WORDS}
-           ORDER BY ${order} LIMIT ${limit}`,
-          JSON.stringify(from), now,
-        )
-        .toArray()
-        .map((r) => this.notes.item(r));
-    const byTrust = "CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END, importance DESC, t_event DESC";
-    let candidates = groups.flatMap((g) => standingNotes(g, byTrust, 200));
-    if (named) {
-      const have = new Set(candidates.map((c) => c.id));
-      candidates.push(...standingNotes([scope], "t_event DESC", LATEST_NOTES).filter((c) => !have.has(c.id)));
-    }
-    // Atoms stand in one order with the notes. What both say in the same words is told once.
-    if (scopes.length && this.writes.atomsOn) {
-      const said = new Set(candidates.flatMap(tellings));
-      const told = new Set(candidates.map((c) => c.id));
-      const twin = (a: MemoryItem) => told.has(this.atoms.noteOf(a.id) ?? "");
-      candidates.push(...groups.flatMap((g) => this.atomReader.standing(g, now, 200)).filter((a) => !tellings(a).some((t) => said.has(t)) && !twin(a)));
-    }
-    const rank = (n: MemoryItem) => TRUST_RANK[n.trust] ?? 0;
-    candidates.sort((a, b) => rank(b) - rank(a) || b.importance - a.importance || b.tEvent.localeCompare(a.tEvent));
-    const own = new Set<MemoryItem>();
-    let about: MemoryItem[] = [];
-    let since: { notes: number; last: number } | null = null;
-    if (named) {
-      const of = this.projectsOf(candidates.filter((c) => c.scope.startsWith("agent:")), opts.project!);
-      candidates = candidates.filter((c) => of.get(c.id) !== "other");
-      for (const c of candidates) if (c.scope === scope || of.get(c.id) === "this") own.add(c);
-      const summary = blocks.find((b) => b.scope === scope && b.label === "summary");
-      if (summary) {
-        const at = Date.parse(summary.updatedAt);
-        const r = this.sql.exec(`SELECT COUNT(*) AS n, MAX(created_at) AS last FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND created_at > ? AND ${OWN_WORDS}`, scope, at).toArray()[0];
-        if (Number(r?.n ?? 0) > 0) since = { notes: Number(r!.n), last: Number(r!.last) };
-      }
-      // What the summary cannot know yet comes first, whoever noted it: that is where the project stands.
-      const written = summary ? Date.parse(summary.updatedAt) : 0;
-      const latest = new Set([...own].filter((n) => Date.parse(n.tEvent) > written).sort((a, b) => b.tEvent.localeCompare(a.tEvent)).slice(0, LATEST_NOTES));
-      candidates = [...latest, ...candidates.filter((n) => own.has(n) && !latest.has(n)), ...candidates.filter((n) => !own.has(n))];
-      about = this.notesAbout(client, opts.project!, scopes, now, summary ? ABOUT_BESIDE_SUMMARY : ABOUT_NOTES);
-    }
-    // Atoms get at most half of the room at first, so many of them do not push the notes out; what is left goes to the best of the rest.
-    // The project's own notes get at most OWN_SHARE of it at first, so the profile keeps a place.
-    const picked = new Set<MemoryItem>();
-    let forAbout = Math.floor((budgetTokens - used) / 3);
-    for (const n of about) {
-      const cost = estimateTokens(n.content) + 10;
-      if (cost > forAbout) continue;
-      used += cost;
-      forAbout -= cost;
-      picked.add(n);
-    }
-    let forAtoms = Math.floor((budgetTokens - used) / 2);
-    let forOwn = Math.floor((budgetTokens - used) * OWN_SHARE);
-    for (const spare of [false, true]) {
-      for (const n of candidates) {
-        const cost = estimateTokens(n.content) + 10;
-        if (picked.has(n) || used + cost > budgetTokens || (!spare && ((n.kind === "atom" && cost > forAtoms) || (own.has(n) && cost > forOwn)))) continue;
-        used += cost;
-        if (n.kind === "atom") forAtoms -= cost;
-        if (own.has(n)) forOwn -= cost;
-        picked.add(n);
-      }
-    }
-    about = about.filter((n) => picked.has(n));
-    const mine = candidates.filter((n) => picked.has(n) && own.has(n));
-    const rest = candidates.filter((n) => picked.has(n) && !own.has(n));
-    const notes = [...about, ...mine, ...rest];
-    const lines: string[] = [];
-    if (dueText) lines.push(dueText);
-    for (const b of blocks) {
-      const newer = since && b.scope === scope && b.label === "summary"
-        ? `\n(${since.notes} ${since.notes === 1 ? "note is" : "notes are"} newer than this summary, the last from ${iso(since.last).slice(0, 10)}. What it calls open or next may be done.)`
-        : "";
-      lines.push(`## ${b.label} (${b.scope}, written ${b.updatedAt.slice(0, 10)})\n${b.value}${newer}`);
-    }
-    const told = (n: MemoryItem) => `- [${n.scope}, ${n.noteKind}, ${n.trust}, ${n.tEvent.slice(0, 10)}] ${n.content}`;
-    if (about.length) lines.push(`## About ${opts.project}, noted in other projects`, ...about.map(told));
-    if (mine.length) lines.push(`## Notes of ${opts.project}`, ...mine.map(told));
-    if (rest.length) lines.push("## Remembered notes", ...rest.map(told));
-    if (notes.length) lines.push("Each note has its date. An order that was given for one task ended with that task.");
-    const text = lines.join("\n\n");
-    // Ledger: corrections first, then this call's notes count as given.
-    const fixes = track && this.ledger.ledgerOn ? this.ledger.takeCorrections(client, scopes, now, track.conversation) : null;
-    if (track && this.ledger.ledgerOn) this.ledger.recordDeliveries(client, notes, now);
-    logReads(this.sql, client, notes, "context", track?.conversation, now);
-    if (track) this.projectWalls.recordReads(client, track, [...notes.map((n) => n.scope), ...blocks.map((b) => b.scope), ...(fixes?.scopes ?? []), ...due.loops.map((l) => l.scope)], now);
-    return {
-      text,
-      blocks,
-      notes,
-      version: fnv1a(text),
-      ...(notices.length ? { notices } : {}),
-      ...(minted ? { conversation: minted } : {}),
-      ...(fixes?.lines.length ? { corrections: fixes.lines } : {}),
-    };
-  }
-
-  /**
-   * Which project notes and atoms in an agent's own scope belong to: "this" one or an "other". Read from
-   * the project and repository of an atom, else from the projects a note names. No entry: nothing says so.
-   */
-  private projectsOf(items: MemoryItem[], project: string): Map<string, "this" | "other"> {
-    const key = entityKey(project);
-    const ids = JSON.stringify(items.map((i) => i.id));
-    const names = new Map<string, string[]>();
-    const add = (id: SqlStorageValue | undefined, name: string) => names.set(String(id), [...(names.get(String(id)) ?? []), entityKey(name)]);
-    if (this.writes.atomsOn) {
-      for (const r of this.sql
-        .exec(
-          `SELECT x.atom_id AS id, x.field, COALESCE(c.text, v.text) AS name FROM atom_values x JOIN vocab v ON v.id = x.vocab_id LEFT JOIN vocab c ON c.id = v.canonical
-           WHERE x.field IN ('project', 'repo') AND x.atom_id IN (SELECT value FROM json_each(?))`,
-          ids,
-        )
-        .toArray()) add(r.id, r.field === "repo" ? String(r.name).split("/").at(-1)! : String(r.name));
-    }
-    for (const r of this.sql
-      .exec("SELECT m.ref AS id, e.key FROM mentions m JOIN entities e ON e.id = m.entity_id WHERE e.type = 'project' AND m.ref IN (SELECT value FROM json_each(?))", ids)
-      .toArray()) add(r.id, String(r.key));
-    return new Map([...names].map(([id, list]) => [id, list.includes(key) ? "this" : "other"] as const));
-  }
-
-  /**
-   * Notes about a project that stand in another project the client may read, e.g. what an app is, noted
-   * in the studio's project. Walled projects are left out. The ones that begin with its name come first.
-   */
-  private notesAbout(client: Client, project: string, scopes: string[], now: number, limit: number): MemoryItem[] {
-    const others = admitNamed(this.scopes(client).filter((s) => s.startsWith("project:") && !scopes.includes(s)), [], this.projectWalls.walls()).scopes;
-    if (!others.length) return [];
-    return this.sql
-      .exec(
-        `SELECT * FROM items WHERE kind = 'note' AND status = 'active' AND scope IN (SELECT value FROM json_each(?1)) AND ${HOLDS} AND ${OWN_WORDS}
-           AND id IN (SELECT m.ref FROM mentions m JOIN entities e ON e.id = m.entity_id WHERE e.key = ?3)
-         ORDER BY instr(lower(content), ?4) = 1 DESC, CASE trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 ELSE 2 END, importance DESC, t_event DESC
-         LIMIT ?5`,
-        JSON.stringify(others), now, entityKey(project), `${project.toLowerCase()} `, limit,
-      )
-      .toArray()
-      .map((r) => this.notes.item(r));
-  }
-
-  /**
-   * The profile and the summary of the named project, when this conversation (or, without a handle, this
-   * connection within WINDOW_MS) was given nothing
-   * within a day (the log is indexed by time only). Many agents recall without ever calling get_context.
-   */
-  private brief(client: Client, scopes: string[], named: string[], track: Tracked, now: number): Block[] {
-    const known = track.conversation
-      ? this.sql.exec("SELECT 1 FROM touches WHERE at > ? AND kind = 'read' AND client_id = ? AND session = ? LIMIT 1", now - DAY_MS, client.id, track.conversation)
-      : this.sql.exec("SELECT 1 FROM touches WHERE at > ? AND kind = 'read' AND client_id = ? LIMIT 1", now - WINDOW_MS, client.id);
-    if (known.toArray().length) return [];
-    const from = scopes.filter((s) => s === "profile" || named.includes(s));
-    return this.blocks.listBlocks(client, from).filter((b) => (b.scope === "profile" ? b.label === "distilled-profile" : b.label === "summary"));
-  }
-
-  async recall(client: Client, input: RecallInput): Promise<RecallResult> {
-    const userId = this.userId(client);
-    const started = Date.now();
-    const walls = this.projectWalls.walls();
-    const gate = admitNamed(input.scopes, input.named, walls);
-    // Walls rule 2: nothing from a second wall for a conversation that was given one.
-    const second = input.track && Object.keys(walls).length ? admitConversation(gate.scopes, this.projectWalls.seenWalls(client, input.track, started), walls) : null;
-    const scopes = second ? second.scopes : gate.scopes;
-    if (scopes.length === 0) {
-      const notices = gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {};
-      return { items: [], text: "", tookMs: 0, sources: {}, ...notices };
-    }
-    // Ledger: told once, for calls from an agent's conversation about the present (not as of a past time).
-    const fixes = input.track && input.asOf === undefined && this.ledger.ledgerOn ? this.ledger.takeCorrections(client, scopes, started, input.track.conversation) : null;
-    if (fixes?.scopes.length && input.track) this.projectWalls.recordReads(client, input.track, fixes.scopes, started);
-    const brief = input.track && input.asOf === undefined ? this.brief(client, scopes, input.named ?? [], input.track, started) : [];
-    if (brief.length) this.projectWalls.recordReads(client, input.track!, brief.map((b) => b.scope), started);
-    const told = {
-      ...(fixes?.lines.length ? { corrections: fixes.lines } : {}),
-      ...(brief.length ? { brief: brief.map((b) => `## ${b.label} (${b.scope}, written ${b.updatedAt.slice(0, 10)})\n${b.value}`).join("\n\n") } : {}),
-    };
-    const notices = { ...(gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {}), ...told };
-    const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
-    const budget = input.budgetTokens ?? 2000;
-    const features = parseFeatures(input.features ?? this.env.RECALL_FEATURES);
-    // One JSON parameter for all scopes: Cloudflare allows 100 parameters per query.
-    const scopeList = JSON.stringify(scopes);
-    // Sub-queries from the calling agent (other wordings, parts of a question) widen the candidate pool.
-    const queries = [input.query, ...(input.queries ?? [])].map((q) => q.trim()).filter(Boolean).slice(0, 5);
-    const terms = queries.map(keywordTerms);
-
-    // Time window: given by the agent, or (feature "time") read from the query. A window from the
-    // query is a hint: when nothing falls inside it, recall runs without it.
-    let window: RecallWindow | undefined;
-    if (input.from !== undefined || input.to !== undefined) {
-      window = { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER, source: "agent" };
-    } else if (features.has("time")) {
-      const parsed = parseTimeWindow(input.query, input.referenceTime ?? input.asOf ?? started);
-      if (parsed) window = { from: parsed.from, to: parsed.to, source: "query", text: parsed.text };
-    }
-
-    const queryVectors = this.models.embed(queries, "search").catch(() => [] as number[][]);
-    const vectorIds = queryVectors.then((vs) =>
-      Promise.all(vs.map((v) => this.vectorSearch(userId, v, scopes).catch(() => [] as string[]))),
-    );
-
-    const asOf = input.asOf;
-    const search = (w: RecallWindow | undefined) => {
-      const cond = recallCondition("items", w, asOf);
-      const fts = queries.map((q) => {
-        const match = ftsQuery(q);
-        return match
-          ? this.sql
-              .exec(
-                `SELECT items.id AS id FROM items_fts JOIN items ON items.rowid = items_fts.rowid
-                 WHERE items_fts MATCH ? AND items.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
-                 ORDER BY bm25(items_fts) LIMIT 50`,
-                match,
-                scopeList,
-                ...cond.args,
-              )
-              .toArray()
-              .map((r) => String(r.id))
-          : [];
-      });
-      // Feature "keys": excerpts found through the facts extracted from them.
-      const keys = features.has("keys")
-        ? queries.map((q) => {
-            const match = ftsQuery(q);
-            return match
-              ? this.sql
-                  .exec(
-                    `SELECT items.id AS id FROM chunk_keys JOIN items ON items.rowid = chunk_keys.rowid
-                     WHERE chunk_keys MATCH ? AND items.kind = 'chunk' AND items.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
-                     ORDER BY bm25(chunk_keys) LIMIT 50`,
-                    match,
-                    scopeList,
-                    ...cond.args,
-                  )
-                  .toArray()
-                  .map((r) => String(r.id))
-              : [];
-          })
-        : [];
-      const recent = this.sql
-        .exec(`SELECT id FROM items WHERE scope IN (SELECT value FROM json_each(?)) AND ${recallCondition("items", w, asOf).sql} ORDER BY t_event DESC LIMIT 10`, scopeList, ...cond.args)
-        .toArray()
-        .map((r) => String(r.id));
-      return { fts: [...fts, ...keys], recent };
-    };
-
-    let { fts: ftsLists, recent: recentIds } = search(window);
-    const vecLists = await vectorIds;
-    const qvecs = await queryVectors;
-    // Inside a window the stored embeddings are scored exactly: the vector index
-    // can neither filter by time nor see writes of the last minute or so.
-    // The same holds for recall as of a past time.
-    const exact = (w: RecallWindow | undefined) => (w || asOf !== undefined ? qvecs.map((v) => this.exactSearch(v, scopes, recallCondition("i", w, asOf))) : []);
-    let windowVecLists: string[][] = exact(window);
-    if (window?.source === "query" && ftsLists.every((l) => l.length === 0) && windowVecLists.every((l) => l.length === 0)) {
-      window = undefined;
-      ({ fts: ftsLists, recent: recentIds } = search(undefined));
-      windowVecLists = exact(undefined);
-    }
-
-    // VECTOR_FILTERS: Vectorize itself filtered to the window's days, which reaches past the
-    // exact search's cap. Needs the `day` metadata index (see README).
-    if (window && this.models.vectorFiltersOn && qvecs.length) {
-      const w = window;
-      windowVecLists.push(...(await Promise.all(qvecs.map((v) => this.vectorSearch(userId, v, scopes, w).catch(() => [] as string[])))));
-    }
-
-    // Step "records": when the query asks for a kind of thing, every note filed under it,
-    // not only the most similar ones (src/records.ts).
-    const recordGroups = features.has("records") && this.models.recordsOn ? this.recordGroups(this.kindsOnly(client, this.labelsFor(input.query, qvecs)), scopes, window, asOf) : [];
-    // In the fusion the rows rank by how close they are to the query, not by date.
-    const recordVecs = this.storedVectors(recordGroups.flatMap((g) => g.rows.map((r) => r.id)));
-    const closeness = (id: string) => {
-      const v = recordVecs.get(id);
-      return v && qvecs.length ? Math.max(...qvecs.map((q) => cosine(q, v))) : 0;
-    };
-    const recordIds = recordGroups.flatMap((g) => g.rows.map((r) => r.id)).sort((a, b) => closeness(b) - closeness(a));
-
-    // Superseded or merged memories are replaced by their current version, unless
-    // recall runs as of a past time: then the version that was true back then counts.
-    const current = (ids: string[]) => (asOf !== undefined ? ids : ids.map((id) => this.notes.currentVersion(id)));
-    // Atoms join with places of their own, so they push no note and no excerpt out of the candidates.
-    const atomFilter: AtomFilter | null = features.has("atoms") && this.writes.atomsOn ? { scopes, asOf, ...(window ? { window } : {}) } : null;
-    const atomRanks = atomFilter ? [...rrf(this.atomReader.search(queries, qvecs, this.models.embeddingModel, atomFilter)).entries()].sort((a, b) => b[1] - a[1]).slice(0, ATOM_CANDIDATES) : [];
-    const fused = rrf([...vecLists.map(current), ...windowVecLists.map(current), ...ftsLists.map(current), recentIds.slice(0, 5), ...(recordIds.length ? [recordIds.slice(0, 50)] : [])]);
-    const ranked = [...fused.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24);
-    const vectorCount = vecLists.reduce((n, l) => n + l.length, 0) + windowVecLists.reduce((n, l) => n + l.length, 0);
-    const ftsCount = ftsLists.reduce((n, l) => n + l.length, 0);
-    const sources = { vector: vectorCount, fts: ftsCount, recent: recentIds.length, ...(atomRanks.length ? { atoms: atomRanks.length } : {}), ...(recordGroups.length ? { records: recordIds.length } : {}) };
-    const asOfOut = asOf !== undefined ? { asOf: iso(asOf) } : {};
-    const windowOut = window && { from: iso(window.from), to: window.to >= Number.MAX_SAFE_INTEGER ? null : iso(window.to), source: window.source, ...(window.text ? { text: window.text } : {}) };
-    if (ranked.length === 0 && atomRanks.length === 0) {
-      return { items: [], text: "", tookMs: Date.now() - started, sources, ...(features.has("abstain") ? { abstained: true } : {}), ...(windowOut ? { window: windowOut } : {}), ...asOfOut, ...notices };
-    }
-
-    const cond = recallCondition("items", window, asOf);
-    const rows = new Map(
-      this.sql
-        .exec(
-          `SELECT * FROM items WHERE id IN (SELECT value FROM json_each(?)) AND +scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}`,
-          JSON.stringify(ranked.map(([id]) => id)),
-          scopeList,
-          ...cond.args,
-        )
-        .toArray()
-        .map((r) => [String(r.id), this.notes.item(r)] as const),
-    );
-    const vecs = this.storedVectors([...rows.keys()]);
-    let candidates = ranked.flatMap(([id, s]) => {
-      const item = rows.get(id);
-      if (!item) return [];
-      const vec = vecs.get(id) ?? null;
-      const similarity = vec && qvecs.length ? Math.max(...qvecs.map((q) => cosine(q, vec))) : null;
-      const coverage = Math.max(...terms.map((t) => keywordCoverage(t, item.content)));
-      return [{ ...item, score: s, similarity, coverage, vec: vec as ArrayLike<number> | null }];
-    });
-    if (atomFilter) {
-      // A note that was split into atoms gives its place to them.
-      const splits = this.atomReader.splits(candidates.filter((c) => c.kind === "note").map((c) => c.id), atomFilter);
-      const scores = new Map(atomRanks);
-      for (const c of candidates) for (const id of splits.get(c.id) ?? []) scores.set(id, Math.max(scores.get(id) ?? 0, c.score));
-      const atoms = this.atomReader.items([...scores.keys()], atomFilter, started, queries.join("\n"));
-      const atomVecs = this.atomReader.vectors([...atoms.keys()], this.models.embeddingModel);
-      const added = [...atoms.values()].map((item) => {
-        const vec = atomVecs.get(item.id) ?? null;
-        return {
-          ...item, score: scores.get(item.id)!, similarity: vec && qvecs.length ? Math.max(...qvecs.map((q) => cosine(q, vec))) : null,
-          coverage: Math.max(...terms.map((t) => keywordCoverage(t, item.content))), vec: vec as ArrayLike<number> | null,
-        };
-      });
-      // The same words as a note and as an atom are told once, by the one that is trusted more.
-      const rank = (i: MemoryItem) => TRUST_RANK[i.trust] ?? 0;
-      const byWords = new Map(added.flatMap((a) => tellings(a).map((t) => [t, a] as const)));
-      const twinOf = (n: MemoryItem) => tellings(n).map((t) => byWords.get(t)).find((a) => a && rank(a) >= rank(n));
-      const notes = candidates.filter((c) => c.kind !== "note" || (!splits.has(c.id) && !twinOf(c)));
-      const kept = new Set(notes.filter((c) => c.kind === "note").flatMap(tellings));
-      candidates = [...notes, ...added.filter((a) => !tellings(a).some((t) => kept.has(t)))];
-    }
-
-    // Rows under a label the query asks for are an answer, also when the window holds no excerpt:
-    // labels need real similarity (src/records.ts pickLabels), so this does not open on broad tags.
-    if (features.has("abstain") && recordIds.length === 0 && shouldAbstain(candidates)) {
-      this.audit(client, "recall", { scopes, results: 0, abstained: true });
-      return { items: [], text: "", tookMs: Date.now() - started, sources, abstained: true, ...(windowOut ? { window: windowOut } : {}), ...asOfOut, ...notices };
-    }
-
-    const maxRrf = Math.max(...candidates.map((c) => c.score ?? 0), 1e-9);
-    if (input.rerank !== false && candidates.length > 1 && !this.models.modelsOff) {
-      try {
-        const res = await this.models.callAi<{ response?: { id: number; score: number }[] }>(
-          "search",
-          this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL,
-          { query: input.query, contexts: candidates.map((c) => ({ text: c.content.slice(0, 2000) })) },
-        );
-        // bge-reranker scores are tiny and skewed, so normalise against the best hit.
-        const rerank = new Map((res.response ?? []).map((r) => [r.id, r.score]));
-        const maxRerank = Math.max(...rerank.values(), 1e-9);
-        candidates = candidates.map((c, i) => ({
-          ...c,
-          score:
-            0.6 * ((rerank.get(i) ?? 0) / maxRerank) +
-            0.3 * ((c.score ?? 0) / maxRrf) +
-            0.1 * c.importance +
-            standing(c, started),
-        }));
-      } catch {
-        // reranker unavailable: keep fused order
-      }
-    }
-    candidates.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-    if (features.has("diversity")) candidates = diversify(candidates);
-
-    // Records take up to RECORD_BUDGET_SHARE of the budget and half of the limit: the rows closest
-    // to the query, shown oldest first. Items keep their own place, so a note can show in both.
-    const near = new Set(recordIds.slice(0, Math.min(MAX_RECORD_ROWS, Math.floor(limit / 2))));
-    const records: RecordGroup[] = [];
-    let recordTokens = 0;
-    let recordRows = 0;
-    for (const g of recordGroups) {
-      const rows: RecordRow[] = [];
-      for (const r of g.rows) {
-        const cost = estimateTokens(r.content) + 14;
-        if (!near.has(r.id)) continue;
-        if (recordTokens + cost > budget * RECORD_BUDGET_SHARE) break;
-        recordTokens += cost + (rows.length ? 0 : 16);
-        recordRows++;
-        rows.push(r);
-      }
-      if (rows.length) records.push({ ...g, rows });
-    }
-    const itemBudget = Math.max(budget - recordTokens, 0);
-    const itemLimit = limit - recordRows;
-
-    // Feature "turns": the turns of the best conversations compete for the budget.
-    // Without the reranker, or when it fails, recall hands out the excerpts as before.
-    const cards =
-      features.has("turns") && input.cards !== false && input.rerank !== false
-        ? await this.turnCards(input.query, candidates, terms, scopes, window, asOf, itemBudget, itemLimit).catch((err) => {
-            if (!(err instanceof AiLimit)) console.error("turn cards failed, recall hands out plain excerpts", String(err));
-            return null;
-          })
-        : null;
-    const items: MemoryItem[] = cards?.items ?? [];
-    let used = cards?.used ?? 0;
-    if (!cards) {
-      for (const c of candidates) {
-        if (items.length >= itemLimit) break;
-        const cost = estimateTokens(c.content) + 12;
-        if (used + cost > itemBudget && items.length > 0) continue;
-        used += cost;
-        const { similarity, coverage, vec: _vec, ...item } = c;
-        items.push({ ...item, score: Number((c.score ?? 0).toFixed(4)), confidence: confidence(similarity, coverage) });
-      }
-    }
-
-    if (features.has("evidence")) {
-      const shown = new Set(items.map((i) => i.id));
-      for (const item of items) {
-        const note = item.kind === "note" ? item.id : item.kind === "atom" ? this.atoms.noteOf(item.id) : null;
-        if (note === null) continue;
-        const ev = this.bestEvidence(note, vecs.get(note) ?? null, qvecs, shown, scopes);
-        if (!ev) continue;
-        const cost = estimateTokens(ev.content) + 8;
-        if (used + cost > itemBudget) continue;
-        used += cost;
-        shown.add(ev.id);
-        item.evidence = ev;
-      }
-    }
-    // Best first. Every line says when it was, so a later update can be told from what it changes.
-    if (cards) items.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-
-    const now = Date.now();
-    const recordShown = records.flatMap((g) => g.rows);
-    if (items.length || recordShown.length) {
-      this.sql.exec(
-        "UPDATE items SET access_count = access_count + 1, last_accessed = ? WHERE id IN (SELECT value FROM json_each(?))",
-        now,
-        // A note whose atom was handed out was used as well: else it would fade while its atom is read.
-        JSON.stringify([...items.map((i) => (i.kind === "atom" ? (this.atoms.noteOf(i.id) ?? i.id) : i.id)), ...recordShown.map((r) => r.id)]),
-      );
-      if (atomFilter) this.atomReader.used(items.filter((i) => i.kind === "atom").map((i) => i.id), now);
-      logReads(this.sql, client, items, "recall", input.track?.conversation, now);
-    }
-    this.audit(client, "recall", { scopes, results: items.length });
-    if (input.track) {
-      const given = [...items.map((i) => i.scope), ...recordShown.map((r) => r.scope)];
-      for (const i of items) {
-        const source = i.evidence ? this.notes.scopeOf(i.evidence.id) : null;
-        if (source) given.push(source);
-      }
-      this.projectWalls.recordReads(client, input.track, given, now);
-    }
-    if (input.track && asOf === undefined && this.ledger.ledgerOn) {
-      const given: { id: string; scope: string }[] = [...items, ...recordShown];
-      for (const i of items) {
-        const source = i.evidence ? this.notes.scopeOf(i.evidence.id) : null;
-        if (source) given.push({ ...i, id: i.evidence!.id, scope: source });
-      }
-      this.ledger.recordDeliveries(client, given, now);
-    }
-
-    const lines = items
-      .map((i) => {
-        const head = `- [${i.scope} · ${i.kind === "chunk" ? "episode" : i.noteKind} · ${i.agent}/${i.provider} · ${i.tEvent.slice(0, 10)}${i.trust === "tool" ? " · tool" : ""}] ${quoted(i.content, i.trust)}`;
-        return i.evidence ? `${head}\n  source (${i.evidence.tEvent.slice(0, 10)}): ${i.evidence.content}` : head;
-      })
-      .join("\n");
-    const text = records.length ? [recordsSection(records), lines].filter(Boolean).join("\n\n") : lines;
-    return {
-      items,
-      text,
-      ...(records.length ? { records } : {}),
-      tookMs: now - started,
-      sources,
-      ...(features.has("abstain") ? { abstained: false } : {}),
-      ...(windowOut ? { window: windowOut } : {}),
-      ...asOfOut,
-      ...notices,
-    };
-  }
-
-  /**
-   * Turn cards (recall step "turns"). The conversations of the best candidates
-   * (CARD_EPISODES: the conversation of an excerpt, and the conversations a note
-   * was extracted from) are rebuilt from their stored excerpts and split into
-   * turns; turns and the notes among the candidates are scored in one reranker
-   * call (0.7 reranker, 0.3 keyword coverage) and the best fill the budget,
-   * without a cap per conversation. `limit` caps conversations and notes together. Each conversation becomes one card with its picked turns in order;
-   * a card carries the id and date of the conversation's best excerpt. Returns
-   * null when there is nothing to build cards from, so recall falls back to
-   * plain excerpts.
-   */
-  private async turnCards(
-    query: string,
-    candidates: (MemoryItem & { similarity: number | null; coverage: number })[],
-    terms: string[][],
-    scopes: string[],
-    window: RecallWindow | undefined,
-    asOf: number | undefined,
-    budget: number,
-    limit: number,
-  ): Promise<{ items: MemoryItem[]; used: number } | null> {
-    // Conversations in the order of the candidates. A note brings the conversations it was
-    // extracted from: when the best hits are notes, their turns still compete.
-    const lead = new Map<string, (typeof candidates)[number]>();
-    const wanted: string[] = [];
-    // Atoms come last here: their conversations only take places that are left. One that took the place
-    // of its note keeps it.
-    const later = (x: MemoryItem) => x.kind === "atom" && this.atoms.noteOf(x.id) === null;
-    for (const c of [...candidates.filter((x) => !later(x)), ...candidates.filter(later)]) {
-      if (c.kind === "chunk") {
-        if (!c.episodeId || lead.has(c.episodeId)) continue;
-        lead.set(c.episodeId, c);
-        if (!wanted.includes(c.episodeId)) wanted.push(c.episodeId);
-        continue;
-      }
-      if (c.kind === "atom") {
-        for (const ep of this.atomReader.conversations(c.id, NOTE_SOURCE_EPISODES)) if (!wanted.includes(ep)) wanted.push(ep);
-        continue;
-      }
-      for (const r of this.sql.exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' ORDER BY created_at LIMIT ?", c.id, NOTE_SOURCE_EPISODES).toArray()) {
-        if (!wanted.includes(String(r.dst))) wanted.push(String(r.dst));
-      }
-    }
-    if (wanted.length === 0) return null;
-    const scopeList = JSON.stringify(scopes);
-    // The whole conversation is rebuilt, also from excerpts that left recall on their own
-    // (archived): a card with holes would join turns that never stood next to each other.
-    // The time rules of recallCondition still hold.
-    const when: string[] = [];
-    const whenArgs: number[] = [];
-    if (asOf !== undefined) {
-      when.push("t_event <= ?");
-      whenArgs.push(asOf);
-    }
-    if (window) {
-      when.push("t_event >= ? AND t_event < ?");
-      whenArgs.push(window.from, window.to);
-    }
-    const stored = `FROM items WHERE kind = 'chunk' AND +scope IN (SELECT value FROM json_each(?))${when.map((w) => ` AND ${w}`).join("")} AND episode_id IN (SELECT value FROM json_each(?))`;
-    const found = new Set(
-      this.sql
-        .exec(`SELECT DISTINCT episode_id ${stored}`, scopeList, ...whenArgs, JSON.stringify(wanted))
-        .toArray()
-        .map((r) => String(r.episode_id)),
-    );
-    const episodes = wanted.filter((ep) => found.has(ep)).slice(0, CARD_EPISODES);
-    if (episodes.length === 0) return null;
-    const excerpts = new Map<string, string[]>();
-    for (const r of this.sql.exec(`SELECT * ${stored} ORDER BY rowid`, scopeList, ...whenArgs, JSON.stringify(episodes)).toArray()) {
-      const key = String(r.episode_id);
-      excerpts.set(key, [...(excerpts.get(key) ?? []), String(r.content)]);
-      // A conversation that came in through a note is carried by its first excerpt.
-      if (!lead.has(key)) lead.set(key, { ...this.notes.item(r), similarity: null, coverage: 0 });
-    }
-
-    // Notes keep their place; the conversations share the rest of the reranker call,
-    // so one very long conversation cannot crowd out the others or the notes.
-    const notes = new Map(candidates.filter((c) => c.kind !== "chunk").map((c) => [c.id, c] as const));
-    const noteUnits: CardUnit[] = [...notes.values()].slice(0, MAX_CARD_UNITS).map((n) => ({ key: n.id, order: 0, text: n.content, rank: n.content }));
-    const groups = episodes.map((ep) => {
-      const parts = excerpts.get(ep) ?? [];
-      const turns = splitTurns(joinExcerpts(parts));
-      // Text without turns (an episode saved as plain text): its excerpts are the units.
-      return turns.length ? turnUnits(ep, turns, terms) : parts.map((p, i) => ({ key: ep, order: i, text: p, rank: p }));
-    });
-    const units = [
-      ...shareUnits(groups, MAX_CARD_UNITS - noteUnits.length, (u, i) => unitPriority(u, lead.get(episodes[i]!)!.content, terms)),
-      ...noteUnits,
-    ];
-    if (units.length === 0 || this.models.modelsOff) return null;
-
-    const res = await this.models.callAi<{ response?: { id: number; score: number }[] }>("search", this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
-      query,
-      contexts: units.map((u) => ({ text: u.rank.slice(0, 2000) })),
-    });
-    const rerank = new Map((res.response ?? []).map((r) => [r.id, r.score]));
-    const maxRerank = Math.max(...rerank.values(), 1e-9);
-    const scored = units.map((u, i) => ({
-      ...u,
-      score: unitScore(rerank.get(i) ?? 0, maxRerank, terms, u.text) + (notes.has(u.key) ? standing(notes.get(u.key)!, Date.now()) : 0),
-    }));
-    const picked = fillCards(scored, budget, limit);
-
-    const byKey = new Map<string, typeof picked>();
-    for (const u of picked) byKey.set(u.key, [...(byKey.get(u.key) ?? []), u]);
-    const items: MemoryItem[] = [];
-    let used = 0;
-    for (const [key, list] of byKey) {
-      const best = list[0]!.score;
-      const note = notes.get(key);
-      if (note) {
-        const { similarity, coverage, vec: _vec, ...item } = note as typeof note & { vec?: unknown };
-        used += cardCost(note.content, true);
-        items.push({ ...item, score: Number(best.toFixed(4)), confidence: confidence(similarity, coverage) });
-        continue;
-      }
-      const base = lead.get(key)!;
-      const parts = cardLines(list);
-      used += parts.reduce((n, p, i) => n + cardCost(p, i === 0), 0);
-      const { similarity, coverage: _coverage, vec: _vec, ...item } = base as typeof base & { vec?: unknown };
-      const cover = Math.max(...terms.map((t) => keywordCoverage(t, parts.join("\n"))));
-      items.push({ ...item, content: parts.join("\n"), parts, score: Number(best.toFixed(4)), confidence: confidence(similarity, cover) });
-    }
-    return { items, used };
-  }
-
-  private async vectorSearch(userId: string, vector: number[], scopes: string[], window?: { from: number; to: number }): Promise<string[]> {
-    // Days the window touches; recall checks the exact times on the rows afterwards.
-    const day = window && { $gte: Math.floor(window.from / DAY_MS), $lte: Math.floor(Math.max(window.from, window.to - 1) / DAY_MS) };
-    const found = await Promise.all(
-      scopeGroups(scopes).map((group) => {
-        const filter: VectorizeVectorMetadataFilter = { scope: group.length === 1 ? group[0]! : { $in: group }, ...(day ? { day } : {}) };
-        return this.env.VECTORS.query(vector, { topK: 50, namespace: userId, filter });
-      }),
-    );
-    const matches = found.flatMap((r) => r.matches);
-    if (found.length > 1) matches.sort((a, b) => b.score - a.score);
-    return matches.slice(0, 50).map((m) => m.id);
-  }
-
-  /** Top 50 by exact cosine over the stored embeddings of the items that pass `cond` (on alias i). */
-  private exactSearch(vector: number[], scopes: string[], cond: { sql: string; args: number[] }): string[] {
-    const rows = this.sql
-      .exec(
-        `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
-         ORDER BY i.t_event DESC LIMIT ?`,
-        this.models.embeddingModel,
-        JSON.stringify(scopes),
-        ...cond.args,
-        MAX_CANDIDATES,
-      )
-      .toArray()
-      .map((r) => ({ id: String(r.id), vec: decodeVector(r.vec as ArrayBuffer) }));
-    return nearest(vector, rows, 50, SIMILARITY_FLOOR).map((n) => n.item.id);
-  }
-
-  /** Stored embeddings of the given items (current embedding model only). */
-  private storedVectors(ids: string[]): Map<string, Float32Array> {
-    if (ids.length === 0) return new Map();
-    return new Map(
-      this.sql
-        .exec("SELECT item_id, vec FROM embeddings WHERE model = ? AND item_id IN (SELECT value FROM json_each(?))", this.models.embeddingModel, JSON.stringify(ids))
-        .toArray()
-        .map((r) => [String(r.item_id), decodeVector(r.vec as ArrayBuffer)] as const),
-    );
-  }
-
-  /**
-   * The excerpt a note was extracted from that best supports it: among the chunks
-   * of its source episodes, the one closest to the note and the query. Falls back
-   * to keyword overlap with the note when embeddings are missing.
-   */
-  /**
-   * The excerpt a note was extracted from. It lives in the conversation's scope, which
-   * can differ from the note's (a profile fact said in a project conversation), so only
-   * excerpts from scopes this recall may read are considered.
-   */
-  private bestEvidence(noteId: string, noteVec: Float32Array | null, qvecs: number[][], skip: Set<string>, scopes: string[]): RecallEvidence | null {
-    if (scopes.length === 0) return null;
-    const rows = this.sql
-      .exec(
-        `SELECT c.id, c.content, c.episode_id, c.t_event, e.vec FROM links l
-         JOIN items c ON c.episode_id = l.dst AND c.kind = 'chunk'
-         LEFT JOIN embeddings e ON e.item_id = c.id AND e.model = ?
-         WHERE l.src = ? AND l.kind = 'derived_from' AND +c.scope IN (SELECT value FROM json_each(?)) LIMIT 200`,
-        this.models.embeddingModel,
-        noteId,
-        JSON.stringify(scopes),
-      )
-      .toArray()
-      .filter((r) => !skip.has(String(r.id)));
-    if (rows.length === 0) return null;
-    const note = this.sql.exec("SELECT content FROM items WHERE id = ?", noteId).toArray()[0];
-    const noteTerms = keywordTerms(String(note?.content ?? ""));
-    let best: (typeof rows)[number] | null = null;
-    let bestScore = -Infinity;
-    for (const r of rows) {
-      const vec = r.vec ? decodeVector(r.vec as ArrayBuffer) : null;
-      const score =
-        vec && noteVec
-          ? cosine(noteVec, vec) + (qvecs.length ? Math.max(...qvecs.map((q) => cosine(q, vec))) : 0)
-          : keywordCoverage(noteTerms, String(r.content));
-      if (score > bestScore) {
-        bestScore = score;
-        best = r;
-      }
-    }
-    if (!best) return null;
-    return { id: String(best.id), episodeId: String(best.episode_id), content: String(best.content), tEvent: iso(best.t_event) };
-  }
-
-  listEpisodes(client: Client, scopes: string[], cursor?: number, limit = 50) {
-    this.userId(client);
-    const rows = this.sql
-      .exec(
-        `SELECT id, scope, session_id, agent, provider, model, t_event, chars, preview FROM episodes
-         WHERE scope IN (SELECT value FROM json_each(?)) AND t_event < ? ORDER BY t_event DESC LIMIT ?`,
-        JSON.stringify(scopes),
-        cursor ?? Number.MAX_SAFE_INTEGER,
-        Math.min(limit, 200),
-      )
-      .toArray();
-    return {
-      episodes: rows.map((r) => ({
-        id: String(r.id), scope: String(r.scope), sessionId: r.session_id as string | null, agent: String(r.agent),
-        provider: String(r.provider), model: r.model as string | null, tEvent: iso(r.t_event), chars: Number(r.chars), preview: String(r.preview),
-      })),
-      nextCursor: rows.length ? Number(rows[rows.length - 1]!.t_event) : null,
-    };
-  }
-
-  async getEpisode(client: Client, id: string) {
-    this.userId(client);
-    const row = this.sql.exec("SELECT r2_key, scope FROM episodes WHERE id = ?", id).toArray()[0];
-    if (!row || !can(client, "read", String(row.scope))) return null;
-    const obj = await this.env.EPISODES.get(String(row.r2_key));
-    // The raw copy keeps the scope it was saved in; a conversation can leave its project (moveToProfile).
-    return obj ? { ...((await obj.json()) as Record<string, unknown>), scope: String(row.scope) } : null;
   }
 
   // ---------------------------------------------------------------- move
@@ -1722,7 +862,7 @@ export class MemoryObject extends DurableObject<Env> {
     const equals = new Set(also);
     const goes = gone.flatMap((t) => show(t, asked.has(t.id) ? "selected" : equals.has(t.id) ? "same_words" : "goes_along"));
     const listed = new Set([...gone.map((t) => t.id), ...stays.map((s) => s.target.id), ...targets.map((t) => t.id)]);
-    const { near, byMeaning } = await this.similarTo(select, listed);
+    const { near, byMeaning } = await this.search.similarTo(select, listed);
     const left = leftovers(this.sql);
     this.audit(client, "forget.preview", { goes: goes.length });
     return {
@@ -1903,28 +1043,6 @@ export class MemoryObject extends DurableObject<Env> {
     }
     this.dropJournalOf(id);
     return this.sql.exec("DELETE FROM loops WHERE id = ? RETURNING id", id).toArray().length > 0;
-  }
-
-  /** What may be meant too: close by meaning, or with a longer form of the word. Only offered. */
-  private async similarTo(select: Selection, listed: Set<string>): Promise<{ near: { target: Target; why: Why }[]; byMeaning: boolean }> {
-    const words = select.text ?? select.name;
-    if (words === undefined) return { near: [], byMeaning: true };
-    const out = new Map<string, Why>();
-    for (const id of longerWords(this.sql, words)) if (!listed.has(id)) out.set(id, "longer_word");
-    let near: string[] | null = null;
-    try {
-      const [vector] = await this.models.embed([words], "search");
-      const scopes = select.scope === undefined ? this.sql.exec("SELECT DISTINCT scope FROM items").toArray().map((r) => String(r.scope)) : [select.scope];
-      near = vector ? await this.vectorSearch(this.meta("user_id")!, vector, scopes) : null;
-    } catch {
-      // Without a model the dry run still stands, and says that this part is missing.
-    }
-    for (const r of this.sql.exec("SELECT x.value AS id, i.kind, i.episode_id FROM json_each(?) x JOIN items i ON i.id = x.value ORDER BY x.key", JSON.stringify(near ?? [])).toArray()) {
-      const id = String(r.kind === "chunk" ? r.episode_id : r.id);
-      if (!listed.has(id) && !out.has(id)) out.set(id, "similar");
-    }
-    const kind = (id: string) => (this.sql.exec("SELECT 1 FROM episodes WHERE id = ?", id).toArray().length ? "conversation" : "note");
-    return { near: [...out].slice(0, SIMILAR_SHOWN).map(([id, why]) => ({ target: { kind: kind(id), id }, why })), byMeaning: near !== null };
   }
 
   /** Merged notes that have no conversation of their own any more (src/forget.ts). Ids only; changes nothing. */
@@ -2111,542 +1229,6 @@ export class MemoryObject extends DurableObject<Env> {
     }
   }
 
-  /** Everything the person owns, page by page, for export. */
-  exportPage(client: Client, after = "", limit = 500) {
-    this.userId(client);
-    const items = this.sql
-      .exec("SELECT * FROM items WHERE id > ? ORDER BY id LIMIT ?", after, Math.min(limit, 1000))
-      .toArray()
-      .map((r) => this.notes.item(r));
-    const next = items.length ? items[items.length - 1]!.id : null;
-    const blocks = after === "" ? this.sql.exec("SELECT * FROM blocks").toArray().map(toBlock) : [];
-    const versions = after === "" ? this.sql.exec("SELECT * FROM block_versions ORDER BY scope, label, version DESC").toArray().map(toBlockVersion) : [];
-    const loops = after === "" ? this.sql.exec("SELECT * FROM loops ORDER BY created_at").toArray().map(toLoop) : [];
-    // Only what this client may read, e.g. another agent's private scope stays out.
-    const readableLoops = loops.filter((l) => can(client, "read", l.scope));
-    // Walls and standing orders come with the first page. Raw conversations and the audit log are
-    // sections of their own (exportSection), since they grow without bound.
-    const walls = after === "" ? Object.entries(this.projectWalls.walls()).map(([name, scopes]) => ({ name, scopes: scopes.filter((s) => can(client, "read", s)) })).filter((w) => w.scopes.length) : [];
-    const orders = after === "" ? this.sql.exec("SELECT * FROM orders ORDER BY created_at").toArray().map(toOrder).filter((o) => can(client, "read", o.scope)) : [];
-    if (after === "") this.audit(client, "export", { section: "memory" });
-    return {
-      items: items.filter((i) => can(client, "read", i.scope)),
-      blocks: blocks.filter((b) => can(client, "read", b.scope)),
-      blockVersions: versions.filter((v) => can(client, "read", v.scope)),
-      ...(readableLoops.length ? { loops: readableLoops } : {}),
-      ...(walls.length ? { walls } : {}),
-      ...(orders.length ? { orders } : {}),
-      next,
-    };
-  }
-
-  /**
-   * The parts of an export that exportPage leaves out, page by page: `conversations` are the raw
-   * conversations as they were saved, `audit` is this memory's own log, `links` the typed edges
-   * between notes and conversations, `dreams` the dream journal, `ledger` which connector was
-   * given which memory and `atoms` the claims with typed fields (docs/atoms.md). `after` is the `next` of the page before.
-   */
-  async exportSection(client: Client, section: ExportSection, after = "", limit?: number) {
-    this.userId(client);
-    const size = (fallback: number, max: number) => Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit!) : fallback, 1), max);
-    if (after === "") this.audit(client, "export", { section });
-    if (section === "chain") {
-      // Hashes, refs and times only: what an offline check of the chain needs, and no memory text.
-      const rows = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(1000, CHAIN_PAGE)).toArray();
-      return {
-        chain: rows.map(chainEntry),
-        ...(after === "" ? { seals: this.writeChain.chainSeals() } : {}),
-        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
-      };
-    }
-    if (section === "atoms") {
-      const page = this.atoms.page(Number(after) || 0, size(500, 2000), (s) => can(client, "read", s));
-      return { atoms: page.atoms, ...(after === "" ? { registries: this.atoms.registries() } : {}), next: page.next };
-    }
-    if (section === "links") {
-      // A link leaves only when the client may read both ends; an end that no longer exists counts as unreadable.
-      const rows = this.sql
-        .exec(
-          `SELECT l.rowid AS rid, l.src, l.dst, l.kind, l.weight, l.created_at,
-                  COALESCE(si.scope, se.scope) AS src_scope, COALESCE(di.scope, de.scope) AS dst_scope
-           FROM links l
-           LEFT JOIN items si ON si.id = l.src LEFT JOIN episodes se ON se.id = l.src
-           LEFT JOIN items di ON di.id = l.dst LEFT JOIN episodes de ON de.id = l.dst
-           WHERE l.rowid > ? ORDER BY l.rowid LIMIT ?`,
-          Number(after) || 0,
-          size(1000, 5000),
-        )
-        .toArray();
-      return {
-        links: rows
-          .filter((r) => r.src_scope != null && r.dst_scope != null && can(client, "read", String(r.src_scope)) && can(client, "read", String(r.dst_scope)))
-          .map((r) => ({ src: String(r.src), dst: String(r.dst), kind: String(r.kind), weight: Number(r.weight), at: iso(r.created_at) })),
-        next: rows.length ? String(rows[rows.length - 1]!.rid) : null,
-      };
-    }
-    if (section === "dreams") {
-      const rows = this.sql.exec("SELECT * FROM dream_changes WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
-      return {
-        dreams: rows
-          .filter((r) => can(client, "read", String(r.scope)) && this.reasonReadable(client, r))
-          // What the person set aside on their checklist is for them alone, not for their agents.
-          .filter((r) => r.action !== CHECKLIST || client.id.startsWith("web:"))
-          .map((r) => ({
-            seq: Number(r.seq), at: iso(r.at), run: r.run == null ? null : Number(r.run), action: String(r.action) as DreamAction,
-            state: String(r.state), note: String(r.note), other: r.other == null ? null : String(r.other), scope: String(r.scope),
-            reason: r.reason == null ? null : String(r.reason), model: r.model == null ? null : String(r.model),
-            detail: JSON.parse(String(r.detail)) as unknown, refs: JSON.parse(String(r.refs)) as string[],
-            undoneAt: r.undone_at == null ? null : iso(r.undone_at),
-          })),
-        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
-      };
-    }
-    if (section === "ledger") {
-      // deliveries has no rowid: the cursor is the last row's key, as JSON [item, client].
-      let key: [string, string] = ["", ""];
-      try {
-        const k = JSON.parse(after) as unknown;
-        if (Array.isArray(k) && k.length === 2) key = [String(k[0]), String(k[1])];
-      } catch {
-        // "" or a broken cursor starts at the beginning.
-      }
-      const rows = this.sql
-        .exec("SELECT * FROM deliveries WHERE (item_id, client_id) > (?, ?) ORDER BY item_id, client_id LIMIT ?", key[0], key[1], size(1000, 5000))
-        .toArray();
-      const last = rows[rows.length - 1];
-      return {
-        ledger: rows
-          .filter((r) => can(client, "read", String(r.scope)))
-          .map((r) => ({
-            item: String(r.item_id), client: String(r.client_id), agent: String(r.agent), provider: String(r.provider), scope: String(r.scope),
-            firstAt: iso(r.first_at), lastAt: iso(r.last_at), times: Number(r.times), correctedAt: r.corrected_at == null ? null : iso(r.corrected_at),
-          })),
-        next: last ? JSON.stringify([String(last.item_id), String(last.client_id)]) : null,
-      };
-    }
-    if (section === "audit") {
-      const rows = this.sql.exec("SELECT seq, at, client_id, action, detail FROM audit WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
-      return {
-        audit: rows.map((r) => ({ seq: Number(r.seq), at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null })),
-        next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
-      };
-    }
-    const rows = this.sql.exec("SELECT * FROM episodes WHERE id > ? ORDER BY id LIMIT ?", after, size(20, 50)).toArray();
-    const conversations = [];
-    // Raw copies load whole and cross RPC (32 MiB cap): a page also ends once it holds about
-    // EXPORT_PAGE_CHARS characters of conversation, but always carries at least one.
-    let chars = 0;
-    let last: string | null = null;
-    for (const r of rows) {
-      if (conversations.length && chars + Number(r.chars) > EXPORT_PAGE_CHARS) break;
-      last = String(r.id);
-      if (!can(client, "read", String(r.scope))) continue;
-      chars += Number(r.chars);
-      const obj = await this.env.EPISODES.get(String(r.r2_key));
-      conversations.push({
-        id: String(r.id),
-        scope: String(r.scope),
-        sessionId: r.session_id === null ? null : String(r.session_id),
-        client: String(r.client_id),
-        agent: String(r.agent),
-        provider: String(r.provider),
-        model: r.model === null ? null : String(r.model),
-        at: iso(r.t_event),
-        createdAt: iso(r.created_at),
-        chars: Number(r.chars),
-        // null when the raw copy is gone from storage; the row and its excerpts are still exported.
-        raw: obj ? await obj.json() : null,
-      });
-    }
-    return { conversations, next: last };
-  }
-
-  stats(client: Client) {
-    this.userId(client);
-    const one = (q: string) => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
-    return {
-      episodes: one("SELECT COUNT(*) AS n FROM episodes"),
-      items: one("SELECT COUNT(*) AS n FROM items"),
-      notes: one("SELECT COUNT(*) AS n FROM items WHERE kind = 'note'"),
-      blocks: one("SELECT COUNT(*) AS n FROM blocks"),
-      // Deletes are always retried; an upsert that failed too often waits for the next requeue.
-      // (8 is the number of tries the outbox gives a row before it sets it aside.)
-      pendingVectors: one("SELECT COUNT(*) AS n FROM outbox WHERE attempts < 8 OR op = 'delete'"),
-      stalledVectors: one("SELECT COUNT(*) AS n FROM outbox WHERE attempts >= 8 AND op = 'upsert'"),
-      disputed: one("SELECT COUNT(*) AS n FROM items WHERE status = 'disputed'"),
-      superseded: one("SELECT COUNT(*) AS n FROM items WHERE status = 'superseded'"),
-      archived: one("SELECT COUNT(*) AS n FROM items WHERE status = 'archived'"),
-      entities: one("SELECT COUNT(*) AS n FROM entities"),
-      links: one("SELECT COUNT(*) AS n FROM links"),
-      pendingJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts < " + MAX_JOB_ATTEMPTS),
-      // Jobs that failed on every try. They stay in the table with their last error.
-      failedJobs: one("SELECT COUNT(*) AS n FROM jobs WHERE attempts >= " + MAX_JOB_ATTEMPTS),
-      lastReflection: this.meta("last_reflection_at"),
-      bytes: this.ctx.storage.sql.databaseSize,
-      // Also without dreaming: a changed reason is asked about with no model at all.
-      questions: this.openQuestions(),
-      ...(this.writes.atomsOn ? { atoms: one("SELECT COUNT(*) AS n FROM atoms WHERE state = 'active'") } : {}),
-      ...(this.models.modelsOff ? { modelsOff: true } : {}),
-      ...((limited) => (limited ? { limited } : {}))(this.models.limitStats()),
-      ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
-      ...(this.models.dreamers === "off" ? {} : { compute: this.exchanges.computeStats() }),
-    };
-  }
-
-  /** Counts for a connection that may read some projects only: nothing about the others, not even how much there is. */
-  scopeStats(client: Client) {
-    const list = JSON.stringify(this.scopes(client));
-    const count = (table: string, where = "1") => Number(this.sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where} AND scope IN (SELECT value FROM json_each(?))`, list).toArray()[0]?.n ?? 0);
-    return {
-      episodes: count("episodes"),
-      items: count("items"),
-      notes: count("items", "kind = 'note'"),
-      blocks: count("blocks"),
-      disputed: count("items", "status = 'disputed'"),
-      superseded: count("items", "status = 'superseded'"),
-      archived: count("items", "status = 'archived'"),
-      ...(this.writes.atomsOn ? { atoms: count("atoms", "state = 'active'") } : {}),
-    };
-  }
-
-  // ------------------------------------------------------------ explorer
-
-  /** Nodes and edges for the memory explorer: notes, episodes and the entities they mention. */
-  graph(client: Client, scopes: string[], limit = 900, at: MapTime = {}): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
-    this.userId(client);
-    if (scopes.length === 0) return { nodes: [], edges: [], truncated: false };
-    const scopeJson = JSON.stringify(scopes);
-    const noteLimit = Math.min(Math.max(limit, 50), 2000);
-    const notes = this.sql
-      .exec(
-        // The choice comes first, so the state then is only worked out for the notes that are drawn.
-        `SELECT ${noteColumns(at, "?3")} FROM items WHERE id IN (
-           SELECT id FROM items WHERE kind = 'note' AND ${onMap(at, "?3")} AND scope IN (SELECT value FROM json_each(?1))
-           ORDER BY importance DESC, t_event DESC LIMIT ?2)
-         ORDER BY importance DESC, t_event DESC`,
-        scopeJson,
-        noteLimit + 1,
-        ...timeArg(at),
-      )
-      .toArray()
-      // Without its place: this map finds its topics in the links.
-      .map(({ topic: _, ...n }) => n);
-    const truncated = notes.length > noteLimit;
-    const episodes = this.sql
-      .exec(
-        `SELECT id, scope, agent, provider, t_event, preview, chars FROM episodes
-         WHERE scope IN (SELECT value FROM json_each(?1)) AND ${heldThen(at, "?3")} ORDER BY t_event DESC LIMIT ?2`,
-        scopeJson,
-        Math.round(noteLimit / 3),
-        ...(at.asOf ? [at.asOf.at] : []),
-      )
-      .toArray();
-    return this.graphOf(notes.slice(0, noteLimit), episodes, truncated, at);
-  }
-
-  /** A row of `noteColumns` as a node of the explorer. */
-  private noteNode(n: Record<string, SqlStorageValue>, { asOf, since }: MapTime, floor?: Floor): GraphNode {
-    return {
-      id: String(n.id), type: "note", label: String(n.content).slice(0, 220), scope: String(n.scope), kind: String(n.note_kind ?? "note"),
-      trust: String(n.trust), status: String(n.status), importance: Number(n.importance), agent: String(n.agent),
-      provider: String(n.provider), t: iso(n.t_event), weight: Number(n.confirmations),
-      dreamed_at: n.dreamed_at == null || (asOf && Number(n.dreamed_at) > asOf.at) ? null : iso(n.dreamed_at),
-      ...(n.topic == null ? {} : { topic: String(n.topic) }),
-      ...(floor ? { floor } : {}),
-      said_by: saidBy(n),
-      ...(since === undefined ? {} : { changed: Number(n.changed) === 1 }),
-    };
-  }
-
-  /**
-   * The graph of these notes and conversations: them, the things they mention, and the links between all of it.
-   * For a past day a thing weighs as much as these notes mention it, and links found later are left out.
-   */
-  private graphOf(notes: Record<string, SqlStorageValue>[], episodes: Record<string, SqlStorageValue>[], truncated: boolean, { asOf, since }: MapTime = {}): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
-    // Only the scopes and topics with a summary among these notes are read for their floors.
-    const rolled = notes.filter((n) => n.origin === "reflection");
-    const floors = rolled.length
-      ? floorsOf(this.sql, [...new Set(rolled.map((n) => String(n.scope)))], { asOf, since }, rolled.some((n) => n.topic == null) ? undefined : [...new Set(rolled.map((n) => String(n.topic)))])
-      : new Map<string, Floor>();
-    const nodes = notes.map((n) => this.noteNode(n, { asOf, since }, floors.get(String(n.id))));
-    for (const e of episodes) {
-      nodes.push({
-        id: String(e.id), type: "episode", label: String(e.preview).slice(0, 220), scope: String(e.scope), kind: "episode",
-        trust: null, status: null, importance: 0.3, agent: String(e.agent), provider: String(e.provider), t: iso(e.t_event),
-        weight: Number(e.chars), ...(e.topic == null ? {} : { topic: String(e.topic) }),
-      });
-    }
-    const ids = JSON.stringify(nodes.map((n) => n.id));
-    // Who mentions what, among the ids in ?1. An earlier wording has no mentions of its own: they went to the note
-    // that took its place. The joins are in this order so that both parts read by id.
-    const mentions = `SELECT ref, entity_id FROM mentions WHERE ref IN (SELECT value FROM json_each(?1))${
-      asOf
-        ? ` UNION ALL
-          SELECT i.id, n.entity_id FROM json_each(?1) j CROSS JOIN items i ON i.id = j.value CROSS JOIN mentions n ON n.ref = i.superseded_by
-          WHERE ${FOLLOWS("i")} AND NOT EXISTS (SELECT 1 FROM mentions o WHERE o.ref = i.id)`
-        : ""
-    }`;
-    const entities = this.sql
-      .exec(
-        `SELECT e.id, e.name, e.type, e.mentions, e.last_seen, COUNT(*) AS visible FROM (${mentions}) m JOIN entities e ON e.id = m.entity_id
-         GROUP BY e.id ORDER BY visible DESC LIMIT 300`,
-        ids,
-      )
-      .toArray();
-    for (const e of entities) {
-      const mentioned = Number(asOf ? e.visible : e.mentions);
-      nodes.push({
-        id: String(e.id), type: "entity", label: String(e.name), scope: null, kind: String(e.type), trust: null, status: null,
-        importance: Math.min(1, 0.3 + Math.log2(1 + mentioned) / 6), agent: null, provider: null, t: asOf ? null : iso(e.last_seen),
-        weight: mentioned,
-      });
-    }
-    const all = JSON.stringify(nodes.map((n) => n.id));
-    // The `+` keeps SQLite on the first index: by the second, a thing that many notes mention is read in full.
-    const edges: GraphEdge[] = this.sql
-      .exec(
-        `SELECT src, dst, kind, weight FROM links
-         WHERE src IN (SELECT value FROM json_each(?1)) AND +dst IN (SELECT value FROM json_each(?1))${asOf?.clock === "known" ? " AND created_at <= ?2" : ""}`,
-        all,
-        ...(asOf?.clock === "known" ? [asOf.at] : []),
-      )
-      .toArray()
-      .map((l) => ({ source: String(l.src), target: String(l.dst), kind: String(l.kind), weight: Number(l.weight) }));
-    for (const m of this.sql
-      .exec(
-        `SELECT ref, entity_id FROM (${mentions}) WHERE +entity_id IN (SELECT value FROM json_each(?1))`,
-        all,
-      )
-      .toArray()) {
-      edges.push({ source: String(m.ref), target: String(m.entity_id), kind: "mentions", weight: 0.5 });
-    }
-    return { nodes, edges, truncated };
-  }
-
-  /** The map's cells of the given scopes with their counts (src/map.ts). Its size does not grow with the notes. */
-  map(client: Client, scopes: string[], at: MapTime = {}) {
-    this.userId(client);
-    const readable = scopes.filter((s) => can(client, "read", s));
-    const first = { known: firstDay(this.sql, readable, "known"), true: firstDay(this.sql, readable, "true") };
-    const cells = at.asOf ? mapCellsAsOf(this.sql, readable, at.asOf) : mapCells(this.sql, readable);
-    if (at.since !== undefined) markChanged(this.sql, cells, readable, at.since);
-    const named = addFloors(this.sql, cells, readable, at);
-    const statements = named.length
-      ? this.sql
-          .exec(`SELECT ${noteColumns(at, "?2")} FROM items WHERE id IN (SELECT value FROM json_each(?1))`, JSON.stringify(named), ...timeArg(at))
-          .toArray()
-          .map((n) => this.noteNode(n, at, "statement"))
-      : [];
-    return {
-      cells, statements, first,
-      ...(at.asOf ? { asOf: iso(at.asOf.at), clock: at.asOf.clock } : {}),
-      ...(at.since === undefined ? {} : { since: iso(at.since) }),
-    };
-  }
-
-  /**
-   * What runs below ground: things that notes on several topics mention, with their stops (src/floors.ts).
-   * On a very large memory that takes about half a second, so other requests get their turn between its parts.
-   */
-  async mapLines(client: Client, scopes: string[], at: MapTime = {}) {
-    this.userId(client);
-    const work = mapLines(this.sql, scopes.filter((s) => can(client, "read", s)), at);
-    for (;;) {
-      const part = work.next();
-      if (part.done) return part.value;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  }
-
-  /** Keeps where the explorer drew the scopes the first time (src/map.ts). */
-  mapPlace(client: Client, scopes: string[], sites: Record<string, unknown>): number {
-    this.userId(client);
-    return placeScopes(this.sql, scopes.filter((s) => can(client, "write", s)), sites);
-  }
-
-  /** What the map draws of one opened scope: a share of every topic's notes, with their links (src/map.ts). */
-  mapDistrict(client: Client, scope: string, limit?: number, at: MapTime = {}) {
-    this.userId(client);
-    if (!can(client, "read", scope)) return null;
-    const { notes, episodes, truncated } = districtRows(this.sql, scope, limit, at);
-    return this.graphOf(notes, episodes, truncated, at);
-  }
-
-  /** Notes and conversations by id, each with the topic it stands on: search hits and links that point at the map. */
-  mapNodes(client: Client, scopes: string[], ids: string[], at: MapTime = {}) {
-    this.userId(client);
-    const { notes, episodes } = nodeRows(this.sql, scopes.filter((s) => can(client, "read", s)), ids, at);
-    return this.graphOf(notes, episodes, false, at);
-  }
-
-  /** One page of the notes of a topic or building, newest first. */
-  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number, at: MapTime = {}) {
-    this.userId(client);
-    return cellNotes(this.sql, cell, scopes.filter((s) => can(client, "read", s)), { cursor, limit, ...at }) ?? null;
-  }
-
-  /** How many claims stand where, by one field (src/atom-counts.ts). Without a field, one that is in use. */
-  async mapFields(client: Client, scopes: string[], field?: string) {
-    this.userId(client);
-    const readable = this.writes.atomsOn ? scopes.filter((s) => can(client, "read", s)) : [];
-    const { registry } = await loadRegistry(this.env);
-    return new AtomCounts(this.sql, registry).count(readable, field);
-  }
-
-  /** The claims behind one of those numbers. */
-  async mapClaims(client: Client, scope: string, topic: string, field: string, value: string) {
-    this.userId(client);
-    if (!this.writes.atomsOn || !can(client, "read", scope)) return { claims: [], more: false };
-    const { registry } = await loadRegistry(this.env);
-    return new AtomCounts(this.sql, registry).claims(scope, topic, field, value);
-  }
-
-  /** Where a note stands on the map: its cells from scope to building. */
-  mapLocate(client: Client, scopes: string[], id: string) {
-    this.userId(client);
-    const at = locate(this.sql, id);
-    return at && scopes.includes(at.scope) && can(client, "read", at.scope) ? at : null;
-  }
-
-  /** One node with its provenance, neighbours and history, for the explorer's detail panel. */
-  async detail(client: Client, id: string) {
-    this.userId(client);
-    const neighbours = () => {
-      const rows = this.sql
-        .exec(
-          `SELECT l.kind, l.weight, l.src, l.dst, l.created_at, i.origin, i.client_id, i.agent, i.kind AS item_kind, i.author,
-                  COALESCE(i.content, e.preview) AS label, COALESCE(i.scope, e.scope) AS scope, i.status AS status, i.trust AS trust,
-                  CASE WHEN i.id IS NOT NULL THEN 'note' ELSE 'episode' END AS type
-           FROM links l
-           LEFT JOIN items i ON i.id = CASE WHEN l.src = ?1 THEN l.dst ELSE l.src END
-           LEFT JOIN episodes e ON e.id = CASE WHEN l.src = ?1 THEN l.dst ELSE l.src END
-           WHERE l.src = ?1 OR l.dst = ?1
-           ORDER BY l.weight DESC LIMIT 60`,
-          id,
-        )
-        .toArray();
-      return rows
-        .filter((r) => r.scope === null || can(client, "read", String(r.scope)))
-        .map((r) => ({
-          id: String(r.src === id ? r.dst : r.src),
-          direction: r.src === id ? "out" : "in",
-          kind: String(r.kind),
-          weight: Number(r.weight),
-          type: String(r.type),
-          label: r.label === null ? null : String(r.label).slice(0, 240),
-          scope: r.scope === null ? null : String(r.scope),
-          status: r.status === null ? null : String(r.status),
-          trust: r.trust === null ? null : String(r.trust),
-          at: iso(r.created_at),
-          // Whose hand the note is in; a note of somebody else is not the reader's own.
-          ...(r.item_kind === "note" && r.author == null ? { saidBy: saidBy(r), agent: String(r.agent) } : {}),
-        }));
-    };
-    const entitiesOf = (ref: string) =>
-      this.sql
-        .exec("SELECT e.id, e.name, e.type FROM mentions m JOIN entities e ON e.id = m.entity_id WHERE m.ref = ? LIMIT 40", ref)
-        .toArray()
-        .map((e) => ({ id: String(e.id), name: String(e.name), type: String(e.type) }));
-
-    if (isAtomId(id)) {
-      const atom = this.atoms.detail(id, (s) => can(client, "read", s));
-      const note = atom && this.atoms.noteOf(id);
-      return atom && { type: "atom" as const, atom, path: atomPath(this.sql, note ? [id, note] : [id], (s) => can(client, "read", s)), ...(this.ledger.ledgerOn ? { deliveredTo: this.ledger.deliveredTo(id) } : {}) };
-    }
-    const item = this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0];
-    if (item) {
-      if (!can(client, "read", String(item.scope))) return null;
-      return {
-        type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.notes.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
-        ...(this.ledger.ledgerOn ? { deliveredTo: this.ledger.deliveredTo(id) } : {}),
-        ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id), ...this.notePath(client, id) } : {}),
-      };
-    }
-    const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];
-    if (episode) {
-      if (!can(client, "read", String(episode.scope))) return null;
-      const obj = await this.env.EPISODES.get(String(episode.r2_key));
-      const raw = obj ? ((await obj.json()) as { messages?: unknown; text?: unknown }) : null;
-      return {
-        type: "episode" as const,
-        episode: {
-          id, scope: String(episode.scope), agent: String(episode.agent), provider: String(episode.provider),
-          model: (episode.model as string | null) ?? null, tEvent: iso(episode.t_event), chars: Number(episode.chars),
-          messages: raw?.messages ?? null, text: raw?.text ?? null,
-        },
-        neighbours: neighbours(),
-        entities: entitiesOf(id),
-      };
-    }
-    const entity = this.sql.exec("SELECT * FROM entities WHERE id = ?", id).toArray()[0];
-    if (entity) {
-      // A name alone can give something away: it is there only for who may read something that mentions it.
-      const scopes = this.sql
-        .exec("SELECT DISTINCT COALESCE(i.scope, e.scope) AS scope FROM mentions m LEFT JOIN items i ON i.id = m.ref LEFT JOIN episodes e ON e.id = m.ref WHERE m.entity_id = ?", id)
-        .toArray();
-      if (!readsEverything(client) && !scopes.some((r) => r.scope !== null && can(client, "read", String(r.scope)))) return null;
-      const refs = this.sql
-        .exec(
-          `SELECT m.ref AS id, COALESCE(i.content, e.preview) AS label, COALESCE(i.scope, e.scope) AS scope,
-                  CASE WHEN i.id IS NOT NULL THEN 'note' ELSE 'episode' END AS type, COALESCE(i.t_event, e.t_event) AS t
-           FROM mentions m LEFT JOIN items i ON i.id = m.ref LEFT JOIN episodes e ON e.id = m.ref
-           WHERE m.entity_id = ? ORDER BY t DESC LIMIT 80`,
-          id,
-        )
-        .toArray()
-        .filter((r) => r.scope !== null && can(client, "read", String(r.scope)))
-        .map((r) => ({ id: String(r.id), label: String(r.label).slice(0, 240), scope: String(r.scope), type: String(r.type), t: iso(r.t) }));
-      return {
-        type: "entity" as const,
-        entity: { id, name: String(entity.name), type: String(entity.type), mentions: Number(entity.mentions), firstSeen: iso(entity.first_seen), lastSeen: iso(entity.last_seen) },
-        mentions: refs,
-      };
-    }
-    return null;
-  }
-
-  // ------------------------------------------------------- standing orders
-
-  /** Every scope that holds something, for the explorer's filters. */
-  scopes(client: Client): string[] {
-    this.userId(client);
-    return this.sql
-      // From one scope to the next along the index: every request asks for this, and a large memory has a million items.
-      .exec(
-        `WITH RECURSIVE s(scope) AS (
-           SELECT MIN(scope) FROM items
-           UNION ALL SELECT (SELECT MIN(scope) FROM items WHERE scope > s.scope) FROM s WHERE s.scope IS NOT NULL),
-         a(scope) AS (
-           SELECT MIN(scope) FROM atoms
-           UNION ALL SELECT (SELECT MIN(scope) FROM atoms WHERE scope > a.scope) FROM a WHERE a.scope IS NOT NULL)
-         SELECT scope FROM s WHERE scope IS NOT NULL UNION SELECT scope FROM a WHERE scope IS NOT NULL UNION SELECT scope FROM episodes UNION SELECT scope FROM blocks ORDER BY scope`,
-      )
-      .toArray()
-      .map((r) => String(r.scope))
-      .filter((s) => can(client, "read", s));
-  }
-
-  /** The latest entries of the log. What guests read and mark is not listed here, only counted per day (shareReads); the audit export has every row. */
-  activity(client: Client, limit = 50) {
-    this.userId(client);
-    return this.sql
-      .exec("SELECT at, client_id, action, detail FROM audit WHERE substr(action, 1, 6) != 'guest.' AND action != 'walk.mark' ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200))
-      .toArray()
-      .map((r) => ({ at: iso(r.at), client: String(r.client_id), action: String(r.action), detail: r.detail ? JSON.parse(String(r.detail)) : null }));
-  }
-
-  /** The get_context calls since a time (src/touches.ts). They are not in the log above. */
-  starts(client: Client, from: number) {
-    this.userId(client);
-    return starts(this.sql, from);
-  }
-
-  /** The notes one of them was given, by the connector's id and the time of the call. */
-  givenAt(client: Client, by: string, at: number) {
-    this.userId(client);
-    return givenAt(this.sql, by, at, (s) => can(client, "read", s));
-  }
-
   /**
    * Ties a new memory to its person before any agent or page touches it, and pauses (suspended) or resumes
    * its background work. Called from src/people.ts when stem adds, removes or restores a person.
@@ -2677,340 +1259,7 @@ export class MemoryObject extends DurableObject<Env> {
   /** Set while keepWithheld runs. */
   private keeping = false;
 
-  // ------------------------------------------------------------ reflection
-
   // ------------------------------------------------------------- records
-
-  /**
-   * Files notes without a record (src/records.ts): RECORDS_PARALLEL calls of RECORDS_BATCH
-   * notes each, with the categories in use so the model keeps to them. A note whose text
-   * changed while the model ran is left for the next run. Queues itself again while notes
-   * are left. With a daily model volume, imported notes have a run of their own (importsApart). The notes of a call that failed twice are marked failed, so one bad batch
-   * cannot keep the queue busy, and get another try a day later.
-   */
-  async fileRecords(ref: string): Promise<void> {
-    if (!this.models.recordsOn) return;
-    const mine = ref === TYPE_IMPORTS ? "i.origin = 'import'" : this.models.importsApart ? "i.origin != 'import'" : "1";
-    // The job's own time: a run that waited for thoughts picks the same notes as its first run.
-    const at = this.jobs.run?.at ?? Date.now();
-    this.sql.exec("DELETE FROM records WHERE model LIKE '%#failed' AND created_at < ?", at - DAY_MS);
-    // A run after a wait for a dreamer files the batches it asked for then (see `asked`), not the
-    // notes that have no record now: a note merged away or added since would shift every batch and
-    // leave the answers without their prompts. A note that moved since is left for the next run.
-    const held = Array.from({ length: Number(this.jobs.memo.batches ?? 0) }, (_, n) => this.thoughts.pinned(`type:${n}`));
-    const fixed = held.length > 0 && held.every((p) => p !== null);
-    type Note = { id: string; scope: string; content: string; at: number; trust?: string };
-    const notes: Note[] = fixed ? [] : this.sql
-      .exec(
-        `SELECT i.id, i.scope, i.content, i.trust, COALESCE(i.valid_from, i.t_event) AS at FROM items i
-         WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.created_at <= ? AND ${mine}
-           AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id)
-           AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
-         ORDER BY i.created_at, i.rowid LIMIT ?`,
-        at,
-        RECORDS_BATCH * RECORDS_PARALLEL,
-      )
-      .toArray()
-      .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at), trust: String(r.trust) }));
-    if (!fixed && notes.length === 0) {
-      // Records an agent filed itself can have brought new labels.
-      if (!this.models.ingestsByDreamer) await this.embedLabels();
-      return;
-    }
-    const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
-    // Walls: a batch holds notes of one wall (or none), and the model only sees categories used there.
-    const walls = this.projectWalls.walls();
-    const wallKey = (scope: string) => wallOf(scope, walls) ?? "";
-    const counts = new Map<string, Map<string, number>>();
-    for (const r of this.sql
-      .exec("SELECT r.category, i.scope, COUNT(*) AS n FROM records r JOIN items i ON i.id = r.item_id WHERE r.type != 'none' GROUP BY r.category, i.scope")
-      .toArray()) {
-      const key = wallKey(String(r.scope));
-      const m = counts.get(key) ?? new Map<string, number>();
-      m.set(String(r.category), (m.get(String(r.category)) ?? 0) + Number(r.n));
-      counts.set(key, m);
-    }
-    const vocabularyOf = (key: string) =>
-      [...(counts.get(key) ?? new Map<string, number>()).entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .slice(0, RECORDS_VOCABULARY)
-        .map(([c]) => c);
-    const groups = new Map<string, typeof notes>();
-    for (const n of notes) groups.set(wallKey(n.scope), [...(groups.get(wallKey(n.scope)) ?? []), n]);
-    const batches: { key: string; notes: (Note | null)[]; prompt: string; refs: PinRef[] }[] = [];
-    if (fixed) {
-      for (const p of held) {
-        const still = this.sql
-          .exec("SELECT id, scope, content, COALESCE(valid_from, t_event) AS at FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify([...this.thoughts.unmoved(p!.refs)]))
-          .toArray()
-          .map((r): [string, Note] => [String(r.id), { id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }]);
-        const byId = new Map(still);
-        batches.push({ key: "", notes: p!.refs.map(([id]) => byId.get(id) ?? null), prompt: p!.user, refs: p!.refs });
-      }
-    } else {
-      const pinning = this.jobs.run !== null && this.models.dreamers !== "off";
-      const pins = this.jobs.memo.pins as Record<string, Pin> | undefined;
-      for (const name of Object.keys(pins ?? {})) if (name.startsWith("type:")) delete pins![name];
-      for (const [key, g] of groups) {
-        for (let i = 0; i < g.length; i += RECORDS_BATCH) {
-          const b = g.slice(i, i + RECORDS_BATCH);
-          batches.push({ key, notes: b, prompt: recordsInput(vocabularyOf(key), b), refs: pinning ? this.thoughts.pinRefs(b.map((n) => n.id)) : [] });
-        }
-      }
-      if (pinning) this.jobs.memo.batches = batches.length;
-    }
-    const total = batches.reduce((k, b) => k + b.notes.length, 0);
-    let full = null as AiLimit | null;
-    const asked = await Promise.all(
-      batches.map(({ notes: b, prompt, refs }, n) =>
-        this.thoughts.asked(`type:${n}`, refs, () => this.models.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
-          // A batch that waits for a dreamer: the others still ask for theirs before the job is parked.
-          // One that found no room in today's model volume: what the others answered is paid for, so it is filed first.
-          if (err instanceof AiLimit) {
-            full = err;
-            return "transient" as const;
-          }
-          if (err instanceof Waiting) return err;
-          console.error("records batch failed", String(err));
-          // Output the model got wrong twice is marked failed; a call that did not go through (rate limit, outage) is not.
-          return TRANSIENT_AI_ERROR.test(String(err)) ? ("transient" as const) : null;
-        }),
-      ),
-    );
-    const waits = asked.filter((a): a is Waiting => a instanceof Waiting);
-    if (waits.length) throw waits.find((w) => w.thought === null) ?? waits[0]!;
-    const answers = asked as Exclude<(typeof asked)[number], Waiting>[];
-    const transient = answers.filter((a) => a === "transient").length;
-    const now = Date.now();
-    let filed = 0;
-    this.ctx.storage.transactionSync(() => {
-      batches.forEach(({ notes: b }, n) => {
-        const answer = answers[n];
-        if (answer === "transient") return;
-        const records = answer ?? null;
-        b.forEach((note, i) => {
-          // Moved since the batch was asked: the next run reads it as it is now.
-          if (!note) return;
-          const r = records?.[i] ?? null;
-          if (this.putRecord(note.id, note.content, r, records ? this.thoughts.author(model) : `${this.thoughts.author(model)}#failed`, now)) filed++;
-        });
-      });
-      const failed = answers.reduce((k, a, n) => k + (a === null ? batches[n]!.notes.length : 0), 0);
-      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model: this.thoughts.author(model), notes: total, filed, failed, transient }));
-    });
-    // INGESTION=dreamer: the records are filed. A query finds them by label once the label has a vector.
-    if (!this.models.ingestsByDreamer) await this.embedLabels();
-    // Labels no record uses any more (notes rewritten or deleted) leave the query matching.
-    this.sql.exec("DELETE FROM record_labels WHERE label NOT IN (SELECT category FROM records) AND label NOT IN (SELECT label FROM record_tags)");
-    this.labelCache = null;
-    // Calls that did not go through: the job backs off and the notes are tried again.
-    if (full) throw full;
-    if (transient) throw new Error(`records: ${transient} of ${batches.length} batches did not reach the model`);
-    if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.jobs.enqueue("type", ref);
-    // Notes that came in while this run waited for a dreamer, or moved under it, were left out of it: they get their own run.
-    else if (
-      this.jobs.run?.resumed &&
-      this.sql
-        .exec(
-          `SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND ${mine}
-             AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id)
-             AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up') LIMIT 1`,
-        )
-        .toArray().length
-    ) {
-      this.jobs.enqueue("type", ref);
-    }
-  }
-
-  /** Files one note, only while it still says `content` (null: whatever it says). `r` null: nothing to count. True when it has a record now. */
-  putRecord(id: string, content: string | null, r: TypedRecord | null, model: string, now: number): boolean {
-    this.sql.exec(
-      `INSERT OR REPLACE INTO records (item_id, type, category, tags, quantity, unit, occurred_at, model, created_at)
-       SELECT id, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM items WHERE id = ?9 AND (?10 IS NULL OR content = ?10)`,
-      r ? r.type : "none", r ? r.category : "", r ? r.tags.join(" | ") : "", r?.quantity ?? null, r?.unit ?? null, r?.date ?? null, model, now, id, content,
-    );
-    // INSERT OR REPLACE deleted an older row and its tags (trigger) first.
-    if (!r || !this.sql.exec("SELECT 1 FROM records WHERE item_id = ? AND created_at = ?", id, now).toArray().length) return false;
-    for (const t of r.tags) this.sql.exec("INSERT OR IGNORE INTO record_tags (label, item_id) VALUES (?, ?)", t, id);
-    return true;
-  }
-
-  /** Embeddings for the labels in use that have none of the current model yet, also those of records filed while no vectors were made. */
-  private async embedLabels(): Promise<void> {
-    const missing = this.sql
-      .exec(
-        `SELECT label FROM (SELECT category AS label FROM records WHERE type != 'none' UNION SELECT label FROM record_tags)
-         WHERE label NOT IN (SELECT label FROM record_labels WHERE model = ?) ORDER BY label LIMIT ?`,
-        this.models.embeddingModel, LABELS_PER_RUN,
-      )
-      .toArray()
-      .map((r) => String(r.label));
-    if (missing.length === 0) return;
-    const vecs = await this.models.embed(missing);
-    missing.forEach((label, i) => this.saveLabel(label, vecs[i]!));
-  }
-
-  saveLabel(label: string, vector: number[]): void {
-    this.sql.exec(
-      "INSERT INTO record_labels (label, model, vec) VALUES (?, ?, ?) ON CONFLICT (label) DO UPDATE SET model = excluded.model, vec = excluded.vec",
-      label, this.models.embeddingModel, encodeVector(vector),
-    );
-  }
-
-  /** Label embeddings of the current model, kept per instance until the next filing run changes them. */
-  labelCache: { model: string; labels: { label: string; kind: "category" | "tag"; vec: Float32Array }[] } | null = null;
-
-  /** The labels a query asks for, from the stored label embeddings (src/records.ts pickLabels). */
-  private labelsFor(query: string, qvecs: number[][]): string[] {
-    if (qvecs.length === 0) return [];
-    if (this.labelCache?.model !== this.models.embeddingModel) {
-      const labels = this.sql
-        .exec(
-          `SELECT l.label, l.vec, EXISTS (SELECT 1 FROM records r WHERE r.category = l.label AND r.type != 'none') AS cat
-           FROM record_labels l WHERE l.model = ?`,
-          this.models.embeddingModel,
-        )
-        .toArray()
-        .map((r) => ({ label: String(r.label), kind: (Number(r.cat) ? "category" : "tag") as "category" | "tag", vec: decodeVector(r.vec as ArrayBuffer) }));
-      this.labelCache = { model: this.models.embeddingModel, labels };
-    }
-    const scored = this.labelCache.labels.map((l) => ({ label: l.label, kind: l.kind, similarity: Math.max(...qvecs.map((q) => cosine(q, l.vec))) }));
-    return pickLabels(scored, query);
-  }
-
-  /** Labels without the names of projects, people and organisations: "What is stem?" asks about one thing, not for a list of everything filed under it. A project counts by its scope too, since its entity may be on file as a tool. */
-  private kindsOnly(client: Client, labels: string[]): string[] {
-    if (!labels.length) return labels;
-    const names = new Set(
-      this.sql
-        .exec("SELECT key FROM entities WHERE type IN ('project', 'person', 'org') AND key IN (SELECT value FROM json_each(?))", JSON.stringify(labels.map(entityKey)))
-        .toArray()
-        .map((r) => String(r.key)),
-    );
-    for (const s of this.scopes(client)) if (s.startsWith("project:")) names.add(entityKey(s.slice("project:".length)));
-    return labels.filter((l) => !names.has(entityKey(l)));
-  }
-
-  /**
-   * Records filed under any of the labels (category or tag), or every record without labels, in
-   * the given scopes, oldest first or `newest` first: at most `limit` rows. The total, the scopes
-   * and the sums per unit (`sum`) cover every match, and a note under two labels counts once. A
-   * window limits by when the thing happened (the record's date, else the note's). As of a past
-   * time only notes true then count, as in recall. Notes in `skip` are left out.
-   */
-  private recordQuery(
-    labels: string[] | null,
-    scopes: string[],
-    opts: { window?: { from: number; to: number }; asOf?: number; type?: RecordType; skip?: string[]; newest?: boolean; sum?: boolean; limit: number },
-  ): { rows: RecordRow[]; total: number; scopes: string[]; sums?: RecordSums } {
-    const cond = recallCondition("i", undefined, opts.asOf);
-    const when = "COALESCE(r.occurred_at, i.valid_from, i.t_event)";
-    const where = `FROM records r JOIN items i ON i.id = r.item_id
-       WHERE r.type != 'none' ${labels ? "AND (r.category IN (SELECT value FROM json_each(?)) OR r.item_id IN (SELECT item_id FROM record_tags WHERE label IN (SELECT value FROM json_each(?))))" : ""}
-         AND i.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
-         ${opts.window ? `AND ${when} >= ? AND ${when} < ?` : ""} ${opts.type ? "AND r.type = ?" : ""}
-         AND i.id NOT IN (SELECT value FROM json_each(?))`;
-    const args = [
-      ...(labels ? [JSON.stringify(labels), JSON.stringify(labels)] : []), JSON.stringify(scopes), ...cond.args,
-      ...(opts.window ? [opts.window.from, opts.window.to] : []), ...(opts.type ? [opts.type] : []), JSON.stringify(opts.skip ?? []),
-    ];
-    const counts = this.sql.exec(`SELECT i.scope, COUNT(*) AS n ${where} GROUP BY i.scope`, ...args).toArray();
-    const total = counts.reduce((n, c) => n + Number(c.n), 0);
-    const found = { total, scopes: counts.map((c) => String(c.scope)) };
-    const sums = opts.sum
-      ? recordSums(
-          this.sql
-            .exec(`SELECT COALESCE(r.unit, '') AS unit, SUM(r.quantity) AS total, COUNT(r.quantity) AS amounts, COUNT(*) AS n ${where} GROUP BY COALESCE(r.unit, '') ORDER BY MIN(${when})`, ...args)
-            .toArray()
-            .map((u) => ({ unit: String(u.unit), total: Number(u.total ?? 0), amounts: Number(u.amounts), rows: Number(u.n) })),
-        )
-      : undefined;
-    if (total === 0 || opts.limit === 0) return { rows: [], ...found, ...(sums ? { sums } : {}) };
-    const order = opts.newest ? "at DESC, i.rowid DESC" : "at, i.rowid";
-    const rows = this.sql
-      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY ${order} LIMIT ?`, ...args, opts.limit)
-      .toArray()
-      .map((r) => this.recordRow(r));
-    return { rows, ...found, ...(sums ? { sums } : {}) };
-  }
-
-  private recordRow(r: Row): RecordRow {
-    const sources = this.sql
-      .exec("SELECT dst FROM links WHERE src = ? AND kind = 'derived_from' ORDER BY created_at", r.id)
-      .toArray()
-      .map((s) => String(s.dst));
-    return {
-      id: String(r.id),
-      scope: String(r.scope),
-      type: String(r.type) as RecordType,
-      category: String(r.category),
-      tags: String(r.tags ?? "").split(" | ").filter(Boolean),
-      quantity: r.quantity === null || r.quantity === undefined ? null : Number(r.quantity),
-      unit: r.unit === null || r.unit === undefined ? null : String(r.unit),
-      date: iso(Number(r.at)),
-      content: String(r.content),
-      trust: String(r.trust),
-      status: String(r.status),
-      sources,
-    };
-  }
-
-  /** Groups for the recall step "records": each asked-for label with its first rows and its total, a note listed once. */
-  private recordGroups(labels: string[], scopes: string[], window: { from: number; to: number } | undefined, asOf: number | undefined): RecordGroup[] {
-    const seen: string[] = [];
-    const groups: RecordGroup[] = [];
-    for (const label of labels) {
-      const { rows, total } = this.recordQuery([label], scopes, { window, asOf, skip: seen, limit: MAX_RECORD_ROWS });
-      if (rows.length === 0) continue;
-      seen.push(...rows.map((r) => r.id));
-      groups.push({ label, total, rows });
-    }
-    return groups;
-  }
-
-  /**
-   * Records for an agent (MCP query_records): by category, or the categories a query asks
-   * for, or every record in the scopes. Rows come with the episodes they were taken from;
-   * `total` and, for the op sum, `sums` cover every match; `rows` holds at most `limit` (500)
-   * of them, oldest first, or newest first for the op latest.
-   */
-  async queryRecords(
-    client: Client,
-    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; op?: RecordOp; limit?: number; track?: Tracked },
-  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; sums?: RecordSums; notices?: string[] }> {
-    this.userId(client);
-    const now = Date.now();
-    const walls = this.projectWalls.walls();
-    const gate = admitNamed(input.scopes, input.named ?? [], walls);
-    // Walls rule 2, as in recall: nothing from a second wall for a conversation that was given one.
-    const second = input.track && Object.keys(walls).length ? admitConversation(gate.scopes, this.projectWalls.seenWalls(client, input.track, now), walls) : null;
-    const scopes = second ? second.scopes : gate.scopes;
-    const notices = [...gate.notices, ...(second?.notices ?? [])];
-    const told = notices.length ? { notices } : {};
-    const none = { labels: [], rows: [], total: 0, ...(input.op === "sum" ? { sums: recordSums([]) } : {}), ...told };
-    if (scopes.length === 0) return none;
-    const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
-    const window = input.from !== undefined || input.to !== undefined ? { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER } : undefined;
-    let labels: string[] = [];
-    if (input.category) labels = [normalizeLabel(input.category)].filter(Boolean);
-    else if (input.query) labels = this.labelsFor(input.query, await this.models.embed([input.query], "search").catch(() => [] as number[][]));
-    const all = !input.category && !input.query;
-    if (!labels.length && !all) {
-      this.audit(client, "records.query", { scopes, labels, rows: 0, total: 0 });
-      return none;
-    }
-    const match = { window, type: input.type };
-    const { rows, total, scopes: read, sums } = this.recordQuery(all ? null : labels, scopes, { ...match, newest: input.op === "latest", sum: input.op === "sum", limit });
-    // Labels are shared across scopes: only name the ones with rows this call may read.
-    labels = labels.filter((l) => (labels.length === 1 ? total : this.recordQuery([l], scopes, { ...match, limit: 0 }).total) > 0);
-    this.audit(client, "records.query", { scopes, labels, rows: rows.length, total });
-    if (input.track) {
-      // A count or a sum tells of rows that are not listed too: every scope behind it was read.
-      this.projectWalls.recordReads(client, input.track, read, now);
-      if (this.ledger.ledgerOn) this.ledger.recordDeliveries(client, rows, now);
-    }
-    return { labels, rows, total, ...(sums ? { sums } : {}), ...told };
-  }
 
   /**
    * Sleep-time work on Workers AI: decay and importance for every memory,
@@ -3581,12 +1830,12 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Questions of the journal that wait for the person: from dreaming, and about changed reasons. */
-  private openQuestions(): number {
+  openQuestions(): number {
     return this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray().filter((c) => this.askBlocked(c) === null).length;
   }
 
   /** What the person is shown about dreaming (stats): today's work and cost, and whether it holds back. */
-  private dreamingStats() {
+  dreamingStats() {
     const d = this.dreamDay();
     const s = this.dreamState();
     const limit = Number(this.env.DREAM_DAILY_LIMIT ?? DREAM_DAILY_LIMIT);
@@ -4770,7 +3019,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** What the explorer shows on a decision: its reasons and the open questions about them. */
-  private decisionCard(client: Client, id: string, decision: boolean) {
+  decisionCard(client: Client, id: string, decision: boolean) {
     const note = (other: string) => {
       const r = this.sql.exec("SELECT content, scope, status FROM items WHERE id = ?", other).toArray()[0];
       return r && can(client, "read", String(r.scope)) ? { id: other, content: String(r.content), scope: String(r.scope), status: String(r.status) } : null;
@@ -4794,14 +3043,14 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** How the claim of a note came about, by the atom beside it. Reasons the note itself is kept with stand on its card already. */
-  private notePath(client: Client, id: string) {
+  notePath(client: Client, id: string) {
     if (!this.writes.atomsOn) return {};
     const reasons = this.reasonsOf(id).map((r) => r.id);
     return { path: atomPath(this.sql, [id, ...this.atoms.ofNotes([id])], (s) => can(client, "read", s), [...reasons, ...this.atoms.ofNotes(reasons)]) };
   }
 
   /** What the journal knows about how this note changed: answers to a changed reason, for the old and the new decision, and what dreaming replaced it for. Oldest first. */
-  private trail(client: Client, id: string) {
+  trail(client: Client, id: string) {
     return this.sql
       .exec(
         `SELECT * FROM dream_changes
@@ -4823,7 +3072,7 @@ export class MemoryObject extends DurableObject<Env> {
   checklist(client: Client, scope?: string, limit = FINDINGS) {
     this.userId(client);
     const newest = (s: string) => Number(this.sql.exec("SELECT MAX(t_event) AS t FROM items WHERE scope = ?", s).toArray()[0]?.t ?? 0);
-    const projects = this.scopes(client).filter((s) => s.startsWith("project:"));
+    const projects = this.explorer.scopes(client).filter((s) => s.startsWith("project:"));
     const chosen = scope ?? projects.map((s) => ({ s, t: newest(s) })).sort((a, b) => b.t - a.t)[0]?.s;
     if (chosen === undefined) return { projects, project: null };
     if (!projects.includes(chosen)) return null;
@@ -4925,7 +3174,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Whether the client may read the reasons a journal row names. Rows of dreaming stay inside one scope. */
-  private reasonReadable(client: Client, c: Record<string, SqlStorageValue>): boolean {
+  reasonReadable(client: Client, c: Record<string, SqlStorageValue>): boolean {
     if (c.action !== "reason") return true;
     const { scopes = [] } = JSON.parse(String(c.detail)) as { scopes?: string[] };
     if (!scopes.every((s) => can(client, "read", s))) return false;
@@ -5727,6 +3976,23 @@ export class MemoryObject extends DurableObject<Env> {
     return this.blocks.listBlocks(client, scopes);
   }
 
+  // ---------------------------------------------------------------- Search (src/memory/search.ts)
+
+  recall(client: Client, input: RecallInput): Promise<RecallResult> {
+    return this.search.recall(client, input);
+  }
+
+  // ---------------------------------------------------------------- Briefing (src/memory/briefing.ts)
+
+  context(
+    client: Client,
+    requested: string[],
+    budgetTokens?: number,
+    opts?: { track?: Tracked; project?: string },
+  ): { text: string; blocks: Block[]; notes: MemoryItem[]; version: string; notices?: string[]; conversation?: string; corrections?: string[] } {
+    return this.briefing.context(client, requested, budgetTokens, opts);
+  }
+
   // ---------------------------------------------------------------- ProjectWalls (src/memory/walls.ts)
 
   walls(): Walls {
@@ -5747,6 +4013,103 @@ export class MemoryObject extends DurableObject<Env> {
 
   decideHeld(client: Client, id: number, decision: "release" | "dismiss"): Promise<{ id: number; itemId: string; scope: string } | null> {
     return this.projectWalls.decideHeld(client, id, decision);
+  }
+
+  // ---------------------------------------------------------------- Records (src/memory/records.ts)
+
+  queryRecords(
+    client: Client,
+    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; op?: RecordOp; limit?: number; track?: Tracked },
+  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; sums?: RecordSums; notices?: string[] }> {
+    return this.records.queryRecords(client, input);
+  }
+
+  // ---------------------------------------------------------------- Explorer (src/memory/explorer.ts)
+
+  listEpisodes(client: Client, scopes: string[], cursor?: number, limit?: number) {
+    return this.explorer.listEpisodes(client, scopes, cursor, limit);
+  }
+
+  getEpisode(client: Client, id: string) {
+    return this.explorer.getEpisode(client, id);
+  }
+
+  stats(client: Client) {
+    return this.explorer.stats(client);
+  }
+
+  scopeStats(client: Client) {
+    return this.explorer.scopeStats(client);
+  }
+
+  graph(client: Client, scopes: string[], limit?: number, at?: MapTime): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
+    return this.explorer.graph(client, scopes, limit, at);
+  }
+
+  map(client: Client, scopes: string[], at?: MapTime) {
+    return this.explorer.map(client, scopes, at);
+  }
+
+  mapLines(client: Client, scopes: string[], at?: MapTime) {
+    return this.explorer.mapLines(client, scopes, at);
+  }
+
+  mapPlace(client: Client, scopes: string[], sites: Record<string, unknown>): number {
+    return this.explorer.mapPlace(client, scopes, sites);
+  }
+
+  mapDistrict(client: Client, scope: string, limit?: number, at?: MapTime) {
+    return this.explorer.mapDistrict(client, scope, limit, at);
+  }
+
+  mapNodes(client: Client, scopes: string[], ids: string[], at?: MapTime) {
+    return this.explorer.mapNodes(client, scopes, ids, at);
+  }
+
+  mapNotes(client: Client, scopes: string[], cell: string, cursor?: string, limit?: number, at?: MapTime) {
+    return this.explorer.mapNotes(client, scopes, cell, cursor, limit, at);
+  }
+
+  mapFields(client: Client, scopes: string[], field?: string) {
+    return this.explorer.mapFields(client, scopes, field);
+  }
+
+  mapClaims(client: Client, scope: string, topic: string, field: string, value: string) {
+    return this.explorer.mapClaims(client, scope, topic, field, value);
+  }
+
+  mapLocate(client: Client, scopes: string[], id: string) {
+    return this.explorer.mapLocate(client, scopes, id);
+  }
+
+  detail(client: Client, id: string) {
+    return this.explorer.detail(client, id);
+  }
+
+  scopes(client: Client): string[] {
+    return this.explorer.scopes(client);
+  }
+
+  activity(client: Client, limit?: number) {
+    return this.explorer.activity(client, limit);
+  }
+
+  starts(client: Client, from: number) {
+    return this.explorer.starts(client, from);
+  }
+
+  givenAt(client: Client, by: string, at: number) {
+    return this.explorer.givenAt(client, by, at);
+  }
+
+  // ---------------------------------------------------------------- Export (src/memory/export.ts)
+
+  exportPage(client: Client, after?: string, limit?: number) {
+    return this.exports.exportPage(client, after, limit);
+  }
+
+  exportSection(client: Client, section: ExportSection, after?: string, limit?: number) {
+    return this.exports.exportSection(client, section, after, limit);
   }
 
   // ---------------------------------------------------------------- Orders (src/memory/orders.ts)

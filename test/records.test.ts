@@ -256,7 +256,7 @@ describe("MemoryObject records", () => {
     await file(510, "wedding", { tag: "wedding party" });
     await file(40, "wedding party", { from: 510 });
     // Both labels are as close to the question as it gets.
-    vi.spyOn(mo as unknown as { labelsFor(): string[] }, "labelsFor").mockReturnValue(["wedding", "wedding party", "funeral"]);
+    vi.spyOn(mo.records as unknown as { labelsFor(): string[] }, "labelsFor").mockReturnValue(["wedding", "wedding party", "funeral"]);
     expect(await query({ query: "weddings", op: "count" })).toMatchObject({ labels: ["wedding", "wedding party"], total: 550, count: 550 });
     expect(await query({ query: "weddings", op: "sum" })).toMatchObject({ sums: [{ unit: "hours", total: 550 }] });
   });
