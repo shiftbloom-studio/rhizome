@@ -160,10 +160,17 @@ describe("the migration", () => {
     add("dated", { t_event: 400, valid_from: null, valid_to: 950 });
     add("by-dated", { ...gone, superseded_by: "dated", valid_to: 500 });
     add("ended-before", { valid_from: null, valid_to: 50 });
+    // Saved with an end date, which Confirm lifted, and replaced again: the end is what the replacement gave.
+    add("lifted", { ...gone, valid_from: null, valid_to: 300 });
+    add("lifted-moved", { ...gone, valid_from: null, valid_to: 500 });
+    // The same as a replacement: it has neither date, and "by-undated" ended when it was replaced.
+    add("undated", { t_event: 400 });
+    s.db.exec("UPDATE items SET valid_from = NULL WHERE id = 'undated'");
+    add("by-undated", { ...gone, superseded_by: "undated", valid_to: 500 });
     add("twin", { ...gone, valid_to: 900 });
     add("wrong", { ...gone, valid_to: null });
     add("list", { status: "superseded", expired_at: 500, valid_to: 400 });
-    s.db.exec("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('twin', 'new', 'merged_into', 1, 0), ('new', 'later', 'supersedes', 1, 500), ('new', 'moved', 'supersedes', 1, 600), ('new', 'moved-own', 'supersedes', 1, 600)");
+    s.db.exec("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('twin', 'new', 'merged_into', 1, 0), ('new', 'later', 'supersedes', 1, 500), ('new', 'moved', 'supersedes', 1, 600), ('new', 'moved-own', 'supersedes', 1, 600), ('new', 'lifted-moved', 'supersedes', 1, 600)");
     const claim = s.db.prepare(
       `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, precision, registry, occurred_at, valid_to, recorded_at, expired_at, state, superseded_by, client_id, agent, provider, producer)
        VALUES (?, 'profile', ?, ?, 'preference', 'user', 'user', 'chat', 'user_explicit', 'general', 'private', 'day', '1', ?, ?, 0, 500, ?, ?, 'c1', 'a', 'p', 'agent')`,
@@ -178,10 +185,11 @@ describe("the migration", () => {
     expect(ends("items")).toEqual({
       new: [null, null], open: [900, null], given: [300, null], later: [300, 900], before: [200, 200],
       moved: [250, null], "moved-own": [300, 900], dated: [950, null], "by-dated": [400, null], "ended-before": [50, null],
+      lifted: [300, null], "lifted-moved": [300, null], undated: [null, null], "by-undated": [400, null],
       "unknown-start": [300, 900], twin: [null, 900], wrong: [null, null], list: [400, null],
     });
     const starts = Object.fromEntries((s.db.prepare("SELECT id, valid_from FROM items").all() as { id: string; valid_from: number | null }[]).map((r) => [r.id, r.valid_from]));
-    expect(starts).toMatchObject({ dated: 400, "unknown-start": 100, "ended-before": null, given: 100 });
+    expect(starts).toMatchObject({ dated: 400, "unknown-start": 100, "ended-before": null, given: 100, lifted: 100, "lifted-moved": 100, undated: 400 });
     expect(ends("atoms")).toEqual({ "a-new": [null, null], "a-given": [300, null], "a-later": [300, 900], "a-twin": [null, 900] });
   });
 });
