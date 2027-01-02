@@ -4,6 +4,7 @@
 // has to wait.
 
 import { AiLimit, nextMidnight, NO_ROOM_FOR_VECTORS, WAITS } from "../ai-limit";
+import { fadingEnabled, markInterim, unmarkInterim } from "../interim";
 import type { Client } from "../scopes";
 import {
   DREAMER_TRIES,
@@ -167,6 +168,7 @@ export class Jobs extends Part {
 
   private async background(userId: string): Promise<void> {
     this.memory.rollups.readAgain(this.memory.rollups.settleRollups());
+    const unmarked = this.markInterim();
     const outboxLeft = await this.memory.outbox.drainOutbox(userId);
     if (outboxLeft !== "ok") return;
     this.memory.dreaming.wakeDream();
@@ -209,8 +211,21 @@ export class Jobs extends Part {
     // Vectors that wait for model volume are made as soon as there is some.
     const held = this.memory.models.vectorsWait > Date.now() ? this.memory.models.vectorsWait : this.memory.models.importsWait;
     const vectors = held > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? held : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.memory.relations.relateSafely() ?? Infinity, older ?? Infinity);
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.memory.relations.relateSafely() ?? Infinity, older ?? Infinity, unmarked ? 0 : Infinity);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
+  }
+
+  /** Gives new interim notes their time to fade (src/interim.ts). Returns whether there is more to look at. */
+  markInterim(): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      if (!fadingEnabled(this.memory.flagEnv())) {
+        unmarkInterim(this.sql);
+        return false;
+      }
+      const { marked, more } = markInterim(this.sql, Date.now());
+      if (marked) this.memory.journal.expireQuestions();
+      return more;
+    });
   }
 
   /** The job that is running, and how its model calls are answered (src/thoughts.ts). */

@@ -117,7 +117,7 @@ export interface Env {
   /**
    * "on": feature flags from stem (src/flags.ts). Needs the STEM binding. Flag vars that are not set take the
    * value an operator set on stem's Flags page for this app: ledger, standing-orders, open-loops,
-   * dispute-resolution, dreaming, records, sharing. Default: off (then those vars, when unset, are on).
+   * dispute-resolution, dreaming, records, sharing, atoms, fading. Default: off (then those vars, when unset, are on).
    */
   STEM_FLAGS?: string;
   /** PostHog project API key (phc_...). Set as a secret or deploy variable, never committed. */
@@ -150,6 +150,12 @@ export interface Env {
    * flag in stem, src/flags.ts); "off" turns both off and keeps what is stored.
    */
   ATOMS?: string;
+  /**
+   * "on": interim notes, such as the state of a release, a block or a question that waits for an answer, fade (src/interim.ts):
+   * one or two weeks after they were last said they are no longer handed out, and Dreaming leaves them alone. Nothing is deleted.
+   * Default: on (unset follows the flag in stem, src/flags.ts); "off" makes every note last.
+   */
+  FADING?: string;
   /**
    * Notes from before there were atoms get theirs in the background (src/atom-backfill.ts): how many
    * questions, of up to 10 notes each, the instance's own model gets per person and UTC day.

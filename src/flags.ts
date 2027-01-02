@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// The flag vars below (LEDGER, STANDING_ORDERS, OPEN_LOOPS, DISPUTE_RESOLUTION, DREAMING, RECORDS, SHARING, ATOMS) default to ON.
+// The flag vars below (LEDGER, STANDING_ORDERS, OPEN_LOOPS, DISPUTE_RESOLUTION, DREAMING, RECORDS, SHARING, ATOMS, FADING) default to ON.
 // A var that is set ("on" or "off") always wins, so env stays the kill switch. An unset var takes the value
 // of its flag in stem when STEM_FLAGS=on and the STEM service binding is there: stem's AppGateway answers
 // flags() with what an operator set on stem's Flags page for this app. The names are in FLAGS ("ledger",
@@ -23,6 +23,7 @@ export const FLAGS = {
   RECORDS: "records",
   SHARING: "sharing",
   ATOMS: "atoms",
+  FADING: "fading",
 } as const;
 
 export type FlagVar = keyof typeof FLAGS;

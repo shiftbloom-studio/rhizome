@@ -206,6 +206,7 @@ explorer.post("/search", async (c) => {
     scopes,
     limit: typeof b.limit === "number" ? Math.min(Math.max(b.limit, 1), 50) : 20,
     budgetTokens: 16_000,
+    faded: true,
   });
   return c.json({ ...res, scopes, totalMs: Date.now() - started });
 });

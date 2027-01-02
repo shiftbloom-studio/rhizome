@@ -1098,4 +1098,10 @@ export const MIGRATIONS: string[] = [
     ) AS r
     WHERE atoms.id = r.id AND (r.merged OR atoms.valid_to != r.closed);
   `,
+  // 31: when an interim note or atom fades (src/interim.ts). Empty: it lasts. It is worked out from the words of
+  // a note, says nothing about when the note was true, and can be worked out again.
+  `
+  ALTER TABLE items ADD COLUMN fades_at INTEGER;
+  ALTER TABLE atoms ADD COLUMN fades_at INTEGER;
+  `,
 ];

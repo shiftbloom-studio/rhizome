@@ -406,6 +406,8 @@ export class Exchange extends Part {
       const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream, backfill: PRIORITY.dream };
       for (let round = 0; round < 200 && Date.now() < deadline; round++) {
         if ((await this.memory.outbox.drainOutbox(userId)) !== "ok") break;
+        // What came in since the last alarm must not go out as something to dream about.
+        this.memory.jobs.markInterim();
         this.memory.dreaming.wakeDream();
         let job: Row | undefined;
         while (!job && first.length) job = due(first.shift()!);
@@ -443,7 +445,7 @@ export class Exchange extends Part {
     const s = this.memory.dreaming.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.fades_at IS NULL AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.memory.meta("dream_late") && !this.memory.dreaming.dreamReviewSeed()) return false;
       this.memory.dreaming.nextDreamPass(s);

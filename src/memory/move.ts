@@ -2,6 +2,7 @@
 //
 // Moving a note out of a project into the profile, and taking that back. What belongs to a move is in src/move.ts.
 
+import { settleInterim } from "../interim";
 import { renameTopics } from "../map";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "../move";
 import { agentScope, can, type Client } from "../scopes";
@@ -48,6 +49,8 @@ export class Moves extends Part {
       for (const c of plan.conversations) this.placeEpisode(c.id, shelf, now);
       this.sql.exec("UPDATE atoms SET scope = 'profile' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
       for (const a of plan.atoms) this.memory.atoms.unrelate(a);
+      // In the profile fewer notes fade.
+      for (const n of plan.notes) settleInterim(this.sql, n);
       this.sql.exec("UPDATE deliveries SET scope = 'profile' WHERE item_id IN (SELECT value FROM json_each(?))", JSON.stringify(plan.atoms));
       // The person decided where a held note or atom goes, so nothing is left to ask.
       const held = this.sql

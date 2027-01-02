@@ -180,8 +180,8 @@ export class Reflection extends Part {
         )
         .toArray();
       if (!held && notes.length < 3) {
-        // A digest from before foreign text was left out may still quote it.
-        if (this.sql.exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND trust = 'tool' LIMIT 1", scope).toArray().length) this.memory.rollups.dropDigestsIn([scope]);
+        // A digest from before foreign text was left out may still quote it, and an older one what has faded since.
+        if (this.sql.exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND (trust = 'tool' OR fades_at <= ?) LIMIT 1", scope, now).toArray().length) this.memory.rollups.dropDigestsIn([scope]);
         return false;
       }
       // A block under this label that a person or an agent wrote is theirs: reflection only
@@ -237,7 +237,8 @@ export class Reflection extends Part {
       .exec(
         `SELECT i.scope FROM items i LEFT JOIN blocks b ON b.scope = i.scope AND b.label = 'summary'
          WHERE i.kind = 'note' AND i.scope LIKE 'project:%' GROUP BY i.scope
-         HAVING MAX(COALESCE(i.updated_at, i.created_at)) > COALESCE(MAX(b.updated_at), 0) OR MAX(CASE WHEN i.valid_to <= ? THEN i.valid_to END) > COALESCE(MAX(b.updated_at), 0)
+         HAVING MAX(COALESCE(i.updated_at, i.created_at)) > COALESCE(MAX(b.updated_at), 0) OR MAX(CASE WHEN i.valid_to <= ?1 THEN i.valid_to END) > COALESCE(MAX(b.updated_at), 0)
+           OR MAX(CASE WHEN i.fades_at <= ?1 THEN i.fades_at END) > COALESCE(MAX(b.updated_at), 0)
          ORDER BY COALESCE(MAX(b.updated_at), 0), i.scope`,
         now,
       )

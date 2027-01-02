@@ -2,6 +2,11 @@
 
 All notable changes to this project are listed here.
 
+## Unreleased
+
+### Added
+- Interim notes fade. The state of a release, a block, a question that waits for an answer or an order for one task holds for a week after it was last said, the log of work for two. After that `get_context`, `recall` and the summaries leave them out, and dreaming asks you nothing about them. Nothing is deleted: `recall` with `from`, `to` or `as_of`, `query_records` and the search in the explorer still find them, and confirming one in the explorer keeps it. Notes already stored are looked at once in the background, and open dreaming questions about interim notes expire. `FADING=off` turns it off. See README, "Interim notes".
+
 ## 2.1.0 - 2027-01-02
 
 ### Added

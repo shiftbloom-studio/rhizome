@@ -245,7 +245,7 @@ export class Dreaming extends Part {
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.fades_at IS NULL AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.memory.meta("dream_late") && !this.dreamReviewSeed()) return null;
     }
@@ -407,7 +407,7 @@ export class Dreaming extends Part {
         let seed = late !== undefined ? this.dreamSeed(late) : this.sql
           .exec(
             `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-             WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
+             WHERE i.kind = 'note' AND i.status = 'active' AND i.fades_at IS NULL AND NOT ${FOREIGN}
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
              ORDER BY i.created_at, i.rowid LIMIT 1`,
@@ -631,7 +631,7 @@ export class Dreaming extends Part {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
+         WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND i.fades_at IS NULL AND NOT ${FOREIGN}
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
         this.memory.models.embeddingModel,
         id,
@@ -651,7 +651,7 @@ export class Dreaming extends Part {
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
-         WHERE i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
+         WHERE i.kind = 'note' AND i.status = 'active' AND i.fades_at IS NULL AND NOT ${FOREIGN} AND (i.dreamed_at IS NULL OR i.dreamed_at <= ?2)
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
          ORDER BY EXISTS (SELECT 1 FROM links c WHERE c.kind = 'contradicts' AND (c.src = i.id OR c.dst = i.id)) DESC,
                   COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
@@ -668,7 +668,7 @@ export class Dreaming extends Part {
     return this.sql
       .exec(
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-         WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN} ORDER BY i.importance DESC LIMIT ?`,
+         WHERE i.kind = 'note' AND i.status = 'active' AND i.fades_at IS NULL AND i.scope = ? AND NOT ${FOREIGN} ORDER BY i.importance DESC LIMIT ?`,
         this.memory.models.embeddingModel,
         scope,
         MAX_CANDIDATES,

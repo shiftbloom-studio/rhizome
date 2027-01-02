@@ -77,15 +77,22 @@ export class Journal extends Part {
     return null;
   }
 
-  /** What a question depends on in a note: null unless active, else its wording, trust and scope. */
+  /** What a question depends on in a note: null unless active and lasting, else its wording, trust and scope. */
   private noteFace(id: string): string | null {
     if (isAtomId(id)) {
       const scope = this.memory.atoms.scopeOf(id);
       const a = scope === null ? undefined : new AtomRelations(this.sql).current([id], scope)[0];
       return a ? JSON.stringify([a.claim, a.trust, a.scope]) : null;
     }
-    const r = this.sql.exec("SELECT status, content, trust, scope FROM items WHERE id = ?", id).toArray()[0];
-    return r?.status === "active" ? JSON.stringify([r.content, r.trust, r.scope]) : null;
+    const r = this.sql.exec("SELECT status, content, trust, scope, fades_at FROM items WHERE id = ?", id).toArray()[0];
+    return r?.status === "active" && r.fades_at === null ? JSON.stringify([r.content, r.trust, r.scope]) : null;
+  }
+
+  /** Questions whose notes moved on, or were only interim, are no longer questions. */
+  expireQuestions(): void {
+    for (const c of this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray()) {
+      if (this.askBlocked(c)) this.sql.exec("UPDATE dream_changes SET state = 'expired' WHERE seq = ?", c.seq);
+    }
   }
 
   /**
@@ -95,10 +102,7 @@ export class Journal extends Part {
    */
   askPerson(asks: DreamAsk[], scope: string, model: string | null, now: number): number {
     if (!asks.length) return 0;
-    // Questions whose notes moved on are no longer questions.
-    for (const c of this.sql.exec("SELECT * FROM dream_changes WHERE state = 'asked'").toArray()) {
-      if (this.askBlocked(c)) this.sql.exec("UPDATE dream_changes SET state = 'expired' WHERE seq = ?", c.seq);
-    }
+    this.expireQuestions();
     let open = Number(this.sql.exec("SELECT COUNT(*) AS n FROM dream_changes WHERE state = 'asked' AND action != 'reason'").toArray()[0]?.n ?? 0);
     let added = 0;
     for (const a of asks) {

@@ -11,6 +11,7 @@ import { heldTarget, type Tracked } from "../walls";
 import { agentScope, can, type Client } from "../scopes";
 import { chunk, FOREIGN, ftsQuery, quoted, roundChunks, transcript } from "../text";
 import { newId } from "../ids";
+import { fadingEnabled, interimDays, keepInterim } from "../interim";
 import { visible } from "../visible";
 import { ingestionByDreamer } from "../thoughts";
 import { TRUST_RANK, capTrust, entityKey, importance, type Relation } from "../intel";
@@ -282,7 +283,7 @@ export class Writes extends Part {
     return out;
   }
 
-  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[]; ignored?: string[]; relation?: Relation; unknown?: string; close?: CloseNotes[] }> {
+  async addNote(client: Client, input: NoteInput): Promise<{ id: string; scope?: string; heldFor?: string; given?: { id: string; content: string }[]; ignored?: string[]; relation?: Relation; unknown?: string; close?: CloseNotes[]; /** An interim note: days it is handed out for. */ fades?: number }> {
     this.memory.userId(client);
     const content = visible(input.content).trim();
     if (!content) throw new Error("note is empty");
@@ -341,7 +342,8 @@ export class Writes extends Part {
       if (ingestionByDreamer(this.env) && input.track && !input.sorting?.older) close = this.closeNotes(client, [{ id, content, scope: input.scope }], input.track, now);
     });
     await this.memory.jobs.kick();
-    return { id, ...where, ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}), ...sorted, ...(close.length ? { close } : {}) };
+    const fades = input.track && input.validTo === undefined && fadingEnabled(this.memory.flagEnv()) ? interimDays(this.sql, this.memory.notes.currentVersion(id)) : null;
+    return { id, ...where, ...(fades === null ? {} : { fades }), ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}), ...sorted, ...(close.length ? { close } : {}) };
   }
 
   /** Files a note as the agent that wrote it says, and does to the older note it names what the trust ladder allows. Inside the caller's transaction. */
@@ -591,6 +593,7 @@ export class Writes extends Part {
       }
       if (String(row.status) === "superseded") this.memory.reasons.reasonsTouched([id], now);
       this.memory.notes.rescore(id, now);
+      keepInterim(this.sql, id);
       this.memory.audit(client, "note.confirm", { id });
     });
     // Read before the alarm is set: the note can be forgotten while that is waited for.

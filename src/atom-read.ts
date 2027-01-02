@@ -17,6 +17,8 @@ export interface AtomFilter {
   window?: { from: number; to: number };
   /** Atoms that held at this time, also ones replaced since. */
   asOf?: number;
+  /** Interim atoms that have faded too (src/interim.ts). */
+  faded?: boolean;
 }
 
 /** Atoms that join a recall beside its notes and excerpts, which keep all their places. */
@@ -49,6 +51,11 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
   }
   parts.push(telling(t), stands(t, f.asOf !== undefined));
   if (f.asOf !== undefined) args.push(f.asOf);
+  // What was only so for a while is found by asking about its time.
+  if (f.asOf === undefined && !f.window && !f.faded) {
+    parts.push(`(${t}.fades_at IS NULL OR ${t}.fades_at > ?)`);
+    args.push(Date.now());
+  }
   if (f.window) {
     parts.push(`${t}.occurred_at >= ? AND ${t}.occurred_at < ?`);
     args.push(f.window.from, f.window.to);
@@ -186,10 +193,10 @@ export class AtomReader {
   standing(scopes: string[], now: number, limit: number): MemoryItem[] {
     const cond = condition({ scopes, asOf: now });
     const ids = this.rows(
-      `SELECT a.id FROM atoms a WHERE ${cond.sql} AND a.state = 'active' AND a.mode IN (SELECT value FROM json_each(?)) AND a.sensitivity IN ('public', 'general') AND a.trust != 'tool'
+      `SELECT a.id FROM atoms a WHERE ${cond.sql} AND a.state = 'active' AND (a.fades_at IS NULL OR a.fades_at > ?) AND a.mode IN (SELECT value FROM json_each(?)) AND a.sensitivity IN ('public', 'general') AND a.trust != 'tool'
          AND NOT EXISTS (SELECT 1 FROM atom_values x JOIN vocab v ON v.id = x.vocab_id WHERE x.atom_id = a.id AND x.field = 'status' AND v.key IN (SELECT value FROM json_each(?)))
        ORDER BY CASE a.trust WHEN 'user_explicit' THEN 0 WHEN 'user_confirmed' THEN 1 WHEN 'agent_inference' THEN 2 ELSE 3 END, a.importance DESC, a.occurred_at DESC LIMIT ?`,
-      ...cond.args, JSON.stringify(STANDING), JSON.stringify(OVER), limit,
+      ...cond.args, now, JSON.stringify(STANDING), JSON.stringify(OVER), limit,
     ).map((r) => String(r.id));
     const items = this.items(ids, { scopes }, now);
     return ids.flatMap((id) => items.get(id) ?? []).filter((i) => i.status === "active");

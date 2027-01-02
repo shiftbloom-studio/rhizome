@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { REASONS, fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { newId } from "./ids";
 import { closeValidity, earlierEnd, importance, TRUST_RANK } from "./intel";
+import { renewAtom, settleAtom } from "./interim";
 import type { Client } from "./scopes";
 import { mintedHandle, ownName, WINDOW_MS } from "./walls";
 
@@ -265,6 +266,7 @@ export class AtomStore {
       "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
       confirmations, best, importance({ trust: best, kind: "note", confirmations, accessCount: Number(r.access_count), lastTouched: b.now }, b.now), String(r.id),
     );
+    if (!again) renewAtom(this.sql, String(r.id), a.core.occurred_at ?? b.now);
     // Another source: forgetting the first conversation alone does not take the atom away.
     if (b.episode !== undefined) this.link(String(r.id), b.episode, "source", "server", b.now);
   }
@@ -545,6 +547,7 @@ export class AtomStore {
           "UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ?, own_end = valid_to, valid_to = ? WHERE id = ?",
           newId_, now, earlierEnd(num(first.valid_to), closeValidity(num(first.valid_from), lastAt, now)), oldId,
         );
+        settleAtom(this.sql, newId_);
         if (last !== own) return { outcome: "past", others: [newId_] };
         replaced.push(oldId);
       } else {

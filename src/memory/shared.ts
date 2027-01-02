@@ -47,8 +47,8 @@ export const RECALLABLE = "('active', 'disputed')";
  */
 export const OWN_WORDS = `items.trust != 'tool' AND NOT EXISTS (
   SELECT 1 FROM links l JOIN items m ON m.id = l.dst WHERE l.src = items.id AND l.kind = 'rolls_up' AND m.trust = 'tool')`;
-/** Notes whose end date has not passed; `?2` is now. */
-export const HOLDS = "(items.valid_to IS NULL OR items.valid_to > ?2)";
+/** Notes whose end date has not passed and that have not faded (src/interim.ts); `?2` is now. */
+export const HOLDS = "(items.valid_to IS NULL OR items.valid_to > ?2) AND (items.fades_at IS NULL OR items.fades_at > ?2)";
 export const SYSTEM_EXTRACTION = "system:extraction";
 
 /**
@@ -56,9 +56,10 @@ export const SYSTEM_EXTRACTION = "system:extraction";
  * parameters. A window limits by event time. As of a past time, excerpts must
  * be from before it and notes must have been true then, including notes replaced
  * since; merged duplicates and the losing side of a settled dispute carry no end
- * of validity and stay out.
+ * of validity and stay out. Interim notes that have faded (src/interim.ts) are only
+ * found by asking about their time, or with `faded`.
  */
-export function recallCondition(t: string, window?: { from: number; to: number }, asOf?: number): { sql: string; args: number[] } {
+export function recallCondition(t: string, window?: { from: number; to: number }, asOf?: number, faded = false): { sql: string; args: number[] } {
   const parts: string[] = [];
   const args: number[] = [];
   if (asOf === undefined) parts.push(`${t}.status IN ${RECALLABLE}`);
@@ -73,6 +74,9 @@ export function recallCondition(t: string, window?: { from: number; to: number }
   if (window) {
     parts.push(`${t}.t_event >= ? AND ${t}.t_event < ?`);
     args.push(window.from, window.to);
+  } else if (asOf === undefined && !faded) {
+    parts.push(`(${t}.fades_at IS NULL OR ${t}.fades_at > ?)`);
+    args.push(Date.now());
   }
   return { sql: parts.join(" AND "), args };
 }

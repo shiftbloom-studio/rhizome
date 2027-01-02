@@ -39,6 +39,7 @@ const RELEASED = [
   "8e9ccb13ea6d20e9", // 28: handover walk
   "8671d1b8109dac74", // 29: index of summaries for the floors of the map
   "d69b9939f01e2ab9", // 30: own end date of replaced notes and atoms
+  "d1ba6e2bed031b40", // 31: when interim notes and atoms fade
 ];
 
 const hash = (sql: string) => createHash("sha256").update(sql).digest("hex").slice(0, 16);

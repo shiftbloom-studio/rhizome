@@ -34,8 +34,8 @@ export interface WalkCounts {
 const LABEL = 220;
 const PAGE = 500;
 
-/** The stops: current notes a guest may see. Roundups are left out, they only repeat the notes. */
-const STOPS = `FROM items i WHERE i.kind = 'note' AND i.scope = ?1 AND i.status IN ('active', 'disputed')
+/** The stops: current notes a guest may see. Roundups are left out, they only repeat the notes, and so are interim notes. */
+const STOPS = `FROM items i WHERE i.kind = 'note' AND i.scope = ?1 AND i.status IN ('active', 'disputed') AND i.fades_at IS NULL
   AND COALESCE(i.origin, '') != 'reflection' AND i.id NOT IN (SELECT value FROM json_each(?2))`;
 
 /** For each of these notes the one that stands in its place today, or stood there at `at`: itself, or the end of its replacements. */
@@ -129,7 +129,7 @@ export interface WalkRecord {
 const STOPS_AT = `SELECT i.id, i.content, COALESCE(i.note_kind, 'note') AS kind, i.topic, i.t_event,
     CASE WHEN i.status = 'superseded' AND EXISTS (SELECT 1 FROM links l WHERE l.src = i.superseded_by AND l.dst = i.id AND l.kind = 'reworded_from') THEN i.superseded_by ELSE i.id END AS stop
   FROM items i LEFT JOIN touches t ON t.seq = (SELECT MAX(x.seq) FROM touches x WHERE x.item_id = i.id AND x.kind IN ('write', 'update') AND x.at <= ?2)
-  WHERE i.kind = 'note' AND i.scope = ?1 AND COALESCE(i.origin, '') != 'reflection' AND i.created_at <= ?2 AND COALESCE(i.known_from, i.created_at) <= ?2
+  WHERE i.kind = 'note' AND i.scope = ?1 AND i.fades_at IS NULL AND COALESCE(i.origin, '') != 'reflection' AND i.created_at <= ?2 AND COALESCE(i.known_from, i.created_at) <= ?2
     AND (i.status != 'superseded' OR i.expired_at > ?2)
     AND (i.status != 'archived' OR EXISTS (SELECT 1 FROM touches x WHERE x.item_id = i.id AND x.kind = 'update' AND x.via = 'archived' AND x.at > ?2))
     AND COALESCE(t.scope, ?1) = ?1 AND (t.kind IS NULL OR t.kind = 'write' OR t.via NOT IN ('superseded', 'archived'))`;
