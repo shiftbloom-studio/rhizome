@@ -23,7 +23,7 @@ import { quoted } from "./text";
 import { parseRangeBound } from "./timewindow";
 import type { Tracked } from "./walls";
 import { ORDER_ACTIONS, ordersText, type Decision, type Order, type OrderState, type ToolCall } from "./orders";
-import { aggregate, RECORD_TYPES, recordLine, recordsSection, type RecordOp, type RecordRow, type RecordType } from "./records";
+import { RECORD_TYPES, recordLine, recordsSection, type RecordOp, type RecordRow, type RecordSums, type RecordType } from "./records";
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -46,7 +46,7 @@ export interface MemoryApi {
   addEpisode(
     client: Client,
     input: { scope: string; sessionId?: string; model?: string; messages?: { role: string; content: string }[]; text?: string; track?: Tracked; facts?: HandedFact[] },
-  ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; /** No model of the instance reads it. */ unread?: true; /** Nobody does: reading is off, or it is too short. */ skipped?: "off" | "short"; /** It waits for a dreamer. */ dreamer?: true; handed?: HandedIn }>;
+  ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; /** The agent should read it now: nobody else does, or only later. */ unread?: true; /** Nobody does: reading is off, or it is too short. */ skipped?: "off" | "short"; /** It waits for a dreamer. */ dreamer?: true; handed?: HandedIn }>;
   /** A ticket for the vectors of what this client wrote, when some are missing (src/vectors.ts). `scope`: where the conversation was saved. */
   vectorTicket?(client: Client, scope: string): Promise<{ ticket: string; waiting: number } | null>;
   /** The facts of a conversation this client saved before (src/handed.ts). */
@@ -69,8 +69,8 @@ export interface MemoryApi {
   /** Records (RECORDS=on, src/records.ts). */
   queryRecords?(
     client: Client,
-    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; limit?: number; track?: Tracked },
-  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; notices?: string[] }>;
+    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; op?: RecordOp; limit?: number; track?: Tracked },
+  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; sums?: RecordSums; notices?: string[] }>;
 }
 
 /** Server options that change what the MCP server offers. */
@@ -962,20 +962,25 @@ async function recordsTool(memory: MemoryApi, client: Client, args: Record<strin
   }
   const proj = project(args.project);
   const scopes = proj ? recallScopes(client, undefined, proj) : await readableScopes(memory, client);
-  // Every row counts for count and sum; limit only shortens the list shown.
   // Walled projects are only searched when the call names them, as in recall.
   const named = proj ? [`project:${proj}`] : [];
-  const res = await memory.queryRecords!(client, { scopes, named, category, query, type, from, to, limit: 500, track: track(args) });
-  const capped = res.total > res.rows.length ? ` Only the first ${res.rows.length} of ${res.total} rows are summed; narrow it with type, from or to.` : "";
-  const result = aggregate(res.rows, op);
-  const shown = res.rows.slice(0, limit);
+  // The memory counts, sums and finds the latest over every row; limit only shortens the list shown.
+  const res = await memory.queryRecords!(client, { scopes, named, category, query, type, from, to, op, limit, track: track(args) });
+  const latest = res.rows[0];
+  const result =
+    op === "count" ? { count: res.total }
+    : op === "sum" ? res.sums!
+      : op === "latest" ? (latest ? { latest: latest.id, date: latest.date } : { latest: null })
+        : {};
+  const shown = res.rows;
   const what = res.labels.length ? res.labels.map((l) => `"${l}"`).join(", ") : category || query ? "nothing on file for that" : "all records";
+  const part = res.total > shown.length ? ` ${shown.length} of ${res.total} rows shown${op === "latest" ? ", newest first" : ", oldest first"}.` : "";
   const summary =
-    op === "count" ? `${res.total} records (${what}).`
+    op === "count" ? `${res.total} records (${what}).${part}`
     : op === "sum"
-      ? `Sum (${what}): ${(result.sums as { unit: string | null; total: number }[]).map((s) => `${s.total}${s.unit ? ` ${s.unit}` : ""}`).join(", ") || "no amounts"}` +
-        (result.withoutQuantity ? `; ${result.withoutQuantity} of ${res.rows.length} rows have no amount.` : ".") + capped
-      : op === "latest" ? `Latest (${what}): ${(result.latest as string | null) ?? "none"}.${capped.replace("summed", "searched")}`
+      ? `Sum (${what}): ${res.sums!.sums.map((s) => `${s.total}${s.unit ? ` ${s.unit}` : ""}`).join(", ") || "no amounts"}` +
+        (res.sums!.withoutQuantity ? `; ${res.sums!.withoutQuantity} of ${res.total} rows have no amount.` : ".") + part
+      : op === "latest" ? `Latest (${what}): ${latest?.id ?? "none"}.${part}`
         : `${res.total} records (${what})${res.total > shown.length ? `, ${shown.length} shown` : ""}, oldest first.`;
   const body = shown.length ? `\n${shown.map(recordLine).join("\n")}` : "";
   const notes = res.notices?.length ? `\n\n${res.notices.join("\n")}` : "";

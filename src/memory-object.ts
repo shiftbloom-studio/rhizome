@@ -137,8 +137,11 @@ import {
   recordsInput,
   normalizeLabel,
   recordsSection,
+  recordSums,
   validateRecords,
+  type RecordOp,
   type RecordRow,
+  type RecordSums,
   type RecordType,
   type TypedRecord,
 } from "./records";
@@ -7837,34 +7840,46 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
-   * Records filed under one label (category or tag), or every record without a label, in the
-   * given scopes, oldest first: at most `limit` rows, with the total that matched. A window
-   * limits by when the thing happened (the record's date, else the note's). As of a past time
-   * only notes true then count, as in recall. Notes in `skip` are left out.
+   * Records filed under any of the labels (category or tag), or every record without labels, in
+   * the given scopes, oldest first or `newest` first: at most `limit` rows. The total, the scopes
+   * and the sums per unit (`sum`) cover every match, and a note under two labels counts once. A
+   * window limits by when the thing happened (the record's date, else the note's). As of a past
+   * time only notes true then count, as in recall. Notes in `skip` are left out.
    */
   private recordQuery(
-    label: string | null,
+    labels: string[] | null,
     scopes: string[],
-    opts: { window?: { from: number; to: number }; asOf?: number; type?: RecordType; skip?: string[]; limit: number },
-  ): { rows: RecordRow[]; total: number } {
+    opts: { window?: { from: number; to: number }; asOf?: number; type?: RecordType; skip?: string[]; newest?: boolean; sum?: boolean; limit: number },
+  ): { rows: RecordRow[]; total: number; scopes: string[]; sums?: RecordSums } {
     const cond = recallCondition("i", undefined, opts.asOf);
     const when = "COALESCE(r.occurred_at, i.valid_from, i.t_event)";
     const where = `FROM records r JOIN items i ON i.id = r.item_id
-       WHERE r.type != 'none' ${label !== null ? "AND (r.category = ? OR r.item_id IN (SELECT item_id FROM record_tags WHERE label = ?))" : ""}
+       WHERE r.type != 'none' ${labels ? "AND (r.category IN (SELECT value FROM json_each(?)) OR r.item_id IN (SELECT item_id FROM record_tags WHERE label IN (SELECT value FROM json_each(?))))" : ""}
          AND i.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
          ${opts.window ? `AND ${when} >= ? AND ${when} < ?` : ""} ${opts.type ? "AND r.type = ?" : ""}
          AND i.id NOT IN (SELECT value FROM json_each(?))`;
     const args = [
-      ...(label !== null ? [label, label] : []), JSON.stringify(scopes), ...cond.args,
+      ...(labels ? [JSON.stringify(labels), JSON.stringify(labels)] : []), JSON.stringify(scopes), ...cond.args,
       ...(opts.window ? [opts.window.from, opts.window.to] : []), ...(opts.type ? [opts.type] : []), JSON.stringify(opts.skip ?? []),
     ];
-    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n ${where}`, ...args).toArray()[0]?.n ?? 0);
-    if (total === 0) return { rows: [], total };
+    const counts = this.sql.exec(`SELECT i.scope, COUNT(*) AS n ${where} GROUP BY i.scope`, ...args).toArray();
+    const total = counts.reduce((n, c) => n + Number(c.n), 0);
+    const found = { total, scopes: counts.map((c) => String(c.scope)) };
+    const sums = opts.sum
+      ? recordSums(
+          this.sql
+            .exec(`SELECT COALESCE(r.unit, '') AS unit, SUM(r.quantity) AS total, COUNT(r.quantity) AS amounts, COUNT(*) AS n ${where} GROUP BY COALESCE(r.unit, '') ORDER BY MIN(${when})`, ...args)
+            .toArray()
+            .map((u) => ({ unit: String(u.unit), total: Number(u.total ?? 0), amounts: Number(u.amounts), rows: Number(u.n) })),
+        )
+      : undefined;
+    if (total === 0 || opts.limit === 0) return { rows: [], ...found, ...(sums ? { sums } : {}) };
+    const order = opts.newest ? "at DESC, i.rowid DESC" : "at, i.rowid";
     const rows = this.sql
-      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY at, i.rowid LIMIT ?`, ...args, opts.limit)
+      .exec(`SELECT r.*, i.id AS id, i.scope, i.content, i.trust, i.status, ${when} AS at ${where} ORDER BY ${order} LIMIT ?`, ...args, opts.limit)
       .toArray()
       .map((r) => this.recordRow(r));
-    return { rows, total };
+    return { rows, ...found, ...(sums ? { sums } : {}) };
   }
 
   private recordRow(r: Row): RecordRow {
@@ -7893,7 +7908,7 @@ export class MemoryObject extends DurableObject<Env> {
     const seen: string[] = [];
     const groups: RecordGroup[] = [];
     for (const label of labels) {
-      const { rows, total } = this.recordQuery(label, scopes, { window, asOf, skip: seen, limit: MAX_RECORD_ROWS });
+      const { rows, total } = this.recordQuery([label], scopes, { window, asOf, skip: seen, limit: MAX_RECORD_ROWS });
       if (rows.length === 0) continue;
       seen.push(...rows.map((r) => r.id));
       groups.push({ label, total, rows });
@@ -7904,12 +7919,13 @@ export class MemoryObject extends DurableObject<Env> {
   /**
    * Records for an agent (MCP query_records): by category, or the categories a query asks
    * for, or every record in the scopes. Rows come with the episodes they were taken from;
-   * `total` counts every match, `rows` holds at most `limit` (500) of them.
+   * `total` and, for the op sum, `sums` cover every match; `rows` holds at most `limit` (500)
+   * of them, oldest first, or newest first for the op latest.
    */
   async queryRecords(
     client: Client,
-    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; limit?: number; track?: Tracked },
-  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; notices?: string[] }> {
+    input: { scopes: string[]; named?: string[]; category?: string; query?: string; type?: RecordType; from?: number; to?: number; op?: RecordOp; limit?: number; track?: Tracked },
+  ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; sums?: RecordSums; notices?: string[] }> {
     this.userId(client);
     const now = Date.now();
     const walls = this.walls();
@@ -7919,35 +7935,29 @@ export class MemoryObject extends DurableObject<Env> {
     const scopes = second ? second.scopes : gate.scopes;
     const notices = [...gate.notices, ...(second?.notices ?? [])];
     const told = notices.length ? { notices } : {};
-    if (scopes.length === 0) return { labels: [], rows: [], total: 0, ...told };
+    const none = { labels: [], rows: [], total: 0, ...(input.op === "sum" ? { sums: recordSums([]) } : {}), ...told };
+    if (scopes.length === 0) return none;
     const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
     const window = input.from !== undefined || input.to !== undefined ? { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER } : undefined;
     let labels: string[] = [];
     if (input.category) labels = [normalizeLabel(input.category)].filter(Boolean);
     else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query], "search").catch(() => [] as number[][]));
-    let rows: RecordRow[] = [];
-    let total = 0;
-    if (labels.length) {
-      const seen: string[] = [];
-      const found: string[] = [];
-      for (const l of labels) {
-        const res = this.recordQuery(l, scopes, { window, type: input.type, skip: seen, limit: limit - rows.length });
-        // Labels are shared across scopes: only name the ones with rows this call may read.
-        if (res.total > 0) found.push(l);
-        total += res.total;
-        rows.push(...res.rows);
-        seen.push(...res.rows.map((r) => r.id));
-        if (rows.length >= limit) break;
-      }
-      rows.sort((a, b) => a.date.localeCompare(b.date));
-      labels = found;
-    } else if (!input.category && !input.query) ({ rows, total } = this.recordQuery(null, scopes, { window, type: input.type, limit }));
+    const all = !input.category && !input.query;
+    if (!labels.length && !all) {
+      this.audit(client, "records.query", { scopes, labels, rows: 0, total: 0 });
+      return none;
+    }
+    const match = { window, type: input.type };
+    const { rows, total, scopes: read, sums } = this.recordQuery(all ? null : labels, scopes, { ...match, newest: input.op === "latest", sum: input.op === "sum", limit });
+    // Labels are shared across scopes: only name the ones with rows this call may read.
+    labels = labels.filter((l) => (labels.length === 1 ? total : this.recordQuery([l], scopes, { ...match, limit: 0 }).total) > 0);
     this.audit(client, "records.query", { scopes, labels, rows: rows.length, total });
     if (input.track) {
-      this.recordReads(client, input.track, rows.map((r) => r.scope), now);
+      // A count or a sum tells of rows that are not listed too: every scope behind it was read.
+      this.recordReads(client, input.track, read, now);
       if (this.ledgerOn) this.recordDeliveries(client, rows, now);
     }
-    return { labels, rows, total, ...told };
+    return { labels, rows, total, ...(sums ? { sums } : {}), ...told };
   }
 
   /**
