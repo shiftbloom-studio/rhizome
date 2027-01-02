@@ -10,7 +10,7 @@ import { Endpoint, withEndpoint } from "./endpoint";
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
 import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, NO_ROOM_FOR_VECTORS, SEARCH_LOT, SHARE, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
-import { activeFields, fold, loadRegistry, validateAtom, type FieldError, type LoadedRegistry, type NormalAtom } from "./atoms";
+import { activeFields, fold, loadRegistry, validateAtom, type LoadedRegistry, type NormalAtom } from "./atoms";
 import {
   BACKFILL_CHARS,
   BACKFILL_PAUSE_MS,
@@ -31,24 +31,24 @@ import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
-import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenAtom, type WrittenBy } from "./atom-store";
+import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenBy } from "./atom-store";
 import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, RUN_TARGETS, type RunResult, type Selection, SIMILAR_SHOWN, stateOf, type Target, type Why } from "./deletion";
 import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { guestWalk, walkCounts, walkRecord, writeAsGuest, type GuestWrite, type WalkCounts, type WalkRecord, type Written } from "./walk";
-import { canonical, ChainWalk, entryHash, leafHash, newSalt, sealHash, utcDay, CHAIN_FIELDS, ZERO_HASH, type ChainEntry, type ChainKind, type ChainOp, type ChainSeal } from "./chain";
-import { recoveryDays, recoveryEnds, RECEIPT_FORMAT, RECEIPT_MAX_ENTRIES, walkEntry, type DeletionNotice, type Receipt, type ReceiptWalk } from "./receipts";
+import { utcDay, type ChainEntry } from "./chain";
+import { recoveryEnds, RECEIPT_MAX_ENTRIES, type Receipt } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, placeScopes, placeSummaries, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
 import { addFloors, floorsOf, mapLines, type Floor } from "./floors";
 import { type Alike, alikeIn, liveMoves, type MoveDetail, planMove, rollupsOf, versionsOf } from "./move";
 import { replacedNotes, rollupChanges } from "./rollups";
-import { correctionLines, ledgerEnabled, MAX_DELETED, MAX_REPLACED, needsCorrection, TOLD_TTL_MS, UNTOLD_TTL_MS, type Corrections, type Step } from "./ledger";
+import { TOLD_TTL_MS, UNTOLD_TTL_MS } from "./ledger";
 import type { HandedFact, Sorting } from "./handed";
-import { evaluate, ORDER_LIMIT, ordersEnabled, parseRule, type Decision, type Order, type OrderState, type ToolCall, withheld } from "./orders";
-import { admitConversation, admitNamed, apart, HANDLE_TTL_MS, heldTarget, isValidWallName, isWallableScope, latestWall, mintHandle, wallOf, WALL_LIMIT, WINDOW_MS, type Seen, type Tracked, type Walls } from "./walls";
-import { agentScope, can, type Client, isOwner, readsEverything, readsProjects } from "./scopes";
+import type { Decision, Order, OrderState, ToolCall } from "./orders";
+import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isWallableScope, mintHandle, wallOf, WINDOW_MS, type Tracked, type Walls } from "./walls";
+import { agentScope, can, type Client, isOwner, readsEverything } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
 import { newId, newSecret, sha256Hex } from "./ids";
 import { type Assistant, FOREIGN_FILE, type ListedMemory, parseFolderFile } from "./importers";
@@ -98,7 +98,7 @@ import {
   type WorkClass,
 } from "./thoughts";
 import { CHECKLIST, checklist, findingText, FINDINGS, type FindingKind, isNamed, MAX_FINDINGS, nameKey, settledKey } from "./checklist";
-import { DUE_SHOWN, dueSection, isLoopId, isValidDue, LOOP_PREFIX, loopsEnabled, MAX_OPEN_LOOPS, type DueLoop } from "./loops";
+import { dueSection, isLoopId, loopsEnabled } from "./loops";
 import {
   assignFactKeys,
   CARD_EPISODES,
@@ -197,268 +197,112 @@ import {
   validateRelations,
   validateVerdicts,
   type DisputeVerdict,
-  type ExtractedFact,
   type Extraction,
   type Relation,
 } from "./intel";
 import { EMBED_CHARS, checkable, type VectorsRequest, type VectorsResponse } from "./vectors";
+import type {
+  AtomError,
+  Author,
+  Block,
+  CloseNotes,
+  DreamAction,
+  EpisodeInput,
+  ExportSection,
+  Forgotten,
+  GraphEdge,
+  GraphNode,
+  HandedIn,
+  MemoryItem,
+  NoteInput,
+  NoteKind,
+  ReasonAnswer,
+  RecallEvidence,
+  RecallInput,
+  RecallResult,
+  RecordAtomsInput,
+  RecordAtomsResult,
+  RecordGroup,
+  Settle,
+  Trust,
+} from "./memory/types";
+import {
+  CAPPED,
+  CHAIN_FLUSH_BATCH,
+  CHAIN_PAGE,
+  type Candidate,
+  DAY_MS,
+  type Dropped,
+  ForbiddenError,
+  HOLDS,
+  MAX_CANDIDATES,
+  MAX_JOB_ATTEMPTS,
+  MAX_REASONS,
+  type NoteFace,
+  OUTBOX_IMPORT,
+  OUTBOX_MAX_ATTEMPTS,
+  OUTBOX_REQUEUE_MS,
+  OWN_WORDS,
+  type Pin,
+  type PinRef,
+  type PlacedFact,
+  type Plan,
+  RECALLABLE,
+  type ReasonEffects,
+  type Row,
+  SYSTEM_DREAMING,
+  SYSTEM_EXTRACTION,
+  SYSTEM_REFLECTION,
+  TYPE_IMPORTS,
+  WORDS_ENOUGH,
+  chainEntry,
+  examOf,
+  fnv1a,
+  iso,
+  noteFace,
+  noteSum,
+  nothingDropped,
+  quoteSql,
+  recallCondition,
+  saidBy,
+  sameText,
+  toBlock,
+  toBlockVersion,
+  toOrder,
+  wording,
+  wordsShared,
+} from "./memory/shared";
+import { WriteChain } from "./memory/write-chain";
+import { Blocks } from "./memory/blocks";
+import { ProjectWalls } from "./memory/walls";
+import { Ledger } from "./memory/ledger";
+import { Orders } from "./memory/orders";
+import { Loops } from "./memory/loops";
 
-export type Trust = "user_explicit" | "user_confirmed" | "agent_inference" | "tool";
-export const TRUST_LEVELS: Trust[] = ["user_explicit", "user_confirmed", "agent_inference", "tool"];
-export type NoteKind = "preference" | "decision" | "fact" | "learning" | "note";
-export const NOTE_KINDS: NoteKind[] = ["preference", "decision", "fact", "learning", "note"];
-
-export interface EpisodeInput {
-  scope: string;
-  sessionId?: string;
-  model?: string;
-  tEvent?: number;
-  messages?: { role: string; content: string }[];
-  text?: string;
-  metadata?: Record<string, unknown>;
-  /** How a conversation is cut for search: "fixed" (1,200 characters) or "rounds". Default: the CHUNKING variable, else "fixed". */
-  chunking?: "fixed" | "rounds";
-  /** Set for conversations an agent saves itself (MCP save_conversation), see walls rule 3. */
-  track?: Tracked;
-  /** What the agent that saves it took from it (src/handed.ts). No model reads the conversation then, also when the list is empty. */
-  facts?: HandedFact[];
-}
-
-export interface NoteInput {
-  scope: string;
-  content: string;
-  kind?: NoteKind;
-  trust?: Trust;
-  /** Text the person marked on a website and kept, set by the explorer (web/src/Keep.tsx). */
-  website?: boolean;
-  model?: string;
-  tEvent?: number;
-  /** Set for notes an agent writes from a conversation (MCP remember), see walls rule 3. */
-  track?: Tracked;
-  /** The person who wrote it, when that is not the holder of this memory. Set by rhizome itself, never taken from a request. */
-  author?: Author;
-  /** Ids of the notes a decision rests on (kind `decision` only). */
-  reasons?: string[];
-  /** When it stops holding, for something that is only meant for a while. */
-  validTo?: number;
-  /** Fields for the atom beside the note, as `record` takes them. */
-  atom?: Record<string, unknown>;
-  /** How it relates to an older note, whom it is about and how it is filed, from the agent that writes it (src/handed.ts). */
-  sorting?: Sorting;
-}
-
-/** A person other than the holder who wrote a note. Whose hand a note is in (typed or reported) is a separate fact. */
-export interface Author {
-  id: string;
-  name: string;
-}
-
-export interface RecordAtomsInput {
-  /** Raw atoms as sent. Each may say where it goes: scope "profile", "project" or "private". */
-  atoms: unknown[];
-  /** Where atoms without a scope of their own go. */
-  scope: string;
-  /** The project the work was in. */
-  project?: string;
-  /** What holds for every atom that does not say otherwise. */
-  context?: { machine?: unknown; agent?: unknown; project?: unknown; repo?: unknown };
-  sessionId?: string;
-  model?: string;
-  /** Kept as a conversation, which the atoms then name as their source. */
-  transcript?: { messages?: { role: string; content: string }[]; text?: string };
-  track?: Tracked;
-}
-
-/** A problem with one atom: its place in the list, and the field. */
-export type AtomError = FieldError & { atom: number; ref?: string };
-export type RecordAtomsResult =
-  | { ok: true; atoms: WrittenAtom[]; episode?: string; /** Scopes atoms were meant for but kept out of by a wall. */ walled?: string[] }
-  | { ok: false; errors: AtomError[] };
-
-export interface RecallInput {
-  query: string;
-  scopes: string[];
-  limit?: number;
-  budgetTokens?: number;
-  rerank?: boolean;
-  /** Up to four more wordings or parts of the question, supplied by the calling agent. */
-  queries?: string[];
-  /** Time window supplied by the calling agent, epoch milliseconds (from inclusive, to exclusive). */
-  from?: number;
-  to?: number;
-  /** Recall steps for this request (see RECALL_FEATURES). Default: the RECALL_FEATURES variable, or all steps without it. */
-  features?: string[];
-  /**
-   * With the turns step: false returns plain excerpts, ranked, instead of turn
-   * cards (for callers that score the ranking itself, such as the benchmark).
-   */
-  cards?: boolean;
-  /** Time that words like "last week" are read against (epoch milliseconds). Default: now. */
-  referenceTime?: number;
-  /**
-   * Recall as of this time (epoch milliseconds): notes that were true then,
-   * including ones replaced since, and excerpts from before it.
-   */
-  asOf?: number;
-  /**
-   * Scopes the call named. Walled projects not in this list are left out (see walls.ts).
-   * Leave it out when every requested scope was asked for explicitly.
-   */
-  named?: string[];
-  /** Set for calls from an agent's conversation (MCP): applies walls rule 2. */
-  track?: Tracked;
-}
-
-export interface RecallEvidence {
-  id: string;
-  episodeId: string;
-  content: string;
-  tEvent: string;
-}
+export {
+  type AtomError,
+  type CloseNotes,
+  EXPORT_SECTIONS,
+  type HandedIn,
+  type MemoryItem,
+  NOTE_KINDS,
+  type NoteInput,
+  type NoteKind,
+  type RecallInput,
+  type RecordAtomsInput,
+  type RecordAtomsResult,
+  type SaidBy,
+  type Settle,
+  TRUST_LEVELS,
+  type Trust,
+} from "./memory/types";
+export { ForbiddenError, MAX_REASONS, isExportSection, sameText } from "./memory/shared";
 
 interface RecallWindow {
   from: number;
   to: number;
   source: "agent" | "query";
   text?: string;
-}
-
-export interface RecallResult {
-  items: MemoryItem[];
-  text: string;
-  tookMs: number;
-  sources: Record<string, number>;
-  /** Set when the abstain step ran: true when nothing was relevant enough to return. */
-  abstained?: boolean;
-  /** The time window recall was limited to, if any. */
-  window?: { from: string; to: string | null; source: "agent" | "query"; text?: string };
-  /** Set when recall ran as of a past time. */
-  asOf?: string;
-  /** What was left out and why, for the calling agent (walls). */
-  notices?: string[];
-  /** Ledger: what changed in memory this connector was given earlier, told once. */
-  corrections?: string[];
-  /** Recall step "records": every note filed under the kinds of thing the query asks for (src/records.ts). */
-  records?: RecordGroup[];
-  /** The profile and the named project's summary, for a conversation that recalls without having loaded its context. */
-  brief?: string;
-}
-
-export interface RecordGroup {
-  label: string;
-  /** Rows on file for the label, before the cap. */
-  total: number;
-  rows: RecordRow[];
-}
-
-export interface MemoryItem {
-  id: string;
-  /** `atom`: a claim with typed fields (docs/atoms.md). Its content is the claim and, in brackets, what its fields add. */
-  kind: "chunk" | "note" | "atom";
-  scope: string;
-  content: string;
-  /** Atoms only: the claim alone. */
-  claim?: string;
-  /** The kind of a note or the mode of an atom. */
-  noteKind: string | null;
-  trust: string;
-  agent: string;
-  provider: string;
-  episodeId: string | null;
-  tEvent: string;
-  status: string;
-  origin: string;
-  /** Who wrote it, or null for the holder of this memory. */
-  author: Author | null;
-  /** Notes only: whose hand it is in, see saidBy. */
-  saidBy: SaidBy | null;
-  importance: number;
-  confirmations: number;
-  supersededBy: string | null;
-  /** When the fact became true. */
-  validFrom: string | null;
-  /** When it stopped being true; null while it still holds. */
-  validTo: string | null;
-  /** When rhizome stopped treating this row as current (replaced or merged); null while current. */
-  expiredAt: string | null;
-  score?: number;
-  /** Recall only: how sure rhizome is that this result is relevant, 0 to 1. */
-  confidence?: number;
-  /** Recall only (evidence step): the source excerpt this note was extracted from. */
-  evidence?: RecallEvidence;
-  /**
-   * Recall only (turns step): this item is a turn card, and these are the turns
-   * of the conversation it shows, in order. `content` joins them by line breaks.
-   */
-  parts?: string[];
-}
-
-export interface GraphNode {
-  id: string;
-  type: "note" | "episode" | "entity";
-  label: string;
-  scope: string | null;
-  kind: string | null;
-  trust: string | null;
-  status: string | null;
-  importance: number;
-  agent: string | null;
-  provider: string | null;
-  t: string | null;
-  weight: number;
-  /** Notes only: when dreaming last read the note, or null when it never has. */
-  dreamed_at?: string | null;
-  /** Notes only: the floor above the ground it stands on (src/floors.ts); absent on single notes. */
-  floor?: Floor;
-  /** The topic it stands on (src/map.ts), in answers for one district or for named ids. */
-  topic?: string;
-  /** Notes only: whose hand it is in, see saidBy. */
-  said_by?: SaidBy;
-  /** Notes only, in answers that compare with an earlier time: new or reworded since then. */
-  changed?: boolean;
-}
-
-export interface GraphEdge {
-  source: string;
-  target: string;
-  kind: string;
-  weight: number;
-}
-
-export interface Block {
-  scope: string;
-  label: string;
-  value: string;
-  description: string | null;
-  charLimit: number;
-  version: number;
-  updatedAt: string;
-  updatedBy: string;
-}
-
-type Row = Record<string, SqlStorageValue>;
-
-/** What a delete touched: how many rows went, the episodes whose fact keys need a rebuild, and earlier versions that are current again. */
-export interface Forgotten {
-  deleted: number;
-  episode?: string;
-  note?: string;
-  still?: string[];
-  /** The notes and atoms with the same words that went too (`equal: "delete"`). */
-  also?: string[];
-  /** Then the key cannot read every scope, so the same words may be kept where it did not look. */
-  unchecked?: true;
-  receipt?: DeletionNotice | null;
-}
-
-interface Dropped {
-  deleted: number;
-  sources: Set<string>;
-  revived: string[];
-  /** The words that went, to look for what still says them. */
-  said: Set<string>;
-  /** Where on the map it stood ([scope, topic] as JSON): the names there are read again from what is left. */
-  places: Set<string>;
 }
 
 /** What a deletion run did, or in a dry run would do. */
@@ -489,58 +333,28 @@ function countsOf(list: Listed[]): RunResult["counts"] {
   return out;
 }
 
-const nothingDropped = (): Dropped => ({ deleted: 0, sources: new Set(), revived: [], said: new Set(), places: new Set() });
-
 const OUTBOX_BATCH = 50;
-/** `created_at` of the outbox rows of an import. They go after everything else that was written, on the import's own share of the day's model volume. */
-const OUTBOX_IMPORT = 1;
-/** `ref` of the job that files the records of imported notes (importsApart). */
-const TYPE_IMPORTS = "imports";
-/** Chain entries written after one audited call; the alarm takes the rest (a migration queues every existing row). */
-const CHAIN_FLUSH_BATCH = 500;
-/** Chain entries one alarm writes before it hands over to the next. */
-const CHAIN_ALARM_BUDGET = 20_000;
-/** Chain entries a forget writes itself, so its receipt is whole when it answers. */
-const CHAIN_FORGET_BUDGET = 5_000;
 /** The same for a deletion run, which takes up to RUN_ROWS rows (src/deletion.ts) and what goes along with them. */
 const CHAIN_RUN_BUDGET = 40_000;
 /** Raw copies a deletion run deletes before it answers. Its jobs take the rest. */
 const PURGE_NOW = 40;
-/** Entries per page when the chain is checked or exported. */
-const CHAIN_PAGE = 5_000;
-/** Failed tries after which a row is set aside until the next requeue. No row is ever given up. */
-const OUTBOX_MAX_ATTEMPTS = 8;
 /** From this many failed tries on a row is drained on its own, so one bad row cannot use up the tries of its batch. */
 const OUTBOX_ALONE_AFTER = 4;
-/** How often rows that were set aside, and items without a vector, are queued again. */
-const OUTBOX_REQUEUE_MS = 3_600_000;
 /** Items without a vector queued per requeue. */
 const OUTBOX_REQUEUE_LIMIT = 5000;
 const JOBS_PER_ALARM = 3;
-/** Tries before a job is set aside. With the waits of jobBackoff that is about 44 hours, longer than a daily model quota stays spent. */
-const MAX_JOB_ATTEMPTS = 16;
 /** Meta key: the job that is running (see countCutOff). */
 const RUNNING_JOB = "job_running";
+
 /** Wait before a failed job runs again: 1 minute, doubling, at most 6 hours. */
 export function jobBackoff(attempts: number): number {
   return Math.min(2 ** attempts * 30_000, 6 * 3_600_000);
 }
-/** Notes compared against when resolving a new fact. Personal memories stay far below this. */
-const MAX_CANDIDATES = 5000;
+
 /** Disputed pairs per reflection run that go to the model, in one request. */
 const MAX_DISPUTES = 20;
-const DAY_MS = 86_400_000;
-const RECALLABLE = "('active', 'disputed')";
 /** Notes one call of "Take back" deletes from an import. */
 const TAKE_BACK_BATCH = 500;
-/**
- * Notes that may shape what agents are told unasked. Text marked `tool` comes from tool output, files or
- * other people, and a summary shows no trust level, so neither such a note nor a rollup of one goes in.
- */
-const OWN_WORDS = `items.trust != 'tool' AND NOT EXISTS (
-  SELECT 1 FROM links l JOIN items m ON m.id = l.dst WHERE l.src = items.id AND l.kind = 'rolls_up' AND m.trust = 'tool')`;
-/** Notes whose end date has not passed; `?2` is now. */
-const HOLDS = "(items.valid_to IS NULL OR items.valid_to > ?2)";
 /** Newest notes of a project that lead its part of get_context. */
 const LATEST_NOTES = 5;
 /** Share of the room for notes that a project's own may take before the profile's had their turn. */
@@ -550,51 +364,18 @@ const ABOUT_NOTES = 8;
 const ABOUT_BESIDE_SUMMARY = 3;
 /** Project summaries one reflection asks a model for. */
 const SUMMARIES_A_NIGHT = 10;
-const SYSTEM_EXTRACTION = "system:extraction";
 /** Whether role "user" means the person typed it. The Claude Code hook also files messages of other agents under it. */
 const whoTyped = (metadata: { source?: unknown } | null | undefined) => metadata?.source !== "claude-code-hook";
-
-/**
- * SQL condition on table alias `t` for what recall may return, with its
- * parameters. A window limits by event time. As of a past time, excerpts must
- * be from before it and notes must have been true then, including notes replaced
- * since; merged duplicates and the losing side of a settled dispute carry no end
- * of validity and stay out.
- */
-function recallCondition(t: string, window?: { from: number; to: number }, asOf?: number): { sql: string; args: number[] } {
-  const parts: string[] = [];
-  const args: number[] = [];
-  if (asOf === undefined) parts.push(`${t}.status IN ${RECALLABLE}`);
-  else {
-    parts.push(`(${t}.status IN ${RECALLABLE} OR (${t}.status = 'superseded' AND ${t}.valid_to IS NOT NULL))`);
-    parts.push(
-      `(CASE WHEN ${t}.kind = 'chunk' THEN ${t}.t_event <= ?
-             ELSE (${t}.valid_from IS NULL OR ${t}.valid_from <= ?) AND (${t}.valid_to IS NULL OR ${t}.valid_to > ?) END)`,
-    );
-    args.push(asOf, asOf, asOf);
-  }
-  if (window) {
-    parts.push(`${t}.t_event >= ? AND ${t}.t_event < ?`);
-    args.push(window.from, window.to);
-  }
-  return { sql: parts.join(" AND "), args };
-}
 /**
  * How far a stored importance may lag behind the decayed one before reflection writes it. Decay moves
  * most memories by a thousandth or two a night; writing each step would rewrite the whole memory nightly.
  */
 const IMPORTANCE_LAG = 0.01;
-const SYSTEM_REFLECTION = "system:reflection";
 const SYSTEM_RECORDS = "system:records";
-/** `last_error` of a conversation that waits because EXTRACTION_DAILY_LIMIT is reached. */
-const CAPPED = `${WAITS}today's conversations are read`;
-/** A text as a literal in SQL that is put together without bindings. */
-const quoteSql = (s: string) => `'${s.replaceAll("'", "''")}'`;
 /** Workers AI gave no answer and bills nothing: turned away (rate limit, no capacity), timed out (3046) or closed (499). */
 const UNBILLED_AI_CALL = /\b(429|499|3040|3046)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
-const SYSTEM_DREAMING = "system:dreaming";
 const SYSTEM_REASONS = "system:reasons";
 /** Seeds looked at per dreaming run, including ones with no close neighbours (no model call). */
 const DREAM_SEEDS_PER_RUN = 300;
@@ -620,6 +401,7 @@ const RELATE_SEEN = 2_000;
 const RELATE_AGAIN_MS = 86_400_000;
 const RELATE_TRIES = 3;
 const RELATE_AGAIN = 50;
+
 interface RelateState {
   seq: number;
   since: number;
@@ -627,12 +409,14 @@ interface RelateState {
   seen: string[];
   again?: { ids: string[]; scope: string; tries: number; at: number }[];
 }
+
 const RELATE_TOKENS = 1_200;
 /** Neighbourhoods of old notes in a row that needed no change before the instance's own model reads no more old notes that day. */
 const DREAM_DRY = 15;
 /** Dreaming pauses for the day when the guards turned down at least this many proposals, and more than DREAM_PAUSE_RATIO times what was applied. */
 const DREAM_PAUSE_REJECTED = 30;
 const DREAM_PAUSE_RATIO = 4;
+
 interface DreamDay {
   day: string;
   groups: number;
@@ -644,6 +428,7 @@ interface DreamDay {
   rest?: boolean;
   paused?: boolean;
 }
+
 /** Default of DREAM_REVIEW_DAYS: dreaming reads a note again when it has not read it for this many days. */
 const DREAM_REVIEW_DAYS = 30;
 /** Notes kept in line to be read first (meta dream_late). More than this, e.g. after the embedding model changed: a full pass instead. */
@@ -668,43 +453,12 @@ interface DreamState {
    */
   flying?: DreamFlight[];
 }
+
 interface DreamFlight {
   id: string;
   seen: string[];
 }
 
-/** A note a pinned prompt showed: its id and a checksum of what was shown of it. */
-type PinRef = [id: string, sum: string];
-/** A model call pinned in a job's memo: its thought, the notes its prompt showed, and a value the caller keeps with it. */
-interface Pin {
-  t: string;
-  refs: PinRef[];
-  x?: string;
-}
-
-/** What dreaming can do to a note, as the dream journal names it. */
-/** "import" is no dreaming: a folder a person brought in, listed in the journal so it can be taken back. */
-/** "move" is no dreaming either: the person moved a note out of a project (src/move.ts), listed so it can be taken back. */
-/** "reason" is no dreaming either: a reason of a decision was replaced or forgotten, and its owner is asked. */
-/** "missing" is what the person set aside on their checklist (src/checklist.ts). The journal does not list it. */
-export type DreamAction = "merge" | "supersede" | "rewrite" | "kind" | "rollup" | "import" | "reason" | "move" | "missing" | "relate";
-
-/** What the person does with a finding of their checklist; `reopen` takes "handed" and "dismissed" back. */
-export type Settle = { do: "answer"; text: string } | { do: "hand" } | { do: "dismiss"; why: string } | { do: "reopen" };
-
-/** The person's answer when a reason of a decision changed: it stands as it is, or it reads differently now. */
-export type ReasonAnswer = { answer: "keep" } | { answer: "revise"; content: string };
-
-/** What a delete did to the reasons of decisions, settled once the notes are gone (settleReasons). */
-interface ReasonEffects {
-  /** Decisions that lost a reason, each with the scopes the lost reasons were in. */
-  lost: Map<string, Set<string>>;
-  /** Notes that became current again or got another replacement. */
-  changed: Set<string>;
-}
-
-/** Notes one decision can rest on. */
-export const MAX_REASONS = 20;
 /** Notes proposed as reasons to an agent that remembers a decision without any. */
 const PROPOSED_REASONS = 5;
 /** The newest touches looked through for the notes a conversation was given. */
@@ -741,102 +495,11 @@ interface Run {
   by: Set<string>;
 }
 
-/**
- * The exam result of a dreamer for what it runs now; pending when it has none. Results are kept
- * per model and version of the dreamer program: a dreamer that was fixed sits the exam again
- * although its model file is the same.
- *
- * A stored result carries the questions it answered (`asked`, see `examAsked`). With `current`,
- * a result that answered other questions than the exam has now, or does not say, is no
- * result: the dreamer sits the exam again. Without it the stored result is read as it is,
- * which is what the person is shown until that dreamer's next exchange.
- */
-function examOf(row: Record<string, SqlStorageValue> | undefined, current = false): ExamResult {
-  try {
-    const all = JSON.parse(String(row?.exam ?? "{}")) as Record<string, (ExamResult & { asked?: string[] }) | undefined>;
-    const stored = all[dreamerMark(row?.model, row?.version)];
-    if (stored && stored.classes && ["passed", "partial", "failed"].includes(stored.state)) {
-      const { asked, ...result } = stored;
-      const now = examAsked();
-      const same = Array.isArray(asked) && asked.length === now.length && now.every((question) => asked.includes(question));
-      if (same || !current) return result;
-    }
-  } catch {
-    // a broken record means a new exam
-  }
-  return examResult({});
-}
-
-/** Equal wording, ignoring case, spacing and end punctuation: the only test that lets two notes merge. */
-export function sameText(a: unknown, b: unknown): boolean {
-  return wording(a) === wording(b);
-}
-
-type Candidate = { id: string; vec: Float32Array };
-
-/** A current note as a new one is compared with it. `vec` is empty while the note has no vector. */
-type NoteFace = Candidate & { scope: string; content: string; trust: string; status: string; origin: string; validFrom: number | null };
-
-/** A fact with the scope it goes to. */
-type PlacedFact = Omit<ExtractedFact, "scope" | "kind"> & { kind: NoteKind; scope: string; heldFor: string | null };
-
-/** A fact ready to be stored: what it does to the current note it relates to. */
-interface Plan {
-  n: number;
-  fact: PlacedFact;
-  /** Null while it has no vector: the outbox brings one. */
-  vec: number[] | null;
-  relation: Relation;
-  target?: NoteFace;
-  similarity: number;
-}
-
-/** Share of words two texts have in common, from the side that shares more: what stands in for similarity while a vector is missing. */
-function wordsShared(a: string, b: string): number {
-  return Math.max(keywordCoverage(keywordTerms(a), b), keywordCoverage(keywordTerms(b), a));
-}
 /** From this share on a note is close enough to a new one to ask how the two relate. */
 const WORDS_CLOSE = 0.5;
-/** Below this share a label is not taken at its word: "same" drops the new wording. */
-const WORDS_ENOUGH = 0.25;
 /** Older notes shown to an agent for one note it wrote, and for everything it handed in at once. */
 const CLOSE_PER_NOTE = 2;
 const CLOSE_AT_ONCE = 10;
-
-/** What became of the facts an agent handed in. */
-export interface HandedIn {
-  /** Facts by what they did: stored as new, replaced an older note, disputes one, or says what one said already. */
-  counts: Record<"new" | "update" | "contradicts" | "same", number>;
-  /** Named notes that could not be used: not there, not current, or in another scope. The fact was stored as new. */
-  unknown?: string[];
-  /** Facts that stay behind a wall until the person releases them. */
-  held?: number;
-  /** Fields of atoms left out as not valid here. */
-  ignored?: string[];
-  /** Notes that are stored now, each with older ones that share its words and were not named. */
-  close?: CloseNotes[];
-}
-export interface CloseNotes {
-  id: string;
-  content: string;
-  older: { id: string; content: string }[];
-}
-
-function noteFace(r: Row): NoteFace {
-  return {
-    id: String(r.id), scope: String(r.scope), content: String(r.content), trust: String(r.trust), status: String(r.status), origin: String(r.origin ?? ""),
-    validFrom: r.valid_from == null ? null : Number(r.valid_from), vec: r.vec == null ? new Float32Array(0) : decodeVector(r.vec as ArrayBuffer),
-  };
-}
-
-/** What sameText compares: the text without case, spacing and end punctuation. */
-function wording(t: unknown): string {
-  const s = String(t ?? "").toLowerCase().replace(/\s+/g, " ").trim();
-  // End punctuation is cut by hand: a pattern anchored at the end rescans every run of punctuation inside a long text.
-  let end = s.length;
-  while (end > 0 && ".!?;,".includes(s[end - 1]!)) end--;
-  return s.slice(0, end);
-}
 
 /**
  * Reads something once per scope for a batch that goes through its notes scope by scope. Only the
@@ -863,11 +526,6 @@ function drop(list: { id: string }[], id: string): void {
   if (at >= 0) list.splice(at, 1);
 }
 
-/** The export sections that come page by page beside exportPage (see exportSection). */
-export const EXPORT_SECTIONS = ["conversations", "audit", "links", "dreams", "ledger", "chain", "atoms"] as const;
-export type ExportSection = (typeof EXPORT_SECTIONS)[number];
-export const isExportSection = (s: string | undefined): s is ExportSection => (EXPORT_SECTIONS as readonly (string | undefined)[]).includes(s);
-
 /** Characters of raw conversation per export page (see exportSection). */
 export const EXPORT_PAGE_CHARS = 4_000_000;
 
@@ -890,12 +548,58 @@ const WIPE_STEP_MS = 15_000;
 const WIPE_PHASES = ["raw", "purges", "vectors", "outbox", "control"] as const;
 type WipePhase = (typeof WIPE_PHASES)[number];
 
+function toLoop(r: Row) {
+  return {
+    id: String(r.id),
+    scope: String(r.scope),
+    content: String(r.content),
+    dueAt: r.due_at == null ? null : iso(r.due_at),
+    agent: String(r.agent),
+    provider: String(r.provider),
+    createdAt: iso(r.created_at),
+    closedAt: r.closed_at == null ? null : iso(r.closed_at),
+    outcome: r.outcome == null ? null : String(r.outcome),
+  };
+}
+
+function toItem(r: Row, author: Author | null): MemoryItem {
+  return {
+    id: String(r.id),
+    kind: r.kind as "chunk" | "note",
+    scope: String(r.scope),
+    content: String(r.content),
+    noteKind: (r.note_kind as string | null) ?? null,
+    trust: String(r.trust),
+    agent: String(r.agent),
+    provider: String(r.provider),
+    episodeId: (r.episode_id as string | null) ?? null,
+    tEvent: iso(r.t_event),
+    status: String(r.status ?? "active"),
+    origin: String(r.origin ?? "agent"),
+    author,
+    saidBy: r.kind === "note" ? saidBy(r) : null,
+    importance: Number(r.importance ?? 0.5),
+    confirmations: Number(r.confirmations ?? 1),
+    supersededBy: (r.superseded_by as string | null) ?? null,
+    validFrom: r.valid_from == null ? null : iso(r.valid_from),
+    validTo: r.valid_to == null ? null : iso(r.valid_to),
+    expiredAt: r.expired_at == null ? null : iso(r.expired_at),
+  };
+}
+
 export class MemoryObject extends DurableObject<Env> {
   private sql: SqlStorage;
-  private atoms: AtomStore;
+  atoms: AtomStore;
   private atomReader: AtomReader;
 
   private flags = new FlagCache();
+  // The parts of this memory (src/memory/). Each one reads and writes the same storage.
+  readonly writeChain = new WriteChain(this, this.ctx, this.env);
+  readonly blocks = new Blocks(this, this.ctx, this.env);
+  readonly projectWalls = new ProjectWalls(this, this.ctx, this.env);
+  readonly ledger = new Ledger(this, this.ctx, this.env);
+  readonly orders = new Orders(this, this.ctx, this.env);
+  readonly loops = new Loops(this, this.ctx, this.env);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, withEndpoint(env));
@@ -914,7 +618,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** env with flag vars from stem where env leaves them unset (src/flags.ts). Refreshes in the background. */
-  private flagEnv(): Env {
+  flagEnv(): Env {
     void this.flags.ready(this.env, this.ctx);
     return this.flags.apply(this.env);
   }
@@ -972,7 +676,7 @@ export class MemoryObject extends DurableObject<Env> {
     return true;
   }
 
-  private userId(client: Client): string {
+  userId(client: Client): string {
     if (this.wiping) throw new Error("this memory is being deleted");
     const row = this.sql.exec("SELECT value FROM meta WHERE key = 'user_id'").toArray()[0];
     if (row) {
@@ -983,7 +687,7 @@ export class MemoryObject extends DurableObject<Env> {
     return client.userId;
   }
 
-  private audit(client: Pick<Client, "id">, action: string, detail?: unknown): void {
+  audit(client: Pick<Client, "id">, action: string, detail?: unknown): void {
     this.sql.exec(
       "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, ?, ?)",
       Date.now(),
@@ -992,337 +696,13 @@ export class MemoryObject extends DurableObject<Env> {
       detail === undefined ? null : JSON.stringify(detail),
     );
     // Every audited write is chained right here, in the same transaction when the caller has one.
-    this.chainFlush(CHAIN_FLUSH_BATCH);
+    this.writeChain.chainFlush(CHAIN_FLUSH_BATCH);
   }
 
   // ---------------------------------------------------------------- write chain (src/chain.ts)
 
-  /**
-   * Turns pending writes (noted by triggers, migration 18) into chain entries: per row one
-   * entry with the row's salted leaf, `delete` (and the salt dropped) once the row is gone,
-   * nothing when the tracked fields did not change. Seals finished days first. Never throws:
-   * a write must not fail because of its receipt; what is left stays pending for the next run.
-   * Returns how many pending rows it took.
-   */
-  private chainFlush(limit: number): number {
-    if (this.wiping) return 0;
-    try {
-      const now = Date.now();
-      this.chainSealDue(now);
-      let tip = this.chainTip() ?? this.chainAppend(null, now, "", "start", "");
-      const pending = this.sql.exec("SELECT seq, key, base FROM chain_pending ORDER BY seq LIMIT ?", limit).toArray();
-      if (!pending.length) return 0;
-      const keys = new Map<string, boolean>();
-      for (const p of pending) keys.set(String(p.key), (keys.get(String(p.key)) ?? false) || Number(p.base) === 1);
-      for (const [key, base] of keys) tip = this.chainRecord(tip, key, base, now);
-      this.sql.exec("DELETE FROM chain_pending WHERE seq <= ?", Number(pending[pending.length - 1]!.seq));
-      return pending.length;
-    } catch (e) {
-      console.error("write chain: flush failed", e);
-      return 0;
-    }
-  }
-
-  /** Chains in batches until nothing is pending or the budget is spent; asks for another alarm then. */
-  private async chainDrain(): Promise<void> {
-    for (let done = 0; done < CHAIN_ALARM_BUDGET; ) {
-      const n = this.chainFlush(CHAIN_FLUSH_BATCH);
-      if (n < CHAIN_FLUSH_BATCH) return;
-      done += n;
-    }
-    await this.kick(1_000);
-  }
-
-  private chainTip(): ChainEntry | null {
-    const r = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain ORDER BY seq DESC LIMIT 1").toArray()[0];
-    return r ? chainEntry(r) : null;
-  }
-
-  private chainAppend(tip: ChainEntry | null, now: number, ref: string, op: ChainOp, leaf: string): ChainEntry {
-    // Time never runs backwards in the chain, so every day's entries sit together under one seal.
-    const e = { seq: (tip?.seq ?? 0) + 1, at: Math.max(now, tip?.at ?? 0), ref, op, leaf };
-    const entry = { ...e, hash: entryHash(tip?.hash ?? ZERO_HASH, e) };
-    this.sql.exec("INSERT INTO chain (seq, at, ref, op, leaf, hash) VALUES (?, ?, ?, ?, ?, ?)", entry.seq, entry.at, ref, op, leaf, entry.hash);
-    return entry;
-  }
-
-  /** The tracked fields of the row a chain key names, or null when it is gone. */
-  private chainRow(key: string): { kind: ChainKind; id: string; row: Record<string, unknown> | null } {
-    const colon = key.indexOf(":");
-    const kind = key.slice(0, colon) as ChainKind;
-    const id = key.slice(colon + 1);
-    if (kind === "atom") return { kind, id, row: this.atoms.chained(id) };
-    const cols = [...CHAIN_FIELDS[kind], ...(kind === "item" ? ["author"] : [])].join(", ");
-    let row: Record<string, unknown> | undefined;
-    if (kind === "block") {
-      const nl = id.indexOf("\n");
-      row = this.sql.exec(`SELECT ${cols} FROM blocks WHERE scope = ? AND label = ?`, id.slice(0, nl), id.slice(nl + 1)).toArray()[0];
-    } else {
-      row = this.sql.exec(`SELECT ${cols} FROM ${kind === "item" ? "items" : "episodes"} WHERE id = ?`, id).toArray()[0];
-    }
-    return { kind, id, row: row ?? null };
-  }
-
-  private chainRecord(tip: ChainEntry, key: string, base: boolean, now: number): ChainEntry {
-    const { kind, id, row } = this.chainRow(key);
-    if (!CHAIN_FIELDS[kind]) return tip;
-    const head = this.sql.exec("SELECT ref, salt, leaf FROM chain_heads WHERE key = ?", key).toArray()[0];
-    if (!row) {
-      // Gone: one `delete` entry, and the salt goes with the row, so nothing left can be tied to its text.
-      if (!head) return tip;
-      this.sql.exec("DELETE FROM chain_heads WHERE key = ?", key);
-      return this.chainAppend(tip, now, String(head.ref), "delete", "");
-    }
-    if (head) {
-      const leaf = leafHash(String(head.salt), kind, row);
-      if (leaf === String(head.leaf)) return tip;
-      this.sql.exec("UPDATE chain_heads SET leaf = ? WHERE key = ?", leaf, key);
-      return this.chainAppend(tip, now, String(head.ref), "change", leaf);
-    }
-    const salt = newSalt();
-    // A block's ref is random: its natural key (scope and label) would put names into the chain.
-    const ref = kind === "block" ? `block:${newSalt()}` : `${kind}:${id}`;
-    const leaf = leafHash(salt, kind, row);
-    this.sql.exec("INSERT INTO chain_heads (key, ref, salt, leaf) VALUES (?, ?, ?, ?)", key, ref, salt, leaf);
-    return this.chainAppend(tip, now, ref, base ? "present" : "add", leaf);
-  }
-
-  /** Seals every finished UTC day that has entries and no seal yet. A day without writes gets no seal. */
-  private chainSealDue(now: number): void {
-    const today = utcDay(now);
-    const last = this.sql.exec("SELECT last_seq, seal FROM chain_seals ORDER BY last_seq DESC LIMIT 1").toArray()[0];
-    let from = last ? Number(last.last_seq) : 0;
-    let prev = last ? String(last.seal) : ZERO_HASH;
-    for (;;) {
-      const first = this.sql.exec("SELECT seq, at FROM chain WHERE seq > ? ORDER BY seq LIMIT 1", from).toArray()[0];
-      if (!first) return;
-      const day = utcDay(Number(first.at));
-      if (day >= today) return;
-      const end = Date.parse(`${day}T00:00:00Z`) + 86_400_000;
-      const lastOfDay = this.sql.exec("SELECT seq, hash FROM chain WHERE seq > ? AND at < ? ORDER BY seq DESC LIMIT 1", from, end).toArray()[0]!;
-      const s = { day, first: Number(first.seq), last: Number(lastOfDay.seq), head: String(lastOfDay.hash) };
-      const seal = sealHash(prev, s);
-      this.sql.exec(
-        "INSERT INTO chain_seals (day, first_seq, last_seq, head, seal, sealed_at) VALUES (?, ?, ?, ?, ?, ?)",
-        day, s.first, s.last, s.head, seal, now,
-      );
-      from = s.last;
-      prev = seal;
-    }
-  }
-
-  private chainSeals(limit = -1): ChainSeal[] {
-    return this.sql
-      .exec("SELECT day, first_seq, last_seq, head, seal FROM chain_seals ORDER BY last_seq DESC LIMIT ?", limit)
-      .toArray()
-      .map((r) => ({ day: String(r.day), first: Number(r.first_seq), last: Number(r.last_seq), head: String(r.head), seal: String(r.seal) }))
-      .reverse();
-  }
-
-  /** Chains what is pending, up to `budget` rows, inside the caller's transaction. True when nothing is left. */
-  private chainCatchUp(budget: number): boolean {
-    const left = () => this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length > 0;
-    for (let done = 0; done < budget && left(); ) {
-      const n = this.chainFlush(CHAIN_FLUSH_BATCH);
-      if (!n) break;
-      done += n;
-    }
-    return !left();
-  }
-
-  /**
-   * Runs a forget inside the caller's transaction and answers which chain entries it wrote, first
-   * and last. Null when other writes were still waiting to be chained (right after an upgrade) or
-   * the forget is too large to chain at once: its entries cannot be told apart then, and the
-   * receipt covers the row it was asked for alone.
-   */
-  private chainedForget(act: () => void, budget = CHAIN_FORGET_BUDGET): [number, number] | null {
-    const clean = this.chainCatchUp(budget);
-    const before = this.chainTip()?.seq ?? 0;
-    act();
-    const whole = this.chainCatchUp(budget);
-    const after = this.chainTip()?.seq ?? 0;
-    return clean && whole && after > before ? [before + 1, after] : null;
-  }
-
-  private recoveryDays(): number {
-    return recoveryDays(this.env.RECOVERY_DAYS, typeof this.ctx.storage.getCurrentBookmark === "function");
-  }
-
-  /** The `delete` entries of the forget that `last` belongs to; `last` alone when the activity log does not name them. */
-  private chainDeletions(last: ChainEntry): ChainEntry[] {
-    const around = 600_000;
-    const act = this.sql
-      .exec("SELECT detail FROM audit WHERE at BETWEEN ? AND ? AND action IN ('forget.item', 'forget.episode', 'forget.run')", last.at - around, last.at + around)
-      .toArray()
-      .map((r) => (JSON.parse(String(r.detail ?? "{}")) as { chain?: [number, number] | null }).chain)
-      .find((c) => c && c[0] <= last.seq && last.seq <= c[1]);
-    if (!act) return [last];
-    return this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? AND op = 'delete' ORDER BY seq", act[0], act[1]).toArray().map(chainEntry);
-  }
-
-  private chainLast(id: string): ChainEntry | null {
-    const r = this.sql
-      .exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE ref IN (?, ?) ORDER BY seq DESC LIMIT 1", `item:${id}`, `episode:${id}`)
-      .toArray()[0];
-    return r ? chainEntry(r) : null;
-  }
-
-  /** What a forget of `id` answers about its receipt; null when the row was never chained. */
-  private deletionNotice(id: string): DeletionNotice | null {
-    const last = this.chainLast(id);
-    if (last?.op !== "delete") return null;
-    const gone = this.chainDeletions(last);
-    const deletedAt = gone[gone.length - 1]!.at;
-    const days = this.recoveryDays();
-    return { ref: last.ref, rows: gone.length, deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days) };
-  }
-
-  /** The chain from entry `from` to the end of its day, with that day's seal and all later ones. Null when it is too long. */
-  private receiptWalk(from: number): ReceiptWalk | null {
-    const seals = this.chainSeals().filter((s) => s.last >= from);
-    const to = seals[0]?.last ?? this.chainTip()!.seq;
-    if (to - from >= RECEIPT_MAX_ENTRIES) return null;
-    const prev = this.sql.exec("SELECT hash FROM chain WHERE seq = ?", from - 1).toArray()[0];
-    const prevSeal = this.sql.exec("SELECT seal FROM chain_seals WHERE last_seq < ? ORDER BY last_seq DESC LIMIT 1", from).toArray()[0];
-    const entries = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq BETWEEN ? AND ? ORDER BY seq", from, to).toArray();
-    return {
-      prev: prev ? String(prev.hash) : ZERO_HASH,
-      entries: entries.map((r) => walkEntry(chainEntry(r))),
-      prevSeal: prevSeal ? String(prevSeal.seal) : ZERO_HASH,
-      seals,
-    };
-  }
-
-  /**
-   * The receipt for a note, an excerpt or a conversation's record, by its id: a record receipt
-   * while it exists, a deletion receipt once it is forgotten (src/receipts.ts). It names ids and
-   * times of other writes of that day, so callers need read access to every scope.
-   */
-  async receipt(client: Client, id: string): Promise<{ receipt: Receipt } | { status: 404 | 409; error: string }> {
-    this.userId(client);
-    this.chainFlush(CHAIN_FLUSH_BATCH);
-    const last = this.chainLast(id);
-    if (!last) return { status: 404, error: "the write chain has no entry for this id" };
-    const tooLong = { status: 409 as const, error: `more than ${RECEIPT_MAX_ENTRIES} writes followed on the same day, too many for one receipt` };
-    const base = { format: RECEIPT_FORMAT, issuedAt: Date.now(), ref: last.ref } as const;
-    if (last.op === "delete") {
-      const receipt = this.deletionReceipt(last);
-      if (!receipt) return tooLong;
-      this.audit(client, "receipt", { id });
-      return { receipt };
-    }
-    const { kind, row } = this.chainRow(last.ref);
-    const head = this.sql.exec("SELECT salt FROM chain_heads WHERE key = ?", last.ref).toArray()[0];
-    if (!row || !head || leafHash(String(head.salt), kind, row) !== last.leaf) {
-      const waiting = this.sql.exec("SELECT 1 FROM chain_pending WHERE key = ? LIMIT 1", last.ref).toArray().length > 0;
-      return { status: 409, error: waiting ? "the latest change is not in the write chain yet, try again in a minute" : "this does not match its latest chain entry, so there is no receipt for it" };
-    }
-    const walk = this.receiptWalk(last.seq);
-    if (!walk) return tooLong;
-    const first = this.sql.exec("SELECT op, at FROM chain WHERE ref = ? ORDER BY seq LIMIT 1", last.ref).toArray()[0]!;
-    const count = this.sql.exec("SELECT COUNT(*) AS n FROM chain WHERE ref = ?", last.ref).toArray()[0]!;
-    const receipt: Receipt = {
-      ...base,
-      type: "record",
-      kind,
-      salt: String(head.salt),
-      // The author only where the leaf covers one (rhizome.leaf.v2, src/chain.ts).
-      fields: Object.fromEntries([...CHAIN_FIELDS[kind], ...(kind === "item" && row.author != null ? ["author"] : [])].map((f) => [f, canonical(row[f])])),
-      history: { op: String(first.op) as ChainOp, at: Number(first.at), entries: Number(count.n) },
-      walk,
-    };
-    this.audit(client, "receipt", { id });
-    return { receipt };
-  }
-
-  /** The receipt over everything that went in the same act as `last`. Null when it is too long. */
-  private deletionReceipt(last: ChainEntry): Receipt | null {
-    const gone = this.chainDeletions(last);
-    const walk = this.receiptWalk(gone[0]!.seq);
-    if (!walk) return null;
-    const deletedAt = gone[gone.length - 1]!.at;
-    const days = this.recoveryDays();
-    return { format: RECEIPT_FORMAT, issuedAt: Date.now(), ref: last.ref, type: "deletion", refs: gone.map((g) => g.ref), deletedAt, recoveryDays: days, recoveryEnds: recoveryEnds(deletedAt, days), walk };
-  }
-
-  /** Where the chain stands: its length and tip, writes not chained yet, and the latest seals. */
-  async chainStatus(client: Client) {
-    this.userId(client);
-    this.chainFlush(CHAIN_FLUSH_BATCH);
-    const tip = this.chainTip();
-    const pending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM chain_pending").toArray()[0]!.n);
-    return {
-      entries: tip?.seq ?? 0,
-      tip: tip ? { seq: tip.seq, at: iso(tip.at), hash: tip.hash } : null,
-      started: this.chainStart(),
-      pending,
-      seals: this.chainSeals(30).map((s) => ({ ...s })),
-    };
-  }
-
-  private chainStart(): string | null {
-    const r = this.sql.exec("SELECT at FROM chain WHERE seq = 1").toArray()[0];
-    return r ? iso(r.at) : null;
-  }
-
-  /**
-   * Checks the whole chain: every entry against the one before it, every seal against its day,
-   * and every row that holds memory against its latest entry (a row changed behind the chain's
-   * back shows up here). Answers counts and refs, never memory text.
-   */
-  async chainVerify(client: Client) {
-    this.userId(client);
-    this.chainFlush(CHAIN_FLUSH_BATCH);
-    const walk = new ChainWalk(this.chainSeals());
-    for (let after = 0; ; ) {
-      const page = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq > ? ORDER BY seq LIMIT ?", after, CHAIN_PAGE).toArray().map(chainEntry);
-      walk.add(page);
-      if (page.length < CHAIN_PAGE) break;
-      after = page[page.length - 1]!.seq;
-    }
-    walk.finish();
-    let heads = 0;
-    for (let after = ""; ; ) {
-      const page = this.sql.exec("SELECT key, ref, salt, leaf FROM chain_heads WHERE key > ? ORDER BY key LIMIT ?", after, CHAIN_PAGE).toArray();
-      for (const h of page) {
-        heads++;
-        const key = String(h.key);
-        const { kind, row } = this.chainRow(key);
-        const last = this.sql.exec("SELECT op, leaf FROM chain WHERE ref = ? ORDER BY seq DESC LIMIT 1", String(h.ref)).toArray()[0];
-        if (!last || last.op === "delete" || String(last.leaf) !== String(h.leaf)) walk.problem(`${h.ref}: its latest chain entry does not match`);
-        const pending = this.sql.exec("SELECT 1 FROM chain_pending WHERE key = ? LIMIT 1", key).toArray().length > 0;
-        if (pending) continue;
-        if (!row) walk.problem(`${h.ref}: the row is gone but the chain has no delete for it`);
-        else if (leafHash(String(h.salt), kind, row) !== String(h.leaf)) walk.problem(`${h.ref}: the row was changed outside the chain`);
-      }
-      if (page.length < CHAIN_PAGE) break;
-      after = String(page[page.length - 1]!.key);
-    }
-    const unchained = Number(
-      this.sql
-        .exec(
-          `SELECT
-             (SELECT COUNT(*) FROM items i WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'item:' || i.id)
-                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'item:' || i.id))
-           + (SELECT COUNT(*) FROM episodes e WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'episode:' || e.id)
-                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'episode:' || e.id))
-           + (SELECT COUNT(*) FROM atoms a WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'atom:' || a.id)
-                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'atom:' || a.id))
-           + (SELECT COUNT(*) FROM blocks b WHERE NOT EXISTS (SELECT 1 FROM chain_heads h WHERE h.key = 'block:' || b.scope || char(10) || b.label)
-                AND NOT EXISTS (SELECT 1 FROM chain_pending p WHERE p.key = 'block:' || b.scope || char(10) || b.label)) AS n`,
-        )
-        .toArray()[0]!.n,
-    );
-    if (unchained) walk.problem(`${unchained} rows hold memory but have no chain entry`);
-    const pending = Number(this.sql.exec("SELECT COUNT(*) AS n FROM chain_pending").toArray()[0]!.n);
-    const { entries, hash } = walk.tip;
-    this.audit(client, "chain.verify", { entries, ok: walk.problems.length === 0 });
-    return { ok: walk.problems.length === 0, entries, tip: hash, seals: this.chainSeals().length, rows: heads, pending, problems: walk.problems };
-  }
-
   /** Makes sure the alarm runs within `delayMs`. */
-  private async kick(delayMs = 500): Promise<void> {
+  async kick(delayMs = 500): Promise<void> {
     const at = Date.now() + delayMs;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
@@ -1545,7 +925,7 @@ export class MemoryObject extends DurableObject<Env> {
     // Walls rule 3: a conversation that was given walled memory is saved inside that wall,
     // so its transcript and what is extracted from it stay there.
     const wanted = input.scope;
-    const inside = input.track ? this.writeInside(client, input.track, wanted, now) : null;
+    const inside = input.track ? this.projectWalls.writeInside(client, input.track, wanted, now) : null;
     if (inside) input = { ...input, scope: inside };
     const tEvent = input.tEvent ?? now;
     const r2Key = `users/${userId}/${input.scope}/episodes/${new Date(tEvent).toISOString().slice(0, 7)}/${id}.json`;
@@ -1665,7 +1045,7 @@ export class MemoryObject extends DurableObject<Env> {
     client: Client, ep: { id: string; scope: string; tEvent: number; model: string | null; /** False when the messages hold none of the person's. */ typed: boolean },
     facts: HandedFact[], registry: LoadedRegistry | null, track: Tracked | undefined, now: number,
   ): HandedIn {
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const plans: Plan[] = [];
     const unknown: string[] = [];
     const usual = ep.scope.startsWith("project:") || !can(client, "write", "profile") ? ep.scope : "profile";
@@ -1673,7 +1053,7 @@ export class MemoryObject extends DurableObject<Env> {
       const target = f.scope ?? usual;
       // Walls rule 3, as for remember: what the conversation was given from behind a wall by now, also after it
       // was saved, keeps its facts inside that wall. So does the wall it was saved in.
-      const inside = track ? this.writeInside(client, track, target, now) : null;
+      const inside = track ? this.projectWalls.writeInside(client, track, target, now) : null;
       const heldFor = inside ? target : heldTarget(ep.scope, target, walls);
       const scope = inside ?? (heldFor ? ep.scope : target);
       if (plans.some((p) => p.fact.scope === scope && sameText(p.fact.statement, f.content))) return;
@@ -1780,7 +1160,7 @@ export class MemoryObject extends DurableObject<Env> {
       scopes.add(w.scope);
       out.push({ id: w.id, content: w.content, older: older.map(({ id, content, trust }) => ({ id, content: quoted(content, trust) })) });
     }
-    if (scopes.size) this.recordReads(client, track ?? {}, [...scopes], now);
+    if (scopes.size) this.projectWalls.recordReads(client, track ?? {}, [...scopes], now);
     return out;
   }
 
@@ -1794,7 +1174,7 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     // Walls rule 3: a conversation that was given walled memory writes into that wall.
     const target = input.scope;
-    const inside = input.track ? this.writeInside(client, input.track, target, now) : null;
+    const inside = input.track ? this.projectWalls.writeInside(client, input.track, target, now) : null;
     if (inside) input = { ...input, scope: inside };
     const where = inside ? { scope: inside, heldFor: target } : {};
     // How a note it already wrote relates to an older one comes in a second call too, with the same words.
@@ -1835,7 +1215,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.insertNote(client, id, { ...input, content }, now);
       if (registry) ignored = this.noteAtom(client, id, { ...input, content }, registry, now);
-      if (inside) this.hold(id, inside, target, "remember", now);
+      if (inside) this.projectWalls.hold(id, inside, target, "remember", now);
       for (const r of reasons) this.link(r, id, "supports", 1, now);
       if (reasons.length) this.askAboutReasons(id, now);
       this.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
@@ -1937,7 +1317,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!this.atomsOn) throw new Error("atoms are off");
     const registry = await loadRegistry(this.env);
     const now = Date.now();
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const projectScope = input.project ? `project:${input.project}` : null;
     const walled = new Set<string>();
     // Walls rule 3: what a conversation inside a wall, or work in a walled project, says stays there.
@@ -1945,7 +1325,7 @@ export class MemoryObject extends DurableObject<Env> {
     const keepInside = (target: string, named?: string): string => {
       const own = named === undefined ? [] : [named.toLowerCase(), fold(named).replaceAll(" ", "-")].map((n) => `project:${n}`);
       const inside =
-        (input.track ? this.writeInside(client, input.track, target, now) : null) ??
+        (input.track ? this.projectWalls.writeInside(client, input.track, target, now) : null) ??
         [projectScope, ...own].find((p) => p !== null && heldTarget(p, target, walls) !== null) ?? null;
       if (inside === null) return target;
       walled.add(target);
@@ -2008,7 +1388,7 @@ export class MemoryObject extends DurableObject<Env> {
       // Kept behind a wall: the person can release it to where it was meant to go, as with a note.
       out.forEach((w, i) => {
         const wanted = atoms[i]!.wanted;
-        if (wanted !== undefined && w.outcome !== "same" && w.outcome !== "past") this.hold(w.id, w.scope, wanted, "record", now);
+        if (wanted !== undefined && w.outcome !== "same" && w.outcome !== "past") this.projectWalls.hold(w.id, w.scope, wanted, "record", now);
       });
       const count = (o: string) => out.filter((w) => w.outcome === o).length;
       this.audit(client, "atoms.add", { ids: out.filter((w) => w.outcome !== "same").map((w) => w.id), same: count("same"), replaced: count("update"), disputed: count("contradiction") });
@@ -2086,7 +1466,7 @@ export class MemoryObject extends DurableObject<Env> {
     const now = Date.now();
     // Walls rule 3, as for remember: imported notes stay inside the wall, held for the person.
     const target = input.scope;
-    const inside = input.track ? this.writeInside(client, input.track, target, now) : null;
+    const inside = input.track ? this.projectWalls.writeInside(client, input.track, target, now) : null;
     if (inside) input = { ...input, scope: inside };
     const trust = input.trust ?? "user_confirmed";
     const ids: string[] = [];
@@ -2115,7 +1495,7 @@ export class MemoryObject extends DurableObject<Env> {
           now,
         );
         this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
-        if (inside) this.hold(id, inside, target, "import", now);
+        if (inside) this.projectWalls.hold(id, inside, target, "import", now);
         ids.push(id);
       }
       this.audit(client, "notes.import", { scope: input.scope, added: ids.length, skipped, source: input.source ?? null });
@@ -2315,82 +1695,7 @@ export class MemoryObject extends DurableObject<Env> {
     return this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
   }
 
-  async putBlock(
-    client: Client,
-    input: { scope: string; label: string; value: string; description?: string; charLimit?: number; ifVersion?: number },
-  ): Promise<Block> {
-    this.userId(client);
-    const existing = this.sql
-      .exec("SELECT char_limit, version FROM blocks WHERE scope = ? AND label = ?", input.scope, input.label)
-      .toArray()[0];
-    // A writer that read version N only replaces version N (0: the block must not exist yet),
-    // so two agents editing the same block cannot silently drop each other's change.
-    const current = existing ? Number(existing.version) : 0;
-    if (input.ifVersion !== undefined && input.ifVersion !== current) {
-      throw new Error(`block changed: ${input.label} is at version ${current}, not ${input.ifVersion}; read it again`);
-    }
-    const charLimit = input.charLimit ?? (existing ? Number(existing.char_limit) : 2000);
-    if (input.value.length > charLimit) {
-      throw new Error(`block value has ${input.value.length} characters, limit is ${charLimit}; condense it first`);
-    }
-    const now = Date.now();
-    this.sql.exec(
-      `INSERT INTO blocks (scope, label, value, description, char_limit, version, updated_at, updated_by)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-       ON CONFLICT (scope, label) DO UPDATE SET
-         value = excluded.value,
-         description = COALESCE(excluded.description, blocks.description),
-         char_limit = excluded.char_limit,
-         version = blocks.version + 1,
-         updated_at = excluded.updated_at,
-         updated_by = excluded.updated_by`,
-      input.scope, input.label, input.value, input.description ?? null, charLimit, now, client.id,
-    );
-    this.audit(client, "block.put", { scope: input.scope, label: input.label });
-    return this.listBlocks(client, [input.scope]).find((b) => b.label === input.label)!;
-  }
-
-  /**
-   * Deletes a block and all its earlier values. For a reflection label the digest fingerprint
-   * goes too, so the next reflection writes it again. False when there was no such block.
-   */
-  deleteBlock(client: Client, scope: string, label: string): boolean {
-    this.userId(client);
-    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
-    let found = false;
-    this.ctx.storage.transactionSync(() => {
-      found = this.dropBlock(scope, label);
-      if (found) this.audit(client, "block.delete", { scope, label });
-    });
-    return found;
-  }
-
-  private dropBlock(scope: string, label: string): boolean {
-    if (!this.sql.exec("DELETE FROM blocks WHERE scope = ? AND label = ? RETURNING label", scope, label).toArray().length) return false;
-    this.sql.exec("DELETE FROM block_versions WHERE scope = ? AND label = ?", scope, label);
-    this.sql.exec("DELETE FROM meta WHERE key = ?", `digest:${scope}:${label}`);
-    return true;
-  }
-
   // ----------------------------------------------------------------- reads
-
-  /** Earlier values of one block, newest first. The current value is in listBlocks. */
-  blockVersions(client: Client, scopes: string[], label: string): Omit<Block, "charLimit">[] {
-    this.userId(client);
-    return this.sql
-      .exec("SELECT * FROM block_versions WHERE scope IN (SELECT value FROM json_each(?)) AND label = ? ORDER BY scope, version DESC", JSON.stringify(scopes), label)
-      .toArray()
-      .map(toBlockVersion);
-  }
-
-  listBlocks(client: Client, scopes: string[]): Block[] {
-    this.userId(client);
-    if (scopes.length === 0) return [];
-    return this.sql
-      .exec("SELECT * FROM blocks WHERE scope IN (SELECT value FROM json_each(?)) ORDER BY scope, label", JSON.stringify(scopes))
-      .toArray()
-      .map(toBlock);
-  }
 
   /**
    * The cache-friendly core for a system prompt: blocks of the given scopes plus
@@ -2415,9 +1720,9 @@ export class MemoryObject extends DurableObject<Env> {
     let notices: string[] = [];
     let scopes = requested;
     if (track) {
-      const walls = this.walls();
+      const walls = this.projectWalls.walls();
       if (Object.keys(walls).length) {
-        const seen = this.seenWalls(client, track, now);
+        const seen = this.projectWalls.seenWalls(client, track, now);
         const gate = admitConversation(requested, seen, walls);
         scopes = gate.scopes;
         notices = gate.notices;
@@ -2425,14 +1730,14 @@ export class MemoryObject extends DurableObject<Env> {
           // Without a handle conversations cannot be told apart: the new handle starts
           // with what this connector was given within WINDOW_MS.
           track = { conversation: (minted = mintHandle()) };
-          for (const [wall, r] of seen) this.markRead(this.conversationKey(client, track), wall, r.scope, r.at);
+          for (const [wall, r] of seen) this.projectWalls.markRead(this.projectWalls.conversationKey(client, track), wall, r.scope, r.at);
         }
       }
       if (!track.conversation) track = { conversation: (minted = mintHandle()) };
     }
-    const blocks = this.listBlocks(client, scopes);
+    const blocks = this.blocks.listBlocks(client, scopes);
     // Open loops that are due lead the context and come out of the same budget.
-    const due = loopsEnabled(this.flagEnv()) ? this.dueLoops(scopes, now) : { loops: [], total: 0 };
+    const due = loopsEnabled(this.flagEnv()) ? this.loops.dueLoops(scopes, now) : { loops: [], total: 0 };
     const dueText = dueSection(due.loops, due.total);
     let used = blocks.reduce((n, b) => n + estimateTokens(b.value) + 8, 0) + (dueText ? estimateTokens(dueText) : 0);
     const scope = opts.project === undefined ? undefined : `project:${opts.project}`;
@@ -2524,10 +1829,10 @@ export class MemoryObject extends DurableObject<Env> {
     if (notes.length) lines.push("Each note has its date. An order that was given for one task ended with that task.");
     const text = lines.join("\n\n");
     // Ledger: corrections first, then this call's notes count as given.
-    const fixes = track && this.ledgerOn ? this.takeCorrections(client, scopes, now, track.conversation) : null;
-    if (track && this.ledgerOn) this.recordDeliveries(client, notes, now);
+    const fixes = track && this.ledger.ledgerOn ? this.ledger.takeCorrections(client, scopes, now, track.conversation) : null;
+    if (track && this.ledger.ledgerOn) this.ledger.recordDeliveries(client, notes, now);
     logReads(this.sql, client, notes, "context", track?.conversation, now);
-    if (track) this.recordReads(client, track, [...notes.map((n) => n.scope), ...blocks.map((b) => b.scope), ...(fixes?.scopes ?? []), ...due.loops.map((l) => l.scope)], now);
+    if (track) this.projectWalls.recordReads(client, track, [...notes.map((n) => n.scope), ...blocks.map((b) => b.scope), ...(fixes?.scopes ?? []), ...due.loops.map((l) => l.scope)], now);
     return {
       text,
       blocks,
@@ -2568,7 +1873,7 @@ export class MemoryObject extends DurableObject<Env> {
    * in the studio's project. Walled projects are left out. The ones that begin with its name come first.
    */
   private notesAbout(client: Client, project: string, scopes: string[], now: number, limit: number): MemoryItem[] {
-    const others = admitNamed(this.scopes(client).filter((s) => s.startsWith("project:") && !scopes.includes(s)), [], this.walls()).scopes;
+    const others = admitNamed(this.scopes(client).filter((s) => s.startsWith("project:") && !scopes.includes(s)), [], this.projectWalls.walls()).scopes;
     if (!others.length) return [];
     return this.sql
       .exec(
@@ -2593,26 +1898,26 @@ export class MemoryObject extends DurableObject<Env> {
       : this.sql.exec("SELECT 1 FROM touches WHERE at > ? AND kind = 'read' AND client_id = ? LIMIT 1", now - WINDOW_MS, client.id);
     if (known.toArray().length) return [];
     const from = scopes.filter((s) => s === "profile" || named.includes(s));
-    return this.listBlocks(client, from).filter((b) => (b.scope === "profile" ? b.label === "distilled-profile" : b.label === "summary"));
+    return this.blocks.listBlocks(client, from).filter((b) => (b.scope === "profile" ? b.label === "distilled-profile" : b.label === "summary"));
   }
 
   async recall(client: Client, input: RecallInput): Promise<RecallResult> {
     const userId = this.userId(client);
     const started = Date.now();
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const gate = admitNamed(input.scopes, input.named, walls);
     // Walls rule 2: nothing from a second wall for a conversation that was given one.
-    const second = input.track && Object.keys(walls).length ? admitConversation(gate.scopes, this.seenWalls(client, input.track, started), walls) : null;
+    const second = input.track && Object.keys(walls).length ? admitConversation(gate.scopes, this.projectWalls.seenWalls(client, input.track, started), walls) : null;
     const scopes = second ? second.scopes : gate.scopes;
     if (scopes.length === 0) {
       const notices = gate.notices.length || second?.notices.length ? { notices: [...gate.notices, ...(second?.notices ?? [])] } : {};
       return { items: [], text: "", tookMs: 0, sources: {}, ...notices };
     }
     // Ledger: told once, for calls from an agent's conversation about the present (not as of a past time).
-    const fixes = input.track && input.asOf === undefined && this.ledgerOn ? this.takeCorrections(client, scopes, started, input.track.conversation) : null;
-    if (fixes?.scopes.length && input.track) this.recordReads(client, input.track, fixes.scopes, started);
+    const fixes = input.track && input.asOf === undefined && this.ledger.ledgerOn ? this.ledger.takeCorrections(client, scopes, started, input.track.conversation) : null;
+    if (fixes?.scopes.length && input.track) this.projectWalls.recordReads(client, input.track, fixes.scopes, started);
     const brief = input.track && input.asOf === undefined ? this.brief(client, scopes, input.named ?? [], input.track, started) : [];
-    if (brief.length) this.recordReads(client, input.track!, brief.map((b) => b.scope), started);
+    if (brief.length) this.projectWalls.recordReads(client, input.track!, brief.map((b) => b.scope), started);
     const told = {
       ...(fixes?.lines.length ? { corrections: fixes.lines } : {}),
       ...(brief.length ? { brief: brief.map((b) => `## ${b.label} (${b.scope}, written ${b.updatedAt.slice(0, 10)})\n${b.value}`).join("\n\n") } : {}),
@@ -2892,15 +2197,15 @@ export class MemoryObject extends DurableObject<Env> {
         const source = i.evidence ? this.scopeOf(i.evidence.id) : null;
         if (source) given.push(source);
       }
-      this.recordReads(client, input.track, given, now);
+      this.projectWalls.recordReads(client, input.track, given, now);
     }
-    if (input.track && asOf === undefined && this.ledgerOn) {
+    if (input.track && asOf === undefined && this.ledger.ledgerOn) {
       const given: { id: string; scope: string }[] = [...items, ...recordShown];
       for (const i of items) {
         const source = i.evidence ? this.scopeOf(i.evidence.id) : null;
         if (source) given.push({ ...i, id: i.evidence!.id, scope: source });
       }
-      this.recordDeliveries(client, given, now);
+      this.ledger.recordDeliveries(client, given, now);
     }
 
     const lines = items
@@ -3337,7 +2642,7 @@ export class MemoryObject extends DurableObject<Env> {
   async forget(client: Client, id: string, equal: ForgetEqual = forgetEqual(this.env.FORGET_EQUAL)): Promise<Forgotten> {
     this.userId(client);
     if (this.hidden(client, id)) return { deleted: 0 };
-    if (isLoopId(id)) return this.forgetLoop(client, id);
+    if (isLoopId(id)) return this.loops.forgetLoop(client, id);
     if (isAtomId(id)) {
       // An atom from the extraction and its note are one memory: the note would say it again.
       const note = this.atoms.noteOf(id);
@@ -3369,7 +2674,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         let chain: [number, number] | null = null;
         gone = this.dropEpisode(client, id, r2Key, now, dropped, (act) => {
-          chain = this.chainedForget(() => {
+          chain = this.writeChain.chainedForget(() => {
             act();
             if (equal === "delete") also = this.dropEqual(client, [String(episode.scope)], now, dropped);
           });
@@ -3381,7 +2686,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.afterDrop(dropped, [id]);
       await this.purge(r2Key);
       await this.kick();
-      return { deleted: gone.chunks + 1 + dropped.deleted + gone.atoms, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt: this.deletionNotice(id) };
+      return { deleted: gone.chunks + 1 + dropped.deleted + gone.atoms, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt: this.writeChain.deletionNotice(id) };
     }
     const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
     if (!item) return { deleted: 0 };
@@ -3405,7 +2710,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.atoms.forgetWith([...new Set([id, target])], dropped.said);
       dropped.deleted += this.dropAtomsFrom(client, [...new Set([id, target])], dropped.said);
-      const chain = this.chainedForget(() => {
+      const chain = this.writeChain.chainedForget(() => {
         this.keepWithheld(() => this.dropNote(target, now, dropped));
         if (equal === "delete") also = this.dropEqual(client, [String(item.scope)], now, dropped);
       });
@@ -3415,7 +2720,7 @@ export class MemoryObject extends DurableObject<Env> {
     });
     this.afterDrop(dropped);
     await this.kick();
-    const receipt = this.deletionNotice(id);
+    const receipt = this.writeChain.deletionNotice(id);
     if (item.kind === "chunk" && item.episode_id) return { deleted: dropped.deleted, episode: String(item.episode_id), receipt };
     return { deleted: dropped.deleted, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt };
   }
@@ -3515,7 +2820,7 @@ export class MemoryObject extends DurableObject<Env> {
       const dropped = nothingDropped();
       dropped.deleted = this.atoms.forget([id], dropped.said);
       let also: string[] = [];
-      const chain = equal === "delete" ? this.chainedForget(() => (also = this.dropEqual(client, [scope], Date.now(), dropped))) : null;
+      const chain = equal === "delete" ? this.writeChain.chainedForget(() => (also = this.dropEqual(client, [scope], Date.now(), dropped))) : null;
       this.audit(client, "forget.item", { id, ...(also.length ? { chain, also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
       if (also.length) this.dropOrphanEntities(dropped);
       // A dreamer may have been asked how it relates to others.
@@ -3624,7 +2929,7 @@ export class MemoryObject extends DurableObject<Env> {
         if (o.hash !== hash) throw new RunRefused("the memory changed since the dry run, so this would delete something else; make a new dry run");
         for (const t of o.gone) if (t.kind !== "conversation" && !targets.some((x) => x.id === t.id)) counts[t.kind] = (counts[t.kind] ?? 0) + 1;
         this.audit(client, "forget.run", { hash, equal, counts, chain: o.chain });
-        if (o.gone.some((t) => t.kind === "order")) this.bumpOrders();
+        if (o.gone.some((t) => t.kind === "order")) this.orders.bumpOrders();
         this.dropOrphanEntities(o.dropped);
         this.dropThoughts();
         return o;
@@ -3646,7 +2951,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!run) return { status: 404, error: "no deletion run with this hash" };
     const last = this.lastDeleted(run.chain);
     if (!last) return { status: 404, error: "the write chain has no entries for what this run deleted" };
-    const receipt = this.deletionReceipt(last);
+    const receipt = this.writeChain.deletionReceipt(last);
     if (!receipt) return { status: 409, error: `more than ${RECEIPT_MAX_ENTRIES} writes followed on the same day, too many for one receipt` };
     this.audit(client, "receipt", { run: hash });
     return { receipt };
@@ -3665,7 +2970,7 @@ export class MemoryObject extends DurableObject<Env> {
   private deletionDone(hash: string): Omit<RunResult, "repeated"> | null {
     const run = this.deletionEntry(hash);
     if (!run) return null;
-    const days = this.recoveryDays();
+    const days = this.writeChain.recoveryDays();
     const count = (query: string) => Number(this.sql.exec(query).toArray()[0]!.n);
     return {
       hash, deletedAt: iso(run.at), counts: run.counts, recoveryDays: days, recoveryEnds: recoveryEnds(run.at, days), receipt: this.lastDeleted(run.chain) !== null,
@@ -3705,7 +3010,7 @@ export class MemoryObject extends DurableObject<Env> {
       for (const kind of ["loop", "summary", "order"] as const) for (const id of of(kind)) if (this.dropPlain(kind, id)) gone.push({ kind, id });
       if (equal === "delete") also = this.dropEqual(client, [...scopes], now, dropped);
     };
-    const chain = this.chainedForget(() => this.keepWithheld(act), CHAIN_RUN_BUDGET);
+    const chain = this.writeChain.chainedForget(() => this.keepWithheld(act), CHAIN_RUN_BUDGET);
     // What reflection had written about a project goes with any note of it, and is written again from what is left.
     const leftOver = new Set(summaries().map((t) => t.id));
     for (const { t, state } of written) {
@@ -3741,7 +3046,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** Brings the chain up to date and keeps that, so a dry run and its run see the same entries. */
   private chainBeforeRun(): void {
-    if (!this.ctx.storage.transactionSync(() => this.chainCatchUp(CHAIN_RUN_BUDGET))) throw new RunRefused("earlier writes are still being written to the chain; try again in a minute");
+    if (!this.ctx.storage.transactionSync(() => this.writeChain.chainCatchUp(CHAIN_RUN_BUDGET))) throw new RunRefused("earlier writes are still being written to the chain; try again in a minute");
   }
 
   /** The notes merged with each of these, one list per tree. */
@@ -3763,7 +3068,7 @@ export class MemoryObject extends DurableObject<Env> {
   private dropPlain(kind: "loop" | "summary" | "order", id: string): boolean {
     if (kind === "summary") {
       const [scope, label] = id.split("\n");
-      return this.dropBlock(scope!, label ?? "");
+      return this.blocks.dropBlock(scope!, label ?? "");
     }
     if (kind === "order") {
       this.sql.exec("DELETE FROM order_strikes WHERE order_id = ?", id);
@@ -3994,7 +3299,7 @@ export class MemoryObject extends DurableObject<Env> {
     const readableLoops = loops.filter((l) => can(client, "read", l.scope));
     // Walls and standing orders come with the first page. Raw conversations and the audit log are
     // sections of their own (exportSection), since they grow without bound.
-    const walls = after === "" ? Object.entries(this.walls()).map(([name, scopes]) => ({ name, scopes: scopes.filter((s) => can(client, "read", s)) })).filter((w) => w.scopes.length) : [];
+    const walls = after === "" ? Object.entries(this.projectWalls.walls()).map(([name, scopes]) => ({ name, scopes: scopes.filter((s) => can(client, "read", s)) })).filter((w) => w.scopes.length) : [];
     const orders = after === "" ? this.sql.exec("SELECT * FROM orders ORDER BY created_at").toArray().map(toOrder).filter((o) => can(client, "read", o.scope)) : [];
     if (after === "") this.audit(client, "export", { section: "memory" });
     return {
@@ -4023,7 +3328,7 @@ export class MemoryObject extends DurableObject<Env> {
       const rows = this.sql.exec("SELECT seq, at, ref, op, leaf, hash FROM chain WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(1000, CHAIN_PAGE)).toArray();
       return {
         chain: rows.map(chainEntry),
-        ...(after === "" ? { seals: this.chainSeals() } : {}),
+        ...(after === "" ? { seals: this.writeChain.chainSeals() } : {}),
         next: rows.length ? String(rows[rows.length - 1]!.seq) : null,
       };
     }
@@ -4419,14 +3724,14 @@ export class MemoryObject extends DurableObject<Env> {
     if (isAtomId(id)) {
       const atom = this.atoms.detail(id, (s) => can(client, "read", s));
       const note = atom && this.atoms.noteOf(id);
-      return atom && { type: "atom" as const, atom, path: atomPath(this.sql, note ? [id, note] : [id], (s) => can(client, "read", s)), ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}) };
+      return atom && { type: "atom" as const, atom, path: atomPath(this.sql, note ? [id, note] : [id], (s) => can(client, "read", s)), ...(this.ledger.ledgerOn ? { deliveredTo: this.ledger.deliveredTo(id) } : {}) };
     }
     const item = this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0];
     if (item) {
       if (!can(client, "read", String(item.scope))) return null;
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
-        ...(this.ledgerOn ? { deliveredTo: this.deliveredTo(id) } : {}),
+        ...(this.ledger.ledgerOn ? { deliveredTo: this.ledger.deliveredTo(id) } : {}),
         ...(item.kind === "note" ? { ...this.decisionCard(client, id, item.note_kind === "decision"), trail: this.trail(client, id), ...this.notePath(client, id) } : {}),
       };
     }
@@ -4512,45 +3817,6 @@ export class MemoryObject extends DurableObject<Env> {
     return confirmed;
   }
 
-  /** The person's walls, name -> project scopes. Empty when walls are off. */
-  walls(): Walls {
-    const out: Walls = {};
-    for (const r of this.sql.exec("SELECT wall, scope FROM walls ORDER BY wall, scope").toArray()) {
-      (out[String(r.wall)] ??= []).push(String(r.scope));
-    }
-    return out;
-  }
-
-  listWalls(client: Client): { name: string; scopes: string[] }[] {
-    this.userId(client);
-    return Object.entries(this.walls()).map(([name, scopes]) => ({ name, scopes }));
-  }
-
-  /**
-   * Puts exactly these project scopes behind the wall `name`. An empty list removes
-   * the wall. A scope that is behind another wall has to leave that one first.
-   */
-  setWall(client: Client, name: string, scopes: string[]): { name: string; scopes: string[] } {
-    this.userId(client);
-    if (!isValidWallName(name)) throw new Error("wall name must be a lowercase slug");
-    const wanted = [...new Set(scopes)];
-    const bad = wanted.find((s) => !isWallableScope(s));
-    if (bad !== undefined) throw new Error(`only projects can be walled, not ${bad}`);
-    const walls = this.walls();
-    for (const s of wanted) {
-      const other = wallOf(s, walls);
-      if (other !== null && other !== name) throw new Error(`${s} is already behind the wall ${other}`);
-    }
-    if (!walls[name] && wanted.length && Object.keys(walls).length >= WALL_LIMIT) throw new Error(`the limit is ${WALL_LIMIT} walls`);
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM walls WHERE wall = ?", name);
-      for (const s of wanted) this.sql.exec("INSERT INTO walls (scope, wall, created_at) VALUES (?, ?, ?)", s, name, now);
-    });
-    this.audit(client, "wall", { name, scopes: wanted });
-    return { name, scopes: wanted.sort(byCodeUnit) };
-  }
-
   /** A row of `items` as it is answered. A foreign author is rare, so the name is looked up only then. */
   private item(r: Row): MemoryItem {
     if (r.author == null) return toItem(r, null);
@@ -4563,408 +3829,12 @@ export class MemoryObject extends DurableObject<Env> {
     return row ? String(row.scope) : null;
   }
 
-  /** The key a conversation's reads are recorded under: its handle, or the connector for calls without one. */
-  private conversationKey(client: Client, track: Tracked): string {
-    return track.conversation ? `h:${client.id}:${track.conversation}` : `c:${client.id}`;
-  }
-
-  /** Beside the connector's key, which every read counts for: the reads that came without a handle. */
-  private unnamedKey(client: Client): string {
-    return `n:${client.id}`;
-  }
-
-  /** Walls this conversation was given memory from (walls rule 2). */
-  private seenWalls(client: Client, track: Tracked, now: number): Seen {
-    const since = track.conversation ? now - HANDLE_TTL_MS : now - WINDOW_MS;
-    const seen: Seen = new Map();
-    const add = (key: string, after: number) => {
-      for (const r of this.sql.exec("SELECT wall, scope, last_at FROM wall_reads WHERE conversation = ? AND last_at > ?", key, after).toArray()) {
-        const prev = seen.get(String(r.wall));
-        if (!prev || Number(r.last_at) > prev.at) seen.set(String(r.wall), { scope: String(r.scope), at: Number(r.last_at) });
-      }
-    };
-    add(this.conversationKey(client, track), since);
-    if (!track.conversation || !track.window) return seen;
-    const own = track.conversation;
-    const others = `h:${client.id}:`;
-    // What the connector was given, by whom it was: without a handle, or under one that can be this session's.
-    for (const r of this.sql.exec("SELECT conversation, wall, scope, last_at FROM wall_reads WHERE last_at > ? ORDER BY last_at", now - WINDOW_MS).toArray()) {
-      const key = String(r.conversation);
-      if (key !== this.unnamedKey(client) && !(key.startsWith(others) && !apart(own, key.slice(others.length)))) continue;
-      const prev = seen.get(String(r.wall));
-      if (!prev || Number(r.last_at) > prev.at) seen.set(String(r.wall), { scope: String(r.scope), at: Number(r.last_at) });
-    }
-    return seen;
-  }
-
-  /**
-   * Records which walls a conversation was just given memory from. Reads under a
-   * handle also count for the connector itself, so a call without the handle
-   * within WINDOW_MS is treated as the same conversation.
-   */
-  private recordReads(client: Client, track: Tracked, scopes: string[], now: number): void {
-    const walls = this.walls();
-    if (Object.keys(walls).length === 0) return;
-    const byWall = new Map<string, string>();
-    for (const s of scopes) {
-      const w = wallOf(s, walls);
-      if (w !== null) byWall.set(w, s);
-    }
-    if (byWall.size === 0) return;
-    const keys = [track.conversation ? this.conversationKey(client, track) : this.unnamedKey(client), this.conversationKey(client, {})];
-    for (const [wall, scope] of byWall) for (const key of keys) this.markRead(key, wall, scope, now);
-    this.sql.exec("DELETE FROM wall_reads WHERE last_at < ?", now - HANDLE_TTL_MS);
-  }
-
-  private markRead(key: string, wall: string, scope: string, at: number): void {
-    this.sql.exec(
-      `INSERT INTO wall_reads (conversation, wall, scope, last_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (conversation, wall) DO UPDATE SET scope = excluded.scope, last_at = excluded.last_at`,
-      key, wall, scope, at,
-    );
-  }
-
-  /**
-   * Walls rule 3 for notes an agent writes: a conversation that was given memory
-   * from a wall writes inside it. Returns the scope the note lands in instead of
-   * `target`, or null when it can go where it was meant to.
-   */
-  private writeInside(client: Client, track: Tracked, target: string, now: number): string | null {
-    const walls = this.walls();
-    if (Object.keys(walls).length === 0) return null;
-    const last = latestWall(this.seenWalls(client, track, now));
-    if (!last || wallOf(target, walls) === last.wall) return null;
-    if (!can(client, "write", last.scope)) throw new Error(`this conversation was given memory from behind a wall, and this connection may not write to ${last.scope}`);
-    return last.scope;
-  }
-
-  private hold(itemId: string, fromScope: string, toScope: string, via: "extraction" | "remember" | "import" | "record", now: number): void {
-    this.sql.exec(
-      "INSERT INTO promotions (item_id, from_scope, to_scope, via, created_at) VALUES (?, ?, ?, ?, ?)",
-      itemId, fromScope, toScope, via, now,
-    );
-  }
-
   /** Atoms are written and read (docs/atoms.md). */
   private get atomsOn(): boolean {
     return atomsEnabled(this.flagEnv());
   }
 
-  // ---------------------------------------------------------------- ledger
-
-  private get ledgerOn(): boolean {
-    return ledgerEnabled(this.flagEnv().LEDGER);
-  }
-
-  /** Ledger: this connector was just given these memories. Giving one again re-arms its correction. */
-  private recordDeliveries(client: Client, items: { id: string; scope: string }[], now: number): void {
-    const seen = new Set<string>();
-    for (const i of items) {
-      if (seen.has(i.id)) continue;
-      seen.add(i.id);
-      this.sql.exec(
-        `INSERT INTO deliveries (item_id, client_id, agent, provider, scope, first_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (item_id, client_id) DO UPDATE SET last_at = excluded.last_at, scope = excluded.scope, times = times + 1, corrected_at = NULL`,
-        i.id, client.id, client.agent, client.provider, i.scope, now, now,
-      );
-    }
-  }
-
-  /**
-   * Ledger: what changed in memory this connector was given earlier, limited to
-   * the scopes this call may read. Each change is told once; one whose current
-   * version lies outside these scopes waits for a call that may read it.
-   * Returns the lines for the agent and the scopes they come from.
-   */
-  private takeCorrections(client: Client, scopes: string[], now: number, session?: string): { lines: string[]; scopes: string[] } {
-    if (scopes.length === 0) return { lines: [], scopes: [] };
-    const rows = this.sql
-      .exec(
-        `SELECT d.item_id, d.last_at, d.scope, COALESCE(i.id, a.id) AS present, COALESCE(i.content, a.claim) AS content, i.updated_at,
-                COALESCE(i.expired_at, a.expired_at, (SELECT n.expired_at FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')) AS expired_at
-         FROM deliveries d LEFT JOIN items i ON i.id = d.item_id LEFT JOIN atoms a ON a.id = d.item_id
-         WHERE d.client_id = ? AND d.corrected_at IS NULL AND d.scope IN (SELECT value FROM json_each(?))
-           AND ((i.id IS NULL AND a.id IS NULL) OR i.status = 'superseded' OR a.state = 'superseded'
-             OR (EXISTS (SELECT 1 FROM atom_links l JOIN items n ON n.id = l.dst WHERE l.src = a.id AND l.rel = 'source' AND l.set_by = 'server' AND n.status = 'superseded')))
-         ORDER BY d.last_at LIMIT 100`,
-        client.id, JSON.stringify(scopes),
-      )
-      .toArray();
-    if (rows.length === 0) return { lines: [], scopes: [] };
-    const out: Corrections = { replaced: [], deleted: [] };
-    const told: string[] = [];
-    const given: { id: string; scope: string }[] = [];
-    const touched = new Set<string>();
-    for (const r of rows) {
-      const id = String(r.item_id);
-      if (r.present === null) {
-        if (out.deleted.length >= MAX_DELETED) continue;
-        out.deleted.push({ id, givenAt: Number(r.last_at) });
-        told.push(id);
-        touched.add(String(r.scope));
-        continue;
-      }
-      const steps: Step[] = [];
-      let current = id;
-      // An atom from the extraction is replaced with its note, so the way on starts there.
-      const note = isAtomId(id) && this.sql.exec("SELECT 1 FROM atoms WHERE id = ? AND state = 'active'", id).toArray().length ? this.atoms.noteOf(id) : null;
-      const start = note ?? id;
-      current = start;
-      for (let n = 0; n < 8; n++) {
-        const next = this.sql
-          .exec(isAtomId(current) ? "SELECT superseded_by FROM atoms WHERE id = ? AND state = 'superseded'" : "SELECT superseded_by FROM items WHERE id = ? AND status = 'superseded'", current)
-          .toArray()[0]?.superseded_by;
-        if (!next) break;
-        const merged = isAtomId(current) ? this.atoms.saysTheSame(current, String(next)) : this.sql.exec("SELECT 1 FROM links WHERE src = ? AND dst = ? AND kind = 'merged_into'", current, String(next)).toArray().length > 0;
-        steps.push({ merged });
-        current = String(next);
-      }
-      const cur = this.sql.exec(isAtomId(current) ? "SELECT id, scope, trust, claim AS content FROM atoms WHERE id = ?" : "SELECT id, scope, trust, content FROM items WHERE id = ?", current).toArray()[0];
-      if (current === start) {
-        // Superseded without a successor: nothing to tell.
-        told.push(id);
-        continue;
-      }
-      if (!cur) continue;
-      const curScope = String(cur.scope);
-      if (!scopes.includes(curScope) || !can(client, "read", curScope)) continue;
-      if (needsCorrection(steps)) {
-        if (out.replaced.length >= MAX_REPLACED) continue;
-        out.replaced.push({
-          id, oldText: String(r.content), givenAt: Number(r.last_at),
-          newId: current, newText: String(cur.content), newScope: curScope, newTrust: String(cur.trust),
-          changedAt: Number(r.expired_at ?? r.updated_at ?? now),
-        });
-        touched.add(String(r.scope));
-        touched.add(curScope);
-      }
-      // A duplicate folded into another note needs no word, but the connector now holds the survivor.
-      told.push(id);
-      given.push({ id: current, scope: curScope });
-    }
-    for (const id of told) this.sql.exec("UPDATE deliveries SET corrected_at = ? WHERE item_id = ? AND client_id = ?", now, id, client.id);
-    this.recordDeliveries(client, given, now);
-    logReads(this.sql, client, given, "correction", session, now);
-    const lines = correctionLines(out);
-    if (lines.length) this.audit(client, "ledger.correct", { replaced: out.replaced.length, deleted: out.deleted.length });
-    return { lines, scopes: [...touched] };
-  }
-
-  /** Ledger: which connectors were given this memory, for the explorer. */
-  private deliveredTo(itemId: string) {
-    return this.sql
-      .exec("SELECT agent, provider, first_at, last_at, times, corrected_at FROM deliveries WHERE item_id = ? ORDER BY first_at LIMIT 50", itemId)
-      .toArray()
-      .map((r) => ({
-        agent: String(r.agent), provider: String(r.provider), firstAt: iso(r.first_at), lastAt: iso(r.last_at), times: Number(r.times),
-        correctedAt: r.corrected_at === null ? null : iso(r.corrected_at),
-      }));
-  }
-
-  /** Facts kept inside a wall that wanted to go elsewhere, oldest first. Forgotten notes and atoms drop out. */
-  listHeld(client: Client) {
-    this.userId(client);
-    return this.sql
-      .exec(
-        `SELECT p.seq, p.item_id, p.from_scope, p.to_scope, p.via, p.created_at,
-                COALESCE(i.content, a.claim) AS content, COALESCE(i.note_kind, a.mode) AS note_kind, COALESCE(i.status, a.state) AS status
-         FROM promotions p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN atoms a ON a.id = p.item_id
-         WHERE p.state = 'held' AND (i.id IS NOT NULL OR a.id IS NOT NULL) ORDER BY p.seq LIMIT 500`,
-      )
-      .toArray()
-      .map((r) => ({
-        id: Number(r.seq),
-        itemId: String(r.item_id),
-        content: String(r.content),
-        kind: r.note_kind === null ? null : String(r.note_kind),
-        status: String(r.status),
-        from: String(r.from_scope),
-        to: String(r.to_scope),
-        via: String(r.via),
-        at: iso(r.created_at),
-      }));
-  }
-
-  /**
-   * Decides a held promotion. release moves the note to where it wanted to go;
-   * dismiss keeps it in its project for good. Returns null when there is nothing to decide.
-   */
-  async decideHeld(client: Client, id: number, decision: "release" | "dismiss"): Promise<{ id: number; itemId: string; scope: string } | null> {
-    this.userId(client);
-    const row = this.sql
-      .exec(
-        "SELECT p.item_id, p.from_scope, p.to_scope, COALESCE(i.scope, a.scope) AS scope FROM promotions p LEFT JOIN items i ON i.id = p.item_id LEFT JOIN atoms a ON a.id = p.item_id WHERE p.seq = ? AND p.state = 'held' AND (i.id IS NOT NULL OR a.id IS NOT NULL)",
-        id,
-      )
-      .toArray()[0];
-    if (!row) return null;
-    const itemId = String(row.item_id);
-    const scope = decision === "release" ? String(row.to_scope) : String(row.scope);
-    if (!can(client, "write", scope)) throw new ForbiddenError(scope);
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      if (decision === "release" && isAtomId(itemId)) this.atoms.move(itemId, scope, now);
-      else if (decision === "release" && String(row.scope) !== scope) {
-        this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
-        for (const a of this.atoms.ofNotes([itemId])) this.atoms.move(a, scope, now);
-        // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
-        this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
-        // The vector index filters by scope: write the new scope there too.
-        this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", itemId, now);
-      }
-      this.sql.exec("UPDATE promotions SET state = ?, decided_at = ? WHERE seq = ?", decision === "release" ? "released" : "dismissed", now, id);
-      this.audit(client, `held.${decision}`, { id: itemId, from: String(row.from_scope), to: String(row.to_scope) });
-    });
-    if (decision === "release") await this.kick();
-    return { id, itemId, scope };
-  }
-
   // ------------------------------------------------------- standing orders
-  // Rules the person stated, checked against tool calls (src/orders.ts). On by default; STANDING_ORDERS=off turns them off.
-
-  private requireOrders(): void {
-    if (!ordersEnabled(this.flagEnv())) throw new Error("standing orders are off (STANDING_ORDERS is not on)");
-  }
-
-  /** Changes whenever an order changes, for the bundle's ETag. */
-  private ordersVersion(): string {
-    return this.meta("orders_version") ?? "0";
-  }
-
-  private bumpOrders(): void {
-    this.setMeta("orders_version", String(Number(this.ordersVersion()) + 1));
-  }
-
-  /** The scopes orders may be told from. For a call from an agent's conversation walls rule 2 holds, as for notes. */
-  private orderScopes(client: Client, scopes: string[], track?: Tracked): { scopes: string[]; notices: string[] } {
-    const readable = scopes.filter((s) => can(client, "read", s));
-    return track ? admitConversation(readable, this.seenWalls(client, track, Date.now()), this.walls()) : { scopes: readable, notices: [] };
-  }
-
-  /**
-   * Orders in the given scopes the client may read, oldest first. With `track` (an agent's
-   * conversation) a project behind another wall is left out, and the active ones count as given.
-   * Without scopes: every order the client may read, also of a project that holds nothing else.
-   */
-  listOrders(client: Client, scopes: string[] | null, track?: Tracked): { version: string; orders: (Order & { strikes: number })[]; notices?: string[] } {
-    this.userId(client);
-    this.requireOrders();
-    scopes ??= this.sql.exec("SELECT DISTINCT scope FROM orders").toArray().map((r) => String(r.scope));
-    const { scopes: readable, notices } = this.orderScopes(client, scopes, track);
-    const rows = this.sql
-      .exec(
-        `SELECT o.*, (SELECT COUNT(*) FROM order_strikes s WHERE s.order_id = o.id) AS strikes FROM orders o
-         WHERE o.scope IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.id`,
-        JSON.stringify(readable),
-      )
-      .toArray();
-    if (track) this.recordReads(client, track, rows.filter((r) => r.state === "active").map((r) => String(r.scope)), Date.now());
-    // The counter runs over every project, so only a client that reads them all gets it.
-    const version = readsProjects(client) ? this.ordersVersion() : fnv1a(JSON.stringify(rows.map((r) => [r.id, r.state, r.updated_at])));
-    return { version, orders: rows.map((r) => ({ ...toOrder(r), strikes: Number(r.strikes) })), ...(notices.length ? { notices } : {}) };
-  }
-
-  /**
-   * Stores an order. An agent's order is only checked once the person activates it,
-   * unless it carries the person's own words (state "active").
-   */
-  addOrder(client: Client, input: { scope: string; rule: unknown; state?: OrderState }): Order {
-    this.userId(client);
-    this.requireOrders();
-    if (input.scope !== "profile" && !input.scope.startsWith("project:")) throw new Error("scope must be profile or a project");
-    if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
-    const rule = parseRule(input.rule);
-    const state = input.state ?? "proposed";
-    if (state !== "active" && state !== "proposed") throw new Error("state must be active or proposed");
-    const count = Number(this.sql.exec("SELECT COUNT(*) AS n FROM orders").toArray()[0]!.n);
-    if (count >= ORDER_LIMIT) throw new Error(`the limit is ${ORDER_LIMIT} standing orders`);
-    const now = Date.now();
-    const id = `ord_${newId()}`;
-    this.sql.exec(
-      "INSERT INTO orders (id, scope, says, action, rule, state, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      id, input.scope, rule.says, rule.action, JSON.stringify(rule.when), state, client.id, now, now,
-    );
-    this.bumpOrders();
-    this.audit(client, "order.add", { id, scope: input.scope, action: rule.action, state });
-    return toOrder(this.sql.exec("SELECT * FROM orders WHERE id = ?", id).toArray()[0]!);
-  }
-
-  /** Activates or disables an order. Only for the person (the explorer), never for an agent. */
-  setOrderState(client: Client, id: string, state: "active" | "disabled"): Order | null {
-    this.userId(client);
-    this.requireOrders();
-    const row = this.sql.exec("SELECT scope FROM orders WHERE id = ?", id).toArray()[0];
-    if (!row) return null;
-    if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
-    this.sql.exec("UPDATE orders SET state = ?, updated_at = ? WHERE id = ?", state, Date.now(), id);
-    this.bumpOrders();
-    this.audit(client, `order.${state === "active" ? "activate" : "disable"}`, { id });
-    return toOrder(this.sql.exec("SELECT * FROM orders WHERE id = ?", id).toArray()[0]!);
-  }
-
-  /** Deletes an order and its strikes. Only for the person (the explorer), never for an agent. */
-  deleteOrder(client: Client, id: string): { deleted: number } {
-    this.userId(client);
-    this.requireOrders();
-    const row = this.sql.exec("SELECT scope FROM orders WHERE id = ?", id).toArray()[0];
-    if (!row) return { deleted: 0 };
-    if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM order_strikes WHERE order_id = ?", id);
-      this.sql.exec("DELETE FROM orders WHERE id = ?", id);
-    });
-    this.bumpOrders();
-    this.audit(client, "order.delete", { id });
-    return { deleted: 1 };
-  }
-
-  /**
-   * Checks one tool call against the active orders in these scopes. A call an order
-   * stops or flags is recorded as a strike: order, connector, tool name and session,
-   * never the call's input. With `track`, an order of a project behind another wall still
-   * holds, but the answer leaves out which one it is and what it says.
-   */
-  checkToolCall(client: Client, scopes: string[], call: ToolCall, session?: string, track?: Tracked): Decision | null {
-    this.userId(client);
-    this.requireOrders();
-    const readable = scopes.filter((s) => can(client, "read", s));
-    if (!readable.length) return null;
-    const orders = this.sql
-      .exec("SELECT * FROM orders WHERE state = 'active' AND scope IN (SELECT value FROM json_each(?)) ORDER BY created_at, id", JSON.stringify(readable))
-      .toArray()
-      .map(toOrder);
-    // Of two orders that are equally strict, the one that may be named answers.
-    const open = this.orderScopes(client, readable, track).scopes;
-    const decision = evaluate([...orders.filter((o) => open.includes(o.scope)), ...orders.filter((o) => !open.includes(o.scope))], call);
-    if (decision) {
-      const now = Date.now();
-      this.sql.exec(
-        "INSERT INTO order_strikes (order_id, at, client_id, tool, action, session) VALUES (?, ?, ?, ?, ?, ?)",
-        decision.order, now, client.id, call.tool_name.slice(0, 200), decision.action, session?.slice(0, 200) ?? null,
-      );
-      // Strikes are kept for 90 days.
-      this.sql.exec("DELETE FROM order_strikes WHERE at < ?", now - 90 * 86_400_000);
-      const scope = orders.find((o) => o.id === decision.order)!.scope;
-      if (!open.includes(scope)) return withheld(decision.action);
-      // Under this conversation's own key only: one connector's hook may speak for several sessions at a time.
-      const wall = wallOf(scope, this.walls());
-      if (track && wall !== null) {
-        this.markRead(this.conversationKey(client, track), wall, scope, now);
-        if (!track.conversation) this.markRead(this.unnamedKey(client), wall, scope, now);
-      }
-    }
-    return decision;
-  }
-
-  /** The latest strikes, newest first, for the explorer. */
-  listStrikes(client: Client, limit = 50) {
-    this.userId(client);
-    this.requireOrders();
-    return this.sql
-      .exec("SELECT order_id, at, client_id, tool, action, session FROM order_strikes ORDER BY seq DESC LIMIT ?", Math.min(Math.max(Math.trunc(limit) || 50, 1), 200))
-      .toArray()
-      .map((r) => ({ order: String(r.order_id), at: iso(r.at), client: String(r.client_id), tool: String(r.tool), action: String(r.action), session: r.session === null ? null : String(r.session) }));
-  }
 
   /** Every scope that holds something, for the explorer's filters. */
   scopes(client: Client): string[] {
@@ -5052,79 +3922,6 @@ export class MemoryObject extends DurableObject<Env> {
     this.audit(client, action, detail);
   }
 
-  // ------------------------------------------------------------ open loops
-
-  /**
-   * Opens a loop: something to come back to from `dueAt` on (see loops.ts). A
-   * conversation that was given walled memory opens it inside that wall (walls rule 3).
-   */
-  openLoop(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): { id: string; scope: string; dueAt: string | null } {
-    this.userId(client);
-    if (!loopsEnabled(this.flagEnv())) throw new Error("open loops are not allowed here");
-    const content = input.content.trim();
-    if (!content) throw new Error("loop is empty");
-    // Out of Date's range a due time would break every later get_context of the scope.
-    if (input.dueAt !== undefined && !isValidDue(input.dueAt)) throw new Error("due must be a time between 1970 and 9999");
-    if (!can(client, "write", input.scope)) throw new ForbiddenError(input.scope);
-    const now = Date.now();
-    const inside = input.track ? this.writeInside(client, input.track, input.scope, now) : null;
-    const scope = inside ?? input.scope;
-    const open = Number(this.sql.exec("SELECT COUNT(*) AS n FROM loops WHERE closed_at IS NULL").toArray()[0]?.n ?? 0);
-    if (open >= MAX_OPEN_LOOPS) throw new Error(`open loop limit is ${MAX_OPEN_LOOPS}: close some first`);
-    const id = LOOP_PREFIX + newId();
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec(
-        "INSERT INTO loops (id, scope, content, due_at, client_id, agent, provider, created_at, wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        id, scope, content, input.dueAt ?? null, client.id, client.agent, client.provider, now, inside ? input.scope : null,
-      );
-      this.audit(client, "loop.open", { id, scope });
-    });
-    return { id, scope, dueAt: input.dueAt === undefined ? null : new Date(input.dueAt).toISOString() };
-  }
-
-  /** Closes an open loop. Null when there is no open loop with this id that this connection may write to. */
-  closeLoop(client: Client, id: string, outcome?: string): { id: string; scope: string } | null {
-    this.userId(client);
-    if (!loopsEnabled(this.flagEnv())) throw new Error("open loops are not allowed here");
-    const row = this.sql.exec("SELECT scope FROM loops WHERE id = ? AND closed_at IS NULL", id).toArray()[0];
-    if (!row) return null;
-    const scope = String(row.scope);
-    // A loop this connection may not write to is treated as not there.
-    if (!can(client, "write", scope)) return null;
-    const text = outcome?.trim() || null;
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE loops SET closed_at = ?, closed_by = ?, outcome = ? WHERE id = ?", Date.now(), client.id, text, id);
-      this.audit(client, "loop.close", { id });
-    });
-    return { id, scope };
-  }
-
-  /** Open loops of these scopes that are due now, soonest first, and how many there are. */
-  private dueLoops(scopes: string[], now: number): { loops: DueLoop[]; total: number } {
-    if (!scopes.length) return { loops: [], total: 0 };
-    const list = JSON.stringify(scopes);
-    const where = "closed_at IS NULL AND scope IN (SELECT value FROM json_each(?)) AND (due_at IS NULL OR due_at <= ?)";
-    const total = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM loops WHERE ${where}`, list, now).toArray()[0]?.n ?? 0);
-    if (!total) return { loops: [], total: 0 };
-    const loops = this.sql
-      .exec(`SELECT id, scope, content, due_at FROM loops WHERE ${where} ORDER BY COALESCE(due_at, created_at), id LIMIT ?`, list, now, DUE_SHOWN)
-      .toArray()
-      .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), dueAt: r.due_at == null ? null : Number(r.due_at) }));
-    return { loops, total };
-  }
-
-  private forgetLoop(client: Client, id: string): { deleted: number } {
-    const row = this.sql.exec("SELECT scope FROM loops WHERE id = ?", id).toArray()[0];
-    if (!row) return { deleted: 0 };
-    if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM loops WHERE id = ?", id);
-      this.dropJournalOf(id);
-      this.audit(client, "forget.loop", { id });
-    });
-    return { deleted: 1 };
-  }
-
   // ----------------------------------------------------------------- alarm
 
   /**
@@ -5137,7 +3934,7 @@ export class MemoryObject extends DurableObject<Env> {
     const userId = this.meta("user_id");
     if (!userId) return;
     // The write chain needs no model and runs for suspended memories too: what was written gets chained and sealed.
-    await this.chainDrain();
+    await this.writeChain.chainDrain();
     // Suspended in stem (src/people.ts): no background work until provision() lifts it.
     if (this.meta("suspended") === "1") return;
     // An exchange with a dreamer is running the same pipeline right now: look again when it is through.
@@ -5372,7 +4169,7 @@ export class MemoryObject extends DurableObject<Env> {
    * behind the wall of `savedIn`, where that conversation was saved. The rest waits for a dreamer.
    */
   private writtenBy(client: Client, since: number, savedIn?: string): WrittenBy {
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const own = savedIn === undefined ? null : wallOf(savedIn, walls);
     const open = (s: string) => [null, own].includes(wallOf(s, walls));
     const scopes = this.sql.exec("SELECT DISTINCT scope FROM items WHERE client_id = ?1 AND created_at >= ?2 UNION SELECT DISTINCT scope FROM atoms WHERE client_id = ?1 AND recorded_at >= ?2", client.id, since).toArray();
@@ -6980,7 +5777,7 @@ export class MemoryObject extends DurableObject<Env> {
 
     // Rule 3 of walls: a fact from a walled conversation stays inside its wall. Where
     // the extractor wanted it to go is kept as a held promotion (see promotions).
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const facts: PlacedFact[] = extraction.facts.map((f) => {
       const target = targetScope(f.scope, String(ep.scope));
       const held = heldTarget(String(ep.scope), target, walls);
@@ -7177,7 +5974,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (p.vec) this.sql.exec("INSERT INTO embeddings (item_id, model, vec) VALUES (?, ?, ?)", id, this.embeddingModel, encodeVector(p.vec));
       this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
       this.link(id, by.episode, "derived_from", 1, now);
-      if (p.fact.heldFor) this.hold(id, p.fact.scope, p.fact.heldFor, "extraction", now);
+      if (p.fact.heldFor) this.projectWalls.hold(id, p.fact.scope, p.fact.heldFor, "extraction", now);
       if (relation === "update" && target) {
         // The fact is the earlier one: it is stored with its history, replaced by the note that was already there.
         if (earlier) {
@@ -7670,7 +6467,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
     // Walls: a batch holds notes of one wall (or none), and the model only sees categories used there.
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const wallKey = (scope: string) => wallOf(scope, walls) ?? "";
     const counts = new Map<string, Map<string, number>>();
     for (const r of this.sql
@@ -7931,10 +6728,10 @@ export class MemoryObject extends DurableObject<Env> {
   ): Promise<{ labels: string[]; rows: RecordRow[]; total: number; sums?: RecordSums; notices?: string[] }> {
     this.userId(client);
     const now = Date.now();
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const gate = admitNamed(input.scopes, input.named ?? [], walls);
     // Walls rule 2, as in recall: nothing from a second wall for a conversation that was given one.
-    const second = input.track && Object.keys(walls).length ? admitConversation(gate.scopes, this.seenWalls(client, input.track, now), walls) : null;
+    const second = input.track && Object.keys(walls).length ? admitConversation(gate.scopes, this.projectWalls.seenWalls(client, input.track, now), walls) : null;
     const scopes = second ? second.scopes : gate.scopes;
     const notices = [...gate.notices, ...(second?.notices ?? [])];
     const told = notices.length ? { notices } : {};
@@ -7957,8 +6754,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.audit(client, "records.query", { scopes, labels, rows: rows.length, total });
     if (input.track) {
       // A count or a sum tells of rows that are not listed too: every scope behind it was read.
-      this.recordReads(client, input.track, read, now);
-      if (this.ledgerOn) this.recordDeliveries(client, rows, now);
+      this.projectWalls.recordReads(client, input.track, read, now);
+      if (this.ledger.ledgerOn) this.ledger.recordDeliveries(client, rows, now);
     }
     return { labels, rows, total, ...(sums ? { sums } : {}), ...told };
   }
@@ -9314,7 +8111,7 @@ export class MemoryObject extends DurableObject<Env> {
   // -------------------------------------------------------- dream journal
 
   /** Journal rows that name a forgotten item go with it: a reason may quote the note. */
-  private dropJournalOf(id: string): void {
+  dropJournalOf(id: string): void {
     this.sql.exec("DELETE FROM dream_changes WHERE EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value = ?)", id);
   }
 
@@ -9666,7 +8463,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private givenNotes(client: Client, track: Tracked, scope: string, decision: string, now: number): { id: string; content: string }[] {
     const terms = keywordTerms(decision);
-    const walls = this.walls();
+    const walls = this.projectWalls.walls();
     const wall = wallOf(scope, walls);
     const [session, since] = track.conversation ? [track.conversation, now - HANDLE_TTL_MS] : [null, now - WINDOW_MS];
     return this.sql
@@ -10326,7 +9123,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- deletion
 
-  private get wiping(): boolean {
+  get wiping(): boolean {
     return this.meta("wipe") === "1";
   }
 
@@ -10650,134 +9447,102 @@ export class MemoryObject extends DurableObject<Env> {
     return out;
   }
 
-  private meta(key: string): string | null {
+  meta(key: string): string | null {
     const row = this.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray()[0];
     return row ? String(row.value) : null;
   }
 
-  private setMeta(key: string, value: string): void {
+  setMeta(key: string, value: string): void {
     this.sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value);
   }
-}
 
-export class ForbiddenError extends Error {
-  constructor(scope: string) {
-    super(`no write access to scope ${scope}`);
-    this.name = "ForbiddenError";
+  // ---------------------------------------------------------------- WriteChain (src/memory/write-chain.ts)
+
+  receipt(client: Client, id: string): Promise<{ receipt: Receipt } | { status: 404 | 409; error: string }> {
+    return this.writeChain.receipt(client, id);
   }
-}
 
-function toOrder(r: Row): Order {
-  return {
-    id: String(r.id),
-    scope: String(r.scope),
-    says: String(r.says),
-    action: String(r.action) as Order["action"],
-    when: JSON.parse(String(r.rule)) as Order["when"],
-    state: String(r.state) as OrderState,
-    said: iso(r.created_at).slice(0, 10),
-    createdBy: String(r.created_by),
-    createdAt: iso(r.created_at),
-    updatedAt: iso(r.updated_at),
-  };
-}
-
-function iso(v: SqlStorageValue | undefined): string {
-  return new Date(Number(v)).toISOString();
-}
-
-function toLoop(r: Row) {
-  return {
-    id: String(r.id),
-    scope: String(r.scope),
-    content: String(r.content),
-    dueAt: r.due_at == null ? null : iso(r.due_at),
-    agent: String(r.agent),
-    provider: String(r.provider),
-    createdAt: iso(r.created_at),
-    closedAt: r.closed_at == null ? null : iso(r.closed_at),
-    outcome: r.outcome == null ? null : String(r.outcome),
-  };
-}
-
-/**
- * Who said a note, as far as rhizome saw it itself: `user` typed it in the explorer, `file` came
- * from a folder the person brought in there, `website` is text they marked on a website and kept,
- * `agent` reported it. Only the explorer's own sign-in
- * counts for the person: what an agent files as said by them (trust user_explicit) is still the
- * agent's report, and so is a note of a connector that calls itself "web".
- */
-export type SaidBy = "user" | "file" | "website" | "agent";
-export function saidBy(r: { origin?: unknown; client_id?: unknown }): SaidBy {
-  if (!String(r.client_id ?? "").startsWith("web:")) return "agent";
-  return r.origin === "import" ? "file" : r.origin === "user" || r.origin === "website" ? r.origin : "agent";
-}
-
-function toItem(r: Row, author: Author | null): MemoryItem {
-  return {
-    id: String(r.id),
-    kind: r.kind as "chunk" | "note",
-    scope: String(r.scope),
-    content: String(r.content),
-    noteKind: (r.note_kind as string | null) ?? null,
-    trust: String(r.trust),
-    agent: String(r.agent),
-    provider: String(r.provider),
-    episodeId: (r.episode_id as string | null) ?? null,
-    tEvent: iso(r.t_event),
-    status: String(r.status ?? "active"),
-    origin: String(r.origin ?? "agent"),
-    author,
-    saidBy: r.kind === "note" ? saidBy(r) : null,
-    importance: Number(r.importance ?? 0.5),
-    confirmations: Number(r.confirmations ?? 1),
-    supersededBy: (r.superseded_by as string | null) ?? null,
-    validFrom: r.valid_from == null ? null : iso(r.valid_from),
-    validTo: r.valid_to == null ? null : iso(r.valid_to),
-    expiredAt: r.expired_at == null ? null : iso(r.expired_at),
-  };
-}
-
-function toBlockVersion(r: Row): Omit<Block, "charLimit"> {
-  return {
-    scope: String(r.scope),
-    label: String(r.label),
-    value: String(r.value),
-    description: (r.description as string | null) ?? null,
-    version: Number(r.version),
-    updatedAt: iso(r.updated_at),
-    updatedBy: String(r.updated_by),
-  };
-}
-
-function toBlock(r: Row): Block {
-  return {
-    scope: String(r.scope),
-    label: String(r.label),
-    value: String(r.value),
-    description: (r.description as string | null) ?? null,
-    charLimit: Number(r.char_limit),
-    version: Number(r.version),
-    updatedAt: iso(r.updated_at),
-    updatedBy: String(r.updated_by),
-  };
-}
-
-/** Small stable hash so clients can tell whether their cached context changed. */
-export function fnv1a(text: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
+  chainStatus(client: Client) {
+    return this.writeChain.chainStatus(client);
   }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
 
-/** A checksum of what a prompt shows of a note. It tells whether the note moved since; it is not the text. */
-function noteSum(scope: string, validFrom: number | null, content: string): string {
-  return fnv1a(`${scope}\n${validFrom ?? ""}\n${content}`);
-}
+  chainVerify(client: Client) {
+    return this.writeChain.chainVerify(client);
+  }
 
-function chainEntry(r: Record<string, SqlStorageValue>): ChainEntry {
-  return { seq: Number(r.seq), at: Number(r.at), ref: String(r.ref), op: String(r.op) as ChainOp, leaf: String(r.leaf), hash: String(r.hash) };
+  // ---------------------------------------------------------------- Blocks (src/memory/blocks.ts)
+
+  putBlock(client: Client, input: { scope: string; label: string; value: string; description?: string; charLimit?: number; ifVersion?: number }): Promise<Block> {
+    return this.blocks.putBlock(client, input);
+  }
+
+  deleteBlock(client: Client, scope: string, label: string): boolean {
+    return this.blocks.deleteBlock(client, scope, label);
+  }
+
+  blockVersions(client: Client, scopes: string[], label: string): Omit<Block, "charLimit">[] {
+    return this.blocks.blockVersions(client, scopes, label);
+  }
+
+  listBlocks(client: Client, scopes: string[]): Block[] {
+    return this.blocks.listBlocks(client, scopes);
+  }
+
+  // ---------------------------------------------------------------- ProjectWalls (src/memory/walls.ts)
+
+  walls(): Walls {
+    return this.projectWalls.walls();
+  }
+
+  listWalls(client: Client): { name: string; scopes: string[] }[] {
+    return this.projectWalls.listWalls(client);
+  }
+
+  setWall(client: Client, name: string, scopes: string[]): { name: string; scopes: string[] } {
+    return this.projectWalls.setWall(client, name, scopes);
+  }
+
+  listHeld(client: Client) {
+    return this.projectWalls.listHeld(client);
+  }
+
+  decideHeld(client: Client, id: number, decision: "release" | "dismiss"): Promise<{ id: number; itemId: string; scope: string } | null> {
+    return this.projectWalls.decideHeld(client, id, decision);
+  }
+
+  // ---------------------------------------------------------------- Orders (src/memory/orders.ts)
+
+  listOrders(client: Client, scopes: string[] | null, track?: Tracked): { version: string; orders: (Order & { strikes: number })[]; notices?: string[] } {
+    return this.orders.listOrders(client, scopes, track);
+  }
+
+  addOrder(client: Client, input: { scope: string; rule: unknown; state?: OrderState }): Order {
+    return this.orders.addOrder(client, input);
+  }
+
+  setOrderState(client: Client, id: string, state: "active" | "disabled"): Order | null {
+    return this.orders.setOrderState(client, id, state);
+  }
+
+  deleteOrder(client: Client, id: string): { deleted: number } {
+    return this.orders.deleteOrder(client, id);
+  }
+
+  checkToolCall(client: Client, scopes: string[], call: ToolCall, session?: string, track?: Tracked): Decision | null {
+    return this.orders.checkToolCall(client, scopes, call, session, track);
+  }
+
+  listStrikes(client: Client, limit?: number) {
+    return this.orders.listStrikes(client, limit);
+  }
+
+  // ---------------------------------------------------------------- Loops (src/memory/loops.ts)
+
+  openLoop(client: Client, input: { scope: string; content: string; dueAt?: number; track?: Tracked }): { id: string; scope: string; dueAt: string | null } {
+    return this.loops.openLoop(client, input);
+  }
+
+  closeLoop(client: Client, id: string, outcome?: string): { id: string; scope: string } | null {
+    return this.loops.closeLoop(client, id, outcome);
+  }
 }

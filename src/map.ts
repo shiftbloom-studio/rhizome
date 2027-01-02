@@ -67,7 +67,7 @@ export interface MapCell {
   sources: Record<string, number>;
   /** Only on scopes and topics: a building holds one kind. */
   kinds?: Record<string, number>;
-  /** Notes by whose hand they are in (saidBy in memory-object.ts). Absent as of a past day and in a guest's view. */
+  /** Notes by whose hand they are in (saidBy in memory/shared.ts). Absent as of a past day and in a guest's view. */
   said?: { user: number; file: number; website: number; agent: number };
   /**
    * Notes by age: this month, up to half a year, up to a year, and before. Counted by
