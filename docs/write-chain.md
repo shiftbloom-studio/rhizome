@@ -1,6 +1,6 @@
 # Write chain
 
-A hash chain over every write to a memory, with a seal per UTC day. Code: `src/chain.ts` (formats, `ChainWalk`) and the chain section of `src/memory-object.ts`. Migration: the one that creates the `chain` table in `src/schema.ts`.
+A hash chain over every write to a memory, with a seal per UTC day. Code: `src/chain.ts` (formats, `ChainWalk`) and `src/memory/write-chain.ts` (writing and checking it). Migration: the one that creates the `chain` table in `src/schema.ts`.
 
 ## How it works
 
