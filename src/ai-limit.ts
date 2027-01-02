@@ -35,7 +35,7 @@ const DAY_MS = 86_400_000;
 /** Start of `last_error` of a job that waits for a limit. Nothing failed, and no try is used. */
 export const WAITS = "waits: ";
 
-/** Reason of a wait for room for vectors: no dreamer can help with that, so it is not handed to one (MemoryObject.releaseTo). */
+/** Reason of a wait for room for vectors: no dreamer can help with that, so it is not handed to one (Jobs.releaseTo). */
 export const NO_ROOM_FOR_VECTORS = "today's model volume for vectors is used up";
 
 /** The day's neurons are used up, or could not be counted. A job that meets it is put off until `until`. */

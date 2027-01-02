@@ -11,7 +11,7 @@ export const VECTOR_DIMS = 1024;
 /** Texts per delivery, and per answer. */
 export const MAX_VECTORS = 32;
 export const MAX_VECTORS_BYTES = 512 * 1024;
-/** What a text is cut to before it is embedded, here and in `embed` (src/memory-object.ts). */
+/** What a text is cut to before it is embedded, here and in `embed` (src/memory/models.ts). */
 export const EMBED_CHARS = 8000;
 /** Measured with llama.cpp: full precision 0.9999, an 8-bit model 0.999, a text cut at 512 tokens 0.93, mean pooling below 0.8. */
 const ALIKE = 0.99;

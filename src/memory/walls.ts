@@ -198,7 +198,7 @@ export class ProjectWalls extends Part {
       this.sql.exec("UPDATE promotions SET state = ?, decided_at = ? WHERE seq = ?", decision === "release" ? "released" : "dismissed", now, id);
       this.memory.audit(client, `held.${decision}`, { id: itemId, from: String(row.from_scope), to: String(row.to_scope) });
     });
-    if (decision === "release") await this.memory.kick();
+    if (decision === "release") await this.memory.jobs.kick();
     return { id, itemId, scope };
   }
 }

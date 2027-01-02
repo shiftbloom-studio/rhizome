@@ -55,7 +55,7 @@ class Refusal extends Error {
   }
 }
 
-/** The number of an error of Cloudflare's REST API, by which src/memory-object.ts tells what is not billed. */
+/** The number of an error of Cloudflare's REST API, by which src/memory/models.ts tells what is not billed. */
 function cloudflareCode(answer: string): string {
   try {
     const code = (JSON.parse(answer) as { errors?: { code?: unknown }[] } | null)?.errors?.[0]?.code;

@@ -3,7 +3,7 @@
 // Atoms for notes that were written before there were any (docs/atoms.md, "Older notes"). The facts of
 // older conversations are notes already, so reading the notes covers both and brings in no claim twice:
 // the claim is the note, a model only adds fields. This file finds the notes, asks for the fields and
-// checks the answer; MemoryObject.fillAtoms runs it, one small group at a time.
+// checks the answer; Backfill.fillAtoms runs it, one small group at a time.
 
 import { askable, atomOf, guide, inWords, typedWords } from "./atom-extract";
 import { REASONS, type NormalAtom, type Registry } from "./atoms";
