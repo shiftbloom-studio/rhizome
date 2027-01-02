@@ -287,7 +287,7 @@ export class Writes extends Part {
     const content = visible(input.content).trim();
     if (!content) throw new Error("note is empty");
     if (input.reasons?.length && input.kind !== "decision") throw new Error("kind must be decision for a note with reasons");
-    const reasons = this.memory.reasonIds(client, input.reasons ?? []);
+    const reasons = this.memory.reasons.reasonIds(client, input.reasons ?? []);
     const id = newId();
     const now = Date.now();
     // Walls rule 3: a conversation that was given walled memory writes into that wall.
@@ -315,17 +315,17 @@ export class Writes extends Part {
       : undefined;
     if (written) {
       const decision = String(written.id);
-      const had = new Set(this.memory.reasonsOf(decision).map((r) => r.id));
+      const had = new Set(this.memory.reasons.reasonsOf(decision).map((r) => r.id));
       const added = reasons.filter((r) => r !== decision && !had.has(r));
       if (added.length && had.size + added.length > MAX_REASONS) throw new Error(`reasons must be at most ${MAX_REASONS} notes`);
       this.ctx.storage.transactionSync(() => {
         for (const r of added) this.memory.notes.link(r, decision, "supports", 1, now);
-        this.memory.askAboutReasons(decision, now);
+        this.memory.reasons.askAboutReasons(decision, now);
         this.memory.audit(client, "reasons.add", { id: decision, reasons: added });
       });
       return { id: decision, ...where };
     }
-    const given = input.track && input.kind === "decision" && !reasons.length ? this.memory.givenNotes(client, input.track, input.scope, content, now) : [];
+    const given = input.track && input.kind === "decision" && !reasons.length ? this.memory.reasons.givenNotes(client, input.track, input.scope, content, now) : [];
     const registry = this.atomsOn ? await loadRegistry(this.env) : null;
     let ignored: string[] = [];
     let sorted: ReturnType<Writes["sortNote"]> = {};
@@ -335,7 +335,7 @@ export class Writes extends Part {
       if (registry) ignored = this.noteAtom(client, id, { ...input, content }, registry, now);
       if (inside) this.memory.projectWalls.hold(id, inside, target, "remember", now);
       for (const r of reasons) this.memory.notes.link(r, id, "supports", 1, now);
-      if (reasons.length) this.memory.askAboutReasons(id, now);
+      if (reasons.length) this.memory.reasons.askAboutReasons(id, now);
       this.memory.audit(client, "note.add", { id, scope: input.scope, ...(reasons.length ? { reasons } : {}) });
       if (input.sorting) sorted = this.sortNote(client, id, input.sorting, input.model, now);
       if (ingestionByDreamer(this.env) && input.track && !input.sorting?.older) close = this.closeNotes(client, [{ id, content, scope: input.scope }], input.track, now);
@@ -589,7 +589,7 @@ export class Writes extends Part {
       for (const l of this.sql.exec("SELECT src FROM links WHERE dst = ? AND kind = 'contradicts'", id).toArray()) {
         this.memory.notes.supersede(String(l.src), id, now, false);
       }
-      if (String(row.status) === "superseded") this.memory.reasonsTouched([id], now);
+      if (String(row.status) === "superseded") this.memory.reasons.reasonsTouched([id], now);
       this.memory.notes.rescore(id, now);
       this.memory.audit(client, "note.confirm", { id });
     });
@@ -632,7 +632,7 @@ export class Writes extends Part {
   replaceNote(client: Client, old: string, id: string, content: string, now: number): void {
     const was = this.sql.exec("SELECT scope, note_kind, status FROM items WHERE id = ?", old).toArray()[0]!;
     this.insertNote(client, id, { scope: String(was.scope), content, kind: String(was.note_kind ?? "note") as NoteKind, trust: "user_explicit" }, now);
-    for (const r of new Set(this.memory.reasonsOf(old).map((x) => this.memory.notes.latest(x.id)))) if (r !== old) this.memory.notes.link(r, id, "supports", 1, now);
+    for (const r of new Set(this.memory.reasons.reasonsOf(old).map((x) => this.memory.notes.latest(x.id)))) if (r !== old) this.memory.notes.link(r, id, "supports", 1, now);
     if (was.status === "disputed") {
       this.sql.exec("INSERT OR IGNORE INTO links (src, dst, kind, weight, created_at) SELECT ?1, dst, kind, weight, ?3 FROM links WHERE src = ?2 AND kind = 'contradicts'", id, old, now);
       this.sql.exec("INSERT OR IGNORE INTO links (src, dst, kind, weight, created_at) SELECT src, ?1, kind, weight, ?3 FROM links WHERE dst = ?2 AND kind = 'contradicts'", id, old, now);

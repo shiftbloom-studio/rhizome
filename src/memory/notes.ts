@@ -190,7 +190,7 @@ export class Notes extends Part {
     this.link(newId_, oldId, "supersedes", 1, now);
     this.memory.setMeta("rollups_due", "1");
     this.memory.extraction.refreshFactKeys(oldId);
-    this.memory.reasonsTouched([oldId], now);
+    this.memory.reasons.reasonsTouched([oldId], now);
   }
 
   /** Follows superseded_by to the current version of a memory (at most 8 steps). */
@@ -319,9 +319,9 @@ export class Notes extends Part {
     this.sql.exec("UPDATE OR IGNORE links SET dst = ?1 WHERE dst = ?2 AND kind = 'supports' AND src != ?1", survivor, loser);
     this.link(loser, survivor, "merged_into", 1, now);
     // An open question about a forgotten reason moves on to the decision that stays.
-    const forgotten = this.memory.forgottenQuestion(loser);
-    if (forgotten) this.memory.askAboutForgotten(survivor, forgotten.scopes, now);
-    this.memory.reasonsTouched([survivor, loser], now);
+    const forgotten = this.memory.reasons.forgottenQuestion(loser);
+    if (forgotten) this.memory.reasons.askAboutForgotten(survivor, forgotten.scopes, now);
+    this.memory.reasons.reasonsTouched([survivor, loser], now);
     this.rescore(survivor, now);
   }
 

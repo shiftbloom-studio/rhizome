@@ -103,7 +103,7 @@ export class Export extends Part {
       const rows = this.sql.exec("SELECT * FROM dream_changes WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, size(500, 2000)).toArray();
       return {
         dreams: rows
-          .filter((r) => can(client, "read", String(r.scope)) && this.memory.reasonReadable(client, r))
+          .filter((r) => can(client, "read", String(r.scope)) && this.memory.reasons.reasonReadable(client, r))
           // What the person set aside on their checklist is for them alone, not for their agents.
           .filter((r) => r.action !== CHECKLIST || client.id.startsWith("web:"))
           .map((r) => ({

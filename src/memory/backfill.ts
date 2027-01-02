@@ -69,7 +69,7 @@ export class Backfill extends Part {
     if (!daily || this.memory.models.dreamersFor("backfill") === "only") return null;
     const s = this.backfillState();
     if (!s || this.backfillJob() !== null) return null;
-    let at = Math.max(s.at, this.memory.lastActivity() + DREAM_IDLE_MS);
+    let at = Math.max(s.at, this.memory.dreaming.lastActivity() + DREAM_IDLE_MS);
     if (this.memory.models.dreamers === "on") {
       for (const d of this.sql.exec("SELECT model, version, exam, context, last_seen FROM dreamers WHERE model IS NOT NULL").toArray()) {
         const exam = examOf(d);

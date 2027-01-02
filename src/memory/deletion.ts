@@ -275,7 +275,7 @@ export class DeletionRuns extends Part {
       this.sql.exec("DELETE FROM order_strikes WHERE order_id = ?", id);
       return this.sql.exec("DELETE FROM orders WHERE id = ? RETURNING id", id).toArray().length > 0;
     }
-    this.memory.dropJournalOf(id);
+    this.memory.journal.dropJournalOf(id);
     return this.sql.exec("DELETE FROM loops WHERE id = ? RETURNING id", id).toArray().length > 0;
   }
 }

@@ -134,8 +134,8 @@ export class Forgetting extends Part {
     this.memory.guests.keepWithheld(() => {
       const back = w.splits.filter((s) => this.splitMerge(s, now, dropped)).map((s) => s.child);
       for (const n of [...w.notes, ...w.wordings.map((x) => x.id)]) this.dropNote(n, now, dropped);
-      for (const x of w.wordings) this.memory.dropQuotesOf(x, now, dropped);
-      if (back.length) this.memory.reasonsTouched(back, now);
+      for (const x of w.wordings) this.memory.rollups.dropQuotesOf(x, now, dropped);
+      if (back.length) this.memory.reasons.reasonsTouched(back, now);
     });
   }
 
@@ -376,15 +376,15 @@ export class Forgetting extends Part {
       out.sources.add(ep);
       this.sql.exec("DELETE FROM chunk_keys WHERE rowid IN (SELECT rowid FROM items WHERE episode_id = ? AND +kind = 'chunk')", ep);
     }
-    this.memory.markPlaces(doomed, out);
-    const reasons: ReasonEffects = { lost: this.memory.decisionsLosing(doomed), changed: new Set(earlier.map((p) => String(p.id))) };
+    this.memory.rollups.markPlaces(doomed, out);
+    const reasons: ReasonEffects = { lost: this.memory.reasons.decisionsLosing(doomed), changed: new Set(earlier.map((p) => String(p.id))) };
     for (const d of doomed) {
       // Rollups quote the note: they go with it, including earlier versions.
-      this.memory.dropRollupsOf(d, now, reasons);
+      this.memory.rollups.dropRollupsOf(d, now, reasons);
       this.memory.notes.dropDerived(d);
-      this.memory.dropJournalOf(d);
+      this.memory.journal.dropJournalOf(d);
     }
-    this.memory.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE +kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
+    this.memory.rollups.dropDigestsIn(this.sql.exec("SELECT DISTINCT scope FROM items WHERE +kind = 'note' AND id IN (SELECT value FROM json_each(?))", gone).toArray().map((r) => String(r.scope)));
     for (const p of earlier) {
       const pid = String(p.id);
       if (next) {
@@ -401,7 +401,7 @@ export class Forgetting extends Part {
       this.sql.exec("DELETE FROM items WHERE id = ?", d);
       this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", d, now);
     }
-    this.memory.settleReasons(reasons, now);
+    this.memory.reasons.settleReasons(reasons, now);
     out.deleted += doomed.length;
   }
 

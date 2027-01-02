@@ -406,7 +406,7 @@ export class Exchange extends Part {
       const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream, backfill: PRIORITY.dream };
       for (let round = 0; round < 200 && Date.now() < deadline; round++) {
         if ((await this.memory.outbox.drainOutbox(userId)) !== "ok") break;
-        this.memory.wakeDream();
+        this.memory.dreaming.wakeDream();
         let job: Row | undefined;
         while (!job && first.length) job = due(first.shift()!);
         if (!job) {
@@ -419,7 +419,7 @@ export class Exchange extends Part {
         }
         if (!job) {
           // Nothing else to run: dreaming takes what is left of the dreamer's time, then older notes do.
-          if (!this.startDream(exam) && !this.memory.startRelate(exam) && !this.memory.backfill.startBackfill(me, exam)) break;
+          if (!this.startDream(exam) && !this.memory.relations.startRelate(exam) && !this.memory.backfill.startBackfill(me, exam)) break;
           continue;
         }
         // "again": the alarm runs it, with the instance's own model if need be.
@@ -439,14 +439,14 @@ export class Exchange extends Part {
    * person started a dreamer on purpose, and an answer to a stale prompt is never read.
    */
   private startDream(exam: ExamResult): boolean {
-    if (!exam.classes.dream || !this.memory.dreamingOn || !this.memory.models.extractionEnabled || this.memory.dreamPending() || this.memory.dreamDay().paused) return false;
-    const s = this.memory.dreamState();
+    if (!exam.classes.dream || !this.memory.dreaming.dreamingOn || !this.memory.models.extractionEnabled || this.memory.dreaming.dreamPending() || this.memory.dreaming.dreamDay().paused) return false;
+    const s = this.memory.dreaming.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
         .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
-      if (!fresh && !this.memory.meta("dream_late") && !this.memory.dreamReviewSeed()) return false;
-      this.memory.nextDreamPass(s);
+      if (!fresh && !this.memory.meta("dream_late") && !this.memory.dreaming.dreamReviewSeed()) return false;
+      this.memory.dreaming.nextDreamPass(s);
     }
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
     this.memory.jobs.enqueue("dream", "dreamer");

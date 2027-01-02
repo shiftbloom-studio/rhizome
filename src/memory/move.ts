@@ -115,10 +115,10 @@ export class Moves extends Part {
     const list = JSON.stringify(notes);
     const reasons: ReasonEffects = { lost: new Map(), changed: new Set() };
     for (const r of rollups) {
-      this.memory.dropRollup(r, now, reasons);
-      this.memory.dropJournalOf(r);
+      this.memory.rollups.dropRollup(r, now, reasons);
+      this.memory.journal.dropJournalOf(r);
     }
-    this.memory.dropDigestsIn([from]);
+    this.memory.rollups.dropDigestsIn([from]);
     const touching = "EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value IN (SELECT value FROM json_each(?1)))";
     const staying = "EXISTS (SELECT 1 FROM json_each(dream_changes.refs) WHERE value NOT IN (SELECT value FROM json_each(?1)))";
     // A question about a reason holds ids only and reads the texts from the notes (reasonReadable): it stays with its decision.
@@ -143,7 +143,7 @@ export class Moves extends Part {
       this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
       if (this.memory.notes.isActive(id)) this.memory.notes.linkSimilar(id, now, near);
     }
-    this.memory.settleReasons(reasons, now);
+    this.memory.reasons.settleReasons(reasons, now);
   }
 
   /** Puts a moved note back in its project, with its conversations unless another moved note still needs them out of it. */

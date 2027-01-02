@@ -117,7 +117,7 @@ export function paperOf(data: PaperData, scope: string, outside: boolean, today:
   const decisions = own.filter((n) => holds(n) && n.noteKind === "decision").map((note): Decision => {
     const all = (into.get(note.id) ?? []).filter((l) => l.kind === "supports").flatMap((l) => byId.get(l.src) ?? []);
     const ids = new Set(all.map((r) => r.id));
-    // A version of a reason the decision was kept with: its current version is a reason too (decisionCard in src/memory-object.ts).
+    // A version of a reason the decision was kept with: its current version is a reason too (decisionCard in src/memory/reasons.ts).
     const reasons = all.filter((r) => !(replaced(r) && ids.has(latest(r).id)));
     const kept = reasons.filter(shown);
     return {

@@ -68,11 +68,11 @@ export class Explorer extends Part {
       lastReflection: this.memory.meta("last_reflection_at"),
       bytes: this.ctx.storage.sql.databaseSize,
       // Also without dreaming: a changed reason is asked about with no model at all.
-      questions: this.memory.openQuestions(),
+      questions: this.memory.journal.openQuestions(),
       ...(this.memory.writes.atomsOn ? { atoms: one("SELECT COUNT(*) AS n FROM atoms WHERE state = 'active'") } : {}),
       ...(this.memory.models.modelsOff ? { modelsOff: true } : {}),
       ...((limited) => (limited ? { limited } : {}))(this.memory.models.limitStats()),
-      ...(this.memory.dreamingOn ? { dreaming: this.memory.dreamingStats() } : {}),
+      ...(this.memory.dreaming.dreamingOn ? { dreaming: this.memory.dreaming.dreamingStats() } : {}),
       ...(this.memory.models.dreamers === "off" ? {} : { compute: this.memory.exchanges.computeStats() }),
     };
   }
@@ -341,7 +341,7 @@ export class Explorer extends Part {
       return {
         type: (item.kind === "note" ? "note" : "chunk") as "note" | "chunk", item: this.memory.notes.item(item), neighbours: neighbours(), entities: entitiesOf(id), accessCount: Number(item.access_count),
         ...(this.memory.ledger.ledgerOn ? { deliveredTo: this.memory.ledger.deliveredTo(id) } : {}),
-        ...(item.kind === "note" ? { ...this.memory.decisionCard(client, id, item.note_kind === "decision"), trail: this.memory.trail(client, id), ...this.memory.notePath(client, id) } : {}),
+        ...(item.kind === "note" ? { ...this.memory.reasons.decisionCard(client, id, item.note_kind === "decision"), trail: this.memory.reasons.trail(client, id), ...this.memory.reasons.notePath(client, id) } : {}),
       };
     }
     const episode = this.sql.exec("SELECT * FROM episodes WHERE id = ?", id).toArray()[0];

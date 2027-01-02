@@ -743,9 +743,8 @@ describe("dreaming in the MemoryObject", () => {
   });
 
   describe("lists and replaced notes", () => {
-    const inner = () => mo as never as {
+    const inner = () => mo.dreaming as never as {
       applyDream(p: unknown, g: string[], s: string, m: string, n: number): { again: string[] };
-      settleRollups(): string[];
     };
     const idOf = (w: string) => String(db.prepare("SELECT id FROM items WHERE content LIKE ? AND origin != 'reflection' AND status = 'active'").get(`%${w}%`)!.id);
     const list = (members: string[], content: string, replaces: string[] = []) => {
@@ -768,7 +767,7 @@ describe("dreaming in the MemoryObject", () => {
     /** As after the upgrade: nothing was settled when the note was replaced. */
     const upgrade = () => {
       db.prepare("DELETE FROM meta WHERE key = 'rollups_due'").run();
-      return inner().settleRollups();
+      return mo.rollups.settleRollups();
     };
 
     it("finds lists that were outdated before the upgrade, also rewritten and merged ones", () => {
@@ -792,18 +791,18 @@ describe("dreaming in the MemoryObject", () => {
     it("finds a replacement by a job that waited and carries an earlier time than the list", () => {
       const kept = list([rachel, emily, jenna], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
       mo.notes.supersede(jenna, party, now - 6 * 3_600_000);
-      inner().settleRollups();
+      mo.rollups.settleRollups();
       expect(status(kept)).toEqual(["superseded"]);
     });
 
     it("leaves a list in use that the person confirmed after the replacement", async () => {
       const kept = list([rachel, emily, jenna], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
       correct();
-      inner().settleRollups();
+      mo.rollups.settleRollups();
       expect(status(kept)).toEqual(["superseded"]);
       await mo.confirm(claude, kept);
       now += 60_000;
-      inner().settleRollups();
+      mo.rollups.settleRollups();
       expect(status(kept)).toEqual(["active"]);
       // Also in the version dreaming adds an entry to.
       const more = list([rachel, emily, jenna, idOf("green tea")], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14\n- 2023-02-01", [kept]);
@@ -827,11 +826,11 @@ describe("dreaming in the MemoryObject", () => {
       const gardens = list([rachel, emily], "Gardens rented:\n- 2023-03-12 (paid 450)\n- 2023-06-03 (paid 450)");
       const more = list([rachel, emily, idOf("green tea")], "Done outside:\n- 2023-03-12\n- 2023-06-03\n- tea");
       correct();
-      inner().settleRollups();
+      mo.rollups.settleRollups();
       expect(status(weddings, gardens, more)).toEqual(["superseded", "active", "active"]);
       await mo.forget(claude, party);
       // Dreaming reads the notes again, so it can put lists of one kind together.
-      expect(inner().settleRollups()).toEqual(expect.arrayContaining([rachel, emily, jenna]));
+      expect(mo.rollups.settleRollups()).toEqual(expect.arrayContaining([rachel, emily, jenna]));
       expect(status(weddings, gardens, more)).toEqual(["active", "active", "active"]);
     });
   });
@@ -840,7 +839,7 @@ describe("dreaming in the MemoryObject", () => {
     const [old, next] = ["hospital", "clinic"].map((w) => String(db.prepare("SELECT id FROM items WHERE content LIKE ?").get(`%${w}%`)!.id));
     const note = (id: string) => ({ id, content: "", kind: "fact", trust: "user_explicit", t: 0, vec: [1] });
     const plan = { merge: [], supersede: [{ old, new: next }], rewrite: [], kind: [], rollups: [{ members: [old, next], replaces: [], content: "Jobs:\n- hospital\n- clinic", t: 0 }], rejected: [], ask: [] };
-    const done = (mo as never as { applyDream(p: unknown, g: string[], s: string, m: string, n: number): { superseded: number; rollups: number; again: string[] } }).applyDream(plan, [note(old!).id, note(next!).id], "profile", "m", now);
+    const done = (mo.dreaming as never as { applyDream(p: unknown, g: string[], s: string, m: string, n: number): { superseded: number; rollups: number; again: string[] } }).applyDream(plan, [note(old!).id, note(next!).id], "profile", "m", now);
     expect(done).toMatchObject({ superseded: 1, rollups: 0, again: [next, next] });
   });
 

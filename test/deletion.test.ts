@@ -40,7 +40,7 @@ const talk = async (word: string, statement: string, by = agent) => {
 const merge = (keep: string, drop: string) => {
   now += 1_000;
   const plan = { merge: [{ keep, drop: [drop], why: "Both say the same." }], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
-  (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [keep, drop], "profile", "m", now);
+  (mo.dreaming as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [keep, drop], "profile", "m", now);
 };
 const note = async (content: string, scope = "profile", by = agent) => {
   now += 1_000;

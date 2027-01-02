@@ -38,19 +38,19 @@ const talk = async (word: string, statement: string) => {
 const merge = (keep: string, drop: string) => {
   const plan = { merge: [{ keep, drop: [drop], why: "Both say the same." }], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
   now += 1_000;
-  (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [keep, drop], "profile", "m", now);
+  (mo.dreaming as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [keep, drop], "profile", "m", now);
 };
 /** What dreaming does with a clearer wording its guards allowed. */
 const reword = (id: string, content: string, why = "Clearer.") => {
   now += 1_000;
   const plan = { merge: [], supersede: [], rewrite: [{ id, content, why }], kind: [], rollups: [], rejected: [], ask: [] };
-  (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [id], "profile", "m", now);
+  (mo.dreaming as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, [id], "profile", "m", now);
 };
 /** What dreaming does with a summary of several notes, which can take the place of earlier ones. */
 const rollUp = (members: string[], content: string, replaces: string[] = []) => {
   now += 1_000;
   const plan = { merge: [], supersede: [], rewrite: [], kind: [], rollups: [{ members, replaces, content, t: now, why: `About ${content}` }], rejected: [], ask: [] };
-  (mo as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, members, "profile", "m", now);
+  (mo.dreaming as unknown as { applyDream(...a: unknown[]): unknown }).applyDream(plan, members, "profile", "m", now);
   return String(all("SELECT id FROM items WHERE content = ? AND status = 'active'", content)[0]!.id);
 };
 const status = (id: string) => all("SELECT status FROM items WHERE id = ?", id)[0]?.status;

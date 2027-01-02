@@ -6,7 +6,7 @@
 // rewrite unclear notes so they stand on their own, fix a note's kind, and write
 // rollup notes that list every instance of one kind of thing (all weddings, all
 // trips) with dates. The code below decides what of that is safe to apply; the
-// Durable Object (memory-object.ts) runs it from its alarm and writes an audit row
+// Durable Object (memory/dreaming.ts) runs it from its alarm and writes an audit row
 // per change. Nothing is deleted: merged and replaced notes keep their history.
 
 import { cosine, DEFAULT_EXTRACTION_MODEL, TRUST_RANK } from "./intel";

@@ -166,10 +166,10 @@ export class Jobs extends Part {
   }
 
   private async background(userId: string): Promise<void> {
-    this.memory.readAgain(this.memory.settleRollups());
+    this.memory.rollups.readAgain(this.memory.rollups.settleRollups());
     const outboxLeft = await this.memory.outbox.drainOutbox(userId);
     if (outboxLeft !== "ok") return;
-    this.memory.wakeDream();
+    this.memory.dreaming.wakeDream();
     const mode = this.memory.models.dreamers;
     this.memory.thoughts.tidyThoughts(mode);
 
@@ -194,7 +194,7 @@ export class Jobs extends Part {
       await this.ctx.storage.setAlarm(Date.now() + 100);
       return;
     }
-    const wake = this.memory.scheduleIdleDream();
+    const wake = this.memory.dreaming.scheduleIdleDream();
     let older: number | null = null;
     try {
       older = this.memory.backfill.scheduleBackfill();
@@ -209,7 +209,7 @@ export class Jobs extends Part {
     // Vectors that wait for model volume are made as soon as there is some.
     const held = this.memory.models.vectorsWait > Date.now() ? this.memory.models.vectorsWait : this.memory.models.importsWait;
     const vectors = held > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? held : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.memory.relateSafely() ?? Infinity, older ?? Infinity);
+    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.memory.relations.relateSafely() ?? Infinity, older ?? Infinity);
     if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
   }
 
@@ -286,9 +286,9 @@ export class Jobs extends Part {
       // Patience is over: what the job still waited for is void, and a late answer to it is ignored.
       if (run.own) this.sql.exec("UPDATE thoughts SET state = 'void', done_at = ? WHERE job_seq = ? AND state IN ('pending', 'leased')", Date.now(), seq);
       if (kind === "extract") await this.memory.extraction.extract(ref);
-      else if (kind === "reflect") await this.memory.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
-      else if (kind === "dream") await this.memory.dream(ref);
-      else if (kind === "relate") await this.memory.relateByDreamer(ref);
+      else if (kind === "reflect") await this.memory.reflection.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
+      else if (kind === "dream") await this.memory.dreaming.dream(ref);
+      else if (kind === "relate") await this.memory.relations.relateByDreamer(ref);
       else if (kind === "backfill") await this.memory.backfill.fillAtoms(ref === "own");
       else if (kind === "type") await this.memory.records.fileRecords(ref);
       else if (kind === "embed") await this.memory.writes.embedAtoms();
