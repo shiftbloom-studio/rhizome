@@ -46,7 +46,7 @@ export interface MemoryApi {
   addEpisode(
     client: Client,
     input: { scope: string; sessionId?: string; model?: string; messages?: { role: string; content: string }[]; text?: string; track?: Tracked; facts?: HandedFact[] },
-  ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; handed?: HandedIn }>;
+  ): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; /** No model of the instance reads it. */ unread?: true; /** Nobody does: reading is off, or it is too short. */ skipped?: "off" | "short"; /** It waits for a dreamer. */ dreamer?: true; handed?: HandedIn }>;
   /** A ticket for the vectors of what this client wrote, when some are missing (src/vectors.ts). `scope`: where the conversation was saved. */
   vectorTicket?(client: Client, scope: string): Promise<{ ticket: string; waiting: number } | null>;
   /** The facts of a conversation this client saved before (src/handed.ts). */
@@ -537,6 +537,17 @@ export function recordTool(registry: Registry) {
 }
 
 const atomProp = { type: "object", description: "What the note is about, as the fields of an atom in the tool record: mode, frame, status, outcome, rationale, topics and so on. Send what you know. For something the person said, only what they said." };
+/** What becomes of a conversation saved without facts. `send` asks the agent for them. */
+function readingSaid(res: Awaited<ReturnType<MemoryApi["addEpisode"]>>, send: string): string {
+  if (res.skipped) return `It can be searched now, but no facts are extracted from it: ${res.skipped === "short" ? "it is too short" : "that is turned off here"}. ${send}`;
+  if (res.unread && res.dreamer) return `It can be searched by its words now, but no model of this memory reads it. ${send} Otherwise it waits for a dreamer.`;
+  // INGESTION=dreamer with an endpoint: the agent comes first, then the endpoint reads it.
+  if (res.unread) return `It can be searched by its words now. ${send} Otherwise a model reads it ${res.waitsUntil ? `after ${res.waitsUntil}` : "in about 15 minutes"}.`;
+  if (res.waitsUntil) return `It can be searched now. rhizome's own model has reached its daily limit and draws facts from it after ${res.waitsUntil}. ${send}`;
+  if (res.dreamer) return "It can be searched now. It waits for a dreamer to extract the facts.";
+  return "Facts are extracted in the background within a minute.";
+}
+
 /** `remember` and `save_conversation` with atoms on: the fields go along with the sentence, so no model has to work them out. */
 const withFields = (tool: (typeof TOOLS)[number]) => {
   const { inputSchema } = tool;
@@ -798,16 +809,14 @@ async function callTool(memory: MemoryApi, client: Client, name: string, args: R
       });
       // Over a daily limit the reading waits, so the agent that brought the conversation is asked to do it.
       const vectors = res.handed ? await vectorsAsk(memory, client, opts, res.scope ?? scope) : { ask: "", out: {} };
-      const waits = { ...vectors.out, ...(res.waitsUntil ? { facts_wait_until: res.waitsUntil } : {}), ...(res.handed ? handedOut(res.handed) : {}), ...(res.unread ? { unread: true } : {}) };
-      const send = `Read it yourself now: call save_conversation again with id ${res.id} and facts, what is worth keeping from it.`;
+      const waits = { ...vectors.out, ...(res.waitsUntil ? { facts_wait_until: res.waitsUntil } : {}), ...(res.handed ? handedOut(res.handed) : {}), ...(res.unread ? { unread: true } : {}), ...(res.dreamer ? { waits_for_dreamer: true } : {}) };
+      const send = res.skipped
+        ? `To keep something from it, call save_conversation again with id ${res.id} and facts.`
+        : `Read it yourself now: call save_conversation again with id ${res.id} and facts, what is worth keeping from it.`;
       const ask = !res.handed && (res.unread || res.waitsUntil) ? { facts_ask: send } : {};
       const reading = res.handed
         ? `${handedSaid(res.handed, facts!)}${vectors.ask}`
-        : res.unread
-          ? `It can be searched by its words now, but no model of this memory reads it. ${send} Otherwise it waits for a dreamer.`
-          : res.waitsUntil
-            ? `It can be searched now. rhizome's own model has reached its daily limit and draws facts from it after ${res.waitsUntil}. ${send}`
-            : "Facts are extracted in the background within a minute.";
+        : readingSaid(res, send);
       if (res.scope && res.wanted) {
         return text(
           `Saved to ${res.scope} (id ${res.id}) instead of ${res.wanted}: this conversation was given memory from behind a wall. Facts from it stay there until the person releases them. ${reading}`,

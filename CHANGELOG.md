@@ -69,6 +69,7 @@ All notable changes to this project are listed here.
 - `/v1/health` opens a memory and answers 503 when none starts. It uses an empty memory of its own and never opens a person's. The Docker health check uses the same route.
 
 ### Fixed
+- `save_conversation` no longer says that facts are extracted within a minute when nothing will read the conversation: with `MODELS=off`, `EXTRACTION=off` or `EXTRACTION_DAILY_LIMIT=0`, or when it has fewer than 40 characters. It gives the reason and how to hand in facts. When a dreamer does the reading, it says that the conversation waits for one. `POST /v1/memory/episodes` answers the same as `skipped` (`off` or `short`) and `dreamer`.
 - A list dreaming keeps ("Races run: ...") stopped growing at 1,500 characters: the longer version was turned down every night, and new entries were left out of it. A full list now stays as it is and goes on in a second one.
 - Two such lists with nearly the same wording were merged even when they named different notes, and the entries of one were lost from use. Now one is merged into the other only when the other names all of its notes and has all of its entries.
 - The nightly reflection asked a model to write the profile again although no note had changed, because the importance of the notes had shifted their order. Now only a change in the notes counts.
