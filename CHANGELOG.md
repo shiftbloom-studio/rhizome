@@ -2,7 +2,7 @@
 
 All notable changes to this project are listed here.
 
-## Unreleased
+## 2.1.0 - 2027-01-02
 
 ### Added
 - The Claude Code plugin loads what rhizome knows about the project when a session starts, after `/clear` and after compaction, so Claude no longer has to think of calling `get_context`. It waits four seconds at most, and `RHIZOME_CONTEXT=off` turns it off. See hooks/claude-code/README.md.
@@ -48,6 +48,18 @@ All notable changes to this project are listed here.
 - "Export my memory" saves one HTML file that opens offline in any browser and shows the notes with their history, links and sources, the dream journal and who was given what. It makes no network request. The same export is still available as JSON, and the file without data inside opens such a JSON export.
 - Floors on the memory map: single notes on the ground, the summaries dreaming wrote above them, and the key statement of every topic on top. A summary now stands on the topic its notes stand on.
 - Below ground the map draws what topics share as a metro map: one line for each thing that notes on several topics mention, wider the more notes do. Floors and lines follow the time dial and the chosen scopes, and `GET /ui/api/map/lines` returns the lines.
+- "Bring in files" in the explorer takes a folder of Markdown and text files: one dated note per entry. An import is one row in the journal, and "Take back" removes it.
+- Decisions keep their reasons: a decision names the notes it rests on, picked in the explorer or sent by an agent (`reasons` in `remember` and `POST /v1/memory/notes`). When one of them is replaced or forgotten, the journal asks whether the decision still stands, with Keep or Revise as the answer. No model is asked. Every current note can be revised by hand.
+- Every note says whether the person typed it, an agent reported it, or it came from a file or a website (`saidBy`), and the map has a reading for it.
+- Move a note from a project to your profile, together with its duplicates and earlier versions. Past days of the map follow, and the journal can take the move back. See README.md.
+- The write chain: a hash chain over every write to a memory, with a seal per UTC day. `GET /v1/memory/chain/verify` checks the whole chain, and its answer holds no memory text. See docs/write-chain.md.
+- `MODELS=off` runs rhizome without any model: notes, keyword search, the map, import and export keep working. See README.md.
+- "What your agents did" in the explorer: the latest 200 entries of the activity log, by agent, by you and by rhizome itself. A deleted note is listed without its text.
+- "What changed since a day" in the explorer: for one project, what was decided, replaced, disputed and left to do since the day you pick, to read or print.
+- "Export my memory" also saves a zip of Markdown files for Obsidian, one for every note, claim and conversation, with their properties and links.
+- An empty memory opens with four ways to begin: write a note, bring in files, connect an assistant, or look around an example that sends no request and stores nothing.
+- Notes from before there were atoms get them in the background, from a dreamer first and from the instance's own model within `ATOM_BACKFILL_DAILY` questions a day (default 4). "Remove all added fields" takes them out again and keeps the notes. See docs/atoms.md.
+- Dreaming links atoms that belong together. Each link is a row in the journal and can be taken back, and a contradiction with something you said becomes a question.
 
 ### Changed
 - `recall` keeps to `limit` for its whole answer, records and notes included, and hands out the best match first instead of the oldest. What the person said or confirmed ranks higher. The MCP tool's default limit is 12 (was 8, which only counted conversations).
@@ -104,6 +116,13 @@ All notable changes to this project are listed here.
 - Standing orders follow walls like notes do: an order of a walled project still stops a call, and only a conversation that may read the project is told its words. `standing_orders` and `check_tool_call` take `conversation`. A key limited to some projects gets the counts of those from `/v1/memory/stats`.
 - The exam for dreamers no longer turns down a model that names an expense by what it was for ("80 euros for the cat's yearly check-up") and leaves out the vet. Such a model passed everything else and was still given no conversations to read. Every dreamer sits the exam once more after the update.
 - What `save_conversation` and `remember` ask of an agent, such as the facts of a conversation, how a note relates to an older one or the command that makes the vectors, is in the structured result as well (`facts_ask`, `close_ask`, `possible_reasons_ask`, `vectors_ask`). Clients that show the model only that part, such as Claude Code, dropped the request.
+
+### Upgrade notes
+- On Cloudflare, run `npm run migrate` before you deploy: D1 migrations 0010 to 0012 add the instance settings, the approval of keys and the shares. Durable Object migrations apply on their own. On Node the server applies all of them when it starts; make a backup first.
+- `AI_DAILY_NEURONS` caps Workers AI at 8,000 neurons a day when unset. Set it to `off` if you pay for more on purpose.
+- `ATOMS` and `SHARING` are on when unset. With atoms, the instance's own model needs about twice as much for a conversation; `ATOMS=off` keeps the cost as it was.
+- Every dreamer sits the exam once more after the update.
+- The default `limit` of the `recall` tool is 12 and covers the whole answer, records and notes included.
 
 ## 2.0.0 - 2026-12-17
 
