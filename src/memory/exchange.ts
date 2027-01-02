@@ -443,7 +443,7 @@ export class Exchange extends Part {
     const s = this.memory.dreaming.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
-        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
+        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.fades_at IS NULL AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
         .toArray()[0];
       if (!fresh && !this.memory.meta("dream_late") && !this.memory.dreaming.dreamReviewSeed()) return false;
       this.memory.dreaming.nextDreamPass(s);

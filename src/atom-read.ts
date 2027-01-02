@@ -17,6 +17,8 @@ export interface AtomFilter {
   window?: { from: number; to: number };
   /** Atoms that held at this time, also ones replaced since. */
   asOf?: number;
+  /** Interim atoms that have faded too (src/interim.ts). */
+  faded?: boolean;
 }
 
 /** Atoms that join a recall beside its notes and excerpts, which keep all their places. */
@@ -49,6 +51,11 @@ function condition(f: AtomFilter, t = "a"): { sql: string; args: SqlStorageValue
   }
   parts.push(telling(t), stands(t, f.asOf !== undefined));
   if (f.asOf !== undefined) args.push(f.asOf);
+  // What was only so for a while is found by asking about its time.
+  if (f.asOf === undefined && !f.window && !f.faded) {
+    parts.push(`(${t}.fades_at IS NULL OR ${t}.fades_at > ?)`);
+    args.push(Date.now());
+  }
   if (f.window) {
     parts.push(`${t}.occurred_at >= ? AND ${t}.occurred_at < ?`);
     args.push(f.window.from, f.window.to);

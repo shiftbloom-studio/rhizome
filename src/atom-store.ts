@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { REASONS, fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { newId } from "./ids";
 import { closeValidity, earlierEnd, importance, TRUST_RANK } from "./intel";
+import { renewAtom } from "./interim";
 import type { Client } from "./scopes";
 import { mintedHandle, ownName, WINDOW_MS } from "./walls";
 
@@ -265,6 +266,7 @@ export class AtomStore {
       "UPDATE atoms SET confirmations = ?, trust = ?, importance = MAX(importance, ?) WHERE id = ?",
       confirmations, best, importance({ trust: best, kind: "note", confirmations, accessCount: Number(r.access_count), lastTouched: b.now }, b.now), String(r.id),
     );
+    if (!again) renewAtom(this.sql, String(r.id), a.core.occurred_at ?? b.now);
     // Another source: forgetting the first conversation alone does not take the atom away.
     if (b.episode !== undefined) this.link(String(r.id), b.episode, "source", "server", b.now);
   }

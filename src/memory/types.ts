@@ -107,6 +107,8 @@ export interface RecallInput {
    * including ones replaced since, and excerpts from before it.
    */
   asOf?: number;
+  /** Also finds interim notes that have faded (src/interim.ts), for the person's own search. */
+  faded?: boolean;
   /**
    * Scopes the call named. Walled projects not in this list are left out (see walls.ts).
    * Leave it out when every requested scope was asked for explicitly.
@@ -181,6 +183,8 @@ export interface MemoryItem {
   validTo: string | null;
   /** When rhizome stopped treating this row as current (replaced or merged); null while current. */
   expiredAt: string | null;
+  /** Interim notes only (src/interim.ts): from when on it is no longer handed out. */
+  fadesAt?: string;
   score?: number;
   /** Recall only: how sure rhizome is that this result is relevant, 0 to 1. */
   confidence?: number;

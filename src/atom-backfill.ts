@@ -70,8 +70,8 @@ export interface OldNote {
   to: number | null;
 }
 
-/** SQL condition: a note of the person's own memory that holds and has no atom for its present wording. Unconfirmed text of others is text, not claims. */
-const BARE = `i.kind = 'note' AND i.status IN ('active', 'disputed') AND i.origin != 'reflection' AND i.author IS NULL AND NOT ${FOREIGN} AND length(i.content) <= ${NOTE_CHARS}
+/** SQL condition: a lasting note of the person's own memory that holds and has no atom for its present wording. Unconfirmed text of others is text, not claims. */
+const BARE = `i.kind = 'note' AND i.status IN ('active', 'disputed') AND i.origin != 'reflection' AND i.author IS NULL AND i.fades_at IS NULL AND NOT ${FOREIGN} AND length(i.content) <= ${NOTE_CHARS}
   AND NOT EXISTS (SELECT 1 FROM atom_links l JOIN atoms a ON a.id = l.src WHERE l.dst = i.id AND l.rel = 'source' AND l.set_by = 'server' AND a.recorded_at >= COALESCE(i.known_from, 0))`;
 const COLUMNS =
   "i.rowid AS row, i.id, i.scope, i.content, i.note_kind AS kind, i.trust, i.origin, i.client_id AS client, i.agent, i.provider, COALESCE(i.t_event, i.created_at) AS at, i.valid_from AS \"from\", i.valid_to AS \"to\"";

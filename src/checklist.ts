@@ -165,7 +165,7 @@ export function checklist(sql: SqlStorage, scope: string, opts: { limit: number;
   const rows: NoteRow[] = sql
     .exec(
       `SELECT id, substr(content, 1, ?) AS text, COALESCE(note_kind, 'note') AS kind, trust, origin, status, confirmations, importance, access_count, t_event FROM items
-       WHERE scope = ? AND kind = 'note' AND status IN ('active', 'disputed') AND (valid_to IS NULL OR valid_to > ?) ORDER BY t_event DESC LIMIT ?`,
+       WHERE scope = ? AND kind = 'note' AND status IN ('active', 'disputed') AND (valid_to IS NULL OR valid_to > ?) AND fades_at IS NULL ORDER BY t_event DESC LIMIT ?`,
       READ_CHARS, scope, now, CHECKLIST_NOTES,
     )
     .toArray()

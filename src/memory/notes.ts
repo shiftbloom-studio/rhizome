@@ -4,6 +4,7 @@
 // and replacing one by another.
 
 import type { LoadedRegistry } from "../atoms";
+import { mergeInterim } from "../interim";
 import { renameTopics } from "../map";
 import type { Client } from "../scopes";
 import { newId } from "../ids";
@@ -68,6 +69,7 @@ function toItem(r: Row, author: Author | null): MemoryItem {
     validFrom: r.valid_from == null ? null : iso(r.valid_from),
     validTo: r.valid_to == null ? null : iso(r.valid_to),
     expiredAt: r.expired_at == null ? null : iso(r.expired_at),
+    ...(r.fades_at == null ? {} : { fadesAt: iso(r.fades_at) }),
   };
 }
 
@@ -306,6 +308,7 @@ export class Notes extends Part {
       "UPDATE items SET trust = ?, confirmations = confirmations + ?, updated_at = ? WHERE id = ?",
       trust, Number(l.confirmations), now, survivor,
     );
+    mergeInterim(this.sql, survivor, loser);
     // A merged duplicate is still true (it lives on in the survivor); only its record expires. An end date of its own waits in own_end.
     this.sql.exec(
       `UPDATE items SET own_end = CASE WHEN status = 'superseded' THEN own_end ELSE valid_to END, valid_to = NULL,

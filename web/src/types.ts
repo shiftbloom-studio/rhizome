@@ -182,6 +182,8 @@ export interface MemoryItem {
   importance: number;
   confirmations: number;
   supersededBy: string | null;
+  /** Interim notes only: from when on agents no longer get it. */
+  fadesAt?: string;
   score?: number;
 }
 

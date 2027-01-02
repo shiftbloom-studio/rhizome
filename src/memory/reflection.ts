@@ -237,7 +237,8 @@ export class Reflection extends Part {
       .exec(
         `SELECT i.scope FROM items i LEFT JOIN blocks b ON b.scope = i.scope AND b.label = 'summary'
          WHERE i.kind = 'note' AND i.scope LIKE 'project:%' GROUP BY i.scope
-         HAVING MAX(COALESCE(i.updated_at, i.created_at)) > COALESCE(MAX(b.updated_at), 0) OR MAX(CASE WHEN i.valid_to <= ? THEN i.valid_to END) > COALESCE(MAX(b.updated_at), 0)
+         HAVING MAX(COALESCE(i.updated_at, i.created_at)) > COALESCE(MAX(b.updated_at), 0) OR MAX(CASE WHEN i.valid_to <= ?1 THEN i.valid_to END) > COALESCE(MAX(b.updated_at), 0)
+           OR MAX(CASE WHEN i.fades_at <= ?1 THEN i.fades_at END) > COALESCE(MAX(b.updated_at), 0)
          ORDER BY COALESCE(MAX(b.updated_at), 0), i.scope`,
         now,
       )

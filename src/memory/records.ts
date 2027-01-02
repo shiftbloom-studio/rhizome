@@ -252,14 +252,15 @@ export class Records extends Part {
    * the given scopes, oldest first or `newest` first: at most `limit` rows. The total, the scopes
    * and the sums per unit (`sum`) cover every match, and a note under two labels counts once. A
    * window limits by when the thing happened (the record's date, else the note's). As of a past
-   * time only notes true then count, as in recall. Notes in `skip` are left out.
+   * time only notes true then count, as in recall. `faded` counts interim notes that have faded too.
+   * Notes in `skip` are left out.
    */
   private recordQuery(
     labels: string[] | null,
     scopes: string[],
-    opts: { window?: { from: number; to: number }; asOf?: number; type?: RecordType; skip?: string[]; newest?: boolean; sum?: boolean; limit: number },
+    opts: { window?: { from: number; to: number }; asOf?: number; faded?: boolean; type?: RecordType; skip?: string[]; newest?: boolean; sum?: boolean; limit: number },
   ): { rows: RecordRow[]; total: number; scopes: string[]; sums?: RecordSums } {
-    const cond = recallCondition("i", undefined, opts.asOf);
+    const cond = recallCondition("i", undefined, opts.asOf, opts.faded);
     const when = "COALESCE(r.occurred_at, i.valid_from, i.t_event)";
     const where = `FROM records r JOIN items i ON i.id = r.item_id
        WHERE r.type != 'none' ${labels ? "AND (r.category IN (SELECT value FROM json_each(?)) OR r.item_id IN (SELECT item_id FROM record_tags WHERE label IN (SELECT value FROM json_each(?))))" : ""}
@@ -312,11 +313,11 @@ export class Records extends Part {
   }
 
   /** Groups for the recall step "records": each asked-for label with its first rows and its total, a note listed once. */
-  recordGroups(labels: string[], scopes: string[], window: { from: number; to: number } | undefined, asOf: number | undefined): RecordGroup[] {
+  recordGroups(labels: string[], scopes: string[], window: { from: number; to: number } | undefined, asOf: number | undefined, faded = false): RecordGroup[] {
     const seen: string[] = [];
     const groups: RecordGroup[] = [];
     for (const label of labels) {
-      const { rows, total } = this.recordQuery([label], scopes, { window, asOf, skip: seen, limit: MAX_RECORD_ROWS });
+      const { rows, total } = this.recordQuery([label], scopes, { window, asOf, faded: faded || window !== undefined, skip: seen, limit: MAX_RECORD_ROWS });
       if (rows.length === 0) continue;
       seen.push(...rows.map((r) => r.id));
       groups.push({ label, total, rows });
@@ -355,7 +356,8 @@ export class Records extends Part {
       this.memory.audit(client, "records.query", { scopes, labels, rows: 0, total: 0 });
       return none;
     }
-    const match = { window, type: input.type };
+    // Counts and sums are about everything that happened.
+    const match = { window, faded: true, type: input.type };
     const { rows, total, scopes: read, sums } = this.recordQuery(all ? null : labels, scopes, { ...match, newest: input.op === "latest", sum: input.op === "sum", limit });
     // Labels are shared across scopes: only name the ones with rows this call may read.
     labels = labels.filter((l) => (labels.length === 1 ? total : this.recordQuery([l], scopes, { ...match, limit: 0 }).total) > 0);

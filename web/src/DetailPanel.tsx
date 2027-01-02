@@ -139,6 +139,9 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
               {detail.item.status === "archived" && "Archived after a year without use. Still stored, no longer recalled."}
             </p>
           )}
+          {detail.item.fadesAt && detail.item.status === "active" && (
+            <p className="status">{Date.parse(detail.item.fadesAt) > Date.now() ? `An interim state. Agents get it until ${date(detail.item.fadesAt)}.` : `An interim state. Agents no longer get it since ${date(detail.item.fadesAt)}.`} Confirm it to keep it.</p>
+          )}
           {isDecision && <DecisionCard detail={detail} onSelect={onSelect} onReload={reload} onAnswer={(seq, content) => void answer(seq, content)} onError={(m) => failed(new Error(m))} />}
           {detail.type === "note" && detail.path && <ClaimPathView path={detail.path} onSelect={onSelect} />}
           <dl className="facts">
@@ -155,7 +158,7 @@ export function DetailPanel({ id, past, onClose, onSelect, onChanged }: { id: st
           {detail.type === "note" && <Story steps={storyOf(detail)} onSelect={onSelect} />}
           <Neighbours list={detail.type === "note" ? detail.neighbours.filter((n) => !STORY_KINDS.has(n.kind) && !(isDecision && n.kind === "supports" && n.direction === "in")) : detail.neighbours} onSelect={onSelect} />
           <div className="actions">
-            {detail.type === "note" && (detail.item.trust !== "user_explicit" || detail.item.status === "disputed") && (
+            {detail.type === "note" && (detail.item.trust !== "user_explicit" || detail.item.status === "disputed" || detail.item.fadesAt) && (
               <button className="btn" onClick={confirm}>Confirm</button>
             )}
             {detail.type === "note" && detail.item.scope.startsWith("project:") && (

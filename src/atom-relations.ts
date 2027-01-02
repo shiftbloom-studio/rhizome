@@ -67,7 +67,8 @@ export interface Claim {
 }
 
 const COLUMNS = "a.id, a.seq, a.scope, a.claim, a.mode, a.holder, a.trust, a.pole, COALESCE(a.valid_from, a.occurred_at) AS at, a.valid_to, a.session, a.client_id, a.recorded_at, a.producer";
-const CURRENT = `a.state = 'active' AND ${stands("a")}`;
+/** Interim atoms are left alone (src/interim.ts). */
+const CURRENT = `a.state = 'active' AND a.fades_at IS NULL AND ${stands("a")}`;
 
 const claimOf = (r: Row): Claim => ({
   id: String(r.id), seq: Number(r.seq), scope: String(r.scope), claim: String(r.claim), mode: String(r.mode), holder: String(r.holder), trust: String(r.trust),

@@ -34,8 +34,8 @@ export interface WalkCounts {
 const LABEL = 220;
 const PAGE = 500;
 
-/** The stops: current notes a guest may see. Roundups are left out, they only repeat the notes. */
-const STOPS = `FROM items i WHERE i.kind = 'note' AND i.scope = ?1 AND i.status IN ('active', 'disputed')
+/** The stops: current notes a guest may see. Roundups are left out, they only repeat the notes, and so are interim notes. */
+const STOPS = `FROM items i WHERE i.kind = 'note' AND i.scope = ?1 AND i.status IN ('active', 'disputed') AND i.fades_at IS NULL
   AND COALESCE(i.origin, '') != 'reflection' AND i.id NOT IN (SELECT value FROM json_each(?2))`;
 
 /** For each of these notes the one that stands in its place today, or stood there at `at`: itself, or the end of its replacements. */

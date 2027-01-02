@@ -139,6 +139,7 @@ Notes from before there were atoms get theirs in the background. The facts of ol
 
 - A result has `kind: "atom"`, the mode as `noteKind`, the bare `claim`, and `content` with the claim and the short fields it does not say itself, such as `(outcome: failure; machine: laptop)`.
 - `asOf` answers with what held then, also with atoms replaced since. `from`/`to` go by when it happened.
+- An atom about a passing state fades with its note, or by its own words when it has none (README, "Interim notes"). After that it is found with `from`, `to` or `asOf`, and dreaming links nothing to it.
 - A note that rhizome split into atoms gives its place to them. When a note and an atom say the same, only the more trusted one is told. Only wording counts for that, because opposite claims are close in meaning.
 - An atom is shown only when the client may read the scope of the atom itself. Cores are never read for an answer.
 - `get_context` takes only what stands: preferences, rules, facts, decisions and the like. Events, and everything that is over, disputed or confidential, is left to recall. Atoms first get at most half of the room, so many of them do not push the notes out.
