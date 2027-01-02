@@ -166,27 +166,18 @@ export interface RecordRow {
 
 export type RecordOp = "list" | "count" | "sum" | "latest";
 
-/** count, sum per unit, or the newest row. Sums leave out rows without a quantity and say how many. */
-export function aggregate(rows: RecordRow[], op: RecordOp): Record<string, unknown> {
-  if (op === "count") return { count: rows.length };
-  if (op === "latest") {
-    const latest = [...rows].sort((a, b) => b.date.localeCompare(a.date))[0];
-    return latest ? { latest: latest.id, date: latest.date } : { latest: null };
-  }
-  if (op === "sum") {
-    const sums: Record<string, number> = {};
-    let without = 0;
-    for (const r of rows) {
-      if (r.quantity === null) {
-        without++;
-        continue;
-      }
-      const unit = r.unit ?? "";
-      sums[unit] = (sums[unit] ?? 0) + r.quantity;
-    }
-    return { sums: Object.entries(sums).map(([unit, total]) => ({ unit: unit || null, total: Math.round(total * 1e6) / 1e6 })), withoutQuantity: without };
-  }
-  return {};
+export interface RecordSums {
+  sums: { unit: string | null; total: number }[];
+  /** Rows without an amount: in no sum. */
+  withoutQuantity: number;
+}
+
+/** The sums of a query from its groups by unit. Units without any amount are left out, and rows without one are counted. */
+export function recordSums(units: { unit: string; total: number; amounts: number; rows: number }[]): RecordSums {
+  return {
+    sums: units.filter((u) => u.amounts > 0).map((u) => ({ unit: u.unit || null, total: Math.round(u.total * 1e6) / 1e6 })),
+    withoutQuantity: units.reduce((n, u) => n + u.rows - u.amounts, 0),
+  };
 }
 
 /** One line per row for a reader: date, what it is, the note. */
