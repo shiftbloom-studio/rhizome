@@ -481,7 +481,7 @@ describe("a dream pass with a dreamer that has several slots", () => {
     const first = (await w.mo.exchange(thinker, ask({ want: 2 }))).thoughts;
     await w.mo.exchange(thinker, ask({ leaving: true, want: 0 }));
     w.db.prepare("UPDATE jobs SET attempts = 16 WHERE kind = 'dream'").run();
-    const mo = w.mo as unknown as { leasable(me: unknown, exam: unknown, limit: number): unknown[] };
+    const mo = w.mo.exchanges as unknown as { leasable(me: unknown, exam: unknown, limit: number): unknown[] };
     const all = { state: "passed", classes: { extract: true, records: true, reflect: true, settle: true, entities: true, dream: true } };
     expect(rows(w, "SELECT 1 FROM thoughts WHERE state = 'pending'")).toHaveLength(first.length);
     expect(mo.leasable({ ...DREAMER, context: 32768 }, all, 8)).toEqual([]);

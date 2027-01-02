@@ -5,39 +5,22 @@
 
 import { FlagCache } from "./flags";
 import { DurableObject } from "cloudflare:workers";
-import { TICKET_PREFIX } from "./auth";
-import { Endpoint, withEndpoint } from "./endpoint";
-import { DEFAULT_EMBEDDING_MODEL, DEFAULT_RERANK_MODEL, ModelsOffError, modelsOff, runAi, type Env } from "./env";
-import { AiLimit, costAtMost, dailyNeurons, neurons, nextMidnight, NO_ROOM_FOR_VECTORS, SEARCH_LOT, SHARE, settleNeurons, takeNeurons, WAITS, type AiInput, type AiLane } from "./ai-limit";
+import { withEndpoint } from "./endpoint";
+import { DEFAULT_RERANK_MODEL, type Env } from "./env";
+import { AiLimit, dailyNeurons, nextMidnight } from "./ai-limit";
 import { MIGRATIONS } from "./schema";
 import { activeFields, fold, loadRegistry, validateAtom, type LoadedRegistry, type NormalAtom } from "./atoms";
-import {
-  BACKFILL_CHARS,
-  BACKFILL_PAUSE_MS,
-  BACKFILL_REMOVE,
-  BACKFILL_RETRY_MS,
-  BACKFILL_TOKENS,
-  BACKFILL_TRIES,
-  backfillAtoms,
-  backfillDaily,
-  backfillInput,
-  backfillPrompt,
-  newBackfill,
-  nextNotes,
-  stillBare,
-  type BackfillState,
-} from "./atom-backfill";
 import { AtomCounts } from "./atom-counts";
 import { ATOM_EXTRACTION_TOKENS, atomExtractionPrompt, atomOf, atomOfNote, typedWords, type Said } from "./atom-extract";
 import { atomPath } from "./atom-path";
 import { AtomRelations, planRelations, RELATE_PROMPT, relateInput, RELATE_BATCH, RELATE_BATCH_LARGE, RELATE_LARGE, type Claim, type FoundRelation, type RelationProposal } from "./atom-relations";
-import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch, type WrittenBy } from "./atom-store";
+import { AtomStore, atomsEnabled, claimForm, connectionName, isAtomId, MAX_ATOMS, tellings, type AtomBatch } from "./atom-store";
 import { batch, describe, type DryRun, find, type Listed, longerWords, outcomeHash, RUN_TARGETS, type RunResult, type Selection, SIMILAR_SHOWN, stateOf, type Target, type Why } from "./deletion";
 import { type ForgetEqual, forgetEqual, leftovers, topOf, wordedAs, wordedFrom, wordedOnlyIn, type Leftovers, type MergeRow, type Split, type Worded, type WordedFrom, type Wording } from "./forget";
 import { AtomReader, ATOM_CANDIDATES, type AtomFilter } from "./atom-read";
 import { entryAdmits, guestNote, guestNotes, guestOverview, guestSearch, guestView, keptPrivate, type GuestEntry, type GuestPass, type GuestRequest } from "./guest";
 import { guestWalk, walkCounts, walkRecord, writeAsGuest, type GuestWrite, type WalkCounts, type WalkRecord, type Written } from "./walk";
-import { utcDay, type ChainEntry } from "./chain";
+import type { ChainEntry } from "./chain";
 import { recoveryEnds, RECEIPT_MAX_ENTRIES, type Receipt } from "./receipts";
 import { firstDay, mapCellsAsOf, markChanged, type MapTime } from "./as-of";
 import { cellNotes, districtRows, FOLLOWS, heldThen, locate, mapCells, nodeRows, noteColumns, onMap, placeScopes, placeSummaries, rebuildMap, renameTopics, scopeCell, timeArg } from "./map";
@@ -50,53 +33,12 @@ import type { Decision, Order, OrderState, ToolCall } from "./orders";
 import { admitConversation, admitNamed, HANDLE_TTL_MS, heldTarget, isWallableScope, mintHandle, wallOf, WINDOW_MS, type Tracked, type Walls } from "./walls";
 import { agentScope, can, type Client, isOwner, readsEverything } from "./scopes";
 import { byCodeUnit, chunk, estimateTokens, FOREIGN, foreignNotice, ftsQuery, quoted, roundChunks, rrf, transcript } from "./text";
-import { newId, newSecret, sha256Hex } from "./ids";
+import { newId, sha256Hex } from "./ids";
 import { type Assistant, FOREIGN_FILE, type ListedMemory, parseFolderFile } from "./importers";
 import { givenAt, logReads, pruneTouches, starts } from "./touches";
 import { visible } from "./visible";
 import { finishUserDeletion, type AdminActor } from "./admins";
-import {
-  DREAMER_TRIES,
-  DREAMER_TTL_MS,
-  EXAM_CASES,
-  EXAM_NO_MODEL,
-  EXAM_PRESENT_MS,
-  LEASE_SECONDS,
-  MAX_HOLD_SECONDS,
-  MAX_VOIDED,
-  OTHER_KEY,
-  PRIORITY,
-  PROTOCOL,
-  PUMP_MS,
-  RETRY_TEMPERATURES,
-  UNUSABLE_ANSWER,
-  asksForAtoms,
-  Waiting,
-  WORK_CLASSES,
-  classOfPrompt,
-  dreamerMark,
-  dreamersMode,
-  examAsked,
-  examResult,
-  fitsContext,
-  ingestionByDreamer,
-  INGESTION_CLASSES,
-  INGESTION_JOBS,
-  patienceMs,
-  promptForDreamer,
-  callForDreamer,
-  thoughtKey,
-  type DreamerInfo,
-  type DreamersMode,
-  type Effect,
-  type ExamResult,
-  type ExchangeRequest,
-  type ExchangeResponse,
-  type ThoughtClass,
-  type ThoughtExtra,
-  type WireThought,
-  type WorkClass,
-} from "./thoughts";
+import { Waiting, ingestionByDreamer, promptForDreamer, type ExamResult, type ExchangeRequest, type ExchangeResponse } from "./thoughts";
 import { CHECKLIST, checklist, findingText, FINDINGS, type FindingKind, isNamed, MAX_FINDINGS, nameKey, settledKey } from "./checklist";
 import { dueSection, isLoopId, loopsEnabled } from "./loops";
 import {
@@ -176,7 +118,6 @@ import {
   RELATED_SIMILARITY,
   RESOLVER_PROMPT,
   TRUST_RANK,
-  aiText,
   capTrust,
   closeValidity,
   earlierEnd,
@@ -200,7 +141,7 @@ import {
   type Extraction,
   type Relation,
 } from "./intel";
-import { EMBED_CHARS, checkable, type VectorsRequest, type VectorsResponse } from "./vectors";
+import type { VectorsRequest, VectorsResponse } from "./vectors";
 import type {
   AtomError,
   Author,
@@ -227,7 +168,6 @@ import type {
   Trust,
 } from "./memory/types";
 import {
-  CAPPED,
   CHAIN_FLUSH_BATCH,
   CHAIN_PAGE,
   type Candidate,
@@ -240,8 +180,6 @@ import {
   MAX_REASONS,
   type NoteFace,
   OUTBOX_IMPORT,
-  OUTBOX_MAX_ATTEMPTS,
-  OUTBOX_REQUEUE_MS,
   OWN_WORDS,
   type Pin,
   type PinRef,
@@ -256,13 +194,11 @@ import {
   TYPE_IMPORTS,
   WORDS_ENOUGH,
   chainEntry,
-  examOf,
   fnv1a,
   iso,
   noteFace,
   noteSum,
   nothingDropped,
-  quoteSql,
   recallCondition,
   saidBy,
   sameText,
@@ -273,6 +209,13 @@ import {
   wordsShared,
 } from "./memory/shared";
 import { WriteChain } from "./memory/write-chain";
+import { Models } from "./memory/models";
+import { Jobs } from "./memory/jobs";
+import { Outbox } from "./memory/outbox";
+import { HandedVectors } from "./memory/vectors";
+import { Thoughts } from "./memory/thoughts";
+import { Exchange } from "./memory/exchange";
+import { Backfill } from "./memory/backfill";
 import { Blocks } from "./memory/blocks";
 import { ProjectWalls } from "./memory/walls";
 import { Ledger } from "./memory/ledger";
@@ -297,6 +240,7 @@ export {
   type Trust,
 } from "./memory/types";
 export { ForbiddenError, MAX_REASONS, isExportSection, sameText } from "./memory/shared";
+export { jobBackoff } from "./memory/jobs";
 
 interface RecallWindow {
   from: number;
@@ -333,24 +277,10 @@ function countsOf(list: Listed[]): RunResult["counts"] {
   return out;
 }
 
-const OUTBOX_BATCH = 50;
 /** The same for a deletion run, which takes up to RUN_ROWS rows (src/deletion.ts) and what goes along with them. */
 const CHAIN_RUN_BUDGET = 40_000;
 /** Raw copies a deletion run deletes before it answers. Its jobs take the rest. */
 const PURGE_NOW = 40;
-/** From this many failed tries on a row is drained on its own, so one bad row cannot use up the tries of its batch. */
-const OUTBOX_ALONE_AFTER = 4;
-/** Items without a vector queued per requeue. */
-const OUTBOX_REQUEUE_LIMIT = 5000;
-const JOBS_PER_ALARM = 3;
-/** Meta key: the job that is running (see countCutOff). */
-const RUNNING_JOB = "job_running";
-
-/** Wait before a failed job runs again: 1 minute, doubling, at most 6 hours. */
-export function jobBackoff(attempts: number): number {
-  return Math.min(2 ** attempts * 30_000, 6 * 3_600_000);
-}
-
 /** Disputed pairs per reflection run that go to the model, in one request. */
 const MAX_DISPUTES = 20;
 /** Notes one call of "Take back" deletes from an import. */
@@ -372,8 +302,6 @@ const whoTyped = (metadata: { source?: unknown } | null | undefined) => metadata
  */
 const IMPORTANCE_LAG = 0.01;
 const SYSTEM_RECORDS = "system:records";
-/** Workers AI gave no answer and bills nothing: turned away (rate limit, no capacity), timed out (3046) or closed (499). */
-const UNBILLED_AI_CALL = /\b(429|499|3040|3046)\b|rate.?limit|too many requests|capacity temporarily exceeded|out of capacity/i;
 /** Model call errors worth retrying (rate limits, overload, 5xx, network); anything else marks the batch failed. */
 const TRANSIENT_AI_ERROR = /\b(429|5\d\d)\b|rate.?limit|too many requests|capacity|overloaded|timed? ?out|timeout|network|fetch failed|ECONN|unavailable/i;
 const SYSTEM_REASONS = "system:reasons";
@@ -463,38 +391,6 @@ interface DreamFlight {
 const PROPOSED_REASONS = 5;
 /** The newest touches looked through for the notes a conversation was given. */
 const PROPOSE_TOUCHES = 2000;
-
-/** The job that is running (dreamers, src/thoughts.ts). */
-interface Run {
-  seq: number;
-  /** The kind of the job. */
-  kind: string;
-  /** What the job is about: an episode, a scope, or a name of its own. */
-  ref: string;
-  /** The job's logical time: fixed on its first run, so a run after a wait builds the same prompts. */
-  at: number;
-  /** True when the job was parked before. */
-  resumed: boolean;
-  /** Position of the next model call in this run. */
-  slot: number;
-  /** Thoughts this run asked for. */
-  touched: Set<string>;
-  /** True when the instance's own model answers: patience ran out, or the dreamer could not. */
-  own: boolean;
-  /** True inside an exchange, which never calls the instance's own chat model. */
-  exchange: boolean;
-  /** Inside an exchange: how many thoughts the dreamer asked for. */
-  want: number;
-  /** See MemoryObject.memo. */
-  memo: Record<string, unknown>;
-  /** MemoryObject.forgets when the run began. */
-  forgets: number;
-  /** True once this run read an answer for the first time: the job got somewhere. */
-  moved: boolean;
-  /** The dreamer models whose answers this run read. */
-  by: Set<string>;
-}
-
 /** From this share on a note is close enough to a new one to ask how the two relate. */
 const WORDS_CLOSE = 0.5;
 /** Older notes shown to an agent for one note it wrote, and for everything it handed in at once. */
@@ -532,9 +428,6 @@ export const EXPORT_PAGE_CHARS = 4_000_000;
 /** Atoms per embedding round (each has up to two texts), and rounds per run. */
 const ATOM_EMBED_BATCH = 25;
 const ATOM_EMBED_BATCHES = 20;
-/** An agent's ticket for its vectors: how long it is good, and how far back it reaches. */
-const TICKET_MS = 60 * 60_000;
-const TICKET_REACH_MS = DAY_MS;
 /** INGESTION=dreamer with an endpoint: how long an agent has to hand in the facts it was asked for before the endpoint reads the conversation. */
 const AGENT_FIRST_MS = 15 * 60_000;
 /** Record labels embedded per filing run. */
@@ -595,6 +488,13 @@ export class MemoryObject extends DurableObject<Env> {
   private flags = new FlagCache();
   // The parts of this memory (src/memory/). Each one reads and writes the same storage.
   readonly writeChain = new WriteChain(this, this.ctx, this.env);
+  readonly models = new Models(this, this.ctx, this.env);
+  readonly jobs = new Jobs(this, this.ctx, this.env);
+  readonly outbox = new Outbox(this, this.ctx, this.env);
+  readonly handedVectors = new HandedVectors(this, this.ctx, this.env);
+  readonly thoughts = new Thoughts(this, this.ctx, this.env);
+  readonly exchanges = new Exchange(this, this.ctx, this.env);
+  readonly backfill = new Backfill(this, this.ctx, this.env);
   readonly blocks = new Blocks(this, this.ctx, this.env);
   readonly projectWalls = new ProjectWalls(this, this.ctx, this.env);
   readonly ledger = new Ledger(this, this.ctx, this.env);
@@ -608,12 +508,12 @@ export class MemoryObject extends DurableObject<Env> {
     this.atomReader = new AtomReader(this.sql);
     ctx.blockConcurrencyWhile(async () => {
       const from = this.migrate();
-      this.countCutOff();
+      this.jobs.countCutOff();
       await this.flags.ready(env);
       // Migration 11 queued every item for Vectorize (event day) and the notes for records.
-      if (from > 0 && from < 11 && MIGRATIONS.length >= 11 && this.meta("user_id")) await this.kick(1_000);
+      if (from > 0 && from < 11 && MIGRATIONS.length >= 11 && this.meta("user_id")) await this.jobs.kick(1_000);
       // Migration 18 queued every existing row for the write chain: the alarm chains them in batches.
-      if (this.meta("user_id") && this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length) await this.kick(1_000);
+      if (this.meta("user_id") && this.sql.exec("SELECT 1 FROM chain_pending LIMIT 1").toArray().length) await this.jobs.kick(1_000);
     });
   }
 
@@ -699,221 +599,6 @@ export class MemoryObject extends DurableObject<Env> {
     this.writeChain.chainFlush(CHAIN_FLUSH_BATCH);
   }
 
-  // ---------------------------------------------------------------- write chain (src/chain.ts)
-
-  /** Makes sure the alarm runs within `delayMs`. */
-  async kick(delayMs = 500): Promise<void> {
-    const at = Date.now() + delayMs;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
-  }
-
-  private enqueue(kind: "extract" | "reflect" | "type" | "dream" | "relate" | "backfill" | "purge" | "embed", ref: string, delayMs = 0, memo?: Record<string, unknown>): void {
-    const now = Date.now();
-    this.sql.exec("INSERT INTO jobs (kind, ref, not_before, created_at, memo) VALUES (?, ?, ?, ?, ?)", kind, ref, now + delayMs, now, memo ? JSON.stringify(memo) : null);
-  }
-
-  /**
-   * Caps fact extraction per person and UTC day (EXTRACTION_DAILY_LIMIT, default 200),
-   * so a chatty or misbehaving agent cannot run up Workers AI usage. Episodes over
-   * the cap are stored and searchable at once, and are read on a later day or by a dreamer.
-   */
-  private takeExtractionBudget(): boolean {
-    const limit = Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200);
-    const day = new Date(Date.now()).toISOString().slice(0, 10);
-    const [d, n] = (this.meta("extraction_budget") ?? "").split("|");
-    const used = d === day ? Number(n) || 0 : 0;
-    if (Number.isFinite(limit) && used >= limit) return false;
-    this.setMeta("extraction_budget", `${day}|${used + 1}`);
-    return true;
-  }
-
-  private get vectorFiltersOn(): boolean {
-    return (this.env.VECTOR_FILTERS ?? "").trim().toLowerCase() === "on";
-  }
-
-  private get recordsOn(): boolean {
-    return (this.flagEnv().RECORDS ?? "").trim().toLowerCase() === "on";
-  }
-
-  /** Files notes without a record (src/records.ts), once: a pending job covers every note. */
-  private queueRecords(delayMs = 0): void {
-    if (!this.recordsOn) return;
-    const pending = (ref: string) => this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'type' AND ref = ? AND attempts < ? LIMIT 1", ref, MAX_JOB_ATTEMPTS).toArray().length > 0;
-    if (!pending("all")) this.enqueue("type", "all", delayMs);
-    if (!this.importsApart || pending(TYPE_IMPORTS)) return;
-    const unfiled = this.sql
-      .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.origin = 'import' AND i.status IN ${RECALLABLE} AND NOT EXISTS (SELECT 1 FROM records r WHERE r.item_id = i.id) LIMIT 1`)
-      .toArray().length;
-    if (unfiled) this.enqueue("type", TYPE_IMPORTS, delayMs);
-  }
-
-  /** With a daily model volume, imported notes are filed by a job of their own, so that one that waits does not hold up the others. */
-  private get importsApart(): boolean {
-    return dailyNeurons(this.env) !== null;
-  }
-
-  private get extractionEnabled(): boolean {
-    return !this.modelsOff && (this.env.EXTRACTION ?? "on") !== "off";
-  }
-
-  /** MODELS=off: no model call of any kind. The flag vars that need one read "off" (src/flags.ts). */
-  private get modelsOff(): boolean {
-    return modelsOff(this.env);
-  }
-
-  /** SQL condition on jobs that can run: with MODELS=off a conversation waits to be read, and keeps its tries. */
-  private get jobDoable(): string {
-    if (this.modelsOff) return "kind != 'extract'";
-    return this.ingestsByDreamer ? "kind != 'embed'" : "1";
-  }
-
-  /** SQL condition on outbox rows the drain can do: with MODELS=off, or with today's model volume used up, only deletes, as upserts need an embedding. */
-  private get outboxDoable(): string {
-    // Vectors come from a dreamer: due is what has its vector already, and what is gone.
-    if (this.ingestsByDreamer) {
-      return `(op = 'delete' OR EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = outbox.item_id AND e.model = ${quoteSql(this.embeddingModel)})
-        OR NOT EXISTS (SELECT 1 FROM items i WHERE i.id = outbox.item_id))`;
-    }
-    if (this.modelsOff || this.vectorsWait > Date.now()) return "op = 'delete'";
-    return this.importsWait > Date.now() ? `(op = 'delete' OR created_at != ${OUTBOX_IMPORT})` : "1";
-  }
-
-  /** Until when new vectors wait for model volume (src/ai-limit.ts). 0 when they never did. */
-  private get vectorsWait(): number {
-    return dailyNeurons(this.env) === null || this.ingestsByDreamer || this.endpoint?.settings.embeddingModel ? 0 : Number(this.meta("ai_vectors_wait") ?? 0);
-  }
-
-  /** Until when the vectors of imported notes wait, because the imports' share of the day is used up. */
-  private get importsWait(): number {
-    return dailyNeurons(this.env) === null || this.ingestsByDreamer || this.endpoint?.settings.embeddingModel ? 0 : Number(this.meta("ai_imports_wait") ?? 0);
-  }
-
-  /**
-   * Calls a model, if today's volume has room for it (src/ai-limit.ts), and throws AiLimit if not.
-   * Every model call goes through here.
-   */
-  private async callAi<T>(lane: AiLane, model: string, input: AiInput & Record<string, unknown>): Promise<T> {
-    // An endpoint of the operator's choice (src/endpoint.ts) is not Workers AI: nothing is counted or refused.
-    if (this.endpoint?.takes(input)) return runAi<T>((lane === "search" ? this.endpoint.forSearch : this.endpoint) as unknown as Ai, model, input);
-    // INGESTION=dreamer: whatever path led here, no model of the instance touches what comes in.
-    const cls = classOfPrompt(String(input.messages?.[0]?.content ?? ""));
-    const incoming = INGESTION_JOBS.includes(this.run?.kind ?? "") || (cls !== null && (INGESTION_CLASSES.includes(cls) || cls === "entities"));
-    if (ingestionByDreamer(this.env) && lane !== "search" && (lane !== "chat" || incoming)) {
-      throw new Error(`INGESTION=dreamer: the instance's own model was not called (${lane}, ${this.run?.kind ?? "no job"})`);
-    }
-    const limit = dailyNeurons(this.env);
-    if (limit === null) return runAi<T>(this.env.AI, model, input);
-    const cost = costAtMost(model, input);
-    if (lane === "search") {
-      await this.takeForSearch(limit, cost);
-      return runAi<T>(this.env.AI, model, input);
-    }
-    let held;
-    try {
-      held = await takeNeurons(this.env, limit, lane, cost);
-    } catch (err) {
-      // Remembered so that whoever saves the next conversation can be told.
-      if (lane === "chat" && err instanceof AiLimit) {
-        this.setMeta("ai_chat_wait", String(err.until));
-        // The conversations behind this one wait too (see `extract`), unless it is too long for any day.
-        if (this.run?.kind === "extract" && cost <= limit * SHARE.chat) this.setMeta("ai_read_wait", String(err.until));
-      }
-      throw err;
-    }
-    let res: T;
-    try {
-      res = await runAi<T>(this.env.AI, model, input);
-    } catch (err) {
-      // After an error that may have been billed the estimate stays.
-      if (UNBILLED_AI_CALL.test(String(err))) await settleNeurons(this.env, held, 0);
-      throw err;
-    }
-    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; neurons?: unknown } } | null)?.usage;
-    const [sent, wrote, billed] = [Number(usage?.prompt_tokens), Number(usage?.completion_tokens), Number(usage?.neurons)];
-    // What Workers AI says it billed: input it had in its cache costs a fraction of the listed rate.
-    if (billed > 0 && Number.isFinite(billed)) await settleNeurons(this.env, held, billed);
-    else if (input.messages && sent > 0 && wrote >= 0) await settleNeurons(this.env, held, neurons(model, sent, wrote));
-    return res;
-  }
-
-  /** Pays a search from the lot this memory holds, and takes a new lot when it runs out. */
-  private async takeForSearch(limit: number, cost: number): Promise<void> {
-    const left = () => {
-      const [day, n] = (this.meta("ai_search_lot") ?? "").split("|");
-      return day === utcDay(Date.now()) ? Number(n) || 0 : 0;
-    };
-    const keep = (n: number) => this.setMeta("ai_search_lot", `${utcDay(Date.now())}|${n}`);
-    const now = left();
-    if (now >= cost) return keep(now - cost);
-    try {
-      const held = await takeNeurons(this.env, limit, "search", cost + SEARCH_LOT);
-      if (held.day === utcDay(Date.now())) keep(left() + SEARCH_LOT);
-    } catch {
-      // No room for a whole lot: the last neurons of the day still pay for single searches.
-      await takeNeurons(this.env, limit, "search", cost);
-    }
-  }
-
-  /** Puts a job off until a limit lets it run. No try is used, and what it did so far is kept. */
-  private putOff(seq: number, until: number, reason: string, run?: Run): void {
-    this.sql.exec(
-      "UPDATE jobs SET waiting = 0, not_before = ?, last_error = ?, memo = COALESCE(?, memo), pinned_at = COALESCE(pinned_at, ?) WHERE seq = ?",
-      until, reason, run ? JSON.stringify(run.memo) : null, run ? run.at : null, seq,
-    );
-  }
-
-  /**
-   * Gives the jobs that wait for a limit of the instance's own models to a dreamer that can do
-   * them: its thinking costs the instance nothing. The dreamer's patience counts from here (see
-   * `park`): a conversation that waited longer than that would be taken back from it at once.
-   * A job that only waits for room for its vectors stays: released, it would meet the same limit
-   * with every exchange, and keep the dreamer from being handed anything else.
-   */
-  private releaseTo(exam: ExamResult): void {
-    const kinds = [
-      ...(exam.classes.extract ? ["extract"] : []),
-      ...(exam.classes.records ? ["type"] : []),
-      ...(exam.classes.reflect && exam.classes.settle && exam.classes.entities ? ["reflect"] : []),
-      ...(exam.classes.dream ? ["dream"] : []),
-    ];
-    this.sql.exec(
-      `UPDATE jobs SET not_before = ?1, last_error = NULL, memo = json_set(COALESCE(memo, '{}'), '$.released', ?1) WHERE waiting = 0 AND not_before > ?1 AND last_error LIKE '${WAITS}%'
-         AND (last_error != ?3 OR ?4) AND kind IN (SELECT value FROM json_each(?2)) AND json_extract(memo, '$.own') IS NULL`,
-      Date.now(), JSON.stringify(kinds), `${WAITS}${NO_ROOM_FOR_VECTORS}`, this.ingestsByDreamer ? 1 : 0,
-    );
-  }
-
-  /** What waits for a limit of the instance's own models, for stats. Undefined when nothing does. */
-  private limitStats() {
-    if (this.modelsOff) return undefined;
-    const now = Date.now();
-    const jobs = this.sql
-      .exec(
-        `SELECT kind, COUNT(*) AS n, MIN(not_before) AS t, SUM(last_error = ?) AS capped, SUM(kind = 'type' AND ref = ?) AS imports
-         FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before > ? AND last_error LIKE '${WAITS}%' GROUP BY kind`,
-        CAPPED, TYPE_IMPORTS, MAX_JOB_ATTEMPTS, now,
-      )
-      .toArray();
-    const all = this.vectorsWait > now;
-    const wait = all ? this.vectorsWait : this.importsWait;
-    const vectors = wait > now ? Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert'${all ? "" : ` AND created_at = ${OUTBOX_IMPORT}`}`).toArray()[0]?.n ?? 0) : 0;
-    if (!jobs.length && !vectors) return undefined;
-    const conversations = Number(jobs.find((j) => j.kind === "extract")?.n ?? 0);
-    const count = jobs.reduce((n, j) => n + Number(j.n), 0);
-    const sum = (key: string) => jobs.reduce((n, j) => n + Number(j[key]), 0);
-    const imports = (vectors > 0 && !all) || sum("imports") > 0;
-    return {
-      // "volume": today's model volume is used up. "imports": only the share of it that imports may use is.
-      // "conversations": only EXTRACTION_DAILY_LIMIT is.
-      reason: (vectors > 0 && all) || sum("capped") + sum("imports") < count ? ("volume" as const) : imports ? ("imports" as const) : ("conversations" as const),
-      conversations,
-      other: count - conversations,
-      vectors,
-      until: new Date(Math.min(...jobs.map((j) => Number(j.t)), ...(vectors ? [wait] : []))).toISOString(),
-    };
-  }
-
   // ---------------------------------------------------------------- writes
 
   async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; skipped?: "off" | "short"; dreamer?: true; handed?: HandedIn }> {
@@ -978,20 +663,20 @@ export class MemoryObject extends DurableObject<Env> {
       // A dreamer's compute is the person's own: the daily cap on the instance's model is not touched.
       // The job remembers that, so the cap still counts if the instance's own model ends up doing it.
       // Over the cap the job is kept too: it waits for the next day, or for a dreamer (see runJob).
-      const dreamers = this.dreamersTake("extract");
-      if (!this.extractionEnabled || (!dreamers && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) skipped = "off";
+      const dreamers = this.thoughts.dreamersTake("extract");
+      if (!this.models.extractionEnabled || (!dreamers && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) skipped = "off";
       else if (text.length < 40) skipped = "short";
       if (skipped) return;
       dreamt = dreamers;
-      const paid = !dreamt && this.takeExtractionBudget();
+      const paid = !dreamt && this.models.takeExtractionBudget();
       // INGESTION=dreamer: the agent is asked for the facts in the answer to this call, and comes before the endpoint.
-      this.enqueue("extract", id, ingestionByDreamer(this.env) && !dreamt ? AGENT_FIRST_MS : 2_000, paid ? undefined : { unpaid: true });
+      this.jobs.enqueue("extract", id, ingestionByDreamer(this.env) && !dreamt ? AGENT_FIRST_MS : 2_000, paid ? undefined : { unpaid: true });
       if (dreamt) return;
-      const full = dailyNeurons(this.env) === null || this.endpoint ? 0 : Number(this.meta("ai_chat_wait") ?? 0);
+      const full = dailyNeurons(this.env) === null || this.models.endpoint ? 0 : Number(this.meta("ai_chat_wait") ?? 0);
       if (!paid) waitsUntil = nextMidnight(now);
       else if (full > now) waitsUntil = full;
     });
-    await this.kick();
+    await this.jobs.kick();
     return {
       id, chunks: parts.length, ...(inside ? { scope: inside, wanted } : {}), ...(waitsUntil === null ? {} : { waitsUntil: new Date(waitsUntil).toISOString() }),
       ...(handed ? { handed } : skipped || ingestionByDreamer(this.env) ? { unread: true as const } : {}),
@@ -1025,7 +710,7 @@ export class MemoryObject extends DurableObject<Env> {
       const scope = String(ep.scope);
       out = { scope, handed: this.writeHanded(client, { id, scope, tEvent: Number(ep.t_event), model: ep.model === null ? null : String(ep.model), typed }, facts, registry, track, Date.now()) };
     });
-    await this.kick();
+    await this.jobs.kick();
     return out;
   }
 
@@ -1098,7 +783,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.labelCache = null;
     const keyed = plans.filter((p) => !born.has(p.n));
     this.storeFactKeys(ep.id, keyed.map((p) => p.fact.statement), [], false);
-    this.queueRecords(1_000);
+    this.jobs.queueRecords(1_000);
     this.audit(client, facts.length ? "extract" : "extract.none", { episodeId: ep.id, ...(facts.length ? { by: "agent", ...(ep.model ? { model: ep.model } : {}), ...counts, entities: seen.size } : {}) });
     const close = this.closeNotes(client, written, track, now);
     const held = noted.filter(({ n, known }) => !known && plans.find((p) => p.n === n)!.fact.heldFor).length;
@@ -1188,7 +873,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.raiseTrust(client, id, { ...input, content }, registry, now);
         return this.sortNote(client, id, input.sorting!, input.model, now);
       });
-      await this.kick();
+      await this.jobs.kick();
       return { id, ...where, ...sorted };
     }
     // An agent names the reasons in a second call, with the same words: they go to the decision it already wrote.
@@ -1222,7 +907,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (input.sorting) sorted = this.sortNote(client, id, input.sorting, input.model, now);
       if (ingestionByDreamer(this.env) && input.track && !input.sorting?.older) close = this.closeNotes(client, [{ id, content, scope: input.scope }], input.track, now);
     });
-    await this.kick();
+    await this.jobs.kick();
     return { id, ...where, ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}), ...sorted, ...(close.length ? { close } : {}) };
   }
 
@@ -1243,7 +928,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (s.record) {
       this.putRecord(id, null, s.record, model ?? client.agent, now);
       this.labelCache = null;
-      this.queueRecords(1_000);
+      this.jobs.queueRecords(1_000);
     }
     if (!s.older || !s.relation) return {};
     const target = this.relatable(client, s.older, String(note.scope));
@@ -1395,7 +1080,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.queueAtomVectors();
       return out;
     });
-    await this.kick();
+    await this.jobs.kick();
     for (const w of written) if (w.others && !can(client, "read", w.scope)) delete w.others;
     return { ok: true, atoms: written, ...(episode ? { episode } : {}), ...(walled.size ? { walled: [...walled] } : {}) };
   }
@@ -1417,34 +1102,34 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Makes the vectors of new atoms, once: a pending job covers every atom that has none. */
-  private queueAtomVectors(delayMs = 1_000): void {
-    if (this.modelsOff) return;
+  queueAtomVectors(delayMs = 1_000): void {
+    if (this.models.modelsOff) return;
     const pending = this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'embed' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
-    if (!pending) this.enqueue("embed", "atoms", delayMs);
+    if (!pending) this.jobs.enqueue("embed", "atoms", delayMs);
   }
 
   /** One claim vector and one frame vector per atom. A failed call is repeated by its job. */
-  private async embedAtoms(): Promise<void> {
-    if (this.modelsOff) return;
-    const model = this.embeddingModel;
+  async embedAtoms(): Promise<void> {
+    if (this.models.modelsOff) return;
+    const model = this.models.embeddingModel;
     this.sameAtomModel();
     for (let batch = 0; batch < ATOM_EMBED_BATCHES; batch++) {
       const todo = this.atoms.unembedded(ATOM_EMBED_BATCH);
       if (!todo.length) return;
       const texts = todo.flatMap((a) => (a.frame === null ? [a.claim] : [a.claim, a.frame]));
-      const vectors = await this.embed(texts);
+      const vectors = await this.models.embed(texts);
       let n = 0;
       this.ctx.storage.transactionSync(() => {
         for (const a of todo) this.atoms.saveVectors(a.id, model, vectors[n++]!, a.frame === null ? null : vectors[n++]!);
       });
     }
     // More than one run's worth: this job is deleted when it returns, so another one goes on.
-    if (this.atoms.unembedded(1).length) this.enqueue("embed", "atoms", 1_000);
+    if (this.atoms.unembedded(1).length) this.jobs.enqueue("embed", "atoms", 1_000);
   }
 
   /** Vectors of two models cannot be compared: after a change of the model all atoms get theirs again. */
-  private sameAtomModel(): void {
-    const model = this.embeddingModel;
+  sameAtomModel(): void {
+    const model = this.models.embeddingModel;
     if (this.meta("atom_vector_model") === model) return;
     this.ctx.storage.transactionSync(() => {
       this.atoms.dropVectors();
@@ -1500,7 +1185,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
       this.audit(client, "notes.import", { scope: input.scope, added: ids.length, skipped, source: input.source ?? null });
     });
-    if (ids.length) await this.kick();
+    if (ids.length) await this.jobs.kick();
     return inside ? { added: ids.length, skipped, ids, scope: inside, heldFor: target } : { added: ids.length, skipped, ids };
   }
 
@@ -1606,7 +1291,7 @@ export class MemoryObject extends DurableObject<Env> {
       // Ids and counts only, like the rest of the log: file names can say a lot.
       this.audit(client, "notes.import", { scope: input.scope, added, skipped, files: files.length, change });
     });
-    if (added) await this.kick();
+    if (added) await this.jobs.kick();
     return { change, added, skipped, waiting: this.importsWaiting(), files: out };
   }
 
@@ -1686,13 +1371,13 @@ export class MemoryObject extends DurableObject<Env> {
       }
       this.audit(client, "notes.import", { scope: input.scope, added: ids.length, skipped, change });
     });
-    if (ids.length) await this.kick();
+    if (ids.length) await this.jobs.kick();
     return { change, added: ids.length, skipped: input.entries.length - ids.length, waiting: this.importsWaiting() };
   }
 
   /** Notes of imports that search finds by their words only, until their vectors are made. */
   private importsWaiting(): number {
-    return this.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
+    return this.models.modelsOff ? 0 : Number(this.sql.exec("SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND created_at = ?", OUTBOX_IMPORT).toArray()[0]?.n ?? 0);
   }
 
   // ----------------------------------------------------------------- reads
@@ -1942,7 +1627,7 @@ export class MemoryObject extends DurableObject<Env> {
       if (parsed) window = { from: parsed.from, to: parsed.to, source: "query", text: parsed.text };
     }
 
-    const queryVectors = this.embed(queries, "search").catch(() => [] as number[][]);
+    const queryVectors = this.models.embed(queries, "search").catch(() => [] as number[][]);
     const vectorIds = queryVectors.then((vs) =>
       Promise.all(vs.map((v) => this.vectorSearch(userId, v, scopes).catch(() => [] as string[]))),
     );
@@ -2008,14 +1693,14 @@ export class MemoryObject extends DurableObject<Env> {
 
     // VECTOR_FILTERS: Vectorize itself filtered to the window's days, which reaches past the
     // exact search's cap. Needs the `day` metadata index (see README).
-    if (window && this.vectorFiltersOn && qvecs.length) {
+    if (window && this.models.vectorFiltersOn && qvecs.length) {
       const w = window;
       windowVecLists.push(...(await Promise.all(qvecs.map((v) => this.vectorSearch(userId, v, scopes, w).catch(() => [] as string[])))));
     }
 
     // Step "records": when the query asks for a kind of thing, every note filed under it,
     // not only the most similar ones (src/records.ts).
-    const recordGroups = features.has("records") && this.recordsOn ? this.recordGroups(this.kindsOnly(client, this.labelsFor(input.query, qvecs)), scopes, window, asOf) : [];
+    const recordGroups = features.has("records") && this.models.recordsOn ? this.recordGroups(this.kindsOnly(client, this.labelsFor(input.query, qvecs)), scopes, window, asOf) : [];
     // In the fusion the rows rank by how close they are to the query, not by date.
     const recordVecs = this.storedVectors(recordGroups.flatMap((g) => g.rows.map((r) => r.id)));
     const closeness = (id: string) => {
@@ -2029,7 +1714,7 @@ export class MemoryObject extends DurableObject<Env> {
     const current = (ids: string[]) => (asOf !== undefined ? ids : ids.map((id) => this.currentVersion(id)));
     // Atoms join with places of their own, so they push no note and no excerpt out of the candidates.
     const atomFilter: AtomFilter | null = features.has("atoms") && this.atomsOn ? { scopes, asOf, ...(window ? { window } : {}) } : null;
-    const atomRanks = atomFilter ? [...rrf(this.atomReader.search(queries, qvecs, this.embeddingModel, atomFilter)).entries()].sort((a, b) => b[1] - a[1]).slice(0, ATOM_CANDIDATES) : [];
+    const atomRanks = atomFilter ? [...rrf(this.atomReader.search(queries, qvecs, this.models.embeddingModel, atomFilter)).entries()].sort((a, b) => b[1] - a[1]).slice(0, ATOM_CANDIDATES) : [];
     const fused = rrf([...vecLists.map(current), ...windowVecLists.map(current), ...ftsLists.map(current), recentIds.slice(0, 5), ...(recordIds.length ? [recordIds.slice(0, 50)] : [])]);
     const ranked = [...fused.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24);
     const vectorCount = vecLists.reduce((n, l) => n + l.length, 0) + windowVecLists.reduce((n, l) => n + l.length, 0);
@@ -2068,7 +1753,7 @@ export class MemoryObject extends DurableObject<Env> {
       const scores = new Map(atomRanks);
       for (const c of candidates) for (const id of splits.get(c.id) ?? []) scores.set(id, Math.max(scores.get(id) ?? 0, c.score));
       const atoms = this.atomReader.items([...scores.keys()], atomFilter, started, queries.join("\n"));
-      const atomVecs = this.atomReader.vectors([...atoms.keys()], this.embeddingModel);
+      const atomVecs = this.atomReader.vectors([...atoms.keys()], this.models.embeddingModel);
       const added = [...atoms.values()].map((item) => {
         const vec = atomVecs.get(item.id) ?? null;
         return {
@@ -2093,9 +1778,9 @@ export class MemoryObject extends DurableObject<Env> {
     }
 
     const maxRrf = Math.max(...candidates.map((c) => c.score ?? 0), 1e-9);
-    if (input.rerank !== false && candidates.length > 1 && !this.modelsOff) {
+    if (input.rerank !== false && candidates.length > 1 && !this.models.modelsOff) {
       try {
-        const res = await this.callAi<{ response?: { id: number; score: number }[] }>(
+        const res = await this.models.callAi<{ response?: { id: number; score: number }[] }>(
           "search",
           this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL,
           { query: input.query, contexts: candidates.map((c) => ({ text: c.content.slice(0, 2000) })) },
@@ -2317,9 +2002,9 @@ export class MemoryObject extends DurableObject<Env> {
       ...shareUnits(groups, MAX_CARD_UNITS - noteUnits.length, (u, i) => unitPriority(u, lead.get(episodes[i]!)!.content, terms)),
       ...noteUnits,
     ];
-    if (units.length === 0 || this.modelsOff) return null;
+    if (units.length === 0 || this.models.modelsOff) return null;
 
-    const res = await this.callAi<{ response?: { id: number; score: number }[] }>("search", this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
+    const res = await this.models.callAi<{ response?: { id: number; score: number }[] }>("search", this.env.RERANK_MODEL ?? DEFAULT_RERANK_MODEL, {
       query,
       contexts: units.map((u) => ({ text: u.rank.slice(0, 2000) })),
     });
@@ -2375,7 +2060,7 @@ export class MemoryObject extends DurableObject<Env> {
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.scope IN (SELECT value FROM json_each(?)) AND ${cond.sql}
          ORDER BY i.t_event DESC LIMIT ?`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         JSON.stringify(scopes),
         ...cond.args,
         MAX_CANDIDATES,
@@ -2390,7 +2075,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (ids.length === 0) return new Map();
     return new Map(
       this.sql
-        .exec("SELECT item_id, vec FROM embeddings WHERE model = ? AND item_id IN (SELECT value FROM json_each(?))", this.embeddingModel, JSON.stringify(ids))
+        .exec("SELECT item_id, vec FROM embeddings WHERE model = ? AND item_id IN (SELECT value FROM json_each(?))", this.models.embeddingModel, JSON.stringify(ids))
         .toArray()
         .map((r) => [String(r.item_id), decodeVector(r.vec as ArrayBuffer)] as const),
     );
@@ -2414,7 +2099,7 @@ export class MemoryObject extends DurableObject<Env> {
          JOIN items c ON c.episode_id = l.dst AND c.kind = 'chunk'
          LEFT JOIN embeddings e ON e.item_id = c.id AND e.model = ?
          WHERE l.src = ? AND l.kind = 'derived_from' AND +c.scope IN (SELECT value FROM json_each(?)) LIMIT 200`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         noteId,
         JSON.stringify(scopes),
       )
@@ -2532,10 +2217,10 @@ export class MemoryObject extends DurableObject<Env> {
         id, from, to: "profile", notes: plan.notes.length, conversations: plan.conversations.length, atoms: plan.atoms.length, summaries: plan.rollups.length, change: seq,
       });
       this.dropOrphanEntities();
-      this.dropThoughts();
+      this.thoughts.dropThoughts();
       return seq;
     });
-    await this.kick();
+    await this.jobs.kick();
     return { id, from, to: "profile", notes: plan.notes.length, conversations: plan.conversations.length, change };
   }
 
@@ -2623,9 +2308,9 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("UPDATE dream_changes SET undone_at = ? WHERE seq = ?", now, seq);
       this.audit(client, "dream.undo", { change: seq, action: "move", note: notes[0], to: move.from });
       this.dropOrphanEntities();
-      this.dropThoughts();
+      this.thoughts.dropThoughts();
     });
-    await this.kick();
+    await this.jobs.kick();
     return { undone: true };
   }
 
@@ -2681,11 +2366,11 @@ export class MemoryObject extends DurableObject<Env> {
         });
         this.audit(client, "forget.episode", { id, chunks: gone.chunks, notes: dropped.deleted, chain, ...(gone.atoms ? { atoms: gone.atoms } : {}), ...(also.length ? { also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
         this.dropOrphanEntities(dropped);
-        this.dropThoughts();
+        this.thoughts.dropThoughts();
       });
       this.afterDrop(dropped, [id]);
       await this.purge(r2Key);
-      await this.kick();
+      await this.jobs.kick();
       return { deleted: gone.chunks + 1 + dropped.deleted + gone.atoms, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt: this.writeChain.deletionNotice(id) };
     }
     const item = this.sql.exec("SELECT scope, kind, episode_id FROM items WHERE id = ?", id).toArray()[0];
@@ -2716,10 +2401,10 @@ export class MemoryObject extends DurableObject<Env> {
       });
       this.audit(client, "forget.item", { id, chain, ...(also.length ? { also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
       this.dropOrphanEntities(dropped);
-      this.dropThoughts();
+      this.thoughts.dropThoughts();
     });
     this.afterDrop(dropped);
-    await this.kick();
+    await this.jobs.kick();
     const receipt = this.writeChain.deletionNotice(id);
     if (item.kind === "chunk" && item.episode_id) return { deleted: dropped.deleted, episode: String(item.episode_id), receipt };
     return { deleted: dropped.deleted, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said), receipt };
@@ -2742,7 +2427,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql.exec("DELETE FROM episodes WHERE id = ?", id);
       for (const c of chunks) this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('delete', ?, ?)", c, now);
       // The raw copy goes right after the commit; the job repeats the delete if R2 does not answer.
-      this.enqueue("purge", r2Key);
+      this.jobs.enqueue("purge", r2Key);
     });
     return { chunks: chunks.length, atoms };
   }
@@ -2824,7 +2509,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "forget.item", { id, ...(also.length ? { chain, also: also.length } : {}), ...this.equalLeft(client, equal, dropped) });
       if (also.length) this.dropOrphanEntities(dropped);
       // A dreamer may have been asked how it relates to others.
-      this.dropThoughts();
+      this.thoughts.dropThoughts();
       this.afterDrop(dropped);
       return { deleted: dropped.deleted, ...this.equalSaid(client, equal, also), ...this.stillSaid(client, dropped.said) };
     });
@@ -2931,7 +2616,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.audit(client, "forget.run", { hash, equal, counts, chain: o.chain });
         if (o.gone.some((t) => t.kind === "order")) this.orders.bumpOrders();
         this.dropOrphanEntities(o.dropped);
-        this.dropThoughts();
+        this.thoughts.dropThoughts();
         return o;
       });
     } catch (e) {
@@ -2940,7 +2625,7 @@ export class MemoryObject extends DurableObject<Env> {
     }
     this.afterDrop(out.dropped, targets.map((t) => t.id));
     for (const key of out.raw.slice(0, PURGE_NOW)) await this.purge(key);
-    await this.kick();
+    await this.jobs.kick();
     return { ...this.deletionDone(hash)!, repeated: false };
   }
 
@@ -3086,7 +2771,7 @@ export class MemoryObject extends DurableObject<Env> {
     for (const id of longerWords(this.sql, words)) if (!listed.has(id)) out.set(id, "longer_word");
     let near: string[] | null = null;
     try {
-      const [vector] = await this.embed([words], "search");
+      const [vector] = await this.models.embed([words], "search");
       const scopes = select.scope === undefined ? this.sql.exec("SELECT DISTINCT scope FROM items").toArray().map((r) => String(r.scope)) : [select.scope];
       near = vector ? await this.vectorSearch(this.meta("user_id")!, vector, scopes) : null;
     } catch {
@@ -3459,10 +3144,10 @@ export class MemoryObject extends DurableObject<Env> {
       // Also without dreaming: a changed reason is asked about with no model at all.
       questions: this.openQuestions(),
       ...(this.atomsOn ? { atoms: one("SELECT COUNT(*) AS n FROM atoms WHERE state = 'active'") } : {}),
-      ...(this.modelsOff ? { modelsOff: true } : {}),
-      ...((limited) => (limited ? { limited } : {}))(this.limitStats()),
+      ...(this.models.modelsOff ? { modelsOff: true } : {}),
+      ...((limited) => (limited ? { limited } : {}))(this.models.limitStats()),
       ...(this.dreamingOn ? { dreaming: this.dreamingStats() } : {}),
-      ...(this.dreamers === "off" ? {} : { compute: this.computeStats() }),
+      ...(this.models.dreamers === "off" ? {} : { compute: this.exchanges.computeStats() }),
     };
   }
 
@@ -3813,7 +3498,7 @@ export class MemoryObject extends DurableObject<Env> {
     });
     // Read before the alarm is set: the note can be forgotten while that is waited for.
     const confirmed = this.item(this.sql.exec("SELECT * FROM items WHERE id = ?", id).toArray()[0]!);
-    await this.kick();
+    await this.jobs.kick();
     return confirmed;
   }
 
@@ -3830,7 +3515,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Atoms are written and read (docs/atoms.md). */
-  private get atomsOn(): boolean {
+  get atomsOn(): boolean {
     return atomsEnabled(this.flagEnv());
   }
 
@@ -3877,26 +3562,6 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /**
-   * Schedules a reflection run (consolidation, decay, profile distillation). Called nightly and from the explorer.
-   * `at` runs it as of that time instead of now, for histories replayed from the past (the benchmark on the bench branch).
-   */
-  async requestReflection(client?: Client, at?: number): Promise<{ scheduled: boolean }> {
-    if (client) this.userId(client);
-    else if (!this.meta("user_id")) return { scheduled: false };
-    if (at !== undefined && !Number.isFinite(at)) throw new Error("reflection time must be epoch milliseconds");
-    const pending = this.sql.exec(`SELECT (waiting = 1 OR (not_before > ? AND COALESCE(last_error, '') LIKE '${WAITS}%')) AS waiting FROM jobs WHERE kind = 'reflect' AND ref != 'tidy' AND attempts < ? LIMIT 1`, Date.now(), MAX_JOB_ATTEMPTS).toArray()[0];
-    if (!pending) this.enqueue("reflect", at === undefined ? "all" : `at:${at}`);
-    // A reflection that waits for a dreamer, or for model volume, can wait for days, and it did its model-free steps on
-    // its first run. Importance, decay, archiving and the merging of duplicates still run every
-    // night, as a job of their own that asks no model and leaves the waiting one as it is.
-    else if (Number(pending.waiting) === 1 && !this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'reflect' AND ref = 'tidy' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0]) {
-      this.enqueue("reflect", "tidy");
-    }
-    await this.kick(1_000);
-    return { scheduled: true };
-  }
-
-  /**
    * Ties a new memory to its person before any agent or page touches it, and pauses (suspended) or resumes
    * its background work. Called from src/people.ts when stem adds, removes or restores a person.
    */
@@ -3908,7 +3573,7 @@ export class MemoryObject extends DurableObject<Env> {
     if (!owner) this.setMeta("user_id", userId);
     const was = this.meta("suspended") === "1";
     this.setMeta("suspended", suspended ? "1" : "0");
-    if (was && !suspended) await this.kick(1_000);
+    if (was && !suspended) await this.jobs.kick(1_000);
     return { userId, suspended };
   }
 
@@ -3921,1699 +3586,10 @@ export class MemoryObject extends DurableObject<Env> {
     this.userId(client);
     this.audit(client, action, detail);
   }
-
-  // ----------------------------------------------------------------- alarm
-
-  /**
-   * Background work, in order: Vectorize outbox (with local embeddings, links
-   * and deduplication of new notes), then due jobs (fact extraction, reflection).
-   */
-  async alarm(): Promise<void> {
-    // Being deleted: the deletion is the only work left (wipeStep).
-    if (this.wiping) return this.wipeStep();
-    const userId = this.meta("user_id");
-    if (!userId) return;
-    // The write chain needs no model and runs for suspended memories too: what was written gets chained and sealed.
-    await this.writeChain.chainDrain();
-    // Suspended in stem (src/people.ts): no background work until provision() lifts it.
-    if (this.meta("suspended") === "1") return;
-    // An exchange with a dreamer is running the same pipeline right now: look again when it is through.
-    if (this.busy) {
-      await this.ctx.storage.setAlarm(Date.now() + 2_000);
-      return;
-    }
-    this.busy = true;
-    try {
-      await this.background(userId);
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private async background(userId: string): Promise<void> {
-    this.readAgain(this.settleRollups());
-    const outboxLeft = await this.drainOutbox(userId);
-    if (outboxLeft !== "ok") return;
-    this.wakeDream();
-    const mode = this.dreamers;
-    this.tidyThoughts(mode);
-
-    // Conversations that used up tries on MODELS=off, before such jobs waited, get them back.
-    if (!this.modelsOff) this.sql.exec("UPDATE jobs SET attempts = 0, not_before = MIN(not_before, ?), last_error = NULL WHERE kind = 'extract' AND last_error LIKE 'ModelsOffError%'", Date.now());
-
-    // A job that waits for a dreamer is not due. With DREAMERS=on its not_before is the end of
-    // the dreamer's patience: from then on the instance's own model does it.
-    const due = this.sql
-      .exec(
-        `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ? AND not_before <= ? AND (waiting = 0 OR ${this.fallsBack}) AND ${this.jobDoable} ORDER BY seq LIMIT ?`,
-        MAX_JOB_ATTEMPTS, Date.now(), JOBS_PER_ALARM,
-      )
-      .toArray();
-    for (const job of due) await this.runJob(job, { own: Number(job.waiting) === 1 });
-
-    // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
-    if (due.some((j) => j.kind !== "extract" && j.kind !== "type" && j.kind !== "backfill" && j.kind !== "purge" && j.kind !== "embed")) this.queueRecords();
-
-    const outboxPending = Number(this.sql.exec(`SELECT COUNT(*) AS n FROM outbox WHERE attempts < ? AND ${this.outboxDoable}`, OUTBOX_MAX_ATTEMPTS).toArray()[0]?.n ?? 0);
-    if (outboxPending > 0) {
-      await this.ctx.storage.setAlarm(Date.now() + 100);
-      return;
-    }
-    const wake = this.scheduleIdleDream();
-    let older: number | null = null;
-    try {
-      older = this.scheduleBackfill();
-    } catch (err) {
-      // Older notes must not keep the alarm from being set: saving and search wait for it.
-      console.error("older notes could not be queued", String(err));
-    }
-    const next = this.nextJobAt();
-    // Rows that were set aside get their next try with the next requeue.
-    const aside = this.sql.exec(`SELECT 1 FROM outbox WHERE ${this.outboxDoable} LIMIT 1`).toArray().length > 0;
-    const requeue = aside ? Number(this.meta("outbox_requeue_at") ?? 0) + OUTBOX_REQUEUE_MS : Infinity;
-    // Vectors that wait for model volume are made as soon as there is some.
-    const held = this.vectorsWait > Date.now() ? this.vectorsWait : this.importsWait;
-    const vectors = held > Date.now() && this.sql.exec("SELECT 1 FROM outbox WHERE op = 'upsert' LIMIT 1").toArray().length ? held : Infinity;
-    const at = Math.min(next === null || next === undefined ? Infinity : Number(next), wake ?? Infinity, requeue, vectors, this.relateSafely() ?? Infinity, older ?? Infinity);
-    if (Number.isFinite(at)) await this.ctx.storage.setAlarm(Math.max(at, Date.now() + 100));
-  }
-
-  /**
-   * Writes pending items to Vectorize, reusing stored embeddings. Returns "retry" when a
-   * write failed just now and "wait" while the queue is backing off after one.
-   *
-   * The backoff belongs to the queue, not to a row: the time of the next try and the number
-   * of failures in a row are kept (meta outbox_retry_at, outbox_failures), so a write that
-   * pulls the alarm forward does not use up a try, and an outage slows the whole queue down
-   * instead of running every row out of tries. A row that fails OUTBOX_MAX_ATTEMPTS times is
-   * set aside and tried again with each requeue, deletes included.
-   */
-  private async drainOutbox(userId: string): Promise<"ok" | "retry" | "wait"> {
-    this.requeueOutbox();
-    let batch = this.sql
-      // Rows that keep failing go last and alone. Imports and then backfill rows (created_at 0) go after anything written since.
-      .exec(
-        `SELECT seq, op, item_id, attempts, created_at FROM outbox WHERE attempts < ?1 AND ${this.outboxDoable} ORDER BY (attempts >= ?2), CASE created_at WHEN 0 THEN 2 WHEN ${OUTBOX_IMPORT} THEN 1 ELSE 0 END, seq LIMIT ?3`,
-        OUTBOX_MAX_ATTEMPTS,
-        OUTBOX_ALONE_AFTER,
-        OUTBOX_BATCH,
-      )
-      .toArray();
-    if (batch.length === 0) return "ok";
-    const retryAt = Number(this.meta("outbox_retry_at") ?? 0);
-    if (retryAt > Date.now()) {
-      await this.ctx.storage.setAlarm(retryAt);
-      return "wait";
-    }
-    batch = Number(batch[0]!.attempts) >= OUTBOX_ALONE_AFTER ? [batch[0]!] : batch.filter((r) => Number(r.attempts) < OUTBOX_ALONE_AFTER);
-    // An import pays from its own share, so its rows never share a batch with others.
-    const imports = Number(batch[0]!.created_at) === OUTBOX_IMPORT;
-    batch = batch.filter((r) => (Number(r.created_at) === OUTBOX_IMPORT) === imports);
-    const model = this.embeddingModel;
-    const upserts = [...new Set(batch.filter((r) => r.op === "upsert").map((r) => String(r.item_id)))];
-    const deletes = batch.filter((r) => r.op === "delete").map((r) => String(r.item_id));
-    const seqs = JSON.stringify(batch.map((r) => Number(r.seq)));
-    try {
-      if (upserts.length) {
-        const items = this.sql
-          .exec(
-            `SELECT i.id, i.kind, i.scope, i.content, i.t_event, e.vec FROM items i LEFT JOIN embeddings e ON e.item_id = i.id AND e.model = ?
-             WHERE i.id IN (SELECT value FROM json_each(?))`,
-            model,
-            JSON.stringify(upserts),
-          )
-          .toArray();
-        const missing = items.filter((i) => i.vec === null);
-        const vectors = new Map<string, number[]>();
-        for (const i of items) if (i.vec !== null) vectors.set(String(i.id), Array.from(decodeVector(i.vec as ArrayBuffer)));
-        if (missing.length) {
-          const emb = await this.embed(missing.map((i) => String(i.content)), imports ? "import" : "index");
-          const fresh: string[] = [];
-          missing.forEach((i, n) => {
-            vectors.set(String(i.id), emb[n]!);
-            this.sql.exec(
-              "INSERT INTO embeddings (item_id, model, vec) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET model = excluded.model, vec = excluded.vec",
-              i.id, model, encodeVector(emb[n]!),
-            );
-            if (i.kind === "note") fresh.push(String(i.id));
-          });
-          this.embedded(fresh);
-        }
-        if (items.length) {
-          await this.env.VECTORS.upsert(
-            items.map((i) => ({
-              id: String(i.id),
-              values: vectors.get(String(i.id))!,
-              namespace: userId,
-              // day: event day number, for range filters on time windows (VECTOR_FILTERS).
-              metadata: { scope: String(i.scope), kind: String(i.kind), day: Math.floor(Number(i.t_event) / DAY_MS) },
-            })),
-          );
-        }
-      }
-      if (deletes.length) await this.env.VECTORS.deleteByIds(deletes);
-      this.sql.exec("DELETE FROM outbox WHERE seq IN (SELECT value FROM json_each(?))", seqs);
-      if (retryAt) this.sql.exec("DELETE FROM meta WHERE key IN ('outbox_retry_at', 'outbox_failures')");
-      return "ok";
-    } catch (err) {
-      if (err instanceof AiLimit) {
-        // No room for embeddings today: the rows stay as they are, and until then only deletes are due (and, when only the imports' share is used up, what others wrote).
-        this.setMeta(imports ? "ai_imports_wait" : "ai_vectors_wait", String(err.until));
-        await this.kick(err.until - Date.now());
-        return "ok";
-      }
-      this.sql.exec("UPDATE outbox SET attempts = attempts + 1 WHERE seq IN (SELECT value FROM json_each(?))", seqs);
-      const failures = Number(this.meta("outbox_failures") ?? 0) + 1;
-      const next = Date.now() + Math.min(2 ** Math.min(failures, 20) * 1000, 300_000);
-      this.setMeta("outbox_failures", String(failures));
-      this.setMeta("outbox_retry_at", String(next));
-      await this.ctx.storage.setAlarm(next);
-      console.error("outbox drain failed", String(err));
-      return "retry";
-    }
-  }
-
-  /**
-   * For notes that just got their first vector. Notes written directly by agents: merge exact repeats,
-   * link the rest. This needs only the stored embedding, so it runs before the index write: when that
-   * write fails, the retry finds the embedding in place and would not settle the note again.
-   */
-  private embedded(notes: string[]): void {
-    this.settleNotes(notes);
-    if (notes.length) this.queueRecords(1_000);
-    this.dreamLate(notes);
-  }
-
-  // ------------------------------------------------- vectors from outside (src/vectors.ts)
-
-  /** INGESTION=dreamer: the instance makes no vectors of what comes in, so it takes them. */
-  private get takesVectors(): boolean {
-    return this.ingestsByDreamer && checkable(this.embeddingModel);
-  }
-
-  /** Items without a vector of the current model, for `by` alone or for everyone. Bind ?1 model, ?2 client or NULL, ?3 since, ?4 scopes. */
-  private static readonly UNEMBEDDED = `FROM outbox o JOIN items i ON i.id = o.item_id
-    WHERE o.op = 'upsert' AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = i.id AND e.model = ?1)
-      AND (?2 IS NULL OR (i.client_id = ?2 AND i.created_at >= ?3 AND i.scope IN (SELECT value FROM json_each(?4))))`;
-
-  /** Labels without one, bound the same way: those of `by` are the ones its notes carry. */
-  private static readonly UNEMBEDDED_LABELS = `FROM (SELECT category AS label, item_id FROM records WHERE type != 'none' UNION SELECT label, item_id FROM record_tags) t
-    WHERE t.label NOT IN (SELECT label FROM record_labels WHERE model = ?1)
-      AND (?2 IS NULL OR EXISTS (SELECT 1 FROM items i WHERE i.id = t.item_id AND i.client_id = ?2 AND i.created_at >= ?3 AND i.scope IN (SELECT value FROM json_each(?4))))`;
-
-  private vectorBinds(by: WrittenBy | null): [string, string | null, number, string] {
-    return [this.embeddingModel, by?.client ?? null, by?.since ?? 0, JSON.stringify(by?.scopes ?? [])];
-  }
-
-  /** The texts of an atom, both or none: they are stored together. */
-  private atomTexts(a: { id: string; claim: string; frame: string | null }): { id: string; text: string }[] {
-    const sum = fnv1a(`${a.claim}\n${a.frame ?? ""}`);
-    return [{ id: `a:${a.id}:${sum}:c`, text: a.claim }, ...(a.frame === null ? [] : [{ id: `a:${a.id}:${sum}:f`, text: a.frame }])];
-  }
-
-  /** The next texts that need a vector, at most `limit`: what was written since first, then labels, then atoms. */
-  private textsWithoutVector(limit: number, by: WrittenBy | null): { id: string; text: string }[] {
-    if (limit <= 0) return [];
-    const binds = this.vectorBinds(by);
-    const out = this.sql
-      .exec(
-        `SELECT i.id, i.content ${MemoryObject.UNEMBEDDED} GROUP BY i.id
-         ORDER BY MIN(CASE o.created_at WHEN 0 THEN 2 WHEN ${OUTBOX_IMPORT} THEN 1 ELSE 0 END), MIN(o.seq) LIMIT ?5`,
-        ...binds, limit,
-      )
-      .toArray()
-      .map((r) => ({ id: `i:${r.id}:${fnv1a(String(r.content))}`, text: String(r.content) }));
-    if (out.length < limit) {
-      for (const r of this.sql.exec(`SELECT DISTINCT t.label ${MemoryObject.UNEMBEDDED_LABELS} ORDER BY t.label LIMIT ?5`, ...binds, limit - out.length).toArray()) {
-        out.push({ id: `l:${r.label}`, text: String(r.label) });
-      }
-    }
-    for (const a of out.length < limit ? this.atoms.unembedded(limit - out.length, by) : []) {
-      const texts = this.atomTexts(a);
-      if (out.length + texts.length > limit) break;
-      out.push(...texts);
-    }
-    return out.map((t) => ({ id: t.id, text: t.text.slice(0, EMBED_CHARS) }));
-  }
-
-  /** How many texts wait for a vector. */
-  private countWithoutVector(by: WrittenBy | null): number {
-    const n = (sql: string, ...binds: SqlStorageValue[]) => Number(this.sql.exec(sql, ...binds).toArray()[0]?.n ?? 0);
-    const binds = this.vectorBinds(by);
-    return n(`SELECT COUNT(DISTINCT i.id) AS n ${MemoryObject.UNEMBEDDED}`, ...binds) + n(`SELECT COUNT(DISTINCT t.label) AS n ${MemoryObject.UNEMBEDDED_LABELS}`, ...binds) +
-      this.atoms.unembeddedTexts(by);
-  }
-
-  /**
-   * What a connection wrote, as far as one conversation of it may see: the projects outside every wall and those
-   * behind the wall of `savedIn`, where that conversation was saved. The rest waits for a dreamer.
-   */
-  private writtenBy(client: Client, since: number, savedIn?: string): WrittenBy {
-    const walls = this.projectWalls.walls();
-    const own = savedIn === undefined ? null : wallOf(savedIn, walls);
-    const open = (s: string) => [null, own].includes(wallOf(s, walls));
-    const scopes = this.sql.exec("SELECT DISTINCT scope FROM items WHERE client_id = ?1 AND created_at >= ?2 UNION SELECT DISTINCT scope FROM atoms WHERE client_id = ?1 AND recorded_at >= ?2", client.id, since).toArray();
-    return { client: client.id, since, scopes: scopes.map((r) => String(r.scope)).filter((s) => can(client, "read", s) && open(s)) };
-  }
-
-  /**
-   * A ticket for the agent that just handed in its conversation, saved in `scope`: with it, a script in the
-   * agent's shell embeds what this connection wrote in the last day, and nothing else (see `writtenBy` for
-   * walls). Good for an hour; only its hash is kept. Null when nothing of it waits.
-   */
-  async vectorTicket(client: Client, scope: string): Promise<{ ticket: string; waiting: number } | null> {
-    this.userId(client);
-    if (!this.takesVectors) return null;
-    const now = Date.now();
-    this.sweepTickets(now);
-    this.sameAtomModel();
-    const since = now - TICKET_REACH_MS;
-    const waiting = this.countWithoutVector(this.writtenBy(client, since, scope));
-    if (!waiting) return null;
-    const ticket = newSecret(`${TICKET_PREFIX}${client.id}_`);
-    this.setMeta(`ticket:${await sha256Hex(ticket)}`, JSON.stringify({ client: client.id, since, scope, until: now + TICKET_MS }));
-    return { ticket, waiting };
-  }
-
-  private sweepTickets(now: number): void {
-    this.sql.exec("DELETE FROM meta WHERE key LIKE 'ticket:%' AND json_extract(value, '$.until') <= ?", now);
-  }
-
-  /**
-   * Takes vectors and hands out the next texts. A dreamer's key is for every text; an agent's ticket or key
-   * only for what it wrote itself. The vectors were checked against the instance's model (parseVectors).
-   * Null: the ticket is not good any more.
-   */
-  async handVectors(client: Client, req: VectorsRequest, ticket?: string): Promise<VectorsResponse | null> {
-    this.userId(client);
-    const none = { taken: 0, ignored: req.vectors.map((v) => v.id), texts: [], waiting: 0 };
-    if (!this.takesVectors) return none;
-    const now = Date.now();
-    let since = now - TICKET_REACH_MS;
-    let savedIn: string | undefined;
-    if (ticket !== undefined) {
-      this.sweepTickets(now);
-      const held = this.meta(`ticket:${await sha256Hex(ticket)}`);
-      const t = held ? (JSON.parse(held) as { client: string; since: number; scope?: string }) : null;
-      if (t?.client !== client.id) return null;
-      since = t.since;
-      savedIn = t.scope;
-    }
-    const by = client.grants.compute === true ? null : this.writtenBy(client, since, savedIn);
-    this.sameAtomModel();
-    const model = this.embeddingModel;
-    const binds = this.vectorBinds(by);
-    const sent = new Map(req.vectors.map((v) => [v.id, v.vector]));
-    const done = new Set<string>();
-    const notes: string[] = [];
-    const ids = [...sent.keys()].filter((id) => id.startsWith("i:")).map((id) => id.split(":")[1]!);
-    for (const i of ids.length ? this.sql.exec(`SELECT DISTINCT i.id, i.kind, i.content ${MemoryObject.UNEMBEDDED} AND i.id IN (SELECT value FROM json_each(?5))`, ...binds, JSON.stringify(ids)).toArray() : []) {
-      const id = `i:${i.id}:${fnv1a(String(i.content))}`;
-      const vector = sent.get(id);
-      if (!vector) continue;
-      this.sql.exec(
-        "INSERT INTO embeddings (item_id, model, vec) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET model = excluded.model, vec = excluded.vec",
-        i.id, model, encodeVector(vector),
-      );
-      done.add(id);
-      if (i.kind === "note") notes.push(String(i.id));
-    }
-    this.embedded(notes);
-    const labels = [...sent.keys()].filter((id) => id.startsWith("l:")).map((id) => id.slice(2));
-    for (const l of labels.length ? this.sql.exec(`SELECT DISTINCT t.label ${MemoryObject.UNEMBEDDED_LABELS} AND t.label IN (SELECT value FROM json_each(?5))`, ...binds, JSON.stringify(labels)).toArray() : []) {
-      this.saveLabel(String(l.label), sent.get(`l:${l.label}`)!);
-      done.add(`l:${l.label}`);
-      this.labelCache = null;
-    }
-    const atoms = [...new Set([...sent.keys()].filter((id) => id.startsWith("a:")).map((id) => id.split(":")[1]!))];
-    if (atoms.length) {
-      for (const a of this.atoms.unembedded(atoms.length, by, atoms)) {
-        const parts = this.atomTexts(a).map((t) => ({ id: t.id, vector: sent.get(t.id) }));
-        if (parts.some((p) => !p.vector)) continue;
-        this.atoms.saveVectors(a.id, model, parts[0]!.vector!, parts[1]?.vector ?? null);
-        for (const p of parts) done.add(p.id);
-      }
-      if (!this.atoms.unembedded(1).length) this.sql.exec("DELETE FROM jobs WHERE kind = 'embed'");
-    }
-    // The index write is the outbox's: it finds the stored vectors now.
-    if (done.size) await this.kick(100);
-    return { taken: done.size, ignored: [...sent.keys()].filter((id) => !done.has(id)), texts: this.textsWithoutVector(req.want, by), waiting: this.countWithoutVector(by) };
-  }
-
-  /**
-   * Once per OUTBOX_REQUEUE_MS: rows that were set aside get one more try each, and
-   * items without a vector of the current embedding model (their row was lost, or the model
-   * changed) are queued again. Archived items and the earlier wordings of rewritten notes
-   * stay out: recall never returns them.
-   */
-  private requeueOutbox(): void {
-    const now = Date.now();
-    if (now - Number(this.meta("outbox_requeue_at") ?? 0) < OUTBOX_REQUEUE_MS) return;
-    this.setMeta("outbox_requeue_at", String(now));
-    this.sql.exec("UPDATE outbox SET attempts = ? WHERE attempts >= ?", OUTBOX_MAX_ATTEMPTS - 1, OUTBOX_MAX_ATTEMPTS);
-    // MODELS=off: rows already queued wait for models; none are added meanwhile.
-    if (this.modelsOff) return;
-    this.sql.exec(
-      `INSERT INTO outbox (op, item_id, created_at)
-       SELECT 'upsert', i.id, 0 FROM items i
-       WHERE i.status != 'archived'
-         AND NOT EXISTS (SELECT 1 FROM links l WHERE l.dst = i.id AND l.kind = 'reworded_from')
-         AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.item_id = i.id AND e.model = ?)
-         AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.item_id = i.id AND o.op = 'upsert')
-       LIMIT ?`,
-      this.embeddingModel,
-      OUTBOX_REQUEUE_LIMIT,
-    );
-  }
-
-  private get embeddingModel(): string {
-    return this.env.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
-  }
-
-  private async embed(texts: string[], lane: "index" | "import" | "search" = "index"): Promise<number[][]> {
-    if (this.modelsOff) throw new ModelsOffError();
-    const out: number[][] = [];
-    for (let i = 0; i < texts.length; i += 50) {
-      const part = texts.slice(i, i + 50).map((t) => t.slice(0, EMBED_CHARS));
-      const emb = await this.callAi<{ data?: number[][] }>(lane, this.embeddingModel, { text: part }).catch((err) => {
-        throw err instanceof AiLimit && lane !== "search" ? new AiLimit(err.until, NO_ROOM_FOR_VECTORS) : err;
-      });
-      // One vector per text, or nothing: a short answer would file vectors under the wrong texts.
-      if (!Array.isArray(emb?.data) || emb.data.length !== part.length || emb.data.some((v) => !v?.length)) {
-        throw new Error(`embedding model returned ${Array.isArray(emb?.data) ? emb.data.length : "no"} usable vectors for ${part.length} texts`);
-      }
-      out.push(...emb.data);
-    }
-    return out;
-  }
-
-  /** Tokens the instance's own chat model was sent and wrote since this object woke (see `generate`). */
-  private spent = { in: 0, out: 0 };
-
-  private async generate(model: string, system: string, user: string, maxTokens: number, extra?: Record<string, unknown>, json = false): Promise<string> {
-    if (this.modelsOff) throw new ModelsOffError();
-    if (this.dreamers !== "off") {
-      // Dreamers (src/thoughts.ts): the answer comes from a thought, or the job waits for it.
-      const thought = await this.think(system, user, maxTokens, { json, thinking: extra?.reasoning_effort !== "none", temperature: 0 });
-      if (thought !== null) return thought;
-    }
-    // Work that can wait has a smaller share of the day.
-    const lane = this.run?.kind === "backfill" ? "backfill" : this.run?.kind === "type" && this.run.ref === TYPE_IMPORTS ? "import" : "chat";
-    const res = await this.callAi<unknown>(lane, model, {
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      max_tokens: maxTokens,
-      temperature: 0,
-      // Only the AI client of the Node server says so (src/node/ai.ts): JSON answers in JSON mode and without
-      // thinking, which would use up the answer's length. Workers AI is asked as before.
-      ...(json && (this.env.AI as { jsonMode?: unknown }).jsonMode === true ? { response_format: { type: "json_object" }, reasoning_effort: "none" } : {}),
-      ...extra,
-    });
-    const text = aiText(res);
-    // What the call cost, as the provider counts it; estimated from the text when it does not say.
-    const usage = (res as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
-    this.spent.in += Number(usage?.prompt_tokens) || Math.ceil((system.length + user.length) / 3);
-    this.spent.out += Number(usage?.completion_tokens) || Math.ceil(text.length / 3);
-    return text;
-  }
-
-  /** Asks a model for JSON, validates it and retries once with the error. */
-  private async generateJson<T>(
-    model: string,
-    system: string,
-    user: string,
-    validate: (raw: unknown) => T,
-    maxTokens = 3000,
-    extra?: Record<string, unknown>,
-    tries = 2,
-  ): Promise<T> {
-    let prompt = user;
-    let lastError = "";
-    for (let attempt = 0; attempt < tries; attempt++) {
-      const text = await this.generate(model, system, prompt, maxTokens, extra, true);
-      try {
-        return validate(parseJsonObject(text));
-      } catch (err) {
-        lastError = String(err);
-        prompt = `${user}\n\nYour previous answer could not be used (${lastError}). Answer again with only the JSON object.`;
-      }
-    }
-    throw new Error(`model output invalid ${tries === 1 ? "once" : "twice"}: ${lastError}`);
-  }
-
   // -------------------------------------------------------------- dreamers
 
-  /** The job that is running, and how its model calls are answered (src/thoughts.ts). */
-  private run: Run | null = null;
-  /** True while the alarm or an exchange runs jobs. Never both: they share `run`. */
-  private busy = false;
-  /** Counts forgets, so a running job can tell that memory was cut while it awaited something. */
-  private forgets = 0;
   /** Set while keepWithheld runs. */
   private keeping = false;
-
-  private get dreamers(): DreamersMode {
-    return dreamersMode(this.env);
-  }
-
-  /** The OpenAI-compatible server that does the generative work in place of Workers AI, when one is set. */
-  private get endpoint(): Endpoint | null {
-    return this.env.AI instanceof Endpoint ? this.env.AI : null;
-  }
-
-  /** INGESTION=dreamer: the instance makes no vectors of what comes in (src/env.ts), unless its endpoint does. */
-  private get ingestsByDreamer(): boolean {
-    return ingestionByDreamer(this.env) && !this.endpoint?.settings.embeddingModel;
-  }
-
-  /** INGESTION=dreamer: the instance reads nothing of what comes in. With an endpoint it does, when no dreamer did. */
-  private get readsByDreamer(): boolean {
-    return ingestionByDreamer(this.env) && !this.endpoint;
-  }
-
-  /** DREAMERS as it holds for one kind of job: INGESTION=dreamer makes it "only" for the work on what comes in. */
-  private dreamersFor(kind: string): DreamersMode {
-    return this.readsByDreamer && INGESTION_JOBS.includes(kind) ? "only" : this.dreamers;
-  }
-
-  /** SQL condition on parked jobs that the instance's own model takes over when the dreamer's patience is up. */
-  private get fallsBack(): string {
-    if (this.dreamers !== "on") return "0";
-    return this.readsByDreamer ? `kind NOT IN (${INGESTION_JOBS.map(quoteSql).join(", ")})` : "1";
-  }
-
-  /**
-   * What earlier, suspended runs of the running job already did: counts and scope names, never
-   * memory text. Kept with the job when it is parked (jobs.memo), so a job that waited for
-   * thoughts does each step once and reports the same totals as one that ran straight through.
-   */
-  private get memo(): Record<string, unknown> {
-    return this.run?.memo ?? {};
-  }
-
-  /**
-   * True when one of the person's dreamers can do a class: it passed the exam for it, or is
-   * sitting the exam right now. A dreamer whose exam is open counts only while it was seen
-   * within EXAM_PRESENT_MS: one that left in the middle must not make every job wait. A row
-   * without a model is no dreamer (see `lookIn`; instances wrote such rows before).
-   */
-  private dreamerFor(cls: WorkClass): boolean {
-    const lately = Date.now() - EXAM_PRESENT_MS;
-    return this.sql
-      .exec("SELECT model, version, exam, last_seen FROM dreamers WHERE model IS NOT NULL")
-      .toArray()
-      .some((d) => {
-        const exam = examOf(d);
-        return exam.state === "pending" ? Number(d.last_seen) >= lately : exam.classes[cls];
-      });
-  }
-
-  /** True when model calls of a class go to a dreamer for this person: always with DREAMERS=only, with INGESTION=dreamer for what comes in, with "on" when a dreamer of theirs can do the class. */
-  private dreamersTake(cls: WorkClass): boolean {
-    const mode = this.dreamers;
-    return mode === "only" || (this.readsByDreamer && INGESTION_CLASSES.includes(cls)) || (mode === "on" && this.dreamerFor(cls));
-  }
-
-  /**
-   * Whether the running extraction asks a dreamer for atoms too: one that can was here lately and has
-   * the room. Once the question is with a dreamer or answered, the job stays with it.
-   */
-  private dreamerTakesAtoms(system: string, user: string): boolean {
-    const pins = this.run?.memo.pins as Record<string, Pin> | undefined;
-    const t = pins?.extract && this.sql.exec("SELECT state, extra FROM thoughts WHERE id = ?", pins.extract.t).toArray()[0];
-    if (t) {
-      if ((JSON.parse(String(t.extra ?? "{}")) as Partial<ThoughtExtra>).atoms !== true) return false;
-      if (t.state !== "pending") return true;
-    }
-    const able = this.atomReaderAround(promptForDreamer(system).length + user.length);
-    // It left before it took the question: the next one is put anew, for facts alone.
-    if (t && !able) delete pins!.extract;
-    return able;
-  }
-
-  /** Whether a dreamer that passed the exam question about atoms and has room for this prompt was here lately. */
-  private atomReaderAround(chars: number): boolean {
-    return this.sql
-      .exec("SELECT model, version, exam, context FROM dreamers WHERE model IS NOT NULL AND last_seen >= ?", Date.now() - EXAM_PRESENT_MS)
-      .toArray()
-      .some((d) => examOf(d).atoms === true && fitsContext(chars, ATOM_EXTRACTION_TOKENS, d.context == null ? null : Number(d.context)));
-  }
-
-  /** The same for the job that is running. An exchange never calls the instance's own model. */
-  private viaDreamer(cls: WorkClass): boolean {
-    const run = this.run;
-    if (!run || run.own || this.dreamers === "off") return false;
-    return run.exchange || this.dreamersTake(cls);
-  }
-
-  /**
-   * A model call inside a job, answered through a thought. Returns the answer when it is in,
-   * null when the instance's own model is to be asked, and throws Waiting when the job has to
-   * wait. The thought is found by the key of the whole call, so an answer can only ever be
-   * read by the prompt that asked for it: when memory changed in between, the job builds
-   * another prompt, finds no answer under its key and asks again.
-   */
-  private async think(system: string, user: string, maxTokens: number, extra: ThoughtExtra): Promise<string | null> {
-    const run = this.run;
-    const cls = classOfPrompt(system);
-    if (!run || !cls) {
-      if (this.dreamers === "only") throw new Error("DREAMERS=only: a model call outside a job cannot wait for a dreamer");
-      return null;
-    }
-    // From here on the call is a dreamer's: it carries the prompt a dreamer is given. A null
-    // from this function sends the caller to the instance's own model with its own prompt.
-    system = promptForDreamer(system);
-    if (asksForAtoms(system)) extra = { ...extra, atoms: true };
-    ({ maxTokens, extra } = callForDreamer(system, maxTokens, extra));
-    const slot = run.slot++;
-    // A try after answers that could not be used asks at a higher temperature: at 0 the same
-    // model would give the same answer again.
-    const tries = Number(run.memo.tries ?? 0);
-    if (tries > 0) extra = { ...extra, temperature: RETRY_TEMPERATURES[Math.min(tries, RETRY_TEMPERATURES.length) - 1]! };
-    const key = await thoughtKey(cls, system, user, maxTokens, extra);
-    const now = Date.now();
-    const t = this.sql
-      .exec("SELECT id, state, slot, result, used_at, model FROM thoughts WHERE job_seq = ? AND key = ? AND state != 'void' ORDER BY created_at, id LIMIT 1", run.seq, key)
-      .toArray()[0];
-    if (t) run.touched.add(String(t.id));
-    if (t?.state === "done") {
-      if (t.model != null) run.by.add(String(t.model));
-      if (t.used_at == null) {
-        this.sql.exec("UPDATE thoughts SET used_at = ? WHERE id = ?", now, t.id);
-        run.moved = true;
-      }
-      return String(t.result ?? "");
-    }
-    if (!this.viaDreamer(cls)) return null;
-    const on = this.dreamersFor(run.kind) === "on";
-    if (t?.state === "failed") {
-      // The dreamer could not do it. With DREAMERS=on the instance's own model takes the job from
-      // here, though never inside an exchange: there the job is left for the alarm.
-      if (!on) throw new Error(`thought ${t.id} could not be done by the dreamer`);
-      if (run.exchange) throw new Waiting(null, slot);
-      run.own = true;
-      return null;
-    }
-    if (t) {
-      if (Number(t.slot) !== slot) this.sql.exec("UPDATE thoughts SET slot = ? WHERE id = ?", slot, t.id);
-      throw new Waiting(String(t.id), slot);
-    }
-    // No dreamer of this person can do the class: the alarm lets the instance's own model do it.
-    if (on && run.exchange && !this.dreamerFor(cls)) throw new Waiting(null, slot);
-    // Memory was cut while this run awaited something: the prompt may quote what was just forgotten.
-    if (run.forgets !== this.forgets) throw new Waiting(null, slot);
-    // A reflection is queued at night, and a dreamer may come hours later. Its questions are put
-    // when the dreamer is there (the exchange runs it after the day's conversations were read),
-    // so they are about memory as it is then. Until then it waits without a thought.
-    if (!run.exchange && run.kind === "reflect") throw new Waiting(null, slot, true);
-    const id = `th_${newId()}`;
-    this.sql.exec(
-      `INSERT INTO thoughts (id, key, class, job_seq, slot, system, user, max_tokens, extra, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      id, key, cls, run.seq, slot, system, user, maxTokens, JSON.stringify(extra), now,
-    );
-    run.touched.add(id);
-    throw new Waiting(id, slot);
-  }
-
-  /**
-   * A model call of the running job whose prompt was fixed when it was first asked (see `asked`),
-   * as long as its thought is still there: the prompt as it was sent, and the notes it showed.
-   * Null when the call was never asked or its thought is gone (forget, the end of patience),
-   * and then the job builds the prompt from memory as it is now.
-   */
-  private pinned(name: string): { user: string; refs: PinRef[]; x?: string } | null {
-    const run = this.run;
-    if (!run || this.dreamers === "off") return null;
-    const pins = run.memo.pins as Record<string, Pin> | undefined;
-    const p = pins?.[name];
-    if (!p) return null;
-    const t = this.sql.exec("SELECT user FROM thoughts WHERE id = ? AND job_seq = ? AND state != 'void'", p.t, run.seq).toArray()[0];
-    if (!t) {
-      delete pins![name];
-      return null;
-    }
-    return { user: String(t.user), refs: p.refs, ...(p.x === undefined ? {} : { x: p.x }) };
-  }
-
-  /**
-   * Makes a model call of the running job and, when it has to wait for a thought, pins it
-   * under `name`: the thought, and the notes its prompt shows (`refs`, see pinRefs). A later
-   * run of the job then asks with the prompt of that thought instead of building one from
-   * memory, so the answer is found whatever other jobs wrote in between. What the answer says
-   * about a note is used only while that note is unmoved (see `unmoved`). The memo keeps ids
-   * and checksums, never text: the text stays in the thought, which forget deletes.
-   */
-  private async asked<T>(name: string, refs: PinRef[], call: () => Promise<T>, x?: string): Promise<T> {
-    try {
-      return await call();
-    } catch (err) {
-      const run = this.run;
-      if (err instanceof Waiting && err.thought !== null && run) {
-        const pins = (run.memo.pins ??= {}) as Record<string, Pin>;
-        // The first wait is for the prompt itself; a later one may be for its "answer again" follow-up.
-        pins[name] ??= { t: err.thought, refs, ...(x === undefined ? {} : { x }) };
-      }
-      throw err;
-    }
-  }
-
-  /**
-   * The model to name for what the running job writes: the dreamer's, when its answers came
-   * through thoughts, and the instance's setting otherwise. So a note, a record and the activity
-   * log say who did the thinking.
-   */
-  private author(setting: string): string {
-    const by = this.run?.by;
-    return by && by.size ? [...by].join(" + ") : setting;
-  }
-
-  /** Forgets a pinned call: what it showed has moved, so the job asks again from memory as it is now. */
-  private unpin(name: string): void {
-    const pins = this.run?.memo.pins as Record<string, Pin> | undefined;
-    if (pins) delete pins[name];
-  }
-
-  /** Checksums of current notes by id: what a prompt shows of a note (scope, start of validity, text). */
-  private sums(ids: string[]): Map<string, string> {
-    const out = new Map<string, string>();
-    const rows = this.sql
-      .exec(`SELECT id, scope, content, valid_from FROM items WHERE kind = 'note' AND status IN ${RECALLABLE} AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids))
-      .toArray();
-    for (const r of rows) out.set(String(r.id), noteSum(String(r.scope), r.valid_from == null ? null : Number(r.valid_from), String(r.content)));
-    return out;
-  }
-
-  /** Notes as a pin keeps them: the id and a checksum of what was shown. */
-  private pinRefs(ids: string[]): PinRef[] {
-    const sums = this.sums(ids);
-    return ids.map((id) => [id, sums.get(id) ?? ""]);
-  }
-
-  /** The pinned notes that are still what the prompt showed: there, current, same scope, same text. */
-  private unmoved(refs: PinRef[]): Set<string> {
-    const sums = this.sums(refs.map(([id]) => id));
-    return new Set(refs.filter(([id, sum]) => sum !== "" && sums.get(id) === sum).map(([id]) => id));
-  }
-
-  /**
-   * A job that was running when the object was stopped, for example over the 30 seconds of CPU an
-   * alarm gets, never reached its error handler. The stop counts as a failed try, so the job backs
-   * off and gives up like any other instead of coming first again for ever and blocking the rest.
-   */
-  private countCutOff(): void {
-    const seq = this.meta(RUNNING_JOB);
-    if (seq === null) return;
-    this.sql.exec("DELETE FROM meta WHERE key = ?", RUNNING_JOB);
-    const job = this.sql.exec("SELECT kind, attempts FROM jobs WHERE seq = ?", Number(seq)).toArray()[0];
-    if (!job) return;
-    const attempts = Number(job.attempts) + 1;
-    this.sql.exec("UPDATE jobs SET attempts = ?, not_before = ?, last_error = 'stopped before it was done' WHERE seq = ?", attempts, Date.now() + jobBackoff(attempts), Number(seq));
-    console.error(`job ${job.kind} was stopped before it was done`, attempts);
-  }
-
-  /**
-   * Runs one job. Shared by the alarm and by an exchange with a dreamer. A job whose model
-   * call waits for a thought is parked: no try is used and no backoff starts, and it runs
-   * again from the top when the answer is in. `own` lets the instance's own model answer
-   * (DREAMERS=on, after the dreamer's patience).
-   */
-  private async runJob(job: Row, how: { own?: boolean; exchange?: boolean; want?: number } = {}): Promise<"done" | "waiting" | "again" | "failed"> {
-    const seq = Number(job.seq);
-    const kind = String(job.kind);
-    const ref = String(job.ref);
-    let memo: Record<string, unknown> = {};
-    try {
-      if (job.memo) memo = JSON.parse(String(job.memo)) as Record<string, unknown>;
-    } catch {
-      // a broken memo starts the job over
-    }
-    const run: Run = {
-      seq, kind, ref, at: job.pinned_at == null ? Date.now() : Number(job.pinned_at), resumed: job.pinned_at != null, slot: 0, touched: new Set(),
-      own: this.dreamersFor(kind) !== "only" && (how.own === true || memo.own === true), exchange: how.exchange === true, want: how.want ?? 0, memo, forgets: this.forgets, moved: false, by: new Set(),
-    };
-    // The dreamer's answers could not be used and the instance's own model is to try (DREAMERS=on):
-    // that is the alarm's to do, never an exchange's.
-    if (run.own && run.exchange) return "again";
-    this.run = run;
-    // Written to disk before the work: should the object be stopped in the middle of it, the next start counts the try (countCutOff).
-    this.setMeta(RUNNING_JOB, String(seq));
-    try {
-      await this.ctx.storage.sync();
-      if (kind === "extract" && memo.unpaid && !this.viaDreamer("extract")) {
-        // No budget unit was taken for this episode, because a dreamer was to do it. The instance's
-        // own model does it after all, so the daily cap counts now. Spent: it waits for tomorrow.
-        if (!this.takeExtractionBudget()) {
-          this.sql.exec("UPDATE jobs SET not_before = ?, last_error = ? WHERE seq = ?", nextMidnight(Date.now()), CAPPED, seq);
-          return "waiting";
-        }
-        delete memo.unpaid;
-        this.sql.exec("UPDATE jobs SET memo = ? WHERE seq = ?", JSON.stringify(memo), seq);
-      }
-      // Patience is over: what the job still waited for is void, and a late answer to it is ignored.
-      if (run.own) this.sql.exec("UPDATE thoughts SET state = 'void', done_at = ? WHERE job_seq = ? AND state IN ('pending', 'leased')", Date.now(), seq);
-      if (kind === "extract") await this.extract(ref);
-      else if (kind === "reflect") await this.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
-      else if (kind === "dream") await this.dream(ref);
-      else if (kind === "relate") await this.relateByDreamer(ref);
-      else if (kind === "backfill") await this.fillAtoms(ref === "own");
-      else if (kind === "type") await this.fileRecords(ref);
-      else if (kind === "embed") await this.embedAtoms();
-      else if (kind === "purge") await this.env.EPISODES.delete(ref);
-      this.sql.exec("DELETE FROM jobs WHERE seq = ?", job.seq);
-      if (this.dreamers !== "off") this.sql.exec("DELETE FROM thoughts WHERE job_seq = ?", seq);
-      return "done";
-    } catch (caught) {
-      let err = caught;
-      if (err instanceof AiLimit) {
-        this.putOff(seq, err.until, err.message, run);
-        return "waiting";
-      }
-      if (err instanceof Waiting) {
-        const parked = this.park(run, err);
-        if (typeof parked === "string") return parked;
-        err = parked;
-      }
-      const attempts = Number(job.attempts) + 1;
-      this.sql.exec(
-        "UPDATE jobs SET attempts = ?, not_before = ?, last_error = ? WHERE seq = ?",
-        attempts,
-        Date.now() + jobBackoff(attempts),
-        String(err).slice(0, 500),
-        job.seq,
-      );
-      if (this.dreamers !== "off") {
-        this.sql.exec("UPDATE jobs SET waiting = 0, voided = 0 WHERE seq = ?", seq);
-        if (UNUSABLE_ANSWER.test(String(err))) this.unusable(run);
-      }
-      console.error(`job ${job.kind} ${job.ref} failed`, String(err));
-      return "failed";
-    } finally {
-      this.sql.exec("DELETE FROM meta WHERE key = ?", RUNNING_JOB);
-      this.run = null;
-    }
-  }
-
-  /**
-   * A try failed because the dreamer's answers could not be used. Its thoughts are dropped, so
-   * the next try asks again instead of reading the same answers. With DREAMERS=on the next try
-   * is the instance's own model. With "only" the next tries ask at a higher temperature, and
-   * after DREAMER_TRIES of them the job waits (`stuck` in its memo and in the compute block of
-   * stats) until a dreamer with another model or version comes: asking the same one again
-   * would only burn its time.
-   */
-  private unusable({ seq, kind, memo }: Run): void {
-    const by = this.sql
-      .exec("SELECT DISTINCT t.model AS model, d.version AS version FROM thoughts t LEFT JOIN dreamers d ON d.id = t.dreamer WHERE t.job_seq = ? AND t.dreamer IS NOT NULL", seq)
-      .toArray()
-      .map((r) => dreamerMark(r.model, r.version));
-    this.sql.exec("DELETE FROM thoughts WHERE job_seq = ?", seq);
-    delete memo.pins;
-    memo.tries = Number(memo.tries ?? 0) + 1;
-    memo.tried = [...new Set([...((memo.tried as string[] | undefined) ?? []), ...by])];
-    if (this.dreamersFor(kind) === "on") memo.own = true;
-    else if (Number(memo.tries) >= DREAMER_TRIES) memo.stuck = memo.tried;
-    this.sql.exec("UPDATE jobs SET memo = ?, waiting = ? WHERE seq = ?", JSON.stringify(memo), memo.stuck ? 1 : 0, seq);
-  }
-
-  /** Jobs that wait for another model (see `unusable`) run again when a dreamer comes that has not tried them. */
-  private unstick(me: DreamerInfo, now: number): void {
-    const mark = dreamerMark(me.model, me.version);
-    for (const j of this.sql.exec("SELECT seq, memo FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL").toArray()) {
-      const memo = JSON.parse(String(j.memo)) as Record<string, unknown>;
-      if ((memo.stuck as string[]).includes(mark)) continue;
-      delete memo.stuck;
-      memo.tries = 0;
-      this.sql.exec("UPDATE jobs SET waiting = 0, not_before = ?, memo = ? WHERE seq = ?", now, JSON.stringify(memo), j.seq);
-    }
-  }
-
-  /**
-   * Parks a job that waits for a thought, with its memo and its logical time. Thoughts the run
-   * did not ask for again belong to a prompt the job no longer builds: an open one is void (a
-   * late answer to it is ignored), an answered one is dropped unread. A job whose prompt changes
-   * again and again while it waits would never finish, so after more than MAX_VOIDED such
-   * thoughts in a row, without one new answer read, it fails the normal way. Returns that
-   * failure, or what became of the job.
-   */
-  private park(run: Run, signal: Waiting): "waiting" | "again" | "done" | Error {
-    const now = Date.now();
-    const job = this.sql.exec("SELECT voided, not_before FROM jobs WHERE seq = ?", run.seq).toArray()[0];
-    if (!job) {
-      // Deleted while it ran (its episode was forgotten): nothing of it stays.
-      this.sql.exec("DELETE FROM thoughts WHERE job_seq = ?", run.seq);
-      return "done";
-    }
-    const keep = (waiting: 0 | 1, notBefore: number, voided: number) =>
-      this.sql.exec(
-        "UPDATE jobs SET waiting = ?, not_before = ?, voided = ?, memo = ?, pinned_at = COALESCE(pinned_at, ?) WHERE seq = ?",
-        waiting, notBefore, voided, JSON.stringify(run.memo), run.at, run.seq,
-      );
-    let voided = run.moved ? 0 : Number(job.voided);
-    const since = Number(run.memo.released ?? run.at);
-    const on = this.dreamersFor(run.kind) === "on";
-    // Only to run again (memory was cut under it, or the instance's own model has to do it): due now.
-    if (signal.thought === null) {
-      if (signal.visit) {
-        // Waits for a dreamer to come; with DREAMERS=on no longer than its patience.
-        keep(1, on ? (run.kind === "extract" ? since : now) + patienceMs(this.env) : Number(job.not_before), voided);
-        return "waiting";
-      }
-      keep(0, now, voided);
-      return "again";
-    }
-    let slot = signal.slot;
-    for (const t of this.sql.exec("SELECT id, state, slot, used_at FROM thoughts WHERE job_seq = ? AND state != 'void'", run.seq).toArray()) {
-      if (run.touched.has(String(t.id))) continue;
-      if (t.state === "leased") this.sql.exec("UPDATE thoughts SET state = 'void', done_at = ? WHERE id = ?", now, t.id);
-      else this.sql.exec("DELETE FROM thoughts WHERE id = ?", t.id);
-      // Thinking that went to waste: still open, or answered and never read.
-      if (t.state === "pending" || t.state === "leased" || (t.state === "done" && t.used_at == null)) {
-        voided++;
-        slot = Number(t.slot);
-      }
-    }
-    if (voided > MAX_VOIDED) return new Error(`the prompt of model call ${slot} changed ${voided} times in a row while its answer was awaited`);
-    // With DREAMERS=on the wait ends when the oldest open thought has used up the dreamer's patience.
-    const oldest = this.sql.exec("SELECT MIN(created_at) AS t FROM thoughts WHERE job_seq = ? AND state IN ('pending', 'leased')", run.seq).toArray()[0]?.t;
-    // A conversation's patience counts from its arrival, or from when it was released to a dreamer: its thought is only made when a dreamer visits.
-    keep(1, on ? (run.kind === "extract" ? since : Number(oldest ?? now)) + patienceMs(this.env) : Number(job.not_before), voided);
-    return "waiting";
-  }
-
-  /** When the next job is due. A job that waits for a dreamer is no reason to wake, except for the end of patience (DREAMERS=on). */
-  private nextJobAt(): SqlStorageValue | undefined {
-    return this.sql.exec(`SELECT MIN(not_before) AS t FROM jobs WHERE attempts < ? AND (waiting = 0 OR ${this.fallsBack}) AND ${this.jobDoable}`, MAX_JOB_ATTEMPTS).toArray()[0]?.t;
-  }
-
-  /**
-   * Housekeeping for thoughts, cheap enough for every alarm and exchange: leases that ran out
-   * go back to pending, thoughts without a job and old failed or void ones are deleted, and
-   * dreamers that stayed away for a month are forgotten. With dreamers off, whatever a former
-   * mode left behind is released.
-   */
-  private tidyThoughts(mode: DreamersMode): void {
-    const now = Date.now();
-    if (mode === "off") {
-      this.sql.exec("UPDATE jobs SET waiting = 0, not_before = MIN(not_before, ?) WHERE waiting = 1", now);
-      this.sql.exec("DELETE FROM thoughts");
-      return;
-    }
-    // Jobs from before INGESTION or DREAMERS were set: what was left to the instance's own model is a dreamer's again.
-    if (mode === "only" || this.readsByDreamer) {
-      this.sql.exec("UPDATE jobs SET memo = json_remove(memo, '$.own') WHERE kind != 'backfill' AND (?1 OR kind IN (SELECT value FROM json_each(?2))) AND json_extract(memo, '$.own') IS NOT NULL", mode === "only" ? 1 : 0, JSON.stringify(INGESTION_JOBS));
-    }
-    // A conversation that was read waited for vectors before notes could be stored without them.
-    this.sql.exec("UPDATE jobs SET waiting = 0, not_before = MIN(not_before, ?), memo = json_remove(memo, '$.vectors') WHERE waiting = 1 AND json_extract(memo, '$.vectors') IS NOT NULL", now);
-    // A lease that was kept alive until its hand-out's time was up (see the renewal in `exchange`)
-    // is counted for the dreamer that held it, so the person can see one that holds work and does
-    // not answer. It counts for nothing else: no try of the job, and the dreamer is handed work as before.
-    const over = `t.state = 'leased' AND t.leased_until < ?1 AND t.leased_until >= COALESCE(t.leased_at, t.created_at) + ${MAX_HOLD_SECONDS * 1000}`;
-    this.sql.exec(
-      `UPDATE dreamers SET timed_out = timed_out + (SELECT COUNT(*) FROM thoughts t WHERE t.dreamer = dreamers.id AND ${over})
-       WHERE EXISTS (SELECT 1 FROM thoughts t WHERE t.dreamer = dreamers.id AND ${over})`,
-      now,
-    );
-    this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND leased_until < ?", now);
-    // Also the thoughts of a job that used up its tries: it never runs again, so nobody would
-    // read their answers. Without this they could still be handed out and answered for nothing
-    // (a dream pass has up to DREAM_FLYING of them). An answer that comes now is in `ignored`.
-    this.sql.exec("DELETE FROM thoughts WHERE job_seq IS NOT NULL AND job_seq NOT IN (SELECT seq FROM jobs WHERE attempts < ?)", MAX_JOB_ATTEMPTS);
-    // Not exam rows: an exam can pause for longer than a day (a laptop closed overnight), and its
-    // rows go when it is graded or when the dreamer is forgotten.
-    // An exam that was opened for a dreamer without a model, before such a dreamer stopped getting one.
-    this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer IN (SELECT id FROM dreamers WHERE model IS NULL)");
-    this.sql.exec("DELETE FROM thoughts WHERE state IN ('failed', 'void') AND class != 'exam' AND COALESCE(done_at, created_at) < ?", now - DAY_MS);
-    this.sql.exec("DELETE FROM thoughts WHERE state = 'done' AND class != 'exam' AND job_seq IS NULL AND done_at < ?", now - DAY_MS);
-    for (const d of this.sql.exec("DELETE FROM dreamers WHERE last_seen < ? RETURNING id", now - DREAMER_TTL_MS).toArray()) {
-      this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", d.id);
-    }
-  }
-
-  /**
-   * Called by forget, inside its transaction. Prompts and answers can quote what was just
-   * forgotten, so every thought goes, used or not, and the jobs that waited for one run again
-   * and ask with what memory holds now. A late answer to a deleted thought is ignored.
-   */
-  private dropThoughts(): void {
-    this.forgets++;
-    this.sql.exec("DELETE FROM thoughts WHERE class != 'exam'");
-    // An error from before parseJsonObject left them out can quote the first words of an answer.
-    this.sql.exec("UPDATE jobs SET last_error = 'Error: model output invalid' WHERE last_error LIKE '%model output invalid%'");
-    // Jobs that waited for an answer ask again. A stuck job (see `unusable`) stays where it is:
-    // it has no thought, and only another model or version lets it out.
-    this.sql.exec("UPDATE jobs SET waiting = 0, not_before = ? WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NULL", Date.now());
-  }
-
-  /**
-   * An extraction prompt that was handed out and came back unanswered (the lease ran out, the
-   * dreamer left or gave it back) is stale by the next hand-out. It is dropped, and its job
-   * waits without a thought again, so the next visit builds the prompt from memory as it is
-   * then. Called by an exchange after it took the results, so a late answer is still read.
-   * Nothing was answered, so nothing is wasted and no try is counted.
-   *
-   * A dreamer that asks for nothing (`want` 0) takes nothing away: it only hands in results or
-   * renews, and drops nothing but what it held itself and no longer names under `working`. So a
-   * prompt whose lease is over (the hand-out's time was up) stays while its slow holder is still
-   * at it and nobody has asked for the work, whoever else calls in between: its answer is taken
-   * when it comes. The first dreamer that asks for work (`want` above 0), the holder included,
-   * gets the prompt built again.
-   */
-  private unask(me: DreamerInfo, req: ExchangeRequest): void {
-    const back = this.sql
-      .exec(
-        `SELECT j.seq, j.memo FROM jobs j WHERE j.kind = 'extract' AND j.waiting = 1
-           AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state = 'pending' AND t.dreamer IS NOT NULL
-                         AND NOT (?3 = 0 AND (t.dreamer != ?1 OR t.id IN (SELECT value FROM json_each(?2)))))
-           AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state IN ('leased', 'done', 'failed'))`,
-        me.id, JSON.stringify(req.working), req.want,
-      )
-      .toArray();
-    // A question about atoms that was put for a dreamer that has left since: nobody else is given it,
-    // and it would hold the later conversations of its scope too.
-    if (req.want > 0) {
-      const open = this.sql
-        .exec(
-          `SELECT j.seq, j.memo, length(t.system) + length(t.user) AS chars FROM jobs j JOIN thoughts t ON t.job_seq = j.seq
-           WHERE j.kind = 'extract' AND j.waiting = 1 AND t.state = 'pending' AND t.dreamer IS NULL AND json_extract(t.extra, '$.atoms') = 1`,
-        )
-        .toArray();
-      back.push(...open.filter((j) => !this.atomReaderAround(Number(j.chars))));
-    }
-    for (const j of back) {
-      let memo: Record<string, unknown> = {};
-      try {
-        memo = JSON.parse(String(j.memo ?? "{}")) as Record<string, unknown>;
-      } catch {
-        // a broken memo starts the job over
-      }
-      delete memo.pins;
-      this.sql.exec("DELETE FROM thoughts WHERE job_seq = ? AND state = 'pending'", j.seq);
-      this.sql.exec("UPDATE jobs SET memo = ? WHERE seq = ?", JSON.stringify(memo), j.seq);
-    }
-  }
-
-  /**
-   * Conversations that wait to be read by a dreamer and have no thought yet (see `extract`).
-   * They are open work of the class "extract" wherever open work is counted.
-   */
-  private unasked(): number {
-    return Number(
-      this.sql
-        .exec(
-          `SELECT COUNT(*) AS n FROM jobs j WHERE j.kind = 'extract' AND j.attempts < ? AND (j.waiting = 1 OR ?)
-             AND json_extract(j.memo, '$.stuck') IS NULL AND json_extract(j.memo, '$.own') IS NULL
-             AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j.seq AND t.state != 'void')`,
-          MAX_JOB_ATTEMPTS, this.dreamersFor("extract") === "only" ? 1 : 0,
-        )
-        .toArray()[0]?.n ?? 0,
-    );
-  }
-
-  /**
-   * The next job an exchange may run: one job (`seq`), or the first that is due. By kind, then
-   * by age: what was said is read first, then filed, and only then does a reflection build its
-   * prompts, so the digests of this visit know today's conversations although the reflection
-   * was queued in the night before them. Dreaming comes last.
-   *
-   * A conversation or a reflection that waits for a visit without a thought is due here. A
-   * conversation whose prompt is not built yet is left out in two cases: the dreamer did not
-   * pass the exam for extraction, or an earlier conversation of the same scope is being read
-   * right now. The second keeps the result independent of how many slots a dreamer has: each
-   * conversation of a scope is read with what the one before it brought.
-   *
-   * "Being read right now" is narrow on purpose, so that a conversation nobody can take never
-   * stops its scope. The earlier one holds the later one only while
-   * - a thought of it is leased and the lease still runs (at most LEASE_SECONDS after the last
-   *   renewal, and at most MAX_HOLD_SECONDS after it was handed out, however often it is renewed), or
-   * - a thought of it is ready and fits the asking dreamer's context window: it is what this
-   *   dreamer is handed next, and only waits for a free slot, or
-   * - its answers are in and it is due to run.
-   * It does not hold when its prompt fits no window of the asking dreamer (it steps aside for
-   * that dreamer), when it is stuck or between two tries (it has no thought then), when its
-   * tries are used up, or when the instance's own model is to read it (a thought of it came
-   * back as one no dreamer can do, DREAMERS=on). Read later, its facts
-   * are put where they belong by event time (see `extract`).
-   */
-  private dueJob(seq: number | null, exam: ExamResult, left: Set<number>, me: DreamerInfo): Row | undefined {
-    return this.sql
-      .exec(
-        `SELECT seq, kind, ref, attempts, waiting, pinned_at, memo FROM jobs WHERE attempts < ?1 AND (?3 IS NULL OR seq = ?3) AND ${this.jobDoable}
-           AND ((waiting = 0 AND not_before <= ?2)
-             OR (waiting = 1 AND ?3 IS NULL AND kind IN ('reflect', 'extract') AND json_extract(memo, '$.stuck') IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state IN ('pending', 'leased'))))
-           AND NOT (kind = 'extract' AND json_extract(memo, '$.own') IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = jobs.seq AND t.state != 'void')
-                    AND (?4 = 0 OR EXISTS (
-                      SELECT 1 FROM jobs j2 JOIN episodes e2 ON e2.id = j2.ref JOIN episodes e1 ON e1.id = jobs.ref
-                      WHERE j2.kind = 'extract' AND j2.seq < jobs.seq AND e2.scope = e1.scope AND j2.attempts < ?1
-                        AND json_extract(j2.memo, '$.own') IS NULL AND json_extract(j2.memo, '$.stuck') IS NULL
-                        AND (EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j2.seq
-                                       AND ((t.state = 'leased' AND t.leased_until >= ?2)
-                                         OR (t.state = 'pending' AND (?5 IS NULL OR (length(t.system) + length(t.user) + 2) / 3 + t.max_tokens <= ?5))))
-                          OR (j2.waiting = 0 AND j2.not_before <= ?2
-                              AND EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j2.seq AND t.state = 'done')
-                              AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.job_seq = j2.seq AND t.state = 'failed'))))))
-         ORDER BY CASE kind WHEN 'purge' THEN 0 WHEN 'extract' THEN 1 WHEN 'type' THEN 2 WHEN 'reflect' THEN 3 ELSE 4 END, seq LIMIT 20`,
-        MAX_JOB_ATTEMPTS, Date.now(), seq, exam.classes.extract ? 1 : 0, me.context,
-      )
-      .toArray()
-      .find((j) => !left.has(Number(j.seq)));
-  }
-
-  /**
-   * Jobs that wait for a dreamer. With DREAMERS=only that is every job that needs a model,
-   * parked already or not: a conversation that came in a second ago waits for one just the same.
-   * With INGESTION=dreamer the same holds for the work on what comes in.
-   */
-  private jobsWaiting(): number {
-    return Number(
-      this.sql
-        .exec(
-          `SELECT COUNT(*) AS n FROM jobs WHERE attempts < ?1 AND (waiting = 1 OR (?2 AND kind NOT IN ('purge', 'embed') AND NOT (kind = 'reflect' AND ref = 'tidy'))
-             OR (?3 AND kind IN (SELECT value FROM json_each(?4))))`,
-          MAX_JOB_ATTEMPTS, this.dreamers === "only" ? 1 : 0, this.readsByDreamer ? 1 : 0, JSON.stringify(INGESTION_JOBS),
-        )
-        .toArray()[0]?.n ?? 0,
-    );
-  }
-
-  /** The `compute` block of stats: what waits for a dreamer, and the person's dreamers. */
-  private computeStats() {
-    const one = (q: string) => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
-    const dreamers = this.sql
-      .exec(
-        `SELECT d.name, d.model, d.version, d.exam, d.last_seen, d.thoughts_done, d.context, d.timed_out,
-                (SELECT COUNT(*) FROM thoughts t WHERE t.dreamer = d.id AND t.state = 'leased') AS holding,
-                (SELECT MIN(COALESCE(t.leased_at, t.created_at)) FROM thoughts t WHERE t.dreamer = d.id AND t.state = 'leased') AS holding_since
-         FROM dreamers d WHERE d.model IS NOT NULL ORDER BY d.last_seen DESC, d.id`,
-      )
-      .toArray();
-    // With DREAMERS=only, a kind of work that no dreamer of the person passed the exam for waits
-    // for good. The person has to see that, and why: the reason is the exam's note for the class.
-    const unserved: { class: string; open: number; why: string; needs_context?: number; largest_context?: number }[] = [];
-    const only = this.dreamers === "only" ? WORK_CLASSES : this.readsByDreamer ? INGESTION_CLASSES : [];
-    if (only.length) {
-      const lately = Date.now() - EXAM_PRESENT_MS;
-      const open = this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam' GROUP BY class").toArray();
-      for (const cls of only) {
-        const n = Number(open.find((r) => r.class === cls)?.n ?? 0) + (cls === "extract" ? this.unasked() : 0);
-        const exams = dreamers.map((d) => ({ name: String(d.name), seen: Number(d.last_seen), exam: examOf(d), context: d.context == null ? null : Number(d.context) }));
-        const able = exams.filter((d) => (d.exam.state === "pending" ? d.seen >= lately : d.exam.classes[cls]));
-        if (n && able.length) {
-          // Dreamers can do this kind of work, but a thought of it is too large for the context
-          // window of every one of them. It waits for a larger window, and steps aside meanwhile
-          // (see `dueJob`). The person is told what it needs and what the dreamers offer.
-          if (able.some((d) => d.context === null)) continue;
-          const largest = Math.max(...able.map((d) => d.context!));
-          const large = this.sql
-            .exec("SELECT (length(system) + length(user) + 2) / 3 + max_tokens AS need FROM thoughts WHERE state = 'pending' AND class = ?", cls)
-            .toArray()
-            .map((t) => Number(t.need))
-            .filter((need) => need > largest);
-          if (!large.length) continue;
-          const needs = Math.max(...large);
-          const offer = able.map((d) => `${d.name}: ${d.context}`).join(", ");
-          unserved.push({
-            class: cls, open: large.length, needs_context: needs, largest_context: largest,
-            why: `needs a context window of ${needs} tokens; your dreamers offer ${offer}; give a dreamer a larger context window`,
-          });
-          continue;
-        }
-        if (!n) continue;
-        const why = exams.map((d) => {
-          if (d.exam.state === "pending") return `${d.name}: has not finished its exam`;
-          const reason = (d.exam.note ?? "").split("; ").find((part) => part.startsWith(`${cls}: `));
-          return `${d.name}: ${reason ? reason.slice(cls.length + 2) : "did not pass the exam for it"}`;
-        });
-        unserved.push({ class: cls, open: n, why: why.length ? why.join("; ") : "no dreamer has connected yet" });
-      }
-    }
-    return {
-      mode: this.dreamers,
-      // INGESTION=dreamer: texts that are found by their words only until a dreamer made their vectors.
-      ...(this.ingestsByDreamer ? { texts_waiting: one(`SELECT COUNT(*) AS n FROM outbox WHERE op = 'upsert' AND NOT ${this.outboxDoable}`) } : {}),
-      jobs_waiting: this.jobsWaiting(),
-      // Jobs whose answers could not be used after DREAMER_TRIES tries: they wait for another model or dreamer version.
-      stuck: one("SELECT COUNT(*) AS n FROM jobs WHERE waiting = 1 AND json_extract(memo, '$.stuck') IS NOT NULL AND attempts < " + MAX_JOB_ATTEMPTS),
-      // Thoughts that are out or ready, and conversations whose thought is made when a dreamer visits.
-      open: one("SELECT COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam'") + this.unasked(),
-      unserved,
-      dreamers: dreamers
-        .map((d) => ({
-          name: String(d.name), model: d.model == null ? null : String(d.model), version: d.version == null ? null : String(d.version),
-          last_seen: iso(d.last_seen), exam: examOf(d).state, thoughts_done: Number(d.thoughts_done),
-          // What it holds right now and since when, and how many hand-outs it kept alive to the end without answering.
-          holding: Number(d.holding), holding_since: d.holding_since == null ? null : iso(d.holding_since), timed_out: Number(d.timed_out),
-        })),
-    };
-  }
-
-  /**
-   * One exchange with a dreamer (src/compute.ts): takes its finished thoughts, runs the jobs
-   * that waited for them and whatever else is due, and hands out the next thoughts. Drives the
-   * same pipeline as the alarm, in the same order, and never calls the instance's own chat model.
-   */
-  async exchange(client: Client, req: ExchangeRequest): Promise<ExchangeResponse> {
-    this.userId(client);
-    const mode = this.dreamers;
-    if (mode === "off" || client.grants.compute !== true) throw new Error("this client may not think for this memory");
-    const now = Date.now();
-    this.tidyThoughts(mode);
-    const me = req.dreamer;
-    // A dreamer's id belongs to the key that first used it: another key of the same person cannot
-    // renew or give back its leases, or take over its exam.
-    const owner = this.sql.exec("SELECT client_id FROM dreamers WHERE id = ?", me.id).toArray()[0];
-    if (owner && owner.client_id !== client.id) throw new Error(OTHER_KEY);
-    if (me.model === null) return this.lookIn(req);
-    this.sql.exec(
-      `INSERT INTO dreamers (id, client_id, name, version, model, context, capacity, tps, first_seen, last_seen)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-       ON CONFLICT (id) DO UPDATE SET client_id = excluded.client_id, name = excluded.name, version = excluded.version, model = excluded.model,
-         context = excluded.context, capacity = excluded.capacity, tps = COALESCE(excluded.tps, tps), last_seen = excluded.last_seen`,
-      me.id, client.id, me.name, me.version, me.model, me.context, me.capacity, me.tokensPerSecond, now,
-    );
-    this.unstick(me, now);
-    const logged = Number(this.sql.exec("SELECT COALESCE(MAX(seq), 0) AS n FROM audit").toArray()[0]?.n ?? 0);
-
-    // 1. What the dreamer hands in. A thought is taken from the dreamer that holds it, or while
-    // nobody else has taken it since: its answer belongs to its prompt, whoever was slow.
-    const ignored: string[] = [];
-    const answered: number[] = [];
-    for (const r of req.results) {
-      const t = this.sql.exec("SELECT id, class, job_seq, state, dreamer FROM thoughts WHERE id = ?", r.id).toArray()[0];
-      const mine = t && ((t.state === "leased" && t.dreamer === me.id) || (t.state === "pending" && (t.class !== "exam" || t.dreamer === me.id)));
-      if (!t || !mine) {
-        ignored.push(r.id);
-        continue;
-      }
-      if (r.text !== undefined) {
-        this.sql.exec(
-          "UPDATE thoughts SET state = 'done', result = ?, model = ?, usage = ?, dreamer = ?, leased_until = NULL, done_at = ? WHERE id = ?",
-          r.text, me.model, JSON.stringify(r.usage ?? {}), me.id, now, t.id,
-        );
-        this.sql.exec("UPDATE dreamers SET thoughts_done = thoughts_done + 1, tokens_out = tokens_out + ? WHERE id = ?", r.usage?.completion_tokens ?? 0, me.id);
-      } else if (r.retry) {
-        // The dreamer could not finish for a reason of its own: anyone may take it again.
-        this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE id = ?", t.id);
-        continue;
-      } else {
-        this.sql.exec("UPDATE thoughts SET state = 'failed', error = ?, dreamer = ?, leased_until = NULL, done_at = ? WHERE id = ?", r.error ?? "", me.id, now, t.id);
-      }
-      if (t.job_seq == null) continue;
-      // The job runs again once nothing it asked for is open any more. A dream pass runs again
-      // with every answer: its neighbourhoods are independent of each other, and the next one
-      // goes out in the exchange that brought this answer.
-      const freed = this.sql
-        .exec(
-          `UPDATE jobs SET waiting = 0, not_before = ?1 WHERE seq = ?2 AND waiting = 1
-             AND (kind = 'dream' OR NOT EXISTS (SELECT 1 FROM thoughts WHERE job_seq = ?2 AND state IN ('pending', 'leased'))) RETURNING seq`,
-          now, t.job_seq,
-        )
-        .toArray();
-      if (freed.length) answered.push(Number(t.job_seq));
-    }
-
-    // 2. Leases: renewed for what is still being thought about, given back when the dreamer leaves.
-    for (const id of req.working) {
-      // Also one whose lease ran out a moment ago and that nobody else took: the dreamer is still at it.
-      // Only within the time one hand-out can be kept alive, counted from the hand-out: after
-      // that the lease ends where it is and is not taken up again (MAX_HOLD_SECONDS).
-      this.sql.exec(
-        `UPDATE thoughts SET state = 'leased', leased_until = MIN(?1 + ?4, COALESCE(leased_at, created_at) + ?5)
-         WHERE id = ?2 AND dreamer = ?3 AND (state = 'leased' OR (state = 'pending' AND class != 'exam')) AND COALESCE(leased_at, created_at) + ?5 > ?1`,
-        now, id, me.id, LEASE_SECONDS * 1000, MAX_HOLD_SECONDS * 1000,
-      );
-    }
-    // A thought leased to this dreamer that the exchange neither answered nor names is not being
-    // thought about: its process ended without a goodbye and a new one is asking. It goes back
-    // in the queue now instead of when its lease runs out, so a dreamer that was stopped hard
-    // goes on with its next exchange. It is handed out again like any other thought; a late
-    // answer to it is still taken while nobody else was handed the work.
-    this.sql.exec(
-      "UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
-      me.id, JSON.stringify(req.working),
-    );
-    if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", me.id);
-
-    this.unask(me, req);
-
-    // 3. The exam, 4. the jobs, 5. the next thoughts.
-    const exam = this.examine(me, now, req.retakeExam === true);
-    if (!req.leaving && exam.state !== "pending") this.releaseTo(exam);
-    const pumped = req.leaving ? true : await this.pump(me, exam, req.want, answered);
-    const thoughts = req.leaving ? [] : this.lease(me, exam, req.want);
-
-    const byClass: Record<string, number> = {};
-    for (const r of this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') GROUP BY class").toArray()) byClass[String(r.class)] = Number(r.n);
-    const unasked = this.unasked();
-    if (unasked) byClass.extract = (byClass.extract ?? 0) + unasked;
-    const mine =
-      Number(this.sql.exec("SELECT COUNT(*) AS n FROM thoughts WHERE state = 'leased' AND dreamer = ?", me.id).toArray()[0]?.n ?? 0) + this.leasable(me, exam, 1).length;
-    const soon = this.sql
-      .exec("SELECT 1 FROM jobs WHERE waiting = 0 AND attempts < ? AND not_before <= ? AND kind NOT IN ('purge', 'embed') LIMIT 1", MAX_JOB_ATTEMPTS, Date.now() + 60_000)
-      .toArray().length;
-    // A conversation this dreamer could be handed next (the visit ran out of time before it was reached).
-    const more = exam.state !== "pending" && !req.leaving && this.dueJob(null, exam, new Set(), me) !== undefined;
-    const done = pumped && mine === 0 && soon === 0 && !more && exam.state !== "pending";
-
-    // What is due and not waiting is the alarm's from here on.
-    const pendingVectors = this.sql.exec(`SELECT 1 FROM outbox WHERE attempts < ? AND ${this.outboxDoable} LIMIT 1`, OUTBOX_MAX_ATTEMPTS).toArray().length;
-    const next = this.nextJobAt();
-    if (pendingVectors) await this.kick(100);
-    else if (next !== null && next !== undefined) await this.kick(Math.max(Number(next) - Date.now(), 100));
-
-    return {
-      protocol: PROTOCOL,
-      thoughts,
-      ignored,
-      effects: this.effectsSince(logged),
-      queue: {
-        jobs_waiting: this.jobsWaiting(),
-        open: Object.values(byClass).reduce((a, b) => a + b, 0),
-        by_class: byClass,
-      },
-      exam,
-      poll_seconds: done ? 60 : 5,
-      done,
-      ...(this.takesVectors ? { vectors: this.countWithoutVector(null) } : {}),
-    };
-  }
-
-  /**
-   * The exchange of a dreamer that names no model. A dreamer signs in before it has one, to
-   * learn whether the sign-in works; fetching a model can then take long, or fail. Without a
-   * model it can do no work, so it is not one of the person's dreamers: nothing is written
-   * for it (no row, no exam), it is handed nothing, and no job is run or parked on its
-   * account. With DREAMERS=on the person's work goes on with the instance's own model as if
-   * it had not called. A dreamer of the same id that named a model before stays as it is.
-   *
-   * The answer is the usual one and true: what waits, no thoughts, and an exam that is not
-   * sat yet, with the reason. A result needs a model that wrote it, so every result is in
-   * `ignored`. `leaving` still gives back what the id holds.
-   */
-  private lookIn(req: ExchangeRequest): ExchangeResponse {
-    if (req.leaving) this.sql.exec("UPDATE thoughts SET state = 'pending', leased_until = NULL WHERE state = 'leased' AND dreamer = ?", req.dreamer.id);
-    const byClass: Record<string, number> = {};
-    for (const r of this.sql.exec("SELECT class, COUNT(*) AS n FROM thoughts WHERE state IN ('pending', 'leased') AND class != 'exam' GROUP BY class").toArray()) byClass[String(r.class)] = Number(r.n);
-    const unasked = this.unasked();
-    if (unasked) byClass.extract = (byClass.extract ?? 0) + unasked;
-    return {
-      protocol: PROTOCOL,
-      thoughts: [],
-      ignored: req.results.map((r) => r.id),
-      effects: [],
-      queue: { jobs_waiting: this.jobsWaiting(), open: Object.values(byClass).reduce((a, b) => a + b, 0), by_class: byClass },
-      exam: EXAM_NO_MODEL,
-      poll_seconds: 60,
-      done: false,
-    };
-  }
-
-  /**
-   * The exam of a dreamer for the model it reports: the stored result, or the questions it
-   * still has to answer. The questions are the real system prompts with made-up input, graded
-   * by the validators the jobs use (src/thoughts.ts). It keeps a person from spending hours on
-   * a model that cannot do the work. It is not a trust boundary: the guards check every answer.
-   */
-  private examine(me: DreamerInfo, now: number, retake = false): ExamResult {
-    const model = dreamerMark(me.model, me.version);
-    if (retake) {
-      // The person asked for the exam again (a fixed model server, other settings): the stored
-      // result for what this dreamer runs now is dropped, and so is an exam it was sitting.
-      const kept = this.sql.exec("SELECT exam FROM dreamers WHERE id = ?", me.id).toArray()[0]?.exam;
-      let all: Record<string, unknown> = {};
-      try {
-        all = JSON.parse(String(kept ?? "{}")) as Record<string, unknown>;
-      } catch {
-        // a broken record starts over
-      }
-      delete all[model];
-      this.sql.exec("UPDATE dreamers SET exam = ? WHERE id = ?", JSON.stringify(all), me.id);
-      this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id);
-    }
-    const row = this.sql.exec("SELECT model, version, exam FROM dreamers WHERE id = ?", me.id).toArray()[0];
-    const stored = examOf(row, true);
-    if (stored.state !== "pending") return stored;
-    // A stored result that answered other questions (the instance gained or lost a case since)
-    // is dropped here, at the dreamer's exchange, so everyone sees that it sits the exam again.
-    if (examOf(row).state !== "pending") {
-      try {
-        const kept = JSON.parse(String(row?.exam ?? "{}")) as Record<string, unknown>;
-        delete kept[model];
-        this.sql.exec("UPDATE dreamers SET exam = ? WHERE id = ?", JSON.stringify(kept), me.id);
-      } catch {
-        // a broken record starts over below
-      }
-    }
-    const asked = () =>
-      this.sql
-        .exec("SELECT state, result, extra FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id)
-        .toArray()
-        .map((t) => ({ state: String(t.state), result: t.result, ...(JSON.parse(String(t.extra)) as { exam: string; model: string }) }));
-    let rows = asked();
-    if (!rows.length || rows.some((t) => t.model !== model) || EXAM_CASES.some((c) => !rows.some((t) => t.exam === c.name))) {
-      // A new dreamer, a new model, or questions that are no longer the exam's (the instance was
-      // updated while the dreamer was away): it sits the exam from the start.
-      this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id);
-      for (const c of EXAM_CASES) {
-        const fits = fitsContext(c.system.length + c.user.length, c.maxTokens, me.context);
-        this.sql.exec(
-          `INSERT INTO thoughts (id, key, class, slot, system, user, max_tokens, extra, state, dreamer, error, created_at, done_at)
-           VALUES (?, ?, 'exam', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          `th_${newId()}`, `exam:${me.id}:${c.name}`, c.system, c.user, c.maxTokens,
-          JSON.stringify({ json: c.json, thinking: c.thinking, temperature: 0, exam: c.name, model }),
-          fits ? "pending" : "failed", me.id, fits ? null : "does not fit the context window", now, fits ? null : now,
-        );
-      }
-      this.sql.exec("UPDATE dreamers SET exam_model = ? WHERE id = ?", me.model, me.id);
-      rows = asked();
-    }
-    if (rows.some((t) => t.state === "pending" || t.state === "leased")) return examResult({});
-    const reasons: Record<string, string | null> = {};
-    for (const c of EXAM_CASES) {
-      const t = rows.find((x) => x.exam === c.name);
-      reasons[c.name] = t?.state === "done" ? c.grade(String(t.result ?? "")) : "the dreamer could not answer";
-    }
-    const result = examResult(reasons);
-    let all: Record<string, ExamResult> = {};
-    try {
-      all = JSON.parse(String(row?.exam ?? "{}")) as Record<string, ExamResult>;
-    } catch {
-      // a broken record starts over
-    }
-    delete all[model];
-    all[model] = { ...result, asked: examAsked() } as ExamResult;
-    // The newest few models are enough to switch back and forth without a new exam.
-    for (const old of Object.keys(all).slice(0, -8)) delete all[old];
-    this.sql.exec("UPDATE dreamers SET exam = ?, exam_model = ? WHERE id = ?", JSON.stringify(all), me.model, me.id);
-    this.sql.exec("DELETE FROM thoughts WHERE class = 'exam' AND dreamer = ?", me.id);
-    return result;
-  }
-
-  /**
-   * Pending thoughts a dreamer may take, most urgent first: only classes it passed (while the
-   * exam runs, only its exam questions), and only what fits its context window. A thought that
-   * fits no dreamer waits for a bigger one, or for the end of patience. Within a class, what
-   * this dreamer held last comes first: work it gave back goes to it again.
-   */
-  private leasable(me: DreamerInfo, exam: ExamResult, limit: number, upTo = 9): Row[] {
-    if (limit <= 0) return [];
-    const classes: ThoughtClass[] = (exam.state === "pending" ? (["exam"] as ThoughtClass[]) : WORK_CLASSES.filter((c) => exam.classes[c])).filter((c) => PRIORITY[c] <= upTo);
-    const order = Object.entries(PRIORITY).map(([c, p]) => `WHEN '${c}' THEN ${p}`).join(" ");
-    return this.sql
-      .exec(
-        `SELECT id FROM thoughts
-         WHERE state = 'pending' AND class IN (SELECT value FROM json_each(?1)) AND (class != 'exam' OR dreamer = ?2)
-           AND (?3 IS NULL OR (length(system) + length(user) + 2) / 3 + max_tokens <= ?3)
-           AND (job_seq IS NULL OR job_seq IN (SELECT seq FROM jobs WHERE attempts < ?5))
-           AND (?6 OR class = 'exam' OR json_extract(extra, '$.atoms') IS NULL)
-         ORDER BY CASE class ${order} ELSE 9 END, (dreamer IS ?2) DESC, created_at, id LIMIT ?4`,
-        JSON.stringify(classes), me.id, me.context, limit, MAX_JOB_ATTEMPTS, exam.atoms ? 1 : 0,
-      )
-      .toArray();
-  }
-
-  /** Leases up to `want` thoughts to a dreamer. */
-  private lease(me: DreamerInfo, exam: ExamResult, want: number): WireThought[] {
-    const now = Date.now();
-    const until = now + LEASE_SECONDS * 1000;
-    return this.leasable(me, exam, want).map(({ id }) => {
-      const t = this.sql
-        .exec("UPDATE thoughts SET state = 'leased', dreamer = ?, leased_until = ?, leased_at = ? WHERE id = ? RETURNING id, class, system, user, max_tokens, extra", me.id, until, now, id)
-        .toArray()[0]!;
-      const extra = JSON.parse(String(t.extra ?? "{}")) as Partial<ThoughtExtra>;
-      return {
-        id: String(t.id), class: String(t.class) as ThoughtClass, system: String(t.system), user: String(t.user), max_tokens: Number(t.max_tokens),
-        temperature: extra.temperature ?? 0, json: extra.json === true, thinking: extra.thinking === true, lease_seconds: LEASE_SECONDS,
-      };
-    });
-  }
-
-  /**
-   * The pipeline of the alarm, driven by an exchange: the vector outbox first, then jobs. The
-   * jobs whose thought was just answered run first. Then more work is started until the
-   * dreamer can be handed what it asked for, nothing is left to run, or about PUMP_MS have
-   * passed. False when the alarm is at work right now: it runs what was answered.
-   */
-  private async pump(me: DreamerInfo, exam: ExamResult, want: number, answered: number[]): Promise<boolean> {
-    if (this.busy) return false;
-    this.busy = true;
-    try {
-      const userId = this.meta("user_id")!;
-      const deadline = Date.now() + PUMP_MS;
-      const first = [...answered];
-      const left = new Set<number>();
-      const due = (seq: number | null) => this.dueJob(seq, exam, left, me);
-      // The thoughts that go out before those of a job of this kind. While the dreamer can be handed
-      // enough of them, the job need not start yet; a job of an earlier kind still does.
-      const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream, backfill: PRIORITY.dream };
-      for (let round = 0; round < 200 && Date.now() < deadline; round++) {
-        if ((await this.drainOutbox(userId)) !== "ok") break;
-        this.wakeDream();
-        let job: Row | undefined;
-        while (!job && first.length) job = due(first.shift()!);
-        if (!job) {
-          job = due(null);
-          if (this.leasable(me, exam, want, job ? (ahead[String(job.kind)] ?? 0) : 9).length >= want) break;
-          // Conversations that this dreamer will read are still waiting for the one before them.
-          // A reflection or a dream pass does not start ahead of them: it would write its digests
-          // and merges without what they bring. Filing records goes on.
-          if ((!job || job.kind === "reflect" || job.kind === "dream" || job.kind === "backfill") && exam.classes.extract && this.unasked() > 0) break;
-        }
-        if (!job) {
-          // Nothing else to run: dreaming takes what is left of the dreamer's time, then older notes do.
-          if (!this.startDream(exam) && !this.startRelate(exam) && !this.startBackfill(me, exam)) break;
-          continue;
-        }
-        // "again": the alarm runs it, with the instance's own model if need be.
-        if ((await this.runJob(job, { exchange: true, want })) === "again") left.add(Number(job.seq));
-        // Reflection (and dreaming) can merge or rewrite notes, which drops their records: file them again.
-        if (job.kind === "reflect" || job.kind === "dream") this.queueRecords();
-      }
-      return true;
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  /**
-   * Starts a dream job for a dreamer that has nothing else to do, when the pass is unfinished
-   * or notes arrived since it ended. Its ref "dreamer" skips the wait for a quiet memory: the
-   * person started a dreamer on purpose, and an answer to a stale prompt is never read.
-   */
-  private startDream(exam: ExamResult): boolean {
-    if (!exam.classes.dream || !this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused) return false;
-    const s = this.dreamState();
-    if (s.doneAt !== undefined) {
-      const fresh = this.sql
-        .exec(`SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status = 'active' AND i.origin != 'reflection' AND i.created_at > ? AND NOT ${FOREIGN} LIMIT 1`, s.doneAt)
-        .toArray()[0];
-      if (!fresh && !this.meta("dream_late") && !this.dreamReviewSeed()) return false;
-      this.nextDreamPass(s);
-    }
-    this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
-    this.enqueue("dream", "dreamer");
-    return true;
-  }
-
-  // ------------------------------------------------------ atoms of older notes (src/atom-backfill.ts)
-
-  /** The pass over notes without atoms. Null when it is off or through. */
-  private backfillState(): BackfillState | null {
-    if (!this.atomsOn || !this.extractionEnabled || backfillDaily(this.env) === null) return null;
-    const kept = this.meta("atom_backfill");
-    const s = kept ? (JSON.parse(kept) as BackfillState) : newBackfill(this.sql);
-    return s.done ? null : s;
-  }
-
-  private saveBackfill(s: BackfillState): void {
-    this.setMeta("atom_backfill", JSON.stringify(s));
-  }
-
-  /** Queues the next group of older notes. False, and the pass is through, when none is left. */
-  private queueBackfill(s: BackfillState, ref: "own" | "dreamer"): boolean {
-    const notes = nextNotes(this.sql, s);
-    if (!notes.length) {
-      this.saveBackfill({ ...s, scopes: {}, done: true });
-      return false;
-    }
-    this.saveBackfill(s);
-    this.enqueue("backfill", ref, 0, { ids: notes.map((n) => n.id), scope: notes[0]!.scope, row: notes.at(-1)!.row, ...(ref === "own" ? { own: true } : {}) });
-    return true;
-  }
-
-  private backfillJob(): string | null {
-    const job = this.sql.exec("SELECT ref FROM jobs WHERE kind = 'backfill' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
-    return job ? String(job.ref) : null;
-  }
-
-  /**
-   * Older notes for the instance's own model: a few groups a day, in quiet times, and only when no dreamer
-   * that can do it came for as long as its patience lasts. Returns when to look again.
-   */
-  private scheduleBackfill(): number | null {
-    const daily = backfillDaily(this.env);
-    if (!daily || this.dreamersFor("backfill") === "only") return null;
-    const s = this.backfillState();
-    if (!s || this.backfillJob() !== null) return null;
-    let at = Math.max(s.at, this.lastActivity() + DREAM_IDLE_MS);
-    if (this.dreamers === "on") {
-      for (const d of this.sql.exec("SELECT model, version, exam, context, last_seen FROM dreamers WHERE model IS NOT NULL").toArray()) {
-        const exam = examOf(d);
-        const able = exam.state === "pending" || (exam.atoms === true && exam.classes.dream && fitsContext(BACKFILL_CHARS, BACKFILL_TOKENS, d.context == null ? null : Number(d.context)));
-        if (able) at = Math.max(at, Number(d.last_seen) + patienceMs(this.env));
-      }
-    }
-    if (at > Date.now()) return at;
-    return this.queueBackfill(s, "own") ? Date.now() : null;
-  }
-
-  /** Older notes for a dreamer that has nothing else to do. It takes the place of a group that waits for the instance's own model. */
-  private startBackfill(me: DreamerInfo, exam: ExamResult): boolean {
-    if (!exam.classes.dream || !exam.atoms || !fitsContext(BACKFILL_CHARS, BACKFILL_TOKENS, me.context)) return false;
-    const s = this.backfillState();
-    if (!s || this.backfillJob() === "dreamer") return false;
-    this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
-    return this.queueBackfill(s, "dreamer");
-  }
-
-  /**
-   * One group of older notes gets its atoms. The claim, the trust and whose words it is come from the note,
-   * the model only adds fields. The place in the pass is kept after every group, so it can stop anywhere.
-   */
-  private async fillAtoms(own: boolean): Promise<void> {
-    const run = this.run!;
-    const { ids, scope, row } = run.memo as { ids: string[]; scope: string; row: number };
-    const s = this.backfillState();
-    // The patience for a dreamer is over: scheduleBackfill decides who is asked next.
-    if (!s || (run.own && !own) || (own && this.dreamersFor("backfill") === "only")) return;
-    const passed = () => this.saveBackfill({ ...s, scopes: { ...s.scopes, [scope]: row }, tries: 0 });
-    const shown = stillBare(this.sql, ids, scope);
-    if (!shown.length) return passed();
-    const registry = await loadRegistry(this.env);
-    const system = backfillPrompt(registry.registry);
-    const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
-    if (own) {
-      const day = utcDay(Date.now());
-      const [d, n] = s.spent.split("|");
-      const count = d === day ? Number(n) : 0;
-      if (count >= (backfillDaily(this.env) ?? 0)) return this.saveBackfill({ ...s, at: nextMidnight(Date.now()) });
-      Object.assign(s, { spent: `${day}|${count + 1}`, at: Date.now() + BACKFILL_PAUSE_MS });
-      this.saveBackfill(s);
-    }
-    let atoms: ReturnType<typeof backfillAtoms> = null;
-    let full: number | null = null;
-    try {
-      const text = own
-        ? await this.generate(model, system, backfillInput(shown), BACKFILL_TOKENS, { reasoning_effort: "none" }, true)
-        : await this.think(system, backfillInput(shown), BACKFILL_TOKENS, { json: true, thinking: false, temperature: 0 });
-      atoms = text === null ? null : backfillAtoms(parseJsonObject(text), shown, registry.registry);
-    } catch (err) {
-      // The share for work that can wait is used up: the rest is for what happens today.
-      if (err instanceof AiLimit) full = err.until;
-      else if (err instanceof Waiting) throw err;
-      else console.error("older notes got no atoms", String(err));
-    }
-    // Something was forgotten meanwhile, and the answer may repeat it: the group is asked about again.
-    // Or the atoms of older notes were taken back: then the pass is over, and nothing is saved over that.
-    if (run.forgets !== this.forgets) return;
-    if (full !== null) return this.saveBackfill({ ...s, at: full });
-    if (atoms === null) {
-      if (s.tries + 1 >= BACKFILL_TRIES) return passed();
-      return this.saveBackfill({ ...s, tries: s.tries + 1, ...(own ? { at: Date.now() + BACKFILL_RETRY_MS } : {}) });
-    }
-    const prompt = (await sha256Hex(system)).slice(0, 16);
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      let written = 0;
-      // Memory went on while the model was working: only a note that still reads the same gets the answer.
-      const same = new Map(shown.map((n) => [n.id, n]));
-      for (const n of stillBare(this.sql, ids, scope)) {
-        const atom = atoms.get(n.id);
-        if (!atom || same.get(n.id)?.content !== n.content || same.get(n.id)?.trust !== n.trust) continue;
-        atom.core.said_by = saidBy({ origin: n.origin, client_id: n.client });
-        const client: Client = { id: n.client, userId: "", name: n.agent, agent: n.agent, provider: n.provider, grants: { read: [], write: [] } };
-        try {
-          this.ctx.storage.transactionSync(() =>
-            this.atoms.write({ client, atoms: [{ atom, scope, note: n.id, trust: n.trust }], registry, producer: "backfill", prompt, machine: connectionName(client), model: this.author(model), now }, () => null),
-          );
-          written++;
-        } catch (err) {
-          console.error("atom of an older note not written", String(err));
-        }
-      }
-      if (written) this.queueAtomVectors();
-      this.sql.exec(
-        "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'atoms.backfill', ?)",
-        now, SYSTEM_EXTRACTION, JSON.stringify({ notes: shown.length, atoms: written, model: this.author(model) }),
-      );
-      passed();
-    });
-  }
-
-  /**
-   * Takes back what the pass over older notes did: its atoms go, the notes stay as they are, and what those
-   * atoms had replaced is current again. The pass is over for good. An atom somebody confirmed, gave a
-   * reason for or linked since is kept and counted.
-   */
-  async removeBackfill(client: Client): Promise<{ removed: number; kept: number }> {
-    this.userId(client);
-    this.ctx.storage.transactionSync(() => {
-      this.saveBackfill({ ...newBackfill(this.sql), done: true });
-      // A question that is under way counts as cut off, so its answer is not written.
-      this.dropThoughts();
-      this.sql.exec("DELETE FROM jobs WHERE kind = 'backfill'");
-    });
-    const all = this.atoms.backfilled().filter((a) => can(client, "write", a.scope));
-    const ids = all.filter((a) => !a.used).map((a) => a.id);
-    let removed = 0;
-    for (let i = 0; i < ids.length; i += BACKFILL_REMOVE) {
-      // Between two steps others get their turn, so what was used meanwhile is looked at again.
-      if (i > 0) await new Promise((next) => setTimeout(next, 0));
-      const step = this.atoms.backfilled(ids.slice(i, i + BACKFILL_REMOVE)).filter((a) => !a.used).map((a) => a.id);
-      this.ctx.storage.transactionSync(() => {
-        removed += this.atoms.forget(step);
-        this.dropThoughts();
-      });
-    }
-    const kept = all.length - removed;
-    this.audit(client, "atoms.backfill.remove", { removed, kept });
-    await this.kick();
-    return { removed, kept };
-  }
-
-  /** What changed since an audit row, as counts per class of work. Never content. */
-  private effectsSince(seq: number): Effect[] {
-    const out = new Map<string, Effect>();
-    const of = (cls: string) => {
-      let e = out.get(cls);
-      if (!e) out.set(cls, (e = { class: cls, merged: 0, superseded: 0, rewritten: 0, rollups: 0, notes: 0, records: 0 }));
-      return e;
-    };
-    for (const a of this.sql.exec("SELECT action, detail FROM audit WHERE seq > ? AND client_id LIKE 'system:%' ORDER BY seq", seq).toArray()) {
-      let d: Record<string, unknown> = {};
-      try {
-        d = (JSON.parse(String(a.detail ?? "{}")) ?? {}) as Record<string, unknown>;
-      } catch {
-        // a row without counts
-      }
-      const n = (k: string) => Number(d[k] ?? 0) || 0;
-      if (a.action === "extract") {
-        of("extract").notes += n("new") + n("update") + n("contradicts");
-        of("extract").superseded += n("update");
-      } else if (a.action === "records") of("records").records += n("filed");
-      else if (a.action === "reflect") of("reflect").merged += n("merged");
-      else if (a.action === "dispute.settle") of("settle").superseded += d.verdict === "newer" || d.verdict === "older" ? 1 : 0;
-      else if (a.action === "dream.merge") of("dream").merged++;
-      else if (a.action === "dream.supersede") of("dream").superseded++;
-      else if (a.action === "dream.rewrite") of("dream").rewritten++;
-      else if (a.action === "dream.rollup") of("dream").rollups++;
-    }
-    return [...out.values()].filter((e) => e.merged + e.superseded + e.rewritten + e.rollups + e.notes + e.records > 0);
-  }
 
   // ------------------------------------------------------ fact extraction
 
@@ -5646,7 +3622,7 @@ export class MemoryObject extends DurableObject<Env> {
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.scope IN (SELECT value FROM json_each(?))
            AND i.id NOT IN (SELECT value FROM json_each(?)) ${derived ? "" : `AND NOT ${FOREIGN} AND i.origin != 'reflection'`} ${rollups ? "AND i.origin = 'reflection' AND i.status = 'active'" : ""}
          ORDER BY i.importance DESC LIMIT ?`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         JSON.stringify(scopes),
         JSON.stringify(excludeIds),
         MAX_CANDIDATES,
@@ -5657,7 +3633,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   /** With INGESTION=dreamer a note can wait long for its vector. It is compared by its words until then, not left out. */
   private get vectorJoin(): string {
-    return this.ingestsByDreamer ? "LEFT JOIN" : "JOIN";
+    return this.models.ingestsByDreamer ? "LEFT JOIN" : "JOIN";
   }
 
   /** Current notes by id, in the shape of `candidates`. */
@@ -5666,7 +3642,7 @@ export class MemoryObject extends DurableObject<Env> {
       .exec(
         `SELECT i.id, i.scope, i.content, i.trust, i.status, i.origin, i.valid_from, e.vec FROM items i ${this.vectorJoin} embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND i.id IN (SELECT value FROM json_each(?))`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         JSON.stringify(ids),
       )
       .toArray()
@@ -5679,7 +3655,7 @@ export class MemoryObject extends DurableObject<Env> {
    * repeats are merged, near matches go to the resolver (same, update,
    * contradiction, new), and the trust ladder decides who wins a conflict.
    */
-  private async extract(episodeId: string): Promise<void> {
+  async extract(episodeId: string): Promise<void> {
     const ep = this.sql.exec("SELECT * FROM episodes WHERE id = ?", episodeId).toArray()[0];
     if (!ep) return; // forgotten in the meantime
     // An alarm cut off after the notes were written but before its job was deleted runs the
@@ -5690,10 +3666,10 @@ export class MemoryObject extends DurableObject<Env> {
     // against memory as the last visit left it, each conversation blind to the ones before it.
     // Until a dreamer comes the job waits without a thought (see `pump`). With DREAMERS=on that
     // is no longer than the patience, counted from the conversation's arrival.
-    if (this.run && !this.run.exchange && this.viaDreamer("extract") && !this.pinned("extract")) throw new Waiting(null, 0, true);
+    if (this.jobs.run && !this.jobs.run.exchange && this.thoughts.viaDreamer("extract") && !this.thoughts.pinned("extract")) throw new Waiting(null, 0, true);
     // One before it found no room in today's model volume: it waits as well, before its embedding is paid for.
-    const full = dailyNeurons(this.env) === null || this.endpoint ? 0 : Number(this.meta("ai_read_wait") ?? 0);
-    if (full > Date.now() && !this.viaDreamer("extract") && this.meta(`extraction:${episodeId}`) === null) throw new AiLimit(full);
+    const full = dailyNeurons(this.env) === null || this.models.endpoint ? 0 : Number(this.meta("ai_read_wait") ?? 0);
+    if (full > Date.now() && !this.thoughts.viaDreamer("extract") && this.meta(`extraction:${episodeId}`) === null) throw new AiLimit(full);
     const obj = await this.env.EPISODES.get(String(ep.r2_key));
     if (!obj) return;
     const raw = (await obj.json()) as {
@@ -5711,11 +3687,11 @@ export class MemoryObject extends DurableObject<Env> {
     // job wrote since changes nothing, and the conversation is not embedded again. A related note
     // that moved since it was shown (replaced, reworded, forgotten) is null here, so a label that
     // points at it is not used and its fact is compared with memory as it is now.
-    const pin = this.pinned("extract");
+    const pin = this.thoughts.pinned("extract");
     let related: (ReturnType<MemoryObject["candidates"]>[number] | null)[];
     let user: string;
     if (pin) {
-      const rows = this.notesById([...this.unmoved(pin.refs)]);
+      const rows = this.notesById([...this.thoughts.unmoved(pin.refs)]);
       related = pin.refs.map(([id]) => rows.get(id) ?? null);
       user = pin.user;
     } else {
@@ -5738,23 +3714,23 @@ export class MemoryObject extends DurableObject<Env> {
     const registry = this.atomsOn && !brought() ? await loadRegistry(this.env) : null;
     const kept = this.keptExtraction(keptKey);
     const withAtoms = registry && !kept ? atomExtractionPrompt(registry.registry) : null;
-    const atomPrompt = withAtoms && (!this.viaDreamer("extract") || this.dreamerTakesAtoms(withAtoms, user)) ? withAtoms : null;
+    const atomPrompt = withAtoms && (!this.thoughts.viaDreamer("extract") || this.thoughts.dreamerTakesAtoms(withAtoms, user)) ? withAtoms : null;
     let extraction: Extraction | null = kept;
     // A kept answer has atoms if it was asked for them, whoever does the rest of the job now.
-    const prompt = kept?.prompt ?? (atomPrompt && (await sha256Hex(this.viaDreamer("extract") ? promptForDreamer(atomPrompt) : atomPrompt)).slice(0, 16));
+    const prompt = kept?.prompt ?? (atomPrompt && (await sha256Hex(this.thoughts.viaDreamer("extract") ? promptForDreamer(atomPrompt) : atomPrompt)).slice(0, 16));
     // Kept while the job was put off, for up to a day: its labels point at the notes shown then, so
     // its facts are compared with memory as it is now instead.
-    if (extraction && this.run?.resumed) related = [];
+    if (extraction && this.jobs.run?.resumed) related = [];
     if (!extraction) {
-      const refs = pin ? pin.refs : this.dreamers === "off" ? [] : this.pinRefs(related.map((r) => r!.id));
-      const plain = () => this.asked("extract", refs, () => this.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
+      const refs = pin ? pin.refs : this.models.dreamers === "off" ? [] : this.thoughts.pinRefs(related.map((r) => r!.id));
+      const plain = () => this.thoughts.asked("extract", refs, () => this.models.generateJson<Extraction>(model, EXTRACTION_PROMPT, user, validateExtraction, 3000, { reasoning_effort: "none" }));
       // The longer call failed twice (a server that refuses its length, a timeout): facts alone may still work.
       const failed = Number(this.sql.exec("SELECT MAX(attempts) AS n FROM jobs WHERE kind = 'extract' AND ref = ?", episodeId).toArray()[0]?.n ?? 0) >= 2;
       if (atomPrompt === null || failed) extraction = await plain();
       else {
         try {
           // Asked once: a cut off answer comes out cut off again, and a long conversation is dear to read twice.
-          extraction = await this.asked("extract", refs, () => this.generateJson<Extraction>(model, atomPrompt, user, validateExtraction, ATOM_EXTRACTION_TOKENS, { reasoning_effort: "none" }, 1));
+          extraction = await this.thoughts.asked("extract", refs, () => this.models.generateJson<Extraction>(model, atomPrompt, user, validateExtraction, ATOM_EXTRACTION_TOKENS, { reasoning_effort: "none" }, 1));
         } catch (err) {
           // Too much for the model: the notes matter more than their fields.
           if (!/model output invalid|could not be done by the dreamer/.test(String(err))) throw err;
@@ -5764,7 +3740,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
       // An answer that came through a thought is kept there until the job is done, with the
       // prompt it belongs to, so its labels stay usable. Only a call the instance paid for is kept here.
-      if (!this.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify({ ...extraction, ...(prompt ? { prompt } : {}) }));
+      if (!this.thoughts.viaDreamer("extract")) this.setMeta(keptKey, JSON.stringify({ ...extraction, ...(prompt ? { prompt } : {}) }));
     }
     const now = Date.now();
     if (extraction.facts.length === 0 && extraction.entities.length === 0) {
@@ -5785,7 +3761,7 @@ export class MemoryObject extends DurableObject<Env> {
     });
     // INGESTION=dreamer: the notes are stored without vectors, which follow like those of any other note. Until
     // then words in common stand in for similarity: a label needs less of it, and what is close is asked about.
-    const vectors = facts.length && !this.ingestsByDreamer ? await this.embed(facts.map((f) => f.statement)) : [];
+    const vectors = facts.length && !this.models.ingestsByDreamer ? await this.models.embed(facts.map((f) => f.statement)) : [];
     const pool = vectors.length ? this.candidates([...new Set(facts.map((f) => f.scope))], [], false) : [];
 
     const plans: Plan[] = [];
@@ -5827,7 +3803,7 @@ export class MemoryObject extends DurableObject<Env> {
       plans.push(plan);
     });
 
-    if (ask.length && this.viaDreamer("extract")) {
+    if (ask.length && this.thoughts.viaDreamer("extract")) {
       // The pairs of a call are fixed when it is asked, like the related notes above. A verdict is
       // applied when its existing note is still what the pair showed. A fact whose note moved in
       // the meantime, or that only now needs a verdict because its label lost its note, is asked
@@ -5837,15 +3813,15 @@ export class MemoryObject extends DurableObject<Env> {
       let open = ask;
       for (const name of ["resolve", "resolve2"]) {
         if (!open.length) break;
-        const asked = this.pinned(name);
+        const asked = this.thoughts.pinned(name);
         // Each ref carries the number of its fact after the checksum.
-        const refs: PinRef[] = asked ? asked.refs : this.pinRefs(open.map((p) => p.target!.id)).map(([id, sum], i) => [id, `${sum}:${open[i]!.n}`]);
-        const still = this.notesById([...this.unmoved(refs.map(([id, sum]) => [id, sum.split(":")[0]!]))]);
+        const refs: PinRef[] = asked ? asked.refs : this.thoughts.pinRefs(open.map((p) => p.target!.id)).map(([id, sum], i) => [id, `${sum}:${open[i]!.n}`]);
+        const still = this.notesById([...this.thoughts.unmoved(refs.map(([id, sum]) => [id, sum.split(":")[0]!]))]);
         const pairs = refs.map(([id, sum]) => ({ n: Number(sum.split(":")[1]), target: still.get(id) ?? null }));
         const prompt = asked ? asked.user : open.map((p, i) => `Pair ${i}\nEXISTING: ${p.target!.content}\nNEW: ${p.fact.statement}`).join("\n\n");
         let relations: Relation[];
         try {
-          relations = await this.asked(name, refs, () => this.generateJson(model, RESOLVER_PROMPT, prompt, (r) => validateRelations(r, pairs.length), 1500));
+          relations = await this.thoughts.asked(name, refs, () => this.models.generateJson(model, RESOLVER_PROMPT, prompt, (r) => validateRelations(r, pairs.length), 1500));
         } catch (err) {
           if (err instanceof Waiting) throw err;
           console.error("resolver failed, keeping facts as new", String(err));
@@ -5870,7 +3846,7 @@ export class MemoryObject extends DurableObject<Env> {
     } else if (ask.length) {
       const pairs = ask.map((p, i) => `Pair ${i}\nEXISTING: ${p.target!.content}\nNEW: ${p.fact.statement}`).join("\n\n");
       try {
-        const relations = await this.generateJson(model, RESOLVER_PROMPT, pairs, (r) => validateRelations(r, ask.length), 1500);
+        const relations = await this.models.generateJson(model, RESOLVER_PROMPT, pairs, (r) => validateRelations(r, ask.length), 1500);
         ask.forEach((p, i) => (p.relation = relations[i]!));
       } catch (err) {
         if (err instanceof Waiting) throw err;
@@ -5887,13 +3863,13 @@ export class MemoryObject extends DurableObject<Env> {
       // Moved out of its project meanwhile: the job runs again and files the facts where the conversation is now.
       if (at.scope !== ep.scope) throw new Error("the conversation moved to another scope while it was read");
       written = this.writePlans(plans, extraction.entities, {
-        client: String(ep.client_id), agent: String(ep.agent), provider: String(ep.provider), model: this.author(model), episode: episodeId, tEvent, now,
+        client: String(ep.client_id), agent: String(ep.agent), provider: String(ep.provider), model: this.thoughts.author(model), episode: episodeId, tEvent, now,
       });
       // Asked again: an agent may have recorded its atoms while the model was working.
-      const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, written.noted, { registry, prompt, model: this.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now, ...(typeof raw.metadata?.project === "string" ? { project: raw.metadata.project } : {}) }) : 0;
+      const atoms = registry && prompt && !brought() ? this.atomsOfFacts(ep, written.noted, { registry, prompt, model: this.thoughts.author(model), name: raw.client?.name, conversation: raw.conversation, words: whoTyped(raw.metadata) ? typedWords(messages) : [], now, ...(typeof raw.metadata?.project === "string" ? { project: raw.metadata.project } : {}) }) : 0;
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'extract', ?)",
-        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.author(model), ...written.counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length, ...(atoms ? { atoms } : {}) }),
+        now, SYSTEM_EXTRACTION, JSON.stringify({ episodeId, model: this.thoughts.author(model), ...written.counts, labelled, resolved: ask.length, related: related.length, entities: extraction.entities.length, ...(atoms ? { atoms } : {}) }),
       );
     });
     if (!written) return;
@@ -5902,8 +3878,8 @@ export class MemoryObject extends DurableObject<Env> {
     // none (rebuildFactKeys): the keys are the same whatever order the conversations were read in.
     const keyed = facts.map((_, n) => n).filter((n) => !born.has(n));
     this.storeFactKeys(episodeId, keyed.map((n) => facts[n]!.statement), keyed.map((n) => vectors[n]));
-    if (created.length) this.queueRecords();
-    if (created.length) await this.kick(100);
+    if (created.length) this.jobs.queueRecords();
+    if (created.length) await this.jobs.kick(100);
   }
 
   /**
@@ -5926,7 +3902,7 @@ export class MemoryObject extends DurableObject<Env> {
     // Other requests run during the model calls. A note that was replaced, reworded or forgotten
     // since this run read it is not what its verdict was about: nothing is written against it,
     // and the fact is kept as new.
-    const there = this.unmoved(plans.filter((p) => p.target && p.relation !== "new").map((p) => [p.target!.id, noteSum(p.target!.scope, p.target!.validFrom, p.target!.content)]));
+    const there = this.thoughts.unmoved(plans.filter((p) => p.target && p.relation !== "new").map((p) => [p.target!.id, noteSum(p.target!.scope, p.target!.validFrom, p.target!.content)]));
     for (const p of plans) {
       let relation = p.relation;
       const target = p.target && there.has(p.target.id) ? p.target : undefined;
@@ -5971,7 +3947,7 @@ export class MemoryObject extends DurableObject<Env> {
         now, relation === "contradicts" ? "disputed" : "active",
         validFrom, validTo,
       );
-      if (p.vec) this.sql.exec("INSERT INTO embeddings (item_id, model, vec) VALUES (?, ?, ?)", id, this.embeddingModel, encodeVector(p.vec));
+      if (p.vec) this.sql.exec("INSERT INTO embeddings (item_id, model, vec) VALUES (?, ?, ?)", id, this.models.embeddingModel, encodeVector(p.vec));
       this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);
       this.link(id, by.episode, "derived_from", 1, now);
       if (p.fact.heldFor) this.projectWalls.hold(id, p.fact.scope, p.fact.heldFor, "extraction", now);
@@ -6086,7 +4062,7 @@ export class MemoryObject extends DurableObject<Env> {
         `SELECT n.content, e.vec FROM links l JOIN items n ON n.id = l.src AND +n.kind = 'note' AND n.status != 'superseded'
          LEFT JOIN embeddings e ON e.item_id = n.id AND e.model = ?
          WHERE l.dst = ? AND l.kind = 'derived_from' LIMIT 50`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         episodeId,
       )
       .toArray();
@@ -6125,7 +4101,7 @@ export class MemoryObject extends DurableObject<Env> {
       .exec(
         `SELECT c.rowid AS rid, c.content, e.vec FROM items c LEFT JOIN embeddings e ON e.item_id = c.id AND e.model = ?
          WHERE c.episode_id = ? AND c.kind = 'chunk'`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         episodeId,
       )
       .toArray()
@@ -6171,7 +4147,7 @@ export class MemoryObject extends DurableObject<Env> {
     let episodeVec: number[] | null = null;
     try {
       const text = said.length > 2000 ? `${said.slice(0, 1000)}\n${said.slice(-1000)}` : said;
-      episodeVec = this.ingestsByDreamer ? this.middleOf(episodeId) : ((await this.embed([text]))[0] ?? null);
+      episodeVec = this.models.ingestsByDreamer ? this.middleOf(episodeId) : ((await this.models.embed([text]))[0] ?? null);
     } catch (err) {
       if (err instanceof Waiting && !(err instanceof AiLimit)) throw err;
       console.error("episode embedding failed, related notes from full text only", String(err));
@@ -6182,7 +4158,7 @@ export class MemoryObject extends DurableObject<Env> {
   /** The mean of the vectors an episode's excerpts have, or null while they have none. */
   private middleOf(episodeId: string): number[] | null {
     const vecs = this.sql
-      .exec("SELECT e.vec FROM items c JOIN embeddings e ON e.item_id = c.id AND e.model = ? WHERE c.episode_id = ? AND c.kind = 'chunk'", this.embeddingModel, episodeId)
+      .exec("SELECT e.vec FROM items c JOIN embeddings e ON e.item_id = c.id AND e.model = ? WHERE c.episode_id = ? AND c.kind = 'chunk'", this.models.embeddingModel, episodeId)
       .toArray()
       .map((r) => decodeVector(r.vec as ArrayBuffer));
     return vecs.length ? Array.from(vecs[0]!, (_, i) => vecs.reduce((a, v) => a + v[i]!, 0) / vecs.length) : null;
@@ -6300,7 +4276,7 @@ export class MemoryObject extends DurableObject<Env> {
         .exec(
           `SELECT i.id, i.content FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
            WHERE i.kind = 'note' AND i.origin != 'reflection' AND i.status IN ${RECALLABLE} AND i.scope = ?`,
-          this.embeddingModel, scope,
+          this.models.embeddingModel, scope,
         )
         .toArray()) {
         const key = wording(r.content);
@@ -6330,7 +4306,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Notes an agent wrote directly: each is merged into an existing equal note, otherwise linked. */
-  private settleNotes(ids: string[]): void {
+  settleNotes(ids: string[]): void {
     const repeats = this.repeats(DUPLICATE_SIMILARITY);
     const near = this.neighbours();
     for (const r of this.sql
@@ -6436,16 +4412,16 @@ export class MemoryObject extends DurableObject<Env> {
    * are left. With a daily model volume, imported notes have a run of their own (importsApart). The notes of a call that failed twice are marked failed, so one bad batch
    * cannot keep the queue busy, and get another try a day later.
    */
-  private async fileRecords(ref: string): Promise<void> {
-    if (!this.recordsOn) return;
-    const mine = ref === TYPE_IMPORTS ? "i.origin = 'import'" : this.importsApart ? "i.origin != 'import'" : "1";
+  async fileRecords(ref: string): Promise<void> {
+    if (!this.models.recordsOn) return;
+    const mine = ref === TYPE_IMPORTS ? "i.origin = 'import'" : this.models.importsApart ? "i.origin != 'import'" : "1";
     // The job's own time: a run that waited for thoughts picks the same notes as its first run.
-    const at = this.run?.at ?? Date.now();
+    const at = this.jobs.run?.at ?? Date.now();
     this.sql.exec("DELETE FROM records WHERE model LIKE '%#failed' AND created_at < ?", at - DAY_MS);
     // A run after a wait for a dreamer files the batches it asked for then (see `asked`), not the
     // notes that have no record now: a note merged away or added since would shift every batch and
     // leave the answers without their prompts. A note that moved since is left for the next run.
-    const held = Array.from({ length: Number(this.memo.batches ?? 0) }, (_, n) => this.pinned(`type:${n}`));
+    const held = Array.from({ length: Number(this.jobs.memo.batches ?? 0) }, (_, n) => this.thoughts.pinned(`type:${n}`));
     const fixed = held.length > 0 && held.every((p) => p !== null);
     type Note = { id: string; scope: string; content: string; at: number; trust?: string };
     const notes: Note[] = fixed ? [] : this.sql
@@ -6462,7 +4438,7 @@ export class MemoryObject extends DurableObject<Env> {
       .map((r) => ({ id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at), trust: String(r.trust) }));
     if (!fixed && notes.length === 0) {
       // Records an agent filed itself can have brought new labels.
-      if (!this.ingestsByDreamer) await this.embedLabels();
+      if (!this.models.ingestsByDreamer) await this.embedLabels();
       return;
     }
     const model = this.env.RECORDS_MODEL ?? DEFAULT_RECORDS_MODEL;
@@ -6489,29 +4465,29 @@ export class MemoryObject extends DurableObject<Env> {
     if (fixed) {
       for (const p of held) {
         const still = this.sql
-          .exec("SELECT id, scope, content, COALESCE(valid_from, t_event) AS at FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify([...this.unmoved(p!.refs)]))
+          .exec("SELECT id, scope, content, COALESCE(valid_from, t_event) AS at FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify([...this.thoughts.unmoved(p!.refs)]))
           .toArray()
           .map((r): [string, Note] => [String(r.id), { id: String(r.id), scope: String(r.scope), content: String(r.content), at: Number(r.at) }]);
         const byId = new Map(still);
         batches.push({ key: "", notes: p!.refs.map(([id]) => byId.get(id) ?? null), prompt: p!.user, refs: p!.refs });
       }
     } else {
-      const pinning = this.run !== null && this.dreamers !== "off";
-      const pins = this.memo.pins as Record<string, Pin> | undefined;
+      const pinning = this.jobs.run !== null && this.models.dreamers !== "off";
+      const pins = this.jobs.memo.pins as Record<string, Pin> | undefined;
       for (const name of Object.keys(pins ?? {})) if (name.startsWith("type:")) delete pins![name];
       for (const [key, g] of groups) {
         for (let i = 0; i < g.length; i += RECORDS_BATCH) {
           const b = g.slice(i, i + RECORDS_BATCH);
-          batches.push({ key, notes: b, prompt: recordsInput(vocabularyOf(key), b), refs: pinning ? this.pinRefs(b.map((n) => n.id)) : [] });
+          batches.push({ key, notes: b, prompt: recordsInput(vocabularyOf(key), b), refs: pinning ? this.thoughts.pinRefs(b.map((n) => n.id)) : [] });
         }
       }
-      if (pinning) this.memo.batches = batches.length;
+      if (pinning) this.jobs.memo.batches = batches.length;
     }
     const total = batches.reduce((k, b) => k + b.notes.length, 0);
     let full = null as AiLimit | null;
     const asked = await Promise.all(
       batches.map(({ notes: b, prompt, refs }, n) =>
-        this.asked(`type:${n}`, refs, () => this.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
+        this.thoughts.asked(`type:${n}`, refs, () => this.models.generateJson(model, RECORDS_PROMPT, prompt, (raw) => validateRecords(raw, b.length), 2000)).catch((err) => {
           // A batch that waits for a dreamer: the others still ask for theirs before the job is parked.
           // One that found no room in today's model volume: what the others answered is paid for, so it is filed first.
           if (err instanceof AiLimit) {
@@ -6540,24 +4516,24 @@ export class MemoryObject extends DurableObject<Env> {
           // Moved since the batch was asked: the next run reads it as it is now.
           if (!note) return;
           const r = records?.[i] ?? null;
-          if (this.putRecord(note.id, note.content, r, records ? this.author(model) : `${this.author(model)}#failed`, now)) filed++;
+          if (this.putRecord(note.id, note.content, r, records ? this.thoughts.author(model) : `${this.thoughts.author(model)}#failed`, now)) filed++;
         });
       });
       const failed = answers.reduce((k, a, n) => k + (a === null ? batches[n]!.notes.length : 0), 0);
-      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model: this.author(model), notes: total, filed, failed, transient }));
+      this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'records', ?)", now, SYSTEM_RECORDS, JSON.stringify({ model: this.thoughts.author(model), notes: total, filed, failed, transient }));
     });
     // INGESTION=dreamer: the records are filed. A query finds them by label once the label has a vector.
-    if (!this.ingestsByDreamer) await this.embedLabels();
+    if (!this.models.ingestsByDreamer) await this.embedLabels();
     // Labels no record uses any more (notes rewritten or deleted) leave the query matching.
     this.sql.exec("DELETE FROM record_labels WHERE label NOT IN (SELECT category FROM records) AND label NOT IN (SELECT label FROM record_tags)");
     this.labelCache = null;
     // Calls that did not go through: the job backs off and the notes are tried again.
     if (full) throw full;
     if (transient) throw new Error(`records: ${transient} of ${batches.length} batches did not reach the model`);
-    if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.enqueue("type", ref);
+    if (total === RECORDS_BATCH * RECORDS_PARALLEL) this.jobs.enqueue("type", ref);
     // Notes that came in while this run waited for a dreamer, or moved under it, were left out of it: they get their own run.
     else if (
-      this.run?.resumed &&
+      this.jobs.run?.resumed &&
       this.sql
         .exec(
           `SELECT 1 FROM items i WHERE i.kind = 'note' AND i.status IN ${RECALLABLE} AND ${mine}
@@ -6566,7 +4542,7 @@ export class MemoryObject extends DurableObject<Env> {
         )
         .toArray().length
     ) {
-      this.enqueue("type", ref);
+      this.jobs.enqueue("type", ref);
     }
   }
 
@@ -6589,38 +4565,38 @@ export class MemoryObject extends DurableObject<Env> {
       .exec(
         `SELECT label FROM (SELECT category AS label FROM records WHERE type != 'none' UNION SELECT label FROM record_tags)
          WHERE label NOT IN (SELECT label FROM record_labels WHERE model = ?) ORDER BY label LIMIT ?`,
-        this.embeddingModel, LABELS_PER_RUN,
+        this.models.embeddingModel, LABELS_PER_RUN,
       )
       .toArray()
       .map((r) => String(r.label));
     if (missing.length === 0) return;
-    const vecs = await this.embed(missing);
+    const vecs = await this.models.embed(missing);
     missing.forEach((label, i) => this.saveLabel(label, vecs[i]!));
   }
 
-  private saveLabel(label: string, vector: number[]): void {
+  saveLabel(label: string, vector: number[]): void {
     this.sql.exec(
       "INSERT INTO record_labels (label, model, vec) VALUES (?, ?, ?) ON CONFLICT (label) DO UPDATE SET model = excluded.model, vec = excluded.vec",
-      label, this.embeddingModel, encodeVector(vector),
+      label, this.models.embeddingModel, encodeVector(vector),
     );
   }
 
   /** Label embeddings of the current model, kept per instance until the next filing run changes them. */
-  private labelCache: { model: string; labels: { label: string; kind: "category" | "tag"; vec: Float32Array }[] } | null = null;
+  labelCache: { model: string; labels: { label: string; kind: "category" | "tag"; vec: Float32Array }[] } | null = null;
 
   /** The labels a query asks for, from the stored label embeddings (src/records.ts pickLabels). */
   private labelsFor(query: string, qvecs: number[][]): string[] {
     if (qvecs.length === 0) return [];
-    if (this.labelCache?.model !== this.embeddingModel) {
+    if (this.labelCache?.model !== this.models.embeddingModel) {
       const labels = this.sql
         .exec(
           `SELECT l.label, l.vec, EXISTS (SELECT 1 FROM records r WHERE r.category = l.label AND r.type != 'none') AS cat
            FROM record_labels l WHERE l.model = ?`,
-          this.embeddingModel,
+          this.models.embeddingModel,
         )
         .toArray()
         .map((r) => ({ label: String(r.label), kind: (Number(r.cat) ? "category" : "tag") as "category" | "tag", vec: decodeVector(r.vec as ArrayBuffer) }));
-      this.labelCache = { model: this.embeddingModel, labels };
+      this.labelCache = { model: this.models.embeddingModel, labels };
     }
     const scored = this.labelCache.labels.map((l) => ({ label: l.label, kind: l.kind, similarity: Math.max(...qvecs.map((q) => cosine(q, l.vec))) }));
     return pickLabels(scored, query);
@@ -6741,7 +4717,7 @@ export class MemoryObject extends DurableObject<Env> {
     const window = input.from !== undefined || input.to !== undefined ? { from: input.from ?? 0, to: input.to ?? Number.MAX_SAFE_INTEGER } : undefined;
     let labels: string[] = [];
     if (input.category) labels = [normalizeLabel(input.category)].filter(Boolean);
-    else if (input.query) labels = this.labelsFor(input.query, await this.embed([input.query], "search").catch(() => [] as number[][]));
+    else if (input.query) labels = this.labelsFor(input.query, await this.models.embed([input.query], "search").catch(() => [] as number[][]));
     const all = !input.category && !input.query;
     if (!labels.length && !all) {
       this.audit(client, "records.query", { scopes, labels, rows: 0, total: 0 });
@@ -6765,12 +4741,12 @@ export class MemoryObject extends DurableObject<Env> {
    * archiving of stale chunks, merging of duplicates the day produced, and a
    * rewrite of the distilled profile and project summaries when their notes changed.
    */
-  private async reflect(now = Date.now(), ref = "all"): Promise<void> {
+  async reflect(now = Date.now(), ref = "all"): Promise<void> {
     const since = Number(this.meta("last_reflection_at") ?? 0);
     // A run that waited for a thought (dreamers) comes back here from the top. What it finished
     // before is in the job's memo: no step is done twice, a step that was interrupted goes on
     // where it stopped, and the report adds up as in a run that went straight through.
-    const memo = this.memo;
+    const memo = this.jobs.memo;
     const report = (memo.report ??= {}) as Record<string, unknown>;
 
     // 1. importance and decay, archive stale chunks. A chunk archived under a rule it no longer
@@ -6837,7 +4813,7 @@ export class MemoryObject extends DurableObject<Env> {
       return;
     }
     // MODELS=off: housekeeping is the whole reflection. It counts as one, so the next run looks only at what changed since.
-    if (this.modelsOff) {
+    if (this.models.modelsOff) {
       this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect.housekeeping', ?)", now, SYSTEM_REFLECTION, JSON.stringify({ ...report, modelsOff: true }));
       this.setMeta("last_reflection_at", String(now));
       return;
@@ -6862,7 +4838,7 @@ export class MemoryObject extends DurableObject<Env> {
     report.linked ??= Number(this.sql.exec("SELECT COUNT(*) AS n FROM links WHERE kind = 'similar'").toArray()[0]?.n ?? 0) - linksBefore;
 
     // 4. entities for notes that did not come from an episode (remembered, imported, written in the explorer)
-    report.tagged ??= this.extractionEnabled ? await this.tagNoteEntities() : 0;
+    report.tagged ??= this.models.extractionEnabled ? await this.tagNoteEntities() : 0;
 
     // 4b. fact keys for episodes extracted before keys existed, from the notes derived from them (no model call)
     report.keyed ??= this.backfillFactKeys();
@@ -6880,11 +4856,11 @@ export class MemoryObject extends DurableObject<Env> {
       // is asked again when one of its notes is no longer what the prompt showed: not active any
       // more, reworded (dreaming does that in place), or moved to another scope.
       const name = `digest:${scope}`;
-      let held = this.pinned(name);
+      let held = this.thoughts.pinned(name);
       const active = (ids: string[]) =>
         Number(this.sql.exec("SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND scope = ? AND id IN (SELECT value FROM json_each(?))", scope, JSON.stringify(ids)).toArray()[0]?.n ?? 0) === ids.length;
-      if (held && (!active(held.refs.map(([id]) => id)) || this.unmoved(held.refs).size !== held.refs.length)) {
-        this.unpin(name);
+      if (held && (!active(held.refs.map(([id]) => id)) || this.thoughts.unmoved(held.refs).size !== held.refs.length)) {
+        this.thoughts.unpin(name);
         held = null;
       }
       const notes = held ? [] : this.sql
@@ -6911,12 +4887,12 @@ export class MemoryObject extends DurableObject<Env> {
         .join("\n")
         .slice(0, 60_000);
       const ids = held ? held.refs.map(([id]) => id) : notes.map((n) => String(n.id));
-      const refs: PinRef[] = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(ids);
+      const refs: PinRef[] = held ? held.refs : this.models.dreamers === "off" ? [] : this.thoughts.pinRefs(ids);
       let text = "";
       asks++;
       for (const m of [model, fallback]) {
         try {
-          text = (await this.asked(name, refs, () => this.generate(m, prompt, input, 1500), fingerprint)).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+          text = (await this.thoughts.asked(name, refs, () => this.models.generate(m, prompt, input, 1500), fingerprint)).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
           if (text) break;
         } catch (err) {
           if (err instanceof Waiting) throw err;
@@ -6998,17 +4974,17 @@ export class MemoryObject extends DurableObject<Env> {
 
     this.setMeta("last_reflection_at", String(now));
     // Who did the thinking, when it was a dreamer (the block itself stays reflection's: updated_by).
-    if (this.run?.by.size) report.model = this.author("");
+    if (this.jobs.run?.by.size) report.model = this.thoughts.author("");
     this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'reflect', ?)", now, SYSTEM_REFLECTION, JSON.stringify(report));
 
     // 6. dreaming: the next pass once the last one is done (src/dreaming.ts). It goes on from
     // where that one ended, so it reads the notes written since, each with its neighbours.
     // A replayed history (ref "at:...") dreams right away and as of the same time.
     // Otherwise it waits until the person has been away a while (wakeDream).
-    if (this.dreamingOn && this.extractionEnabled && !this.dreamPending()) {
+    if (this.dreamingOn && this.models.extractionEnabled && !this.dreamPending()) {
       const state = this.dreamState();
       if (state.doneAt !== undefined) this.nextDreamPass(state);
-      if (ref.startsWith("at:")) this.enqueue("dream", ref);
+      if (ref.startsWith("at:")) this.jobs.enqueue("dream", ref);
       else this.setMeta("dream_wake", String(Date.now() + DREAM_IDLE_MS));
     }
   }
@@ -7024,7 +5000,7 @@ export class MemoryObject extends DurableObject<Env> {
    */
   private async settleDisputes(now: number): Promise<Record<string, number>> {
     // Counted across the runs of a job that waited for the model's judgement (see reflect).
-    const counts = (this.memo.disputes ??= { newer: 0, older: 0, both: 0, unsure: 0, reopened: 0 }) as Record<DisputeVerdict | "reopened", number>;
+    const counts = (this.jobs.memo.disputes ??= { newer: 0, older: 0, both: 0, unsure: 0, reopened: 0 }) as Record<DisputeVerdict | "reopened", number>;
     const live = (id: string) => {
       const status = this.sql.exec("SELECT status FROM items WHERE id = ?", id).toArray()[0]?.status;
       return status === "active" || status === "disputed";
@@ -7089,9 +5065,9 @@ export class MemoryObject extends DurableObject<Env> {
     // Pairs that were asked of a dreamer are the question (see `asked`): a dispute opened since
     // waits for the next night instead of making the answer useless. A verdict is applied when
     // both of its notes are still what the pair showed; null marks a pair that moved.
-    const held = this.pinned("settle");
+    const held = this.thoughts.pinned("settle");
     if (held) {
-      const still = this.unmoved(held.refs);
+      const still = this.thoughts.unmoved(held.refs);
       ask.length = 0;
       for (let i = 0; i + 1 < held.refs.length; i += 2) {
         const [a, b] = [held.refs[i]![0], held.refs[i + 1]![0]];
@@ -7099,16 +5075,16 @@ export class MemoryObject extends DurableObject<Env> {
       }
     }
 
-    if (ask.length && this.extractionEnabled) {
+    if (ask.length && this.models.extractionEnabled) {
       const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
       const day = (t: number) => new Date(t).toISOString().slice(0, 10);
       const input = held ? held.user : ask
         .map((p, i) => `Pair ${i}\nOLDER (${day(p!.older.t)}, ${p!.older.trust}): ${p!.older.content.slice(0, 600)}\nNEWER (${day(p!.newer.t)}, ${p!.newer.trust}): ${p!.newer.content.slice(0, 600)}`)
         .join("\n\n");
-      const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(ask.flatMap((p) => [p!.older.id, p!.newer.id]));
+      const refs = held ? held.refs : this.models.dreamers === "off" ? [] : this.thoughts.pinRefs(ask.flatMap((p) => [p!.older.id, p!.newer.id]));
       try {
         // A short judgement per pair: no thinking, so the flash model answers within the budget.
-        const verdicts = await this.asked("settle", refs, () => this.generateJson(model, DISPUTE_PROMPT, input, (r) => validateVerdicts(r, ask.length), 1000, { reasoning_effort: "none" }));
+        const verdicts = await this.thoughts.asked("settle", refs, () => this.models.generateJson(model, DISPUTE_PROMPT, input, (r) => validateVerdicts(r, ask.length), 1000, { reasoning_effort: "none" }));
         this.ctx.storage.transactionSync(() => {
           ask.forEach((p, i) => {
             if (!p) return;
@@ -7146,22 +5122,22 @@ export class MemoryObject extends DurableObject<Env> {
    * stays where it is and a later run goes on from there.
    */
   private async tagNoteEntities(): Promise<number> {
-    if (this.readsByDreamer && !this.viaDreamer("entities")) return 0;
+    if (this.models.readsByDreamer && !this.thoughts.viaDreamer("entities")) return 0;
     const model = this.env.EXTRACTION_MODEL ?? DEFAULT_EXTRACTION_MODEL;
     const [cursorAt, cursorId] = (this.meta("entity_cursor") ?? "0|").split("|");
     let at = Number(cursorAt) || 0;
     let lastId = cursorId ?? "";
     // How far a job that waited for a thought already got: five batches a job, however often it runs (see reflect).
-    const done = (this.memo.tagging ??= { batches: 0, tagged: 0 }) as { batches: number; tagged: number };
+    const done = (this.jobs.memo.tagging ??= { batches: 0, tagged: 0 }) as { batches: number; tagged: number };
     for (; done.batches < 5; done.batches++) {
       // A batch that was asked of a dreamer stays that batch (see `asked`): a note remembered since
       // is in the next one. A note that moved since is skipped (null) and not tagged from old text.
       const name = `tag:${done.batches}`;
-      const held = this.pinned(name);
+      const held = this.thoughts.pinned(name);
       let notes: (Row | null)[];
       let last: Row | undefined;
       if (held) {
-        const still = this.unmoved(held.refs);
+        const still = this.thoughts.unmoved(held.refs);
         const byId = new Map(
           this.sql
             .exec("SELECT id, content, t_event, created_at FROM items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(held.refs.map(([id]) => id)))
@@ -7186,11 +5162,11 @@ export class MemoryObject extends DurableObject<Env> {
       }
       if (notes.length === 0) break;
       const input = held ? held.user : foreignNotice(notes.map((n) => ({ trust: String(n!.trust) }))) + notes.map((n, i) => `${i}. ${String(n!.content).replace(/\s+/g, " ").slice(0, 600)}`).join("\n");
-      const refs = held ? held.refs : this.dreamers === "off" ? [] : this.pinRefs(notes.map((n) => String(n!.id)));
+      const refs = held ? held.refs : this.models.dreamers === "off" ? [] : this.thoughts.pinRefs(notes.map((n) => String(n!.id)));
       let entities: Extraction["entities"][];
       try {
         // Tagging needs no thinking: with reasoning on, the flash model spends the whole budget before it answers.
-        entities = await this.asked(name, refs, () => this.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" }));
+        entities = await this.thoughts.asked(name, refs, () => this.models.generateJson(model, NOTE_ENTITIES_PROMPT, input, (r) => validateNoteEntities(r, notes.length), 2000, { reasoning_effort: "none" }));
       } catch (err) {
         if (err instanceof Waiting) throw err;
         console.error("note tagging failed", String(err));
@@ -7214,15 +5190,15 @@ export class MemoryObject extends DurableObject<Env> {
 
   // -------------------------------------------------------------- dreaming
 
-  private get dreamingOn(): boolean {
+  get dreamingOn(): boolean {
     return this.flagEnv().DREAMING === "on";
   }
 
-  private dreamPending(): boolean {
+  dreamPending(): boolean {
     return !!this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'dream' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray()[0];
   }
 
-  private dreamState(): DreamState {
+  dreamState(): DreamState {
     try {
       const s = JSON.parse(this.meta("dream_state") ?? "null") as DreamState | null;
       if (s && typeof s.at === "number" && typeof s.id === "string" && Array.isArray(s.visited)) return s;
@@ -7242,7 +5218,7 @@ export class MemoryObject extends DurableObject<Env> {
    * the older notes around it along as its neighbours. Notes it passed before they
    * had an embedding (dreamLate) and neighbourhoods given up in the last pass are read first.
    */
-  private nextDreamPass(done: DreamState): void {
+  nextDreamPass(done: DreamState): void {
     this.saveDreamState({ at: done.at, id: done.id, visited: [], passes: done.passes });
     this.addDreamLate(done.skipped ?? []);
   }
@@ -7286,7 +5262,7 @@ export class MemoryObject extends DurableObject<Env> {
    * dreaming is off, so they are read once it is on again. This runs with every outbox batch,
    * so the cursor and the visited ids are read in SQL, without parsing or rewriting the state.
    */
-  private dreamLate(ids: string[]): void {
+  dreamLate(ids: string[]): void {
     if (!ids.length) return;
     const behind = this.sql
       .exec(
@@ -7317,7 +5293,7 @@ export class MemoryObject extends DurableObject<Env> {
    * down and the tokens the instance's own model used for it. `dry` counts neighbourhoods of old
    * notes in a row that needed no change; `rest` and `paused` are the two brakes (see `dream`).
    */
-  private dreamDay(): DreamDay {
+  dreamDay(): DreamDay {
     const day = new Date(Date.now()).toISOString().slice(0, 10);
     try {
       const d = JSON.parse(this.meta("dream_day") ?? "null") as DreamDay | null;
@@ -7366,9 +5342,9 @@ export class MemoryObject extends DurableObject<Env> {
    * alarm should look again. A wake time, not a job, so waiting for it does not
    * count as pending work.
    */
-  private scheduleIdleDream(): number | null {
+  scheduleIdleDream(): number | null {
     // A paused day holds for a dreamer's work too; the daily limit and the rest only for the instance's own model.
-    if (!this.dreamingOn || !this.extractionEnabled || this.dreamPending() || this.dreamDay().paused || (!this.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
+    if (!this.dreamingOn || !this.models.extractionEnabled || this.dreamPending() || this.dreamDay().paused || (!this.thoughts.dreamersTake("dream") && !this.dreamBudgetLeft())) return null;
     const s = this.dreamState();
     if (s.doneAt !== undefined) {
       const fresh = this.sql
@@ -7382,18 +5358,18 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Turns a due idle wake into a dream job (run by the same alarm). */
-  private wakeDream(): void {
+  wakeDream(): void {
     const at = Number(this.meta("dream_wake") ?? 0);
     if (!at || at > Date.now()) return;
     this.sql.exec("DELETE FROM meta WHERE key = 'dream_wake'");
     if (!this.dreamingOn || this.dreamPending()) return;
     const s = this.dreamState();
     if (s.doneAt !== undefined) this.nextDreamPass(s);
-    this.enqueue("dream", "idle");
+    this.jobs.enqueue("dream", "idle");
   }
 
   /** When the person (or an agent) last wrote or recalled, from the stored rows. */
-  private lastActivity(): number {
+  lastActivity(): number {
     const r = this.sql
       .exec("SELECT MAX(created_at) AS c, MAX(last_accessed) AS a FROM items WHERE client_id NOT LIKE 'system:%'")
       .toArray()[0];
@@ -7409,14 +5385,14 @@ export class MemoryObject extends DurableObject<Env> {
    * A neighbourhood whose model call fails is asked again after a pause, up to
    * DREAM_TRIES times, before the pass moves on without it (dream.skipped).
    */
-  private async dream(ref: string): Promise<void> {
-    if (!this.dreamingOn || !this.extractionEnabled) return;
+  async dream(ref: string): Promise<void> {
+    if (!this.dreamingOn || !this.models.extractionEnabled) return;
     const replay = ref.startsWith("at:");
-    const now = replay ? Number(ref.slice(3)) : (this.run?.at ?? Date.now());
+    const now = replay ? Number(ref.slice(3)) : (this.jobs.run?.at ?? Date.now());
     // Someone is using memory right now: look again once they have been away a while. Not when a
     // dreamer does the thinking (it runs on the person's machine because they want it to), nor
     // for a job that already waited: an answer to a prompt that memory has moved on from is never read.
-    const patient = ref === "dreamer" || this.run?.resumed === true || this.viaDreamer("dream");
+    const patient = ref === "dreamer" || this.jobs.run?.resumed === true || this.thoughts.viaDreamer("dream");
     if (!replay && !patient && Date.now() - this.lastActivity() < DREAM_IDLE_MS) {
       this.setMeta("dream_wake", String(this.lastActivity() + DREAM_IDLE_MS));
       return;
@@ -7429,7 +5405,7 @@ export class MemoryObject extends DurableObject<Env> {
     const pools = new Map<string, { id: string; vec: Float32Array }[]>();
     // A job that waited for a thought (dreamers) goes on counting where it stopped, so one job
     // is DREAM_GROUPS_PER_RUN neighbourhoods and one report, however often it ran.
-    const memo = this.memo;
+    const memo = this.jobs.memo;
     const report = (memo.dream ??= { groups: 0, seeds: 0, reviewed: 0, merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, rejected: 0, failed: 0, skipped: 0, budget: false, done: false }) as {
       groups: number; seeds: number; reviewed?: number; asked?: number; tokens_in?: number; tokens_out?: number; merged: number; superseded: number; rewritten: number; kinds: number; rollups: number; rejected: number; failed: number; skipped: number; budget: boolean; done: boolean;
     };
@@ -7445,12 +5421,12 @@ export class MemoryObject extends DurableObject<Env> {
     // the notes around it meet it there or in the next pass. Every run of the job reads the
     // neighbourhoods that are out first, each as it was asked, then starts new ones. The
     // instance's own model answers at once, so nothing is ever out and the walk is as it was.
-    const run = this.run;
+    const run = this.jobs.run;
     const want = run?.exchange ? run.want : 1;
     if (want > Number(memo.wide ?? 1)) memo.wide = want;
     // A job is DREAM_GROUPS_PER_RUN neighbourhoods for each slot it ever had, so that it does not
     // have to run empty after every sixth answer.
-    const cap = DREAM_GROUPS_PER_RUN * (this.viaDreamer("dream") ? Number(memo.wide ?? 1) : 1);
+    const cap = DREAM_GROUPS_PER_RUN * (this.thoughts.viaDreamer("dream") ? Number(memo.wide ?? 1) : 1);
     const room = () => Number(this.sql.exec("SELECT COUNT(*) AS n FROM thoughts WHERE job_seq = ? AND state = 'pending'", run?.seq ?? -1).toArray()[0]?.n ?? 0) < want;
     const busy = new Set<string>();
     const cover = (group: DreamNote[], on: boolean) => {
@@ -7460,7 +5436,7 @@ export class MemoryObject extends DurableObject<Env> {
     // Not read after all: its notes count as unseen and its seed is first in line, behind a seed
     // that waits for its retry.
     const giveBack = (f: DreamFlight, at = lateIds.indexOf(state.retry?.id ?? "") + 1) => {
-      this.unpin(`dream:${f.id}`);
+      this.thoughts.unpin(`dream:${f.id}`);
       for (const id of f.seen) visited.delete(id);
       if (!lateIds.includes(f.id)) lateIds.splice(at, 0, f.id);
     };
@@ -7470,8 +5446,8 @@ export class MemoryObject extends DurableObject<Env> {
       // A neighbourhood that was asked of a dreamer stays as it was asked (see `asked`): a note
       // written since that would now be part of it is read with a later seed. When one of its
       // notes moved, the plan is about text that is gone, and the neighbourhood is asked again.
-      const held = this.pinned(`dream:${f.id}`);
-      if (held && this.unmoved(held.refs).size === held.refs.length) {
+      const held = this.thoughts.pinned(`dream:${f.id}`);
+      if (held && this.thoughts.unmoved(held.refs).size === held.refs.length) {
         cover(this.dreamGroup(held.refs.map(([id]) => id)), true);
         open.push({ ...f, held });
       } else giveBack(f, lateIds.indexOf(state.retry?.id ?? "") + 1 + given++);
@@ -7489,7 +5465,7 @@ export class MemoryObject extends DurableObject<Env> {
     const embedded = async (): Promise<boolean> => {
       if (!run?.exchange) return false;
       save();
-      const ok = (await this.drainOutbox(this.meta("user_id")!)) === "ok";
+      const ok = (await this.outbox.drainOutbox(this.meta("user_id")!)) === "ok";
       // The outbox puts late notes in line, and may start the walk over (addDreamLate).
       const s = this.dreamState();
       state.at = s.at;
@@ -7538,7 +5514,7 @@ export class MemoryObject extends DurableObject<Env> {
                AND (i.created_at > ?2 OR (i.created_at = ?2 AND i.rowid > COALESCE((SELECT rowid FROM items WHERE id = ?3), -1)))
                AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')
              ORDER BY i.created_at, i.rowid LIMIT 1`,
-            this.embeddingModel,
+            this.models.embeddingModel,
             state.at,
             state.id,
           )
@@ -7574,7 +5550,7 @@ export class MemoryObject extends DurableObject<Env> {
         }
         // Out of budget: the cursor stays before this seed, so the walk goes on from here next time.
         // The budget caps what the instance's own model costs: a dreamer's thinking does not use it.
-        if (near.length && (this.dreamDay().paused || (!this.viaDreamer("dream") && !this.takeDreamBudget()))) {
+        if (near.length && (this.dreamDay().paused || (!this.thoughts.viaDreamer("dream") && !this.takeDreamBudget()))) {
           putBack();
           report.budget = true;
           break;
@@ -7615,12 +5591,12 @@ export class MemoryObject extends DurableObject<Env> {
         if (review && !lateIds.includes(seedId)) lateIds.unshift(seedId);
       };
       let plan: DreamPlan;
-      const cost = { ...this.spent };
+      const cost = { ...this.models.spent };
       try {
         const input = flight ? flight.held.user : dreamInput(group);
-        const refs = flight ? flight.held.refs : this.dreamers === "off" ? [] : this.pinRefs(group.map((n) => n.id));
-        plan = await this.asked(name, refs, () => this.generateJson(model, DREAM_PROMPT, input, (r) => planDream(r, group), 2000, { reasoning_effort: "none" }));
-        this.unpin(name);
+        const refs = flight ? flight.held.refs : this.models.dreamers === "off" ? [] : this.thoughts.pinRefs(group.map((n) => n.id));
+        plan = await this.thoughts.asked(name, refs, () => this.models.generateJson(model, DREAM_PROMPT, input, (r) => planDream(r, group), 2000, { reasoning_effort: "none" }));
+        this.thoughts.unpin(name);
       } catch (err) {
         if (err instanceof Waiting) {
           // The answer is not in yet. Nothing failed and no try is counted.
@@ -7646,7 +5622,7 @@ export class MemoryObject extends DurableObject<Env> {
         // The answers that could not be used go, so the next try asks again instead of reading them.
         const used = [...(run?.touched ?? [])].filter((id) => !touched.has(id));
         if (used.length) this.sql.exec("DELETE FROM thoughts WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(used));
-        this.unpin(name);
+        this.thoughts.unpin(name);
         const other = state.retry?.id;
         if (flight && other !== undefined && other !== seedId && (lateIds.includes(other) || flying.some((f) => f.id === other) || open.some((f) => f.id === other))) {
           // Another neighbourhood is in the middle of its tries, and the state counts one at a
@@ -7680,7 +5656,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.dropUndone(plan, group.map((n) => n.id));
       // A question quotes the notes too: none is asked when one of them left the scope meanwhile (applyDream checks the changes).
       if (this.countIn(scope, group.map((n) => n.id)) < group.length) plan.ask = [];
-      report.asked = (report.asked ?? 0) + this.askPerson(plan.ask, scope, this.author(model), now);
+      report.asked = (report.asked ?? 0) + this.askPerson(plan.ask, scope, this.thoughts.author(model), now);
       this.sql.exec("UPDATE items SET dreamed_at = ? WHERE id IN (SELECT value FROM json_each(?))", Date.now(), JSON.stringify(group.filter((n) => !n.rollupOf).map((n) => n.id)));
       report.groups++;
       report.rejected += plan.rejected.length;
@@ -7688,20 +5664,20 @@ export class MemoryObject extends DurableObject<Env> {
       if (plan.rejected.length) {
         this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.rejected', ?)", now, SYSTEM_DREAMING, JSON.stringify(plan.rejected.slice(0, 20)));
       }
-      const done = planSize(plan) === 0 ? { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, again: [] } : this.applyDream(plan, group.map((n) => n.id), scope, this.author(model), now);
+      const done = planSize(plan) === 0 ? { merged: 0, superseded: 0, rewritten: 0, kinds: 0, rollups: 0, again: [] } : this.applyDream(plan, group.map((n) => n.id), scope, this.thoughts.author(model), now);
       const applied = done.merged + done.superseded + done.rewritten + done.kinds + done.rollups;
       // The day's account, and the two brakes dreaming puts on itself.
       const today = this.dreamDay();
       today.groups++;
       today.changes += applied;
       today.rejected += plan.rejected.length;
-      today.in += this.spent.in - cost.in;
-      today.out += this.spent.out - cost.out;
-      report.tokens_in = (report.tokens_in ?? 0) + this.spent.in - cost.in;
-      report.tokens_out = (report.tokens_out ?? 0) + this.spent.out - cost.out;
+      today.in += this.models.spent.in - cost.in;
+      today.out += this.models.spent.out - cost.out;
+      report.tokens_in = (report.tokens_in ?? 0) + this.models.spent.in - cost.in;
+      report.tokens_out = (report.tokens_out ?? 0) + this.models.spent.out - cost.out;
       // Old notes that need nothing: after DREAM_DRY of them in a row the instance's own model
       // reads no more old notes today. A dreamer's thinking is the person's own and goes on.
-      if (review && !this.viaDreamer("dream")) {
+      if (review && !this.thoughts.viaDreamer("dream")) {
         today.dry = applied ? 0 : today.dry + 1;
         if (today.dry >= DREAM_DRY && !today.rest) {
           today.rest = true;
@@ -7712,7 +5688,7 @@ export class MemoryObject extends DurableObject<Env> {
       // dreaming stops for the day and says so.
       if (!today.paused && today.rejected >= DREAM_PAUSE_REJECTED && today.rejected > DREAM_PAUSE_RATIO * today.changes) {
         today.paused = true;
-        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.paused', ?)", now, SYSTEM_DREAMING, JSON.stringify({ rejected: today.rejected, changes: today.changes, model: this.author(model) }));
+        this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.paused', ?)", now, SYSTEM_DREAMING, JSON.stringify({ rejected: today.rejected, changes: today.changes, model: this.thoughts.author(model) }));
       }
       this.setMeta("dream_day", JSON.stringify(today));
       if (applied === 0 && !done.again.length) continue;
@@ -7748,9 +5724,9 @@ export class MemoryObject extends DurableObject<Env> {
       memo.calls = calls;
       throw waiting;
     }
-    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify({ ...report, ...(this.run?.by.size ? { model: this.author("") } : {}), run: this.run?.seq ?? null }));
+    if (report.seeds) this.sql.exec("INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream', ?)", now, SYSTEM_DREAMING, JSON.stringify({ ...report, ...(this.jobs.run?.by.size ? { model: this.thoughts.author("") } : {}), run: this.jobs.run?.seq ?? null }));
     // A dreamer's exchange drains the outbox before each job, so its next run need not wait for the alarm.
-    if (!report.done && !report.budget) this.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" || run?.exchange ? 0 : 1_000));
+    if (!report.done && !report.budget) this.jobs.enqueue("dream", ref, retryIn ?? (replay || ref === "dreamer" || run?.exchange ? 0 : 1_000));
   }
 
   /** A note as a seed of the walk, if it is still an active note with an embedding and not a rollup. */
@@ -7760,7 +5736,7 @@ export class MemoryObject extends DurableObject<Env> {
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.id = ? AND i.kind = 'note' AND i.status = 'active' AND NOT ${FOREIGN}
            AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = i.id AND l.kind = 'rolls_up')`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         id,
       )
       .toArray()[0];
@@ -7772,9 +5748,9 @@ export class MemoryObject extends DurableObject<Env> {
    * recalled since they were last read, then the ones not read for longest, the more important first.
    * So memory that is in use is looked after first, and a quiet one is left alone.
    */
-  private dreamReviewSeed(): Record<string, SqlStorageValue> | undefined {
+  dreamReviewSeed(): Record<string, SqlStorageValue> | undefined {
     const days = Number(this.env.DREAM_REVIEW_DAYS ?? DREAM_REVIEW_DAYS);
-    if (!Number.isFinite(days) || days <= 0 || (this.dreamDay().rest && !this.dreamersTake("dream"))) return undefined;
+    if (!Number.isFinite(days) || days <= 0 || (this.dreamDay().rest && !this.thoughts.dreamersTake("dream"))) return undefined;
     return this.sql
       .exec(
         `SELECT i.id, i.scope, i.created_at, i.dreamed_at, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?1
@@ -7784,7 +5760,7 @@ export class MemoryObject extends DurableObject<Env> {
                   COALESCE(i.last_accessed, 0) > COALESCE(i.dreamed_at, 0) DESC,
                   COALESCE(i.dreamed_at, 0), i.importance DESC, i.rowid
          LIMIT 1`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         Date.now() - days * DAY_MS,
       )
       .toArray()[0];
@@ -7796,7 +5772,7 @@ export class MemoryObject extends DurableObject<Env> {
       .exec(
         `SELECT i.id, e.vec FROM items i JOIN embeddings e ON e.item_id = i.id AND e.model = ?
          WHERE i.kind = 'note' AND i.status = 'active' AND i.scope = ? AND NOT ${FOREIGN} ORDER BY i.importance DESC LIMIT ?`,
-        this.embeddingModel,
+        this.models.embeddingModel,
         scope,
         MAX_CANDIDATES,
       )
@@ -7846,7 +5822,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql
           .exec(
             "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-            now, this.run?.seq ?? null, action, note, other, scope, why ?? null, model, JSON.stringify(detail), JSON.stringify([...new Set([note, ...(other ? [other] : []), ...refs])]),
+            now, this.jobs.run?.seq ?? null, action, note, other, scope, why ?? null, model, JSON.stringify(detail), JSON.stringify([...new Set([note, ...(other ? [other] : []), ...refs])]),
           )
           .toArray()[0]!.seq,
       );
@@ -8006,7 +5982,7 @@ export class MemoryObject extends DurableObject<Env> {
    * are right again (src/rollups.ts). No model is asked. Runs when something was replaced or brought
    * back, and once after the upgrade. Returns the notes dreaming should read again.
    */
-  private settleRollups(): string[] {
+  settleRollups(): string[] {
     if (this.meta("rollups_due") === "0") return [];
     const now = Date.now();
     const again = new Set<string>();
@@ -8032,7 +6008,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** Has the walk read these notes next, also when it read them in this pass already. */
-  private readAgain(ids: string[]): void {
+  readAgain(ids: string[]): void {
     if (!ids.length) return;
     const s = this.dreamState();
     const again = new Set(ids);
@@ -8169,7 +6145,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** An atom that cannot be related must not keep the alarm from being set: saving and search wait for it. */
-  private relateSafely(): number | null {
+  relateSafely(): number | null {
     try {
       return this.relateAtoms();
     } catch (err) {
@@ -8234,7 +6210,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.sql
         .exec(
           "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs) VALUES (?, ?, 'relate', ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-          now, this.run?.seq ?? null, p.from, p.to, scope, p.why, model, JSON.stringify({ rel: p.rel }), JSON.stringify([p.from, p.to]),
+          now, this.jobs.run?.seq ?? null, p.from, p.to, scope, p.why, model, JSON.stringify({ rel: p.rel }), JSON.stringify([p.from, p.to]),
         )
         .toArray()[0]!.seq,
     );
@@ -8246,28 +6222,28 @@ export class MemoryObject extends DurableObject<Env> {
    * Starts a job that asks a dreamer how a group of close claims relate, when it has nothing else to do.
    * Only a dreamer is ever asked: the instance's own model volume is for saving and search.
    */
-  private startRelate(exam: ExamResult): boolean {
+  startRelate(exam: ExamResult): boolean {
     if (!exam.classes.dream || !this.relating || this.dreamDay().paused) return false;
     if (this.sql.exec("SELECT 1 FROM jobs WHERE kind = 'relate' AND attempts < ? LIMIT 1", MAX_JOB_ATTEMPTS).toArray().length) return false;
     const relations = new AtomRelations(this.sql);
     const state = this.relateState();
     const from = state.asked;
     for (let i = 0; i < RELATE_SEEDS; i++) {
-      const seed = relations.seed(state.asked, this.embeddingModel, state.seen);
+      const seed = relations.seed(state.asked, this.models.embeddingModel, state.seen);
       if (!seed) break;
       state.asked = seed.seq;
-      const ids = relations.group(seed, this.embeddingModel);
+      const ids = relations.group(seed, this.models.embeddingModel);
       if (ids.length < 2) continue;
       state.seen = [...state.seen, ...ids].slice(-RELATE_SEEN);
       this.setMeta("relate_state", JSON.stringify(state));
-      this.enqueue("relate", seed.scope, 0, { ids, tries: 0 });
+      this.jobs.enqueue("relate", seed.scope, 0, { ids, tries: 0 });
       return true;
     }
     // Through, for now: the groups that got no answer have their turn.
     const due = state.asked === from ? state.again?.find((g) => g.at <= Date.now()) : undefined;
     if (due) {
       this.setMeta("relate_state", JSON.stringify({ ...state, again: state.again!.filter((g) => g !== due) }));
-      this.enqueue("relate", due.scope, 0, { ids: due.ids, tries: due.tries });
+      this.jobs.enqueue("relate", due.scope, 0, { ids: due.ids, tries: due.tries });
       return true;
     }
     if (state.asked > from) this.setMeta("relate_state", JSON.stringify(state));
@@ -8276,8 +6252,8 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** One group of claims, answered by a dreamer. Without an answer the group is asked about again another day, after the others. */
-  private async relateByDreamer(scope: string): Promise<void> {
-    const run = this.run!;
+  async relateByDreamer(scope: string): Promise<void> {
+    const run = this.jobs.run!;
     const { ids, tries } = run.memo as { ids: string[]; tries: number };
     let answer: string | null = null;
     let claims: Claim[] = [];
@@ -8285,7 +6261,7 @@ export class MemoryObject extends DurableObject<Env> {
       claims = new AtomRelations(this.sql).current(ids, scope);
       if (claims.length < 2) return;
       try {
-        answer = await this.think(RELATE_PROMPT, relateInput(claims), RELATE_TOKENS, { json: true, thinking: false, temperature: 0 });
+        answer = await this.thoughts.think(RELATE_PROMPT, relateInput(claims), RELATE_TOKENS, { json: true, thinking: false, temperature: 0 });
       } catch (err) {
         if (err instanceof Waiting) throw err;
         console.error("a dreamer could not relate atoms", String(err));
@@ -8309,7 +6285,7 @@ export class MemoryObject extends DurableObject<Env> {
     const plan = planRelations(raw, claims);
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
-      const model = this.author("");
+      const model = this.thoughts.author("");
       const done = this.applyRelations(plan.links, scope, model, now);
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'dream.relations', ?)",
@@ -8372,7 +6348,7 @@ export class MemoryObject extends DurableObject<Env> {
         this.sql
           .exec(
             "INSERT INTO dream_changes (at, run, action, note, other, scope, reason, model, detail, refs, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'asked') RETURNING seq",
-            now, this.run?.seq ?? null, a.action, note, other, scope, a.why ?? null, model,
+            now, this.jobs.run?.seq ?? null, a.action, note, other, scope, a.why ?? null, model,
             JSON.stringify({ blocked: a.blocked, seen, ...(a.action === "rewrite" ? { content: a.content } : {}), ...(a.action === "relate" ? { rel: a.rel } : {}) }),
             JSON.stringify(other ? [note, other] : [note]),
           )
@@ -8426,8 +6402,8 @@ export class MemoryObject extends DurableObject<Env> {
     this.sql.exec("UPDATE dream_changes SET state = ?, detail = json_set(detail, '$.answered', ?) WHERE seq = ?", apply ? "accepted" : "declined", now, seq);
     this.audit(client, "dream.answer", { change: seq, action: c.action, apply, ...(change ? { made: change } : {}) });
     if (apply) {
-      this.queueRecords();
-      await this.kick();
+      this.jobs.queueRecords();
+      await this.jobs.kick();
     }
     return { answered: true, ...(change ? { change } : {}) };
   }
@@ -8647,7 +6623,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.audit(client, "note.add", { id: made, scope });
       if (kind === "loop") this.audit(client, "loop.close", { id: ref });
     });
-    await this.kick();
+    await this.jobs.kick();
     return { settled: true, note: made };
   }
 
@@ -8667,8 +6643,8 @@ export class MemoryObject extends DurableObject<Env> {
       this.replaceNote(client, id, made, words, now);
       this.audit(client, "note.revise", { id, made });
     });
-    this.queueRecords();
-    await this.kick();
+    this.jobs.queueRecords();
+    await this.jobs.kick();
     return { revised: true, note: made };
   }
 
@@ -8875,8 +6851,8 @@ export class MemoryObject extends DurableObject<Env> {
       answer("accepted", id);
       this.replaceNote(client, old, id, content, now);
     });
-    this.queueRecords();
-    await this.kick();
+    this.jobs.queueRecords();
+    await this.jobs.kick();
     return { answered: true, note: id };
   }
 
@@ -9059,8 +7035,8 @@ export class MemoryObject extends DurableObject<Env> {
       // Ids only, like the rest of the log.
       this.audit(client, "dream.undo", { change: seq, action: c.action, note, ...(other ? { other } : {}) });
     }));
-    this.queueRecords();
-    await this.kick();
+    this.jobs.queueRecords();
+    await this.jobs.kick();
     return { undone: true };
   }
 
@@ -9113,11 +7089,11 @@ export class MemoryObject extends DurableObject<Env> {
       );
       this.audit(client, "dream.undo", { change: seq, action: "import", notes: dropped.deleted, kept });
       this.dropOrphanEntities(dropped);
-      this.dropThoughts();
+      this.thoughts.dropThoughts();
     }));
     this.afterDrop(dropped);
-    if (!left) this.queueRecords();
-    await this.kick();
+    if (!left) this.jobs.queueRecords();
+    await this.jobs.kick();
     return left ? { undone: false, left } : { undone: true };
   }
 
@@ -9184,7 +7160,7 @@ export class MemoryObject extends DurableObject<Env> {
   }
 
   /** One alarm's share of a deletion. Progress is kept in meta after every batch, so a run that stops resumes. */
-  private async wipeStep(): Promise<void> {
+  async wipeStep(): Promise<void> {
     const userId = this.meta("user_id");
     if (!userId) return;
     const until = Date.now() + WIPE_STEP_MS;
@@ -9468,6 +7444,38 @@ export class MemoryObject extends DurableObject<Env> {
 
   chainVerify(client: Client) {
     return this.writeChain.chainVerify(client);
+  }
+
+  // ---------------------------------------------------------------- Jobs (src/memory/jobs.ts)
+
+  requestReflection(client?: Client, at?: number): Promise<{ scheduled: boolean }> {
+    return this.jobs.requestReflection(client, at);
+  }
+
+  alarm(): Promise<void> {
+    return this.jobs.alarm();
+  }
+
+  // ---------------------------------------------------------------- HandedVectors (src/memory/vectors.ts)
+
+  vectorTicket(client: Client, scope: string): Promise<{ ticket: string; waiting: number } | null> {
+    return this.handedVectors.vectorTicket(client, scope);
+  }
+
+  handVectors(client: Client, req: VectorsRequest, ticket?: string): Promise<VectorsResponse | null> {
+    return this.handedVectors.handVectors(client, req, ticket);
+  }
+
+  // ---------------------------------------------------------------- Exchange (src/memory/exchange.ts)
+
+  exchange(client: Client, req: ExchangeRequest): Promise<ExchangeResponse> {
+    return this.exchanges.exchange(client, req);
+  }
+
+  // ---------------------------------------------------------------- Backfill (src/memory/backfill.ts)
+
+  removeBackfill(client: Client): Promise<{ removed: number; kept: number }> {
+    return this.backfill.removeBackfill(client);
   }
 
   // ---------------------------------------------------------------- Blocks (src/memory/blocks.ts)

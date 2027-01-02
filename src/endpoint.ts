@@ -34,7 +34,7 @@ const compared = new Map<string, Promise<void>>();
 type Input = Parameters<AiClient["run"]>[1];
 
 export class Endpoint {
-  /** Read by `generate` (src/memory-object.ts): this server may be asked for JSON mode. */
+  /** Read by `generate` (src/memory/models.ts): this server may be asked for JSON mode. */
   readonly jsonMode = true;
   private readonly client: AiClient;
 

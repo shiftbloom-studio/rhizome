@@ -7,7 +7,7 @@
 // A thought is one model call the memory wants done. Its key is a hash of the
 // whole call, so an answer can only ever be read by the exact prompt that asked
 // for it. Everything here is pure: the mode, the key, the wire format of an
-// exchange and the exam a new dreamer sits. src/memory-object.ts stores thoughts
+// exchange and the exam a new dreamer sits. src/memory/thoughts.ts stores thoughts
 // and runs the jobs that wait for them; src/compute.ts is the HTTP side.
 
 import { BACKFILL_HEAD } from "./atom-backfill";
@@ -77,7 +77,7 @@ export const MAX_EXCHANGE_BYTES = MAX_RESULTS * MAX_RESULT_BYTES + 64 * 1024;
 export const PUMP_MS = 8_000;
 /**
  * Thoughts of one job that may go to waste in a row before the job fails the normal way. Most
- * calls are pinned (MemoryObject.asked), so what other jobs write no longer changes a prompt.
+ * calls are pinned (Thoughts.asked), so what other jobs write no longer changes a prompt.
  * What is left: a note that a pinned prompt showed moved, so the call has to be asked again
  * (a dream neighbourhood, a digest), and the "answer again" follow-up of an answer that could
  * not be used. A job whose notes are rewritten under it again and again stops here.

@@ -71,7 +71,7 @@ export class WriteChain extends Part {
       if (n < CHAIN_FLUSH_BATCH) return;
       done += n;
     }
-    await this.memory.kick(1_000);
+    await this.memory.jobs.kick(1_000);
   }
 
   private chainTip(): ChainEntry | null {
