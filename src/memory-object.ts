@@ -1904,15 +1904,18 @@ export class MemoryObject extends DurableObject<Env> {
   /** The row of a new note and its place in the outbox, inside the caller's transaction. */
   private insertNote(client: Client, id: string, input: NoteInput, now: number): void {
     const author = input.author && input.author.id !== client.userId ? input.author : null;
+    const at = input.tEvent ?? now;
+    // It holds from when it was said, like an extracted fact. Only the start of what had ended by then is unknown.
+    const from = input.validTo !== undefined && input.validTo <= at ? null : at;
     this.sql.exec(
       `INSERT INTO items (id, kind, episode_id, scope, content, note_kind, trust, client_id, agent, provider, model, t_event, created_at,
-                          origin, importance, updated_at, author, valid_to)
-       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          origin, importance, updated_at, author, valid_from, valid_to)
+       VALUES (?, 'note', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, input.scope, input.content, input.kind ?? "note", input.trust ?? "agent_inference",
-      client.id, client.agent, client.provider, input.model ?? null, input.tEvent ?? now, now,
+      client.id, client.agent, client.provider, input.model ?? null, at, now,
       input.website ? "website" : client.agent === "web" ? "user" : "agent",
-      importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: input.tEvent ?? now }, now),
-      now, author?.id ?? null, input.validTo ?? null,
+      importance({ trust: input.trust ?? "agent_inference", kind: "note", confirmations: 1, accessCount: 0, lastTouched: at }, now),
+      now, author?.id ?? null, from, input.validTo ?? null,
     );
     if (author) this.sql.exec("INSERT INTO people (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", author.id, author.name);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", id, now);

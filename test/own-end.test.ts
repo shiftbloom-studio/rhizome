@@ -51,6 +51,16 @@ describe("a note with an end date of its own", () => {
     expect(await then("2027-01-15")).toEqual([MAY]);
   });
 
+  it("gives way to a replacement that has an end date too, which counts from the day it was saved", async () => {
+    const march = await write(MARCH, { validTo: END });
+    now = day("2027-01-05");
+    const may = await write(MAY, { validTo: day("2027-04-01"), ...replaces(march) });
+    expect(row(march)).toEqual({ status: "superseded", superseded_by: may, valid_to: day("2027-01-05"), own_end: END });
+    expect(await then("2027-01-03")).toEqual([MARCH]);
+    expect(await then("2027-01-15")).toEqual([MAY]);
+    expect(await then("2026-12-15")).toEqual([]);
+  });
+
   it("keeps an end that came before the replacement", async () => {
     const march = await write(MARCH, { validTo: END });
     now = day("2027-02-10");
@@ -143,10 +153,17 @@ describe("the migration", () => {
     add("later", { ...gone, valid_to: 900 });
     add("before", { ...gone, valid_to: 200 });
     add("unknown-start", { ...gone, valid_from: null, valid_to: 900 });
+    // Its first replacement began at 250 and was forgotten, "new" took its place at 600.
+    add("moved", { ...gone, valid_to: 250 });
+    add("moved-own", { ...gone, valid_to: 900 });
+    // Saved with an end date, so without a start: "dated" replaced "by-dated" at 500.
+    add("dated", { t_event: 400, valid_from: null, valid_to: 950 });
+    add("by-dated", { ...gone, superseded_by: "dated", valid_to: 500 });
+    add("ended-before", { valid_from: null, valid_to: 50 });
     add("twin", { ...gone, valid_to: 900 });
     add("wrong", { ...gone, valid_to: null });
     add("list", { status: "superseded", expired_at: 500, valid_to: 400 });
-    s.db.exec("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('twin', 'new', 'merged_into', 1, 0)");
+    s.db.exec("INSERT INTO links (src, dst, kind, weight, created_at) VALUES ('twin', 'new', 'merged_into', 1, 0), ('new', 'later', 'supersedes', 1, 500), ('new', 'moved', 'supersedes', 1, 600), ('new', 'moved-own', 'supersedes', 1, 600)");
     const claim = s.db.prepare(
       `INSERT INTO atoms (id, scope, claim, claim_key, mode, holder, said_by, source_kind, trust, sensitivity, sphere, precision, registry, occurred_at, valid_to, recorded_at, expired_at, state, superseded_by, client_id, agent, provider, producer)
        VALUES (?, 'profile', ?, ?, 'preference', 'user', 'user', 'chat', 'user_explicit', 'general', 'private', 'day', '1', ?, ?, 0, 500, ?, ?, 'c1', 'a', 'p', 'agent')`,
@@ -160,8 +177,11 @@ describe("the migration", () => {
     const ends = (table: string) => Object.fromEntries((s.db.prepare(`SELECT id, valid_to, own_end FROM ${table}`).all() as { id: string; valid_to: number | null; own_end: number | null }[]).map((r) => [r.id, [r.valid_to, r.own_end]]));
     expect(ends("items")).toEqual({
       new: [null, null], open: [900, null], given: [300, null], later: [300, 900], before: [200, 200],
+      moved: [250, null], "moved-own": [300, 900], dated: [950, null], "by-dated": [400, null], "ended-before": [50, null],
       "unknown-start": [300, 900], twin: [null, 900], wrong: [null, null], list: [400, null],
     });
+    const starts = Object.fromEntries((s.db.prepare("SELECT id, valid_from FROM items").all() as { id: string; valid_from: number | null }[]).map((r) => [r.id, r.valid_from]));
+    expect(starts).toMatchObject({ dated: 400, "unknown-start": 100, "ended-before": null, given: 100 });
     expect(ends("atoms")).toEqual({ "a-new": [null, null], "a-given": [300, null], "a-later": [300, 900], "a-twin": [null, 900] });
   });
 });
