@@ -46,7 +46,7 @@ export class WriteChain extends Part {
    * Returns how many pending rows it took.
    */
   chainFlush(limit: number): number {
-    if (this.memory.wiping) return 0;
+    if (this.memory.wiper.wiping) return 0;
     try {
       const now = Date.now();
       this.chainSealDue(now);

@@ -122,7 +122,7 @@ export async function listAdminAudit(env: Env, opts: { limit?: number; before?: 
 }
 
 /**
- * The last step of deleting a person (src/memory-object.ts, wipe): their row goes, with clients, keys,
+ * The last step of deleting a person (src/memory/wipe.ts): their row goes, with clients, keys,
  * OAuth grants and sessions by cascade, and the admin audit log gets a `WIPE` row in the same
  * transaction. The log does not reference users, so the row stays after the person is gone.
  * Throws when the row exists but is not marked for deletion. Answers false when the row is gone already.
