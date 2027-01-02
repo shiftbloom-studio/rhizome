@@ -21,7 +21,7 @@ beforeEach(async () => {
 const add = async (content: string, reasons?: string[], scope = "project:shop") =>
   (await mo.addNote(me, { scope, content, kind: reasons ? "decision" : "fact", trust: "user_explicit", ...(reasons ? { reasons } : {}) })).id;
 type Inner = { supersede(a: string, b: string, now: number): void; merge(a: string, b: string, now: number): void };
-const replace = (old: string, by: string) => (mo as unknown as Inner).supersede(old, by, Date.now());
+const replace = (old: string, by: string) => (mo.notes as Inner).supersede(old, by, Date.now());
 const open = () => mo.dreams(me).filter((c) => c.state === "asked");
 const links = (decision: string) => (db.prepare("SELECT src FROM links WHERE dst = ? AND kind = 'supports' ORDER BY rowid").all(decision) as { src: string }[]).map((r) => r.src);
 
@@ -117,7 +117,7 @@ describe("reasons of decisions", () => {
     const h = await add("We stay in.", [x]);
     await mo.forget(me, x);
     const same = await add("We stay in!", []);
-    (mo as unknown as Inner).merge(same, h, Date.now());
+    (mo.notes as Inner).merge(same, h, Date.now());
     expect(open().filter((c) => c.note === same)).toMatchObject([{ other: null }]);
   });
 
@@ -130,7 +130,7 @@ describe("reasons of decisions", () => {
     await mo.forget(me, b);
     expect(open()).toEqual([]);
     const same = await add("Release on Fridays works!");
-    (mo as unknown as Inner).merge(same, a, Date.now());
+    (mo.notes as Inner).merge(same, a, Date.now());
     expect(open()).toEqual([]);
     expect(links(d)).toEqual([same]);
     // Forgetting the note it lives on in is forgetting the reason.

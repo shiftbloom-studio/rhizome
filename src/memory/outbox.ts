@@ -126,7 +126,7 @@ export class Outbox extends Part {
    * write fails, the retry finds the embedding in place and would not settle the note again.
    */
   embedded(notes: string[]): void {
-    this.memory.settleNotes(notes);
+    this.memory.notes.settleNotes(notes);
     if (notes.length) this.memory.jobs.queueRecords(1_000);
     this.memory.dreamLate(notes);
   }

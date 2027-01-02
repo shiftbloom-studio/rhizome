@@ -745,8 +745,6 @@ describe("dreaming in the MemoryObject", () => {
   describe("lists and replaced notes", () => {
     const inner = () => mo as never as {
       applyDream(p: unknown, g: string[], s: string, m: string, n: number): { again: string[] };
-      supersede(o: string, n: string, now: number): void;
-      merge(s: string, l: string, now: number): void;
       settleRollups(): string[];
     };
     const idOf = (w: string) => String(db.prepare("SELECT id FROM items WHERE content LIKE ? AND origin != 'reflection' AND status = 'active'").get(`%${w}%`)!.id);
@@ -764,7 +762,7 @@ describe("dreaming in the MemoryObject", () => {
       now += 60_000;
     });
     const correct = () => {
-      inner().supersede(jenna, party, now);
+      mo.notes.supersede(jenna, party, now);
       now += 60_000;
     };
     /** As after the upgrade: nothing was settled when the note was replaced. */
@@ -781,7 +779,7 @@ describe("dreaming in the MemoryObject", () => {
       // The next night's version had to keep the old entry, and links to the note that replaced it.
       const later = list([rachel, emily, party], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14", [first]);
       // Merging another list into one is not the person confirming it.
-      inner().merge(other, short, now);
+      mo.notes.merge(other, short, now);
       now += 60_000;
       expect(status(later, other)).toEqual(["active", "active"]);
       expect(upgrade()).toEqual(expect.arrayContaining([rachel, emily, party]));
@@ -793,7 +791,7 @@ describe("dreaming in the MemoryObject", () => {
 
     it("finds a replacement by a job that waited and carries an earlier time than the list", () => {
       const kept = list([rachel, emily, jenna], "Weddings:\n- 2023-03-12\n- 2023-06-03\n- 2023-10-14");
-      inner().supersede(jenna, party, now - 6 * 3_600_000);
+      mo.notes.supersede(jenna, party, now - 6 * 3_600_000);
       inner().settleRollups();
       expect(status(kept)).toEqual(["superseded"]);
     });

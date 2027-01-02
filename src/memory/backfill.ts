@@ -33,7 +33,7 @@ import { Part } from "./part";
 export class Backfill extends Part {
   /** The pass over notes without atoms. Null when it is off or through. */
   private backfillState(): BackfillState | null {
-    if (!this.memory.atomsOn || !this.memory.models.extractionEnabled || backfillDaily(this.env) === null) return null;
+    if (!this.memory.writes.atomsOn || !this.memory.models.extractionEnabled || backfillDaily(this.env) === null) return null;
     const kept = this.memory.meta("atom_backfill");
     const s = kept ? (JSON.parse(kept) as BackfillState) : newBackfill(this.sql);
     return s.done ? null : s;
@@ -155,7 +155,7 @@ export class Backfill extends Part {
           console.error("atom of an older note not written", String(err));
         }
       }
-      if (written) this.memory.queueAtomVectors();
+      if (written) this.memory.writes.queueAtomVectors();
       this.sql.exec(
         "INSERT INTO audit (at, client_id, action, detail) VALUES (?, ?, 'atoms.backfill', ?)",
         now, SYSTEM_EXTRACTION, JSON.stringify({ notes: shown.length, atoms: written, model: this.memory.thoughts.author(model) }),

@@ -285,13 +285,13 @@ export class Jobs extends Part {
       }
       // Patience is over: what the job still waited for is void, and a late answer to it is ignored.
       if (run.own) this.sql.exec("UPDATE thoughts SET state = 'void', done_at = ? WHERE job_seq = ? AND state IN ('pending', 'leased')", Date.now(), seq);
-      if (kind === "extract") await this.memory.extract(ref);
+      if (kind === "extract") await this.memory.extraction.extract(ref);
       else if (kind === "reflect") await this.memory.reflect(ref.startsWith("at:") ? Number(ref.slice(3)) : run.at, ref);
       else if (kind === "dream") await this.memory.dream(ref);
       else if (kind === "relate") await this.memory.relateByDreamer(ref);
       else if (kind === "backfill") await this.memory.backfill.fillAtoms(ref === "own");
       else if (kind === "type") await this.memory.fileRecords(ref);
-      else if (kind === "embed") await this.memory.embedAtoms();
+      else if (kind === "embed") await this.memory.writes.embedAtoms();
       else if (kind === "purge") await this.env.EPISODES.delete(ref);
       this.sql.exec("DELETE FROM jobs WHERE seq = ?", job.seq);
       if (this.memory.models.dreamers !== "off") this.sql.exec("DELETE FROM thoughts WHERE job_seq = ?", seq);

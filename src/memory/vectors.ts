@@ -98,7 +98,7 @@ export class HandedVectors extends Part {
     if (!this.takesVectors) return null;
     const now = Date.now();
     this.sweepTickets(now);
-    this.memory.sameAtomModel();
+    this.memory.writes.sameAtomModel();
     const since = now - TICKET_REACH_MS;
     const waiting = this.countWithoutVector(this.writtenBy(client, since, scope));
     if (!waiting) return null;
@@ -132,7 +132,7 @@ export class HandedVectors extends Part {
       savedIn = t.scope;
     }
     const by = client.grants.compute === true ? null : this.writtenBy(client, since, savedIn);
-    this.memory.sameAtomModel();
+    this.memory.writes.sameAtomModel();
     const model = this.memory.models.embeddingModel;
     const binds = this.vectorBinds(by);
     const sent = new Map(req.vectors.map((v) => [v.id, v.vector]));

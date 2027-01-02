@@ -137,7 +137,7 @@ describe("notes dreaming merged", () => {
     const old = await talk("OMEGA", "The user lives in Linz.");
     const a = await talk("ALPHA", "The user lives in Graz near the river.");
     const b = await talk("BETA", "The user lives in Graz close to the Mur.");
-    (mo as unknown as { supersede(...x: unknown[]): void }).supersede(old.note, a.note, now);
+    (mo.notes as unknown as { supersede(...x: unknown[]): void }).supersede(old.note, a.note, now);
     merge(a.note, b.note);
     await mo.forget(client, a.episode);
     expect(status(b.note)).toBe("active");
@@ -237,7 +237,7 @@ describe("notes dreaming merged", () => {
         steps.push(`reword ${one.content} ${word}`);
       } else if ((op === "merge" || op === "replace") && one && one.id !== other!.id) {
         if (op === "merge") merge(String(one.id), String(other!.id));
-        else (mo as unknown as { supersede(...x: unknown[]): void }).supersede(String(one.id), String(other!.id), now);
+        else (mo.notes as unknown as { supersede(...x: unknown[]): void }).supersede(String(one.id), String(other!.id), now);
         steps.push(`${op} ${one.content} ${other!.content}`);
       }
       const last = [...said.keys()].at(-1);
@@ -263,7 +263,7 @@ describe("notes dreaming merged", () => {
     const b = await talk("BETA", "The user lives in Graz close to the Mur.");
     const c = await talk("GAMMA", "The user moved to Vienna.");
     merge(a.note, b.note);
-    (mo as unknown as { supersede(...x: unknown[]): void }).supersede(a.note, c.note, now);
+    (mo.notes as unknown as { supersede(...x: unknown[]): void }).supersede(a.note, c.note, now);
     await mo.forget(client, a.episode);
     expect(holding("river")).toEqual([]);
     expect(all("SELECT status, superseded_by FROM items WHERE id = ?", b.note)).toEqual([{ status: "superseded", superseded_by: c.note }]);
