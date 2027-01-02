@@ -176,6 +176,7 @@ import {
   aiText,
   capTrust,
   closeValidity,
+  earlierEnd,
   cosine,
   decodeVector,
   encodeVector,
@@ -3800,7 +3801,7 @@ export class MemoryObject extends DurableObject<Env> {
       this.supersede(s.child, String(top.superseded_by), now);
       return false;
     }
-    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, s.child);
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, s.child);
     this.setMeta("rollups_due", "1");
     this.rescore(s.child, now);
     this.sql.exec("INSERT INTO outbox (op, item_id, created_at) VALUES ('upsert', ?, ?)", s.child, now);
@@ -3817,16 +3818,16 @@ export class MemoryObject extends DurableObject<Env> {
     };
     for (const p of this.sql
       .exec(
-        `SELECT id, valid_from, valid_to, expired_at, updated_at FROM items p WHERE superseded_by = ?1 AND status = 'superseded'
+        `SELECT id, valid_from, valid_to, own_end, expired_at, updated_at FROM items p WHERE superseded_by = ?1 AND status = 'superseded'
            AND NOT EXISTS (SELECT 1 FROM links l WHERE (l.src = p.id AND l.dst = ?1 AND l.kind = 'merged_into') OR (l.src = ?1 AND l.dst = p.id AND l.kind = 'reworded_from'))`,
         from,
       )
       .toArray()) {
       const begun = p.valid_from == null ? null : Number(p.valid_from);
       const ended = Number(p.expired_at ?? p.updated_at);
-      // An end the replacement gave the fact moves along; an end date it had on its own stays.
-      const given = p.valid_to != null && Number(p.valid_to) === closeValidity(begun, start(from), ended);
-      this.sql.exec("UPDATE items SET superseded_by = ?, valid_to = ? WHERE id = ?", to, given ? closeValidity(begun, start(to), ended) : p.valid_to!, p.id!);
+      // The end moves along with the replacement, and never past an end date the fact had on its own. What was never true has none.
+      const end = p.valid_to == null ? null : earlierEnd(p.own_end == null ? null : Number(p.own_end), closeValidity(begun, start(to), ended));
+      this.sql.exec("UPDATE items SET superseded_by = ?, valid_to = ? WHERE id = ?", to, end, p.id!);
       this.link(to, String(p.id), "supersedes", 1, ended);
     }
   }
@@ -3907,8 +3908,7 @@ export class MemoryObject extends DurableObject<Env> {
         : null;
     const earlier = this.sql
       .exec(
-        `SELECT p.id, p.valid_from, p.valid_to, p.expired_at, s.valid_from AS next_from FROM items p JOIN items s ON s.id = p.superseded_by
-         WHERE p.status = 'superseded' AND p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
+        `SELECT p.id FROM items p WHERE p.status = 'superseded' AND p.superseded_by IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT value FROM json_each(?))`,
         gone, gone,
       )
       .toArray();
@@ -3937,17 +3937,8 @@ export class MemoryObject extends DurableObject<Env> {
         this.link(next, pid, "supersedes", 1, now);
         continue;
       }
-      // An end the replacement gave the fact is lifted; an end date the fact had on its own stays.
-      const closed = closeValidity(
-        p.valid_from == null ? null : Number(p.valid_from),
-        p.next_from == null ? null : Number(p.next_from),
-        Number(p.expired_at ?? now),
-      );
-      const ownEnd = p.valid_to != null && Number(p.valid_to) !== closed;
-      this.sql.exec(
-        "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = CASE WHEN ? THEN valid_to ELSE NULL END, expired_at = NULL WHERE id = ?",
-        ownEnd ? 1 : 0, pid,
-      );
+      // The end the replacement gave the fact is lifted; an end date the fact had on its own counts again.
+      this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL WHERE id = ?", pid);
       this.setMeta("rollups_due", "1");
       out.revived.push(pid);
     }
@@ -4482,7 +4473,7 @@ export class MemoryObject extends DurableObject<Env> {
       }
       // A replaced note the person confirms is current again; an end date the fact had on its own stays.
       this.sql.exec(
-        `UPDATE items SET valid_to = CASE WHEN status = 'superseded' THEN NULL ELSE valid_to END, expired_at = NULL,
+        `UPDATE items SET valid_to = CASE WHEN status = 'superseded' THEN own_end ELSE valid_to END, own_end = NULL, expired_at = NULL,
            status = 'active', superseded_by = NULL, updated_at = ?, confirmations = confirmations + 1 WHERE id = ?`,
         now, id,
       );
@@ -7427,19 +7418,24 @@ export class MemoryObject extends DurableObject<Env> {
    * Replaces a note with a newer one. The old note stays, so the history of how a
    * memory changed can still be read: it gets status superseded, its record
    * expires now and, for an update over time (`endValidity`), its validity
-   * interval closes where the new note's starts.
+   * interval closes where the new note's starts, or at its own end date when that
+   * is earlier. `own_end` keeps that date for when the note becomes current again.
    */
   private supersede(oldId: string, newId_: string, now: number, endValidity = true): void {
-    const old = this.sql.exec("SELECT valid_from FROM items WHERE id = ?", oldId).toArray()[0];
+    const old = this.sql.exec("SELECT status, valid_from, valid_to, own_end FROM items WHERE id = ?", oldId).toArray()[0];
     const next = this.sql.exec("SELECT valid_from FROM items WHERE id = ?", newId_).toArray()[0];
-    const validTo = endValidity
-      ? closeValidity(old?.valid_from == null ? null : Number(old.valid_from), next?.valid_from == null ? null : Number(next.valid_from), now)
+    const again = old?.status === "superseded";
+    const own = again ? old.own_end : old?.valid_to;
+    const ownEnd = own == null ? null : Number(own);
+    const closed = endValidity
+      ? earlierEnd(ownEnd, closeValidity(old?.valid_from == null ? null : Number(old.valid_from), next?.valid_from == null ? null : Number(next.valid_from), now))
       : null;
+    // What was replaced before keeps the end it got then.
+    const validTo = again && old.valid_to != null ? Number(old.valid_to) : closed;
     this.sql.exec(
-      `UPDATE items SET status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?),
-         valid_to = CASE WHEN ? IS NULL THEN valid_to ELSE COALESCE(valid_to, ?) END
+      `UPDATE items SET status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?), valid_to = ?, own_end = ?
        WHERE id = ?`,
-      newId_, now, now, validTo, validTo, oldId,
+      newId_, now, now, validTo, ownEnd, oldId,
     );
     this.link(newId_, oldId, "supersedes", 1, now);
     this.setMeta("rollups_due", "1");
@@ -7560,8 +7556,12 @@ export class MemoryObject extends DurableObject<Env> {
       "UPDATE items SET trust = ?, confirmations = confirmations + ?, updated_at = ? WHERE id = ?",
       trust, Number(l.confirmations), now, survivor,
     );
-    // A merged duplicate is still true (it lives on in the survivor); only its record expires.
-    this.sql.exec("UPDATE items SET status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?) WHERE id = ?", survivor, now, now, loser);
+    // A merged duplicate is still true (it lives on in the survivor); only its record expires. An end date of its own waits in own_end.
+    this.sql.exec(
+      `UPDATE items SET own_end = CASE WHEN status = 'superseded' THEN own_end ELSE valid_to END, valid_to = NULL,
+         status = 'superseded', superseded_by = ?, updated_at = ?, expired_at = COALESCE(expired_at, ?) WHERE id = ?`,
+      survivor, now, now, loser,
+    );
     this.sql.exec("UPDATE OR IGNORE mentions SET ref = ? WHERE ref = ?", survivor, loser);
     this.sql.exec("UPDATE OR IGNORE links SET src = ? WHERE src = ? AND kind IN ('derived_from', 'similar')", survivor, loser);
     // The survivor says the same, so it is the reason, or the decision, from now on. Nothing is its own reason.
@@ -9284,7 +9284,7 @@ export class MemoryObject extends DurableObject<Env> {
   private dropRollup(r: string, now: number, reasons: ReasonEffects): void {
     for (const [d, scopes] of this.decisionsLosing([r])) reasons.lost.set(d, new Set([...(reasons.lost.get(d) ?? []), ...scopes]));
     for (const p of this.sql.exec("SELECT id FROM items WHERE superseded_by = ?", r).toArray()) reasons.changed.add(String(p.id));
-    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = NULL, expired_at = NULL WHERE superseded_by = ?", r);
+    this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL WHERE superseded_by = ?", r);
     this.setMeta("rollups_due", "1");
     this.dropDerived(r);
     this.sql.exec("DELETE FROM items WHERE id = ?", r);
@@ -10202,7 +10202,7 @@ export class MemoryObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => this.keepWithheld(() => {
       if (c.action === "merge") {
         // The duplicate is a note of its own again, with what the merge moved to the kept note.
-        this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
+        this.sql.exec("UPDATE items SET status = 'active', superseded_by = NULL, valid_to = own_end, own_end = NULL, expired_at = NULL, updated_at = ? WHERE id = ?", now, note);
         this.unmerge(c, other, now);
         this.rescore(note, now);
         this.refreshFactKeys(note);
@@ -10210,7 +10210,7 @@ export class MemoryObject extends DurableObject<Env> {
         index(note);
       } else if (c.action === "supersede") {
         this.sql.exec(
-          "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = ?, expired_at = ?, updated_at = ? WHERE id = ?",
+          "UPDATE items SET status = 'active', superseded_by = NULL, valid_to = ?, own_end = NULL, expired_at = ?, updated_at = ? WHERE id = ?",
           d.valid_to ?? null, d.expired_at ?? null, now, note,
         );
         this.sql.exec("DELETE FROM links WHERE src = ? AND dst = ? AND kind = 'supersedes'", other, note);

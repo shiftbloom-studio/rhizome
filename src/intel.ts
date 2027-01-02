@@ -356,6 +356,11 @@ export function closeValidity(oldValidFrom: number | null, newValidFrom: number 
   return oldValidFrom === null ? end : Math.max(oldValidFrom, end);
 }
 
+/** The end of a replaced fact: where its replacement closed it, or its own end date when that came first. */
+export function earlierEnd(ownEnd: number | null, closed: number): number {
+  return ownEnd === null ? closed : Math.min(ownEnd, closed);
+}
+
 export function validateRelations(raw: unknown, pairs: number): Relation[] {
   const out: Relation[] = Array.from({ length: pairs }, () => "new");
   const results = (raw as { results?: unknown })?.results;

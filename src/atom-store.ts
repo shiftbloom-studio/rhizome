@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { REASONS, fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { newId } from "./ids";
-import { closeValidity, importance, TRUST_RANK } from "./intel";
+import { closeValidity, earlierEnd, importance, TRUST_RANK } from "./intel";
 import type { Client } from "./scopes";
 import { mintedHandle, ownName, WINDOW_MS } from "./walls";
 
@@ -542,8 +542,8 @@ export class AtomStore {
       if (last === own ? a.rank >= rank : rank >= a.rank) {
         const [oldId, newId_] = last === own ? [String(o.id), a.id] : [a.id, String(o.id)];
         this.sql.exec(
-          "UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ?, valid_to = COALESCE(valid_to, ?) WHERE id = ?",
-          newId_, now, closeValidity(num(first.valid_from), lastAt, now), oldId,
+          "UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ?, own_end = valid_to, valid_to = ? WHERE id = ?",
+          newId_, now, earlierEnd(num(first.valid_to), closeValidity(num(first.valid_from), lastAt, now)), oldId,
         );
         if (last !== own) return { outcome: "past", others: [newId_] };
         replaced.push(oldId);
@@ -617,7 +617,7 @@ export class AtomStore {
     this.sql.exec("UPDATE atoms SET scope = ? WHERE id = ?", scope, id);
     this.unrelate(id);
     if (twin) {
-      this.sql.exec("UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ? WHERE id = ?", String(twin.id), now, id);
+      this.sql.exec("UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ?, own_end = valid_to, valid_to = NULL WHERE id = ?", String(twin.id), now, id);
       return;
     }
     if (a.state !== "active" || a.core_id === null) return;
@@ -775,21 +775,21 @@ export class AtomStore {
     const cores = new Set<string>();
     const contexts = new Set<number>();
     for (const id of ids) {
-      const row = this.rows("SELECT core_id, context_id, superseded_by, COALESCE(valid_from, occurred_at) AS at FROM atoms WHERE id = ?", id)[0];
+      const row = this.rows("SELECT core_id, context_id, superseded_by FROM atoms WHERE id = ?", id)[0];
       if (!row) continue;
       for (const r of this.rows("SELECT DISTINCT vocab_id AS v FROM atom_values WHERE atom_id = ? AND vocab_id IS NOT NULL", id)) names.add(Number(r.v));
       if (row.core_id !== null) cores.add(String(row.core_id));
       if (row.context_id !== null) contexts.add(Number(row.context_id));
       const next = row.superseded_by !== null && this.scopeOf(String(row.superseded_by)) !== null ? String(row.superseded_by) : null;
-      for (const p of this.rows("SELECT id, valid_from, valid_to, expired_at FROM atoms WHERE superseded_by = ?", id)) {
-        // An end the replacement gave it moves or is lifted; an end it had on its own stays.
-        const closed = closeValidity(num(p.valid_from), Number(row.at), Number(p.expired_at));
+      for (const p of this.rows("SELECT id, valid_from, valid_to, own_end FROM atoms WHERE superseded_by = ?", id)) {
+        // The end the replacement gave it moves or is lifted; an end it had on its own counts again.
         if (next !== null) {
           const nextAt = Number(this.rows("SELECT COALESCE(valid_from, occurred_at) AS at FROM atoms WHERE id = ?", next)[0]!.at);
-          this.sql.exec("UPDATE atoms SET superseded_by = ?, valid_to = CASE WHEN valid_to = ? THEN ? ELSE valid_to END WHERE id = ?", next, closed, closeValidity(num(p.valid_from), nextAt, nextAt), String(p.id));
+          const end = p.valid_to === null ? null : earlierEnd(num(p.own_end), closeValidity(num(p.valid_from), nextAt, nextAt));
+          this.sql.exec("UPDATE atoms SET superseded_by = ?, valid_to = ? WHERE id = ?", next, end, String(p.id));
           continue;
         }
-        this.sql.exec("UPDATE atoms SET state = 'active', superseded_by = NULL, expired_at = NULL, valid_to = CASE WHEN valid_to = ? THEN NULL ELSE valid_to END WHERE id = ?", closed, String(p.id));
+        this.sql.exec("UPDATE atoms SET state = 'active', superseded_by = NULL, expired_at = NULL, valid_to = own_end, own_end = NULL WHERE id = ?", String(p.id));
       }
       this.sql.exec("DELETE FROM atoms WHERE id = ?", id);
       this.dropJournal(id);

@@ -1053,4 +1053,32 @@ export const MIGRATIONS: string[] = [
   `
   CREATE INDEX items_rollups ON items (scope, topic) WHERE kind = 'note' AND origin = 'reflection';
   `,
+  // 30: own_end keeps the end date a note or atom had before it was replaced. valid_to of a replaced row is
+  // then the earlier of that date and the start of its replacement, and empty for a merged duplicate, whose
+  // text lives on. Without a replacement own_end is empty and valid_to is the row's own end. Rows that were
+  // replaced before this migration count as having an end of their own when valid_to is not the one the
+  // replacement gave. Nothing is lost: own_end holds the value valid_to had.
+  `
+  ALTER TABLE items ADD COLUMN own_end INTEGER;
+  ALTER TABLE atoms ADD COLUMN own_end INTEGER;
+  UPDATE items SET own_end = valid_to, valid_to = CASE WHEN r.merged THEN NULL ELSE MIN(valid_to, r.closed) END
+    FROM (
+      SELECT e.id, e.merged, MAX(COALESCE(e.valid_from, e.at), e.at) AS closed FROM (
+        SELECT o.id, o.valid_from, COALESCE(n.valid_from, o.expired_at, o.updated_at, o.created_at) AS at,
+               EXISTS (SELECT 1 FROM links l WHERE l.src = o.id AND l.dst = o.superseded_by AND l.kind = 'merged_into') AS merged
+        FROM items o LEFT JOIN items n ON n.id = o.superseded_by
+        WHERE o.status = 'superseded' AND o.superseded_by IS NOT NULL AND o.valid_to IS NOT NULL
+      ) AS e
+    ) AS r
+    WHERE items.id = r.id AND (r.merged OR items.valid_to != r.closed);
+  UPDATE atoms SET own_end = valid_to, valid_to = CASE WHEN r.merged THEN NULL ELSE MIN(valid_to, r.closed) END
+    FROM (
+      SELECT e.id, e.merged, MAX(COALESCE(e.valid_from, e.at), e.at) AS closed FROM (
+        SELECT o.id, o.valid_from, COALESCE(n.valid_from, n.occurred_at, o.expired_at, o.recorded_at) AS at, COALESCE(n.claim_key = o.claim_key, 0) AS merged
+        FROM atoms o LEFT JOIN atoms n ON n.id = o.superseded_by
+        WHERE o.state = 'superseded' AND o.superseded_by IS NOT NULL AND o.valid_to IS NOT NULL
+      ) AS e
+    ) AS r
+    WHERE atoms.id = r.id AND (r.merged OR atoms.valid_to != r.closed);
+  `,
 ];
