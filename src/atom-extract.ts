@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Atoms from conversations that came without any (docs/atoms.md, "From conversations"). The
-// extraction (MemoryObject.extract) asks once for facts; with atoms on, the same answer also
+// extraction (FactExtraction.extract) asks once for facts; with atoms on, the same answer also
 // carries the typed fields of each fact. This file is the part of the prompt that asks for them
 // and the check that turns the answer into atoms. It is pure and calls no model.
 //

@@ -22,9 +22,6 @@ beforeEach(async () => {
 });
 
 type Inner = {
-  supersede(a: string, b: string, now: number): void;
-  merge(a: string, b: string, now: number): void;
-  link(a: string, b: string, kind: string, weight: number, now: number): void;
   applyDream(plan: unknown, group: string[], scope: string, model: string, now: number): unknown;
 };
 const inner = () => mo as unknown as Inner;
@@ -61,12 +58,12 @@ async function project() {
   const twin = await add(SECRET);
   const till = await add("The shop needs a new till.");
   const hours = await add("The shop opens at nine.");
-  inner().supersede(old, note, now);
-  inner().merge(note, twin, now);
-  inner().link(note, talk.id, "derived_from", 1, now);
-  inner().link(till, talk.id, "derived_from", 1, now);
-  inner().link(hours, other.id, "derived_from", 1, now);
-  inner().link(note, till, "similar", 0.6, now);
+  mo.notes.supersede(old, note, now);
+  mo.notes.merge(note, twin, now);
+  mo.notes.link(note, talk.id, "derived_from", 1, now);
+  mo.notes.link(till, talk.id, "derived_from", 1, now);
+  mo.notes.link(hours, other.id, "derived_from", 1, now);
+  mo.notes.link(note, till, "similar", 0.6, now);
   const decision = await add("We hire a stand-in.", { kind: "decision", reasons: [note] });
   inner().applyDream(
     { merge: [], supersede: [], rewrite: [], kind: [], ask: [], rejected: [], rollups: [{ members: [note, till], replaces: [], content: "Plans: Zanzibar, a new till.", why: "Zanzibar and the till", t: now }] },
@@ -135,7 +132,7 @@ describe("moving a note to the profile", () => {
     await expect(mo.moveToProfile(colleague, note)).rejects.toThrow(/no write access/);
     const { change } = (await mo.moveToProfile(me, note)) as { change: number };
     const newer = await add("I stay after all.", { scope: "profile" });
-    inner().supersede(note, newer, now);
+    mo.notes.supersede(note, newer, now);
     expect(await mo.undoDream(me, change)).toMatchObject({ undone: false });
     expect(await mo.moveToProfile(me, note)).toMatchObject({ why: expect.stringContaining("project") });
   });
@@ -146,7 +143,7 @@ describe("moving a note to the profile", () => {
     const wrote = { why: expect.stringContaining("who wrote") };
     expect(await mo.previewMove(me, theirs)).toMatchObject(wrote);
     expect(await mo.moveToProfile(me, theirs)).toMatchObject(wrote);
-    inner().supersede(theirs, mine, now);
+    mo.notes.supersede(theirs, mine, now);
     expect(await mo.moveToProfile(me, mine)).toMatchObject(wrote);
     for (const id of [theirs, mine]) expect(row(id)?.scope).toBe(SHOP);
   });

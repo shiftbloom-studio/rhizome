@@ -154,8 +154,8 @@ describe("ledger", () => {
     const other = await mo.addNote(chatgpt, { scope: "profile", content: "pnpm is the package manager the user picks.", kind: "preference", trust: "user_explicit" });
     await settle(mo);
     // Reflection keeps the older note as the survivor; merge the other way round to reach this path.
-    const inner = mo as unknown as { ctx: { storage: { transactionSync(f: () => void): void } }; merge(s: string, l: string, at: number): void };
-    inner.ctx.storage.transactionSync(() => inner.merge(other.id, old.id, now));
+    const inner = mo as unknown as { ctx: { storage: { transactionSync(f: () => void): void } } };
+    inner.ctx.storage.transactionSync(() => mo.notes.merge(other.id, old.id, now));
     const next = await tool(mo, claudeCode, "get_context", {});
     expect(next.corrections).toBeUndefined();
     // The connector now holds the surviving note, so a later change of it reaches it.

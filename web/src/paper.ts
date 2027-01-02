@@ -6,7 +6,7 @@
 import { importedFrom } from "./assistants";
 import type { DreamChange, Wall } from "./types";
 
-/** A note as the export holds it (toItem in src/memory-object.ts). */
+/** A note as the export holds it (toItem in src/memory/notes.ts). */
 export interface PaperNote {
   id: string;
   kind: string;
