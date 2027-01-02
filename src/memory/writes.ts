@@ -11,7 +11,7 @@ import { heldTarget, type Tracked } from "../walls";
 import { agentScope, can, type Client } from "../scopes";
 import { chunk, FOREIGN, ftsQuery, quoted, roundChunks, transcript } from "../text";
 import { newId } from "../ids";
-import { fadingEnabled, holdsFor, keepInterim } from "../interim";
+import { fadingEnabled, interimDays, keepInterim } from "../interim";
 import { visible } from "../visible";
 import { ingestionByDreamer } from "../thoughts";
 import { TRUST_RANK, capTrust, entityKey, importance, type Relation } from "../intel";
@@ -342,7 +342,7 @@ export class Writes extends Part {
       if (ingestionByDreamer(this.env) && input.track && !input.sorting?.older) close = this.closeNotes(client, [{ id, content, scope: input.scope }], input.track, now);
     });
     await this.memory.jobs.kick();
-    const fades = input.track && input.validTo === undefined && fadingEnabled(this.memory.flagEnv()) ? holdsFor(content, input.kind ?? "note") : null;
+    const fades = input.track && input.validTo === undefined && fadingEnabled(this.memory.flagEnv()) ? interimDays(this.sql, this.memory.notes.currentVersion(id)) : null;
     return { id, ...where, ...(fades === null ? {} : { fades }), ...(given.length ? { given } : {}), ...(ignored.length ? { ignored } : {}), ...sorted, ...(close.length ? { close } : {}) };
   }
 

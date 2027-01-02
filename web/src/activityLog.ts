@@ -96,6 +96,7 @@ export function says(e: Entry, times = 1): string {
     case "episode.add": return `saved a conversation${into}`;
     case "note.add": return `wrote a note${into}`;
     case "note.confirm": return "confirmed a note";
+    case "note.lasts": return "kept a note that would have faded";
     case "note.revise": return "reworded a note";
     case "note.move": return `moved a note${text(d.from) ? ` from ${place(text(d.from)!)}` : ""} to your profile`;
     case "notes.import": return `brought in ${count(num(d.added), "note")}${into}`;

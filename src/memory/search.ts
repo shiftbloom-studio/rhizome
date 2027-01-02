@@ -176,7 +176,10 @@ export class Search extends Part {
 
     // Superseded or merged memories are replaced by their current version, unless
     // recall runs as of a past time: then the version that was true back then counts.
-    const current = (ids: string[]) => (asOf !== undefined ? ids : ids.map((id) => this.memory.notes.currentVersion(id)));
+    const current = (ids: string[]) => (asOf !== undefined ? ids : ids.map((id) => this.memory.notes.currentVersion(id)).filter((id) => !faded.has(id)));
+    // The vector index does not know which interim notes have faded: they must take no places.
+    const found = asOf !== undefined || window || input.faded ? [] : [...vecLists, ...ftsLists].flat().map((id) => this.memory.notes.currentVersion(id));
+    const faded = new Set(found.length ? this.sql.exec("SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?)) AND fades_at <= ?", JSON.stringify(found), started).toArray().map((r) => String(r.id)) : []);
     // Atoms join with places of their own, so they push no note and no excerpt out of the candidates.
     const atomFilter: AtomFilter | null = features.has("atoms") && this.memory.writes.atomsOn ? { scopes, asOf, ...(window ? { window } : {}), ...(input.faded ? { faded: true } : {}) } : null;
     const atomRanks = atomFilter ? [...rrf(this.memory.atomReader.search(queries, qvecs, this.memory.models.embeddingModel, atomFilter)).entries()].sort((a, b) => b[1] - a[1]).slice(0, ATOM_CANDIDATES) : [];

@@ -4,7 +4,7 @@
 // and replacing one by another.
 
 import type { LoadedRegistry } from "../atoms";
-import { mergeInterim } from "../interim";
+import { settleInterim } from "../interim";
 import { renameTopics } from "../map";
 import type { Client } from "../scopes";
 import { newId } from "../ids";
@@ -190,6 +190,7 @@ export class Notes extends Part {
       newId_, now, now, validTo, ownEnd, oldId,
     );
     this.link(newId_, oldId, "supersedes", 1, now);
+    settleInterim(this.sql, newId_);
     this.memory.setMeta("rollups_due", "1");
     this.memory.extraction.refreshFactKeys(oldId);
     this.memory.reasons.reasonsTouched([oldId], now);
@@ -308,7 +309,6 @@ export class Notes extends Part {
       "UPDATE items SET trust = ?, confirmations = confirmations + ?, updated_at = ? WHERE id = ?",
       trust, Number(l.confirmations), now, survivor,
     );
-    mergeInterim(this.sql, survivor, loser);
     // A merged duplicate is still true (it lives on in the survivor); only its record expires. An end date of its own waits in own_end.
     this.sql.exec(
       `UPDATE items SET own_end = CASE WHEN status = 'superseded' THEN own_end ELSE valid_to END, valid_to = NULL,
@@ -321,6 +321,7 @@ export class Notes extends Part {
     this.sql.exec("UPDATE OR IGNORE links SET src = ?1 WHERE src = ?2 AND kind = 'supports' AND dst != ?1", survivor, loser);
     this.sql.exec("UPDATE OR IGNORE links SET dst = ?1 WHERE dst = ?2 AND kind = 'supports' AND src != ?1", survivor, loser);
     this.link(loser, survivor, "merged_into", 1, now);
+    settleInterim(this.sql, survivor);
     // An open question about a forgotten reason moves on to the decision that stays.
     const forgotten = this.memory.reasons.forgottenQuestion(loser);
     if (forgotten) this.memory.reasons.askAboutForgotten(survivor, forgotten.scopes, now);

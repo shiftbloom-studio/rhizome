@@ -180,8 +180,8 @@ export class Reflection extends Part {
         )
         .toArray();
       if (!held && notes.length < 3) {
-        // A digest from before foreign text was left out may still quote it.
-        if (this.sql.exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND trust = 'tool' LIMIT 1", scope).toArray().length) this.memory.rollups.dropDigestsIn([scope]);
+        // A digest from before foreign text was left out may still quote it, and an older one what has faded since.
+        if (this.sql.exec("SELECT 1 FROM items WHERE kind = 'note' AND status = 'active' AND scope = ? AND (trust = 'tool' OR fades_at <= ?) LIMIT 1", scope, now).toArray().length) this.memory.rollups.dropDigestsIn([scope]);
         return false;
       }
       // A block under this label that a person or an agent wrote is theirs: reflection only

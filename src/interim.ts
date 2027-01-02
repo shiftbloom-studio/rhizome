@@ -8,7 +8,8 @@
 //
 // `holdsFor` tells them by their words, without a model, and `markInterim` gives such a note a time at which it
 // fades (`fades_at`), counted from when it was last said. From then on it is no longer handed out unless a
-// search names a time. It is not deleted, saying it again renews it, and a note the person confirms stays.
+// search names a time. It is not deleted, saying it again renews it, and a note the person confirms stays. So does
+// one that took the place of a note that lasts, or that was said again in words that last.
 // Dreaming leaves interim notes alone from the start: it reads none and asks the person about none.
 //
 // A wrong "fades" hides something worth keeping, a wrong "lasts" leaves things as they were. So in doubt a
@@ -27,41 +28,75 @@ export const INTERIM_RULES = 1;
 
 /** Said of what holds from now on. Whatever else the sentence says, it is meant to last. */
 const LASTING =
-  /\b(always|never|from now on|in general|generally|as a rule|by default|every|each (time|pr|pull request|release|new|review)|whenever|must|mandatory|prefers?|convention|policy|standing (rule|order)s?|only ever|requires?|required|no longer wants?|does(n't| not) want|should (stay|keep|remain)|(is|are) to (stay|remain))\b/i;
+  /\b(always|never|from now on|going forward|in future|in general|generally|as a rule|by default|every|each|whenever|must|mandatory|prefers?|convention|policy|standing (rule|order)s?|only (ever|when|if|after|once|with)|without (asking|waiting|approval)|on (its|their|your) own|requires?|required|no longer wants?|does(n't| not) want|should (stay|keep|remain)|(is|are) to (stay|remain)|intentional(ly)?|on purpose|by design|false positives?|pins?|pinned)\b/i;
+
+/** Somebody's life, which no rule about work may touch. */
+const LIFE =
+  /\b(mother|father|parents?|wife|husband|partner|sisters?|brothers?|sons?|daughters?|child(ren)?|family|friends?|doctor|hospital|medical|health|surgery|therapy|medication|blood|illness|pregnan\w+|school|university|flat|apartment|landlord|wedding|birthday)\b|\b(currently|still|now) ((works?|working) (as|at|for|in)|lives?|living|stud(y|ies|ying)|employed|builds? a house)\b/i;
+
+/** A pull request or an issue by its number. A bare number sign is not enough: it can be a colour or a house number. */
+const TICKET = /\b(prs?|pull requests?|issues?) ([\w-]+\/)?[\w.-]*#?\d+\b|\b[a-z][\w.-]*#\d{1,5}\b/i;
+/** One in a sentence that speaks of work anyway, as in "merged #12 and #14". */
+const NUMBERED = /(?<![\w&])#\d{1,5}\b/;
+const COLOUR = /\b(colou?r|background|hex)\b/i;
+/** A version with all three parts, and no address of a machine. */
+const RELEASE = String.raw`(?<![\d.])[\^~]?v?\d+\.\d+\.\d+(?!\.?\d)`;
 
 /** Work that goes through stages. */
-const WORK =
-  /#\d+|\b(prs?|pull requests?|branch(es)?|commits?|commit(ted|ting)|merg(e|ed|es|ing)|releas(e|ed|es|ing)|deploy(s|ed|ment|ments|ing)?|publish(ed|es|ing)?|v?\d+\.\d+\.\d+|npm|pipelines?|workflows?|ci|builds?|github actions|runners?|worktrees?|changesets?|review(s|ed|er|ers|ing)?|rollouts?|rolling out|push(ed|es|ing)?|dependabot|subagents?|test(s|ed| run| suite)?)\b/i;
+const WORK = new RegExp(
+  String.raw`${TICKET.source}|${RELEASE}|\b(prs?|pull requests?|branch(es)?|commits?|commit(ted|ting)|merg(e|ed|es|ing)|releas(e|ed|es|ing)|deploy(s|ed|ment|ments|ing)?|publish(ed|es|ing)?|npm|pipelines?|workflows?|ci|builds?|github actions|runners?|worktrees?|changesets?|review(s|ed|er|ers|ing)?|rollouts?|rolling out|push(ed|es|ing)?|dependabot|subagents?|uncommitted|unmerged|test(s|ed| run| suite)?)\b`,
+  "i",
+);
 
 /** That something stands at a stage for the moment. */
 const FOR_NOW =
-  /\b(currently|for now|for the moment|at the moment|right now|at present|temporarily|temporary (block|ban|stop|freeze|limit|switch|fix|workaround|measure|solution)s?|not yet|(has|have|had)(n't| not) (yet )?been (merged|pushed|published|released|deployed|verified|tested)|yet to be|not (pushed|merged|deployed|published|released|committed)|still (open|pending|waiting|missing|needs?|has to|have to|running|blocked|unmerged|a draft|unpublished|unreleased|outstanding)|still depends? on|(remains?|stays?|left) (open|pending|blocked|stuck|unmerged|a draft|to be)|(is|are|was|were) (still )?(pending|blocked|stuck|queued|unmerged|on hold|in progress|in review|under review|waiting|awaiting|unfinished)|(ready|prepared|waiting) (for (review|merge|pr|a pr|release)|to merge)|awaits?|awaiting|waits? (for|on) (the (user|person|owner|review|merge|release|go)|approval|review|ci|a (review|yes|go))|waiting (for|until|on)|blocked (by|because|until)|blocking (the )?(merge|release|deploy\w*)|(only happen|happens only|only possible) (after|once)|never ran|hold off|held back|in progress|next steps?)\b/i;
+  /\b(currently|for now|for the moment|at the moment|right now|at present|temporarily|temporary (block|ban|stop|freeze|limit|switch|fix|workaround|measure|solution)s?|not yet|(has|have|had)(n't| not) (yet )?been (merged|pushed|published|released|deployed|verified|tested)|yet to be|still (open|pending|waiting|missing|needs?|has to|have to|blocked|unmerged|a draft|unpublished|unreleased|outstanding)|still depends? on|(remains?|stays?|left) (open|pending|blocked|stuck|unmerged|a draft)|(is|are|was|were) (still )?(pending|stuck|queued|unmerged|on hold|in progress|in review|under review|waiting|awaiting|unfinished)|(still|yet) not (merged|pushed|published|released|deployed)|not (merged|pushed|published|released|deployed) yet|never ran|next steps? (for [^.]{1,60} )?(is|are|includes?))\b/i;
+
+/** The same, of one thing that is named: said without one, it is how things are set up. */
+const HELD =
+  /\b(not (pushed|merged|deployed|published|released|committed)|(ready|prepared) (for (review|merge|release)|to merge)|awaits?|awaiting|waits? (for|on)|waiting (for|until|on)|blocked|blocking (the )?(merge|release|deploy\w*)|only (happen|possible) (after|once)|hold off|held back|(is|are|were|was) still running)\b/i;
+
+/** A block of one pipeline, release, merge or branch. */
+const BLOCKED =
+  /\b(github actions|actions|ci|(the|this) [^.,;]{0,60}\b(pipeline|workflow|release|deploy(ment)?|merge|rollout|branch|build|pr|pull request))\b[^.,;]{0,40} (is|are|was|were) (still |approved[^.,;]{0,40} but )?blocked\b(?! by (branch protection|default|design|a rule))/i;
 
 /** That it counts up to the next run of something, whatever kind of note it is. */
 const UNTIL_NEXT = /\b(from|until|till) the next (run|build|round|session|release|week|month)\b/i;
 
-/** An order or a question for the task at hand, or a yes to one step of it. */
-const ORDER =
-  /^(on 20\d\d-\d\d-\d\d,? )?(the (user|person)|[A-Z][\w-]+) (has |had )?((asked|told|instructed|reminded) (the (assistant|agent|ai|model)|claude)|asked (whether|if|what|why|how|when|which|about|to)\b|(paused|resumed|halted|stopped|interrupted) )/i;
-const YES =
-  /^(on 20\d\d-\d\d-\d\d,? )?(the (user|person)|[A-Z][\w-]+) (has |had )?(authori[sz]ed|approved|allowed|cleared|signed off|handed|gave .{0,60}\b(go|yes|go-ahead|approval|permission|verdict|clearance|ok))\b/i;
+const SAYS = String.raw`^(on 20\d\d-\d\d-\d\d,? )?(the (user|person)|[A-Z][\w-]+) (has |had )?`;
+/** An order for one task, or a question about it. "Asked for answers in German" is neither. */
+const ORDER = new RegExp(
+  String.raw`${SAYS}((asked|told|instructed|reminded) ((the (assistant|agent|ai|model)|claude) )?(to |not to )(please )?(open|merge|push|review|deploy|release|publish|check|verify|test|fix|build|run|rebase|bump|prepare|finish|hold off|pause|wait|continue|resume|look|delete|remove|clean up|move|fill|update|investigate|create)\b|asked (whether|if|what|why|how|when|which|about)\b)`,
+  "i",
+);
+/** Work of an agent that was stopped or taken up again. */
+const PAUSED = new RegExp(String.raw`${SAYS}(paused|resumed|halted|stopped|interrupted) (the|this|all|its) ([\w'-]+ ){0,3}(agents?|assistant|subagents?|release|deploy|deployment|rollout|merge)\b`, "i");
+/** A yes to one step, which is named. */
+const YES = new RegExp(String.raw`${SAYS}(authori[sz]ed|approved|allowed|cleared|signed off|handed|gave .{0,60}\b(go|yes|go-ahead|approval|permission|verdict|clearance|ok))\b`, "i");
+const ONE_STEP = new RegExp(String.raw`${TICKET.source}|${RELEASE}|\bthe [^.,;]{0,40}\b(branch|pr|pull request|release|deployment|merge|rollout|hotfix|pending)\b|\b(now|today)\b`, "i");
 
 /** Where a version stands. */
-const VERSION =
-  /\b((is|are|was|were|stays?|remains?|sits?|runs?|still|now|stands) (now |still |currently )?(at|on) (version )?[\^~]?v?\d+\.\d+|(latest|newest|current|installed|published) (release|version|tag) (of .{1,40} )?(is|was)\b|depends? on \S+ [\^~]?v?\d+\.\d+)/i;
+const VERSION = new RegExp(
+  String.raw`\b((is|are|was|were|stays?|remains?|sits?|runs?|still|now|stands) (now |still |currently )?(at|on) (${RELEASE}|(version |v)\d+\.\d+)|(latest|newest|current|installed|published) (release|version|tag) (of .{1,40} )?(is|was) (still |now )?[\^~]?v?\d+\.\d+|depends? on \S+ [\^~]?v?\d+\.\d+)`,
+  "i",
+);
 
 /** A pull request, an issue, a branch or a commit as what the sentence is about, not as a reference in brackets. */
-const LOGGED =
-  /\b(prs?|pull requests?|issues?) (shiftbloom-studio\/)?[\w.-]*#?\d+|[\w.-]*#\d+\b|\bbranch(es)? [\w.-]+\/[\w./-]+|\b[\w.-]+\/[\w./-]+ branch\b|\b(commit|head|hash) (at )?[0-9a-f]{7,40}\b/i;
+const LOGGED = new RegExp(
+  String.raw`${TICKET.source}|(?<![\w./-])(feat|feature|fix|bugfix|hotfix|chore|refactor|perf)\/[\w.-]+|\bbranch(es)? [\w.-]+\/[\w./-]+|\b(commit|head|hash) (at )?[0-9a-f]{7,40}\b`,
+  "i",
+);
 /** Results of checks, and that something went out. */
 const RESULTS =
   /\b(\d+(\/\d+)? ([\w-]+ ){0,2}tests? (pass(ed|es|ing)?|(are |were )?green)|(all|the) ([\w-]+ ){0,3}tests? (pass(ed)?|(are|were) green)|pass(es|ed)? (with )?\d+ tests|ci (is|was|run is|run was) (green|red)|\d+ open (issues|findings|alerts|prs|pull requests)|v?\d+\.\d+\.\d+ (was|is|were|has been) (released|published|tagged|shipped|deployed|out)|(was|were) (merged|deployed|released|published) (on|at) )/i;
+/** Why something is as it is. That is worth keeping, whatever pull request it came from. */
+const REASON = /\b(because|caused by|causes?|due to|so that|since (the |it |they )|root cause|instead of|(found|decided) in|nobody can)\b/i;
 
 /** What was done with a pull request. */
 const HANDLED = /\b((squash-)?merged|reviewed|mergeable|opened|(safe|ready) to merge)\b/i;
 /** That a version went out or is about to. */
 const RELEASED =
-  /\b(releas(e|es|ed|ing)|publish(ed|ing)?|tagged|bump(ed|s)?|changeset|dependency|upgraded)\b.{0,80}[\s^~v(]\d+\.\d+\.\d+|(^|[\s^~v(])\d+\.\d+\.\d+\b.{0,80}\b(releas(e|ed|ing)|published|merged|tagged|planned|prepared|changeset)\b/i;
+  /\b(releas(e|es|ed|ing)|publish(ed|ing)?|tagged|bump(ed|s)?|changeset|dependency|upgraded)\b.{0,80}[\s^~v(]\d+\.\d+\.\d+(?!\.?\d)|(^|[\s^~v(])\d+\.\d+\.\d+\b.{0,80}\b(releas(e|ed|ing)|published|merged|tagged|planned|prepared|changeset)\b/i;
 
 /** FADING, on unless a flag or the variable says otherwise (src/flags.ts). */
 export function fadingEnabled(env: { FADING?: string }): boolean {
@@ -70,15 +105,23 @@ export function fadingEnabled(env: { FADING?: string }): boolean {
 
 /** Days a note holds after it was last said, or null when it lasts. `kind` is its note_kind. */
 export function holdsFor(content: string, kind: string): number | null {
-  if (LASTING.test(content)) return null;
+  if (LASTING.test(content) || LIFE.test(content)) return null;
   if (UNTIL_NEXT.test(content)) return INTERIM_DAYS;
   if (kind === "learning" || kind === "preference") return null;
   if (kind !== "fact" && kind !== "decision" && content.length > SEVERAL) return null;
-  if (ORDER.test(content) || VERSION.test(content) || (WORK.test(content) && (YES.test(content) || FOR_NOW.test(content)))) return INTERIM_DAYS;
+  if (PAUSED.test(content)) return INTERIM_DAYS;
+  const reason = REASON.test(content);
+  const work = WORK.test(content);
+  const numbered = work && NUMBERED.test(content) && !COLOUR.test(content);
+  if (work) {
+    if (ORDER.test(content) || (YES.test(content) && ONE_STEP.test(content))) return INTERIM_DAYS;
+    if (FOR_NOW.test(content) || BLOCKED.test(content) || (HELD.test(content) && (numbered || TICKET.test(content)))) return INTERIM_DAYS;
+  }
+  if (VERSION.test(content) && !reason) return INTERIM_DAYS;
   if (kind !== "fact" && kind !== "decision") return null;
   if (RELEASED.test(content)) return LOG_DAYS;
   const said = content.replace(/\([^()]*\)/g, " ");
-  const logged = LOGGED.test(said) || RESULTS.test(said);
+  const logged = (LOGGED.test(said) || RESULTS.test(said) || (numbered && NUMBERED.test(said))) && !reason;
   return logged && (kind === "fact" || HANDLED.test(said)) ? LOG_DAYS : null;
 }
 
@@ -96,77 +139,116 @@ const KIND_OF_MODE: Record<string, string> = { fact: "fact", observation: "fact"
 const NOTES_OF = "FROM atom_links l JOIN items i ON i.id = l.dst WHERE l.src = atoms.id AND l.rel = 'source' AND l.set_by = 'server'";
 const WITH_NOTES = `(SELECT CASE WHEN COUNT(*) = COUNT(i.fades_at) THEN MAX(i.fades_at) END ${NOTES_OF})`;
 
-/** Up to which row notes and atoms were looked at, and by which rules. */
+/** Up to which row notes and atoms were looked at, which rows those were, and by which rules. */
 interface Marked {
   rules: number;
   notes: number;
+  note?: string;
   atoms: number;
+  atom?: string;
 }
+
+type Row = Record<string, SqlStorageValue>;
+const NOTE = "id, content, note_kind, origin, client_id, author, confirmations, t_event, valid_to, fades_at";
 
 /**
  * Looks at the notes and atoms written since the last run and gives the interim ones their time to fade. A note
- * that is found late, as in a memory from before this existed, fades now. Runs in the caller's transaction.
- * Returns how many were marked and whether there is more to look at.
+ * that is found late, as in a memory from before this existed, fades now. Looking at a note twice does no harm.
+ * Runs in the caller's transaction. Returns how many were marked and whether there is more to look at.
  */
 export function markInterim(sql: SqlStorage, now: number): { marked: number; more: boolean } {
   const row = sql.exec("SELECT value FROM meta WHERE key = ?", META).toArray()[0];
-  let at: Marked = row ? (JSON.parse(String(row.value)) as Marked) : { rules: INTERIM_RULES, notes: 0, atoms: 0 };
-  if (at.rules !== INTERIM_RULES) {
-    unmarkInterim(sql);
-    at = { rules: INTERIM_RULES, notes: 0, atoms: 0 };
-  }
-  const last = (column: string, table: string) => Number(sql.exec(`SELECT MAX(${column}) AS n FROM ${table}`).toArray()[0]?.n ?? 0);
+  const at: Marked = row ? (JSON.parse(String(row.value)) as Marked) : { rules: INTERIM_RULES, notes: 0, atoms: 0 };
+  const last = (column: string, table: string) => sql.exec(`SELECT ${column} AS n, id FROM ${table} ORDER BY ${column} DESC LIMIT 1`).toArray()[0];
   const [lastNote, lastAtom] = [last("rowid", "items"), last("seq", "atoms")];
-  // The newest rows can be forgotten, and the next ones take their numbers.
-  const from: Marked = { ...at, notes: Math.min(at.notes, lastNote), atoms: Math.min(at.atoms, lastAtom) };
-  if (row && from.notes === lastNote && from.atoms === lastAtom && from.notes === at.notes && from.atoms === at.atoms) return { marked: 0, more: false };
+  const [notesEnd, atomsEnd] = [Number(lastNote?.n ?? 0), Number(lastAtom?.n ?? 0)];
+  // The newest rows can be forgotten, and the next ones take their numbers. Then everything is looked at again, as
+  // after a change of the rules.
+  const there = (column: string, table: string, n: number, id?: string) => n === 0 || sql.exec(`SELECT 1 FROM ${table} WHERE ${column} = ? AND id = ?`, n, id ?? "").toArray().length > 0;
+  const from: Marked = {
+    rules: INTERIM_RULES,
+    notes: at.rules === INTERIM_RULES && there("rowid", "items", at.notes, at.note) ? at.notes : 0,
+    atoms: at.rules === INTERIM_RULES && there("seq", "atoms", at.atoms, at.atom) ? at.atoms : 0,
+  };
+  if (row && at.rules === INTERIM_RULES && from.notes === notesEnd && from.atoms === atomsEnd) return { marked: 0, more: false };
+  const kept = keptNotes(sql);
   let marked = 0;
+  const put = (table: string, r: Row, fades: number | null) => {
+    const was = r.fades_at === null ? null : Number(r.fades_at);
+    // A time it got before was counted from when it was last said, which the rows do not always tell.
+    const next = fades === null ? null : Math.max(fades, was ?? now);
+    if (next !== null) marked++;
+    if (next !== was) sql.exec(`UPDATE ${table} SET fades_at = ? WHERE id = ?`, next, r.id);
+  };
 
-  const notes = sql
-    .exec("SELECT rowid AS n, id, content, note_kind, origin, client_id, author, confirmations, t_event, valid_to FROM items WHERE rowid > ? AND kind = 'note' ORDER BY rowid LIMIT ?", from.notes, BATCH)
-    .toArray();
-  for (const r of notes) {
-    const fades = r.origin === "reflection" ? rollupFades(sql, String(r.id)) : noteFades(sql, r);
-    if (fades === null) continue;
-    sql.exec("UPDATE items SET fades_at = ? WHERE id = ?", Math.max(fades, now), r.id);
-    marked++;
-  }
+  const notes = sql.exec(`SELECT rowid AS n, ${NOTE} FROM items WHERE rowid > ? AND kind = 'note' ORDER BY rowid LIMIT ?`, from.notes, BATCH).toArray();
+  for (const r of notes) put("items", r, noteFades(sql, r, kept));
   const moreNotes = notes.length === BATCH;
-  from.notes = moreNotes ? Number(notes.at(-1)!.n) : lastNote;
+  [from.notes, from.note] = moreNotes ? [Number(notes.at(-1)!.n), String(notes.at(-1)!.id)] : [notesEnd, String(lastNote?.id ?? "")];
 
   // Atoms after the notes they speak for.
   let moreAtoms = false;
-  if (!moreNotes) {
+  if (moreNotes) from.atom = at.atom;
+  else {
     const atoms = sql
-      .exec(`SELECT seq, id, claim, mode, occurred_at, EXISTS (SELECT 1 ${NOTES_OF}) AS spoken, ${WITH_NOTES} AS fades FROM atoms WHERE seq > ? ORDER BY seq LIMIT ?`, from.atoms, BATCH)
+      .exec(`SELECT seq, id, claim, mode, occurred_at, fades_at, EXISTS (SELECT 1 ${NOTES_OF}) AS spoken, ${WITH_NOTES} AS fades FROM atoms WHERE seq > ? ORDER BY seq LIMIT ?`, from.atoms, BATCH)
       .toArray();
-    for (const r of atoms) {
-      const fades = Number(r.spoken) ? (r.fades === null ? null : Number(r.fades)) : after(Number(r.occurred_at), atomHolds(String(r.claim), String(r.mode)));
-      if (fades === null) continue;
-      sql.exec("UPDATE atoms SET fades_at = ? WHERE id = ?", Math.max(fades, now), r.id);
-      marked++;
-    }
+    for (const r of atoms) put("atoms", r, Number(r.spoken) ? (r.fades === null ? null : Number(r.fades)) : atomFades(sql, r));
     moreAtoms = atoms.length === BATCH;
-    from.atoms = moreAtoms ? Number(atoms.at(-1)!.seq) : lastAtom;
+    [from.atoms, from.atom] = moreAtoms ? [Number(atoms.at(-1)!.seq), String(atoms.at(-1)!.id)] : [atomsEnd, String(lastAtom?.id ?? "")];
   }
   sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", META, JSON.stringify(from));
   return { marked, more: moreNotes || moreAtoms };
 }
 
-const after = (at: number, days: number | null): number | null => (days === null ? null : at + days * DAY);
-const atomHolds = (claim: string, mode: string) => holdsFor(claim, KIND_OF_MODE[mode] ?? "learning");
+const atomHolds = (claim: unknown, mode: unknown) => holdsFor(String(claim), KIND_OF_MODE[String(mode)] ?? "learning");
+/** Steps back through what a note or an atom replaced. */
+const DEEP = 20;
 
-/** When a note fades: on its own end date if it has one, else some days after it was said. */
-function noteFades(sql: SqlStorage, r: Record<string, SqlStorageValue>): number | null {
-  const fades = byPerson(sql, r) ? null : after(Number(r.t_event), holdsFor(String(r.content), String(r.note_kind)));
-  return fades !== null && Number(r.valid_to ?? 0) > Number(r.t_event) ? Number(r.valid_to) : fades;
+/** When a note fades: on its own end date if it has one, else some days after it was last said. */
+function noteFades(sql: SqlStorage, r: Row, kept: Kept): number | null {
+  if (r.origin === "reflection") return rollupFades(sql, String(r.id));
+  const said = lastSaid(sql, r, kept);
+  if (said === null) return null;
+  return Number(r.valid_to ?? 0) > Number(r.t_event) ? Number(r.valid_to) : said + holdsFor(String(r.content), String(r.note_kind))! * DAY;
+}
+
+/**
+ * When an interim note was last said, itself or as a note that went into it. Null when it lasts: by its words, as
+ * the person's own, because the same was said in words that last, or because it took the place of a note that
+ * lasts, which would be gone with it.
+ */
+function lastSaid(sql: SqlStorage, r: Row, kept: Kept, deep = 0): number | null {
+  if (holdsFor(String(r.content), String(r.note_kind)) === null || byPerson(r, kept)) return null;
+  const id = String(r.id);
+  const heard = sql.exec("SELECT MAX(e.t_event) AS at FROM links l JOIN episodes e ON e.id = l.dst WHERE l.src = ? AND l.kind = 'derived_from'", id).toArray()[0]?.at;
+  let said = Math.max(Number(r.t_event), Number(heard ?? 0));
+  if (deep >= DEEP) return said;
+  const before = sql
+    .exec(
+      `SELECT ${NOTE}, EXISTS (SELECT 1 FROM links m WHERE m.src = i.id AND m.dst = ?1 AND m.kind = 'merged_into') AS same FROM items i
+       WHERE i.id IN (SELECT src FROM links WHERE dst = ?1 AND kind = 'merged_into' UNION SELECT dst FROM links WHERE src = ?1 AND kind = 'supersedes')
+         AND i.superseded_by = ?1 AND i.status = 'superseded' AND i.origin != 'reflection'`,
+      id,
+    )
+    .toArray();
+  for (const b of before) {
+    const at = lastSaid(sql, b, kept, deep + 1);
+    if (at === null) return null;
+    if (Number(b.same)) said = Math.max(said, at);
+  }
+  return said;
+}
+
+/** The notes the person confirmed, and those that were said again in words that last (`lastsToo`). */
+type Kept = () => ReadonlySet<string>;
+function keptNotes(sql: SqlStorage): Kept {
+  let ids: Set<string> | undefined;
+  return () => (ids ??= new Set(sql.exec("SELECT DISTINCT json_extract(detail, '$.id') AS id FROM audit WHERE action IN ('note.confirm', 'note.lasts')").toArray().map((r) => String(r.id))));
 }
 
 /** Whether a person wrote, brought in or confirmed the note in the explorer: then it stays. An agent that reports their words is not enough. */
-function byPerson(sql: SqlStorage, r: Record<string, SqlStorageValue>): boolean {
-  if (String(r.client_id).startsWith("web:") || r.author !== null) return true;
-  return Number(r.confirmations) > 1 && sql.exec("SELECT 1 FROM audit WHERE action = 'note.confirm' AND json_extract(detail, '$.id') = ? LIMIT 1", r.id).toArray().length > 0;
-}
+const byPerson = (r: Row, kept: Kept) => String(r.client_id).startsWith("web:") || r.author !== null || (Number(r.confirmations) > 1 && kept().has(String(r.id)));
 
 /** A summary of notes fades with the last of them. */
 function rollupFades(sql: SqlStorage, id: string): number | null {
@@ -174,32 +256,59 @@ function rollupFades(sql: SqlStorage, id: string): number | null {
   return Number(r.n) > 0 && r.n === r.fading ? Number(r.last) : null;
 }
 
+/** When an atom without a note fades. Like a note, it lasts when it took the place of one that does. */
+function atomFades(sql: SqlStorage, r: Row, deep = 0): number | null {
+  const days = atomHolds(r.claim, r.mode);
+  if (days === null) return null;
+  if (deep < DEEP) for (const b of sql.exec("SELECT id, claim, mode, occurred_at FROM atoms WHERE superseded_by = ?", r.id).toArray()) if (atomFades(sql, b, deep + 1) === null) return null;
+  return Number(r.occurred_at) + days * DAY;
+}
+
 /** The atoms beside a note fade when it does. */
 function atomsToo(sql: SqlStorage, note: string): void {
   sql.exec(`UPDATE atoms SET fades_at = ${WITH_NOTES} WHERE id IN (SELECT src FROM atom_links WHERE dst = ? AND rel = 'source' AND set_by = 'server')`, note);
 }
 
-/** An interim note was said again at `at`: it holds from then on. */
-export function renewInterim(sql: SqlStorage, note: string, at: number): void {
-  const r = sql.exec("SELECT content, note_kind FROM items WHERE id = ? AND fades_at IS NOT NULL", note).toArray()[0];
-  const until = r ? after(at, holdsFor(String(r.content), String(r.note_kind))) : null;
-  if (until === null) return;
-  sql.exec("UPDATE items SET fades_at = MAX(fades_at, ?) WHERE id = ?", until, note);
-  atomsToo(sql, note);
+/** Days a note that was just written holds, or null when it lasts. */
+export function interimDays(sql: SqlStorage, note: string): number | null {
+  const r = sql.exec(`SELECT ${NOTE} FROM items WHERE id = ?`, note).toArray()[0];
+  return r && r.origin !== "reflection" && lastSaid(sql, r, keptNotes(sql)) !== null ? holdsFor(String(r.content), String(r.note_kind)) : null;
 }
 
-/** `loser` says the same as `survivor` and goes into it: what the person wrote lasts, anything else renews it. */
-export function mergeInterim(sql: SqlStorage, survivor: string, loser: string): void {
-  const r = sql.exec("SELECT id, client_id, author, confirmations, t_event FROM items WHERE id = ?", loser).toArray()[0];
-  if (r && byPerson(sql, r)) keepInterim(sql, survivor);
-  else if (r) renewInterim(sql, survivor, Number(r.t_event));
+/** Something was said again, went into the note or was replaced by it: works out anew when it fades, and the notes that replaced it since. */
+export function settleInterim(sql: SqlStorage, note: string): void {
+  const kept = keptNotes(sql);
+  let id: string | null = note;
+  for (let i = 0; id !== null && i < DEEP; i++) {
+    const r: Row | undefined = sql.exec(`SELECT ${NOTE}, superseded_by FROM items WHERE id = ?`, id).toArray()[0];
+    if (!r) return;
+    // A note without a time lasts, or `markInterim` comes to it.
+    if (r.fades_at !== null) {
+      const fades = noteFades(sql, r, kept);
+      sql.exec("UPDATE items SET fades_at = ? WHERE id = ?", fades === null ? null : Math.max(fades, Number(r.fades_at)), id);
+      atomsToo(sql, id);
+    }
+    id = r.superseded_by === null ? null : String(r.superseded_by);
+  }
+}
+
+/** Whether words that last say the same as an interim note. The note has to last then, and a row in the audit says so (`note.lasts`). */
+export function lastsToo(sql: SqlStorage, note: string, content: string, kind: string): boolean {
+  const r = sql.exec("SELECT content, note_kind FROM items WHERE id = ?", note).toArray()[0];
+  return !!r && holdsFor(content, kind) === null && holdsFor(String(r.content), String(r.note_kind)) !== null;
 }
 
 /** An interim atom was said again at `at`. */
 export function renewAtom(sql: SqlStorage, atom: string, at: number): void {
   const r = sql.exec("SELECT claim, mode FROM atoms WHERE id = ? AND fades_at IS NOT NULL", atom).toArray()[0];
-  const until = r ? after(at, atomHolds(String(r.claim), String(r.mode))) : null;
-  if (until !== null) sql.exec("UPDATE atoms SET fades_at = MAX(fades_at, ?) WHERE id = ?", until, atom);
+  const days = r ? atomHolds(r.claim, r.mode) : null;
+  if (days !== null) sql.exec("UPDATE atoms SET fades_at = MAX(fades_at, ?) WHERE id = ?", at + days * DAY, atom);
+}
+
+/** An interim atom took the place of another. */
+export function settleAtom(sql: SqlStorage, atom: string): void {
+  const r = sql.exec("SELECT id, claim, mode, occurred_at FROM atoms WHERE id = ? AND fades_at IS NOT NULL", atom).toArray()[0];
+  if (r && atomFades(sql, r) === null) sql.exec("UPDATE atoms SET fades_at = NULL WHERE id = ?", atom);
 }
 
 /** The person confirmed a note: it lasts, and so do its atoms. */

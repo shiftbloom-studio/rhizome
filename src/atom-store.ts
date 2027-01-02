@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { REASONS, fold, MAX_NAME_CHARS, registryJson, type AtomValue, type LoadedRegistry, type NormalAtom, type Registry, type Relation } from "./atoms";
 import { newId } from "./ids";
 import { closeValidity, earlierEnd, importance, TRUST_RANK } from "./intel";
-import { renewAtom } from "./interim";
+import { renewAtom, settleAtom } from "./interim";
 import type { Client } from "./scopes";
 import { mintedHandle, ownName, WINDOW_MS } from "./walls";
 
@@ -547,6 +547,7 @@ export class AtomStore {
           "UPDATE atoms SET state = 'superseded', superseded_by = ?, expired_at = ?, own_end = valid_to, valid_to = ? WHERE id = ?",
           newId_, now, earlierEnd(num(first.valid_to), closeValidity(num(first.valid_from), lastAt, now)), oldId,
         );
+        settleAtom(this.sql, newId_);
         if (last !== own) return { outcome: "past", others: [newId_] };
         replaced.push(oldId);
       } else {

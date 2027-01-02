@@ -406,6 +406,8 @@ export class Exchange extends Part {
       const ahead: Record<string, number> = { extract: PRIORITY.extract, type: PRIORITY.records, reflect: PRIORITY.entities, dream: PRIORITY.dream, backfill: PRIORITY.dream };
       for (let round = 0; round < 200 && Date.now() < deadline; round++) {
         if ((await this.memory.outbox.drainOutbox(userId)) !== "ok") break;
+        // What came in since the last alarm must not go out as something to dream about.
+        this.memory.jobs.markInterim();
         this.memory.dreaming.wakeDream();
         let job: Row | undefined;
         while (!job && first.length) job = due(first.shift()!);

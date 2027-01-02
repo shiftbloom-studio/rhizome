@@ -2,10 +2,12 @@
 // Interim notes, such as the state of a release, a block or an order for one task: for a while they are
 // handed out like any other, then only to who asks about their time. Dreaming asks the person about none.
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { encodeVector } from "../src/intel";
 import { holdsFor, INTERIM_DAYS, LOG_DAYS, markInterim } from "../src/interim";
 import { MemoryObject, type NoteInput } from "../src/memory-object";
 import { DEFAULT_GRANTS, type Client } from "../src/scopes";
-import { fakeEnv, fakeState } from "./support/fake-do";
+import { ask, examined, thinker, world } from "./support/dreamers";
+import { embedText, fakeEnv, fakeState } from "./support/fake-do";
 
 const DAY = 86_400_000;
 const START = Date.parse("2027-01-04T09:00:00Z");
@@ -24,8 +26,8 @@ let env: Record<string, unknown>;
 let mo: MemoryObject;
 
 const write = async (content: string, more: Partial<NoteInput> = {}, by = agent) => (await mo.addNote(by, { scope, content, kind: "fact", trust: "user_explicit", ...more })).id;
-const settle = async () => {
-  for (let i = 0; i < 6; i++) {
+const settle = async (rounds = 6) => {
+  for (let i = 0; i < rounds; i++) {
     now += 1_000;
     await mo.alarm();
   }
@@ -47,6 +49,9 @@ describe("what is interim", () => {
     ["The release pipeline of atlas is stuck and waits for the approval of the owner.", "fact"],
     ["The user asked the assistant to hold off on the deploy because a merge is currently in progress.", "decision"],
     ["PR #41 of atlas is still open and waits for a review.", "fact"],
+    ["GitHub Actions is blocked for the whole organisation.", "fact"],
+    ["Atlas still depends on tile-kit ^0.1.0.", "fact"],
+    ["The user paused the agent's work on atlas.", "fact"],
     ["The tile counts of atlas were estimates, so they can only be compared from the next run on.", "learning"],
   ])("a state or an order for the task at hand: %s", (text, kind) => expect(holdsFor(text, kind)).toBe(INTERIM_DAYS));
 
@@ -62,6 +67,25 @@ describe("what is interim", () => {
     ["Atlas stores its tiles in object storage.", "fact"],
     ["Atlas builds with a temporary folder outside the repository.", "fact"],
     ["The user's sister lives in Kassel.", "fact"],
+    // Addresses, numbers and versions of other things
+    ["The Postgres of atlas runs on 10.0.0.5.", "fact"],
+    ["The background colour of the build page of atlas is #111.", "fact"],
+    ["The office of atlas is at 12 Mill Lane, #4008, Kassel.", "fact"],
+    ["The heating in the office is at 21.5 degrees.", "fact"],
+    ["The latest version of the will is at the notary in Kassel.", "fact"],
+    // Wishes that came as an order, and somebody's life
+    ["The user asked the assistant to answer in German.", "decision"],
+    ["The user asked the assistant to write commit messages in English.", "fact"],
+    ["The user approved pushing feature branches and opening PRs in atlas without GitHub Actions.", "decision"],
+    ["Mira stopped smoking in 2024.", "fact"],
+    ["Mira currently works as a release manager.", "fact"],
+    ["Mira's mother is waiting for her test results.", "fact"],
+    // How a repository is set up, and why
+    ["Direct pushes to main are blocked by branch protection.", "fact"],
+    ["The package atlas-core is private and not published to npm.", "fact"],
+    ["The deploy job waits for CI before it uploads.", "fact"],
+    ["lerc stays at 4.0.4 in atlas because newer versions break the Worker.", "decision"],
+    ["Atlas keeps its own date parser because of the time zone bug in issue #41.", "fact"],
     [`What was measured in atlas: the parser is not yet tested with long names. ${"Tiles load in order of size. ".repeat(20)}`, "note"],
   ])("neither: %s", (text, kind) => expect(holdsFor(text, kind)).toBeNull());
 });
@@ -216,4 +240,111 @@ describe("dreaming", () => {
     expect(dreamed).toContain(LASTS);
     expect(dreamed).not.toContain(STUCK);
   });
+});
+
+describe("what an interim note may not take along", () => {
+  const now8 = async () => ((now = START + 9 * DAY), await settle());
+  const again = () => s.db.prepare("UPDATE meta SET value = json_set(value, '$.rules', 0) WHERE key = 'interim_marked'").run();
+
+  it("a lasting note it replaced: then it stays itself", async () => {
+    const lasting = await write("Atlas is published by trusted publishing from the release workflow.");
+    await settle();
+    const byHand = "Atlas is published by hand for now because the release workflow is stuck.";
+    const r = await mo.addNote(agent, { scope, content: byHand, kind: "fact", trust: "user_explicit", sorting: { older: lasting, relation: "update", entities: [] } as never, track: { conversation: "one" } });
+    expect(r).toMatchObject({ relation: "update" });
+    expect(r).not.toHaveProperty("fades");
+    await now8();
+    expect(await recall()).toEqual([byHand]);
+  });
+
+  it("the same said in words that last", async () => {
+    const older = await write("The release of atlas is waiting for approval by the owner.");
+    await settle();
+    expect(fades(older)).not.toBeNull();
+    await mo.addNote(agent, { scope, content: "The release of atlas always waits for approval by the owner.", kind: "preference", trust: "user_explicit", sorting: { older, relation: "same", entities: [] } as never, track: { conversation: "one" } });
+    expect(fades(older)).toBeNull();
+    again();
+    await now8();
+    expect(fades(older)).toBeNull();
+  });
+
+  it("that it was said again, or by the person, when everything is looked at again", async () => {
+    env.FADING = "off";
+    const stuck = await write(STUCK, { tEvent: START - 20 * DAY });
+    const blocked = await write("The atlas deploy is currently blocked.");
+    await settle();
+    now = START + DAY;
+    await write(STUCK);
+    await write("The atlas deploy is currently blocked.", {}, person);
+    await settle();
+    env.FADING = "on";
+    await settle();
+    const until = fades(stuck)!;
+    expect(until).toBeGreaterThanOrEqual(START + 8 * DAY);
+    expect(fades(blocked)).toBeNull();
+    again();
+    await settle();
+    expect([fades(stuck), fades(blocked)]).toEqual([until, null]);
+  });
+
+  it("the turn of a note that got the row of a forgotten one", async () => {
+    const wrong = await write(STUCK);
+    await settle();
+    await mo.forget(agent, wrong);
+    const stuck = await write("The release pipeline of atlas is stuck again.");
+    await settle();
+    expect(fades(stuck)).not.toBeNull();
+  });
+
+  it("the places of notes that last, in recall", async () => {
+    const wanted = await write(LASTS);
+    const old: string[] = [];
+    for (let i = 0; i < 30; i++) old.push(await write(`Run ${i} of the atlas release is currently stuck.`));
+    for (let i = 0; i < 10; i++) await write(`Falkenstein room ${i} has ${i + 3} racks.`);
+    await settle(20);
+    // The index names the nearest 30 states first, and no word of the question is in the note that answers it.
+    const question = "Where do maps live?";
+    s.db.prepare("UPDATE embeddings SET vec = ? WHERE item_id = ?").run(new Uint8Array(encodeVector(embedText(question))), wanted);
+    (env.VECTORS as { query: unknown }).query = async () => ({ matches: [...old, wanted].map((id, i) => ({ id, score: 0.9 - i / 100 })) });
+    await now8();
+    expect((await mo.recall(agent, { query: question, scopes: [scope] })).items.map((i) => i.content)).toContain(LASTS);
+  });
+
+  it("the places of atoms that last, in get_context", async () => {
+    const record = (claim: string) => mo.recordAtoms(agent, { scope, project: "atlas", atoms: [{ claim, mode: "fact" } as never] } as never);
+    for (let i = 0; i < 210; i++) await record(`Release ${i} of atlas is currently stuck and waits for a review.`);
+    await record(LASTS);
+    s.db.prepare("UPDATE atoms SET importance = 0.9 WHERE claim LIKE 'Release %'").run();
+    await settle();
+    await now8();
+    expect(given()).toContain(LASTS);
+  });
+});
+
+it("a summary of notes that have faded goes, also when too few are left for a new one", async () => {
+  const fake = fakeEnv((_model, _system, user) => (user.startsWith("- (") ? "Where it stands: the release pipeline is stuck." : JSON.stringify({ facts: [], entities: [] })));
+  mo = new MemoryObject(s.state as never, { ...fake.env, RECORDS: "off", DREAMING: "off" } as never);
+  const reflect = async () => {
+    await mo.requestReflection(person);
+    for (let i = 0; i < 10; i++) { now += 5_000; await mo.alarm(); }
+  };
+  for (const text of [STUCK, "PR #41 of atlas is still open and waits for a review.", "The atlas deploy is currently blocked."]) await write(text);
+  await settle();
+  await reflect();
+  expect(given()).toContain("Where it stands");
+  now = START + 9 * DAY;
+  await reflect();
+  expect(given()).not.toContain("Where it stands");
+});
+
+it("a dreamer is not shown an interim note that came in since the last alarm", async () => {
+  const w = world(() => JSON.stringify({ facts: [], entities: [] }), { DREAMERS: "only", RECORDS: "off" });
+  const note = (content: string) => w.mo.addNote(agent, { scope, content, kind: "fact", trust: "user_explicit" });
+  await note("The release pipeline of atlas runs on the runners in Falkenstein.");
+  for (let i = 0; i < 6; i++) { now += 1_000; await w.mo.alarm(); }
+  examined(w.db);
+  await note(STUCK);
+  now += 200;
+  const r = (await w.mo.exchange(thinker, ask({ want: 2 }))) as { thoughts: { user: string }[] };
+  expect(r.thoughts.filter((t) => t.user.includes(STUCK))).toEqual([]);
 });

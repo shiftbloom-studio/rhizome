@@ -49,7 +49,7 @@ import {
   sameText,
   wordsShared,
 } from "./shared";
-import { renewInterim } from "../interim";
+import { lastsToo, settleInterim } from "../interim";
 import { Part } from "./part";
 
 /** Whether role "user" means the person typed it. The Claude Code hook also files messages of other agents under it. */
@@ -388,8 +388,9 @@ export class FactExtraction extends Part {
            WHERE id = ?`,
           now, TRUST_RANK[p.fact.trust] ?? 1, p.fact.trust, target.id,
         );
-        renewInterim(this.sql, target.id, tEvent);
         this.memory.notes.link(target.id, by.episode, "derived_from", 1, now);
+        if (lastsToo(this.sql, target.id, p.fact.statement, p.fact.kind)) this.memory.audit({ id: by.client }, "note.lasts", { id: target.id });
+        settleInterim(this.sql, target.id);
         for (const name of p.fact.entities) {
           const e = entityIds.get(entityKey(name));
           if (e) this.memory.notes.mention(target.id, e);

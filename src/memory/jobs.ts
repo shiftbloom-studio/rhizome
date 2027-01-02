@@ -216,7 +216,7 @@ export class Jobs extends Part {
   }
 
   /** Gives new interim notes their time to fade (src/interim.ts). Returns whether there is more to look at. */
-  private markInterim(): boolean {
+  markInterim(): boolean {
     return this.ctx.storage.transactionSync(() => {
       if (!fadingEnabled(this.memory.flagEnv())) {
         unmarkInterim(this.sql);
