@@ -5,7 +5,7 @@
 // `find` needs no model. It proposes only what fields, links between notes and the touch log show by
 // themselves. What takes understanding (this happened because of that) goes to a dreamer: `group` picks
 // claims that are close, `planRelations` holds the answer against guards. Nothing here writes a link: the
-// Durable Object makes them, with a journal row each (memory-object.ts). A relation is all that Dreaming
+// Durable Object makes them, with a journal row each (memory/relations.ts). A relation is all that Dreaming
 // ever adds. The claim, its fields, its trust, its confirmations and its core stay as they were written.
 
 import { fold, REASONS, type Relation } from "./atoms";

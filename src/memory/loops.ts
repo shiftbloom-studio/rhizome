@@ -75,7 +75,7 @@ export class Loops extends Part {
     if (!can(client, "write", String(row.scope))) throw new ForbiddenError(String(row.scope));
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM loops WHERE id = ?", id);
-      this.memory.dropJournalOf(id);
+      this.memory.journal.dropJournalOf(id);
       this.memory.audit(client, "forget.loop", { id });
     });
     return { deleted: 1 };

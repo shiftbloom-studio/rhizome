@@ -94,7 +94,7 @@ describe("a note with an end date of its own", () => {
     const kept = await write(MARCH);
     const twin = await write("The release of atlas is planned for March now.", { validTo: END });
     const plan: DreamPlan = { merge: [{ keep: kept, drop: [twin] }], supersede: [], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
-    (mo as unknown as { applyDream(p: DreamPlan, group: string[], scope: string, model: string, now: number): unknown }).applyDream(plan, [kept, twin], scope, "m", now);
+    (mo.dreaming as unknown as { applyDream(p: DreamPlan, group: string[], scope: string, model: string, now: number): unknown }).applyDream(plan, [kept, twin], scope, "m", now);
     expect(row(twin)).toEqual({ status: "superseded", superseded_by: kept, valid_to: null, own_end: END });
     expect(await then("2027-01-15")).toEqual([MARCH]);
     const { seq } = db.prepare("SELECT seq FROM dream_changes WHERE action = 'merge'").get() as { seq: number };
@@ -107,7 +107,7 @@ describe("a note with an end date of its own", () => {
     now = day("2027-01-05");
     const may = await write(MAY);
     const plan: DreamPlan = { merge: [], supersede: [{ old: march, new: may }], rewrite: [], kind: [], rollups: [], rejected: [], ask: [] };
-    (mo as unknown as { applyDream(p: DreamPlan, group: string[], scope: string, model: string, now: number): unknown }).applyDream(plan, [march, may], scope, "m", now);
+    (mo.dreaming as unknown as { applyDream(p: DreamPlan, group: string[], scope: string, model: string, now: number): unknown }).applyDream(plan, [march, may], scope, "m", now);
     expect(row(march)).toMatchObject({ status: "superseded", valid_to: day("2027-01-05"), own_end: END });
     const { seq } = db.prepare("SELECT seq FROM dream_changes WHERE action = 'supersede'").get() as { seq: number };
     expect(await mo.undoDream(client, seq)).toEqual({ undone: true });

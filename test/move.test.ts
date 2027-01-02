@@ -24,7 +24,7 @@ beforeEach(async () => {
 type Inner = {
   applyDream(plan: unknown, group: string[], scope: string, model: string, now: number): unknown;
 };
-const inner = () => mo as unknown as Inner;
+const inner = () => mo.dreaming as unknown as Inner;
 const add = async (content: string, over: Record<string, unknown> = {}) => (await mo.addNote(me, { scope: SHOP, content, kind: "fact", trust: "user_explicit", ...over } as never)).id;
 const row = (id: string) => db.prepare("SELECT scope, status FROM items WHERE id = ?").get(id) as { scope: string; status: string } | undefined;
 const now = Date.now();

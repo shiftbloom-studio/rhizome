@@ -128,7 +128,7 @@ export class Outbox extends Part {
   embedded(notes: string[]): void {
     this.memory.notes.settleNotes(notes);
     if (notes.length) this.memory.jobs.queueRecords(1_000);
-    this.memory.dreamLate(notes);
+    this.memory.dreaming.dreamLate(notes);
   }
 
   /**
