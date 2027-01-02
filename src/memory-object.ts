@@ -1535,7 +1535,7 @@ export class MemoryObject extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- writes
 
-  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; handed?: HandedIn }> {
+  async addEpisode(client: Client, input: EpisodeInput): Promise<{ id: string; chunks: number; scope?: string; wanted?: string; waitsUntil?: string; unread?: true; skipped?: "off" | "short"; dreamer?: true; handed?: HandedIn }> {
     const userId = this.userId(client);
     const text = input.messages?.length ? transcript(input.messages) : (input.text ?? "").trim();
     if (!text) throw new Error("episode is empty");
@@ -1568,6 +1568,9 @@ export class MemoryObject extends DurableObject<Env> {
     const chunking = input.chunking ?? (this.env.CHUNKING === "rounds" ? "rounds" : "fixed");
     const parts = chunking === "rounds" && input.messages?.length ? roundChunks(input.messages) : chunk(text);
     let waitsUntil: number | null = null;
+    // What the answer says about the reading: nobody does it and why, or it is a dreamer's.
+    let skipped: "off" | "short" | undefined;
+    let dreamt = false;
     let handed: HandedIn | undefined;
     const registry = input.facts?.length && this.atomsOn ? await loadRegistry(this.env) : null;
     this.ctx.storage.transactionSync(() => {
@@ -1594,8 +1597,11 @@ export class MemoryObject extends DurableObject<Env> {
       // A dreamer's compute is the person's own: the daily cap on the instance's model is not touched.
       // The job remembers that, so the cap still counts if the instance's own model ends up doing it.
       // Over the cap the job is kept too: it waits for the next day, or for a dreamer (see runJob).
-      const dreamt = this.dreamersTake("extract");
-      if (!this.extractionEnabled || text.length < 40 || (!dreamt && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) return;
+      const dreamers = this.dreamersTake("extract");
+      if (!this.extractionEnabled || (!dreamers && Number(this.env.EXTRACTION_DAILY_LIMIT ?? 200) <= 0)) skipped = "off";
+      else if (text.length < 40) skipped = "short";
+      if (skipped) return;
+      dreamt = dreamers;
       const paid = !dreamt && this.takeExtractionBudget();
       // INGESTION=dreamer: the agent is asked for the facts in the answer to this call, and comes before the endpoint.
       this.enqueue("extract", id, ingestionByDreamer(this.env) && !dreamt ? AGENT_FIRST_MS : 2_000, paid ? undefined : { unpaid: true });
@@ -1607,7 +1613,8 @@ export class MemoryObject extends DurableObject<Env> {
     await this.kick();
     return {
       id, chunks: parts.length, ...(inside ? { scope: inside, wanted } : {}), ...(waitsUntil === null ? {} : { waitsUntil: new Date(waitsUntil).toISOString() }),
-      ...(handed ? { handed } : ingestionByDreamer(this.env) ? { unread: true as const } : {}),
+      ...(handed ? { handed } : skipped || ingestionByDreamer(this.env) ? { unread: true as const } : {}),
+      ...(skipped ? { skipped } : {}), ...(dreamt ? { dreamer: true as const } : {}),
     };
   }
 
