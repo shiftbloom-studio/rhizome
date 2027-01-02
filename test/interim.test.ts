@@ -93,6 +93,15 @@ describe("what is interim", () => {
     ["The user instructed the agent to review its own diff before it opens a pull request.", "fact"],
     ["The user approved the release process of atlas with trusted publishing.", "decision"],
     ["The user allowed the agent to push to feature branches.", "decision"],
+    // What is done every time, or with all things of a kind
+    ["If the user has not answered within a day, the agent goes on with the option it recommended.", "decision"],
+    ["Deploys of atlas await the owner's go-ahead.", "decision"],
+    ["The button is grey while atlas is waiting for the user's answer.", "fact"],
+    ["When the runners are offline, atlas falls back to hosted ones.", "fact"],
+    ["CI of atlas does not run on any branch that touches only Markdown.", "fact"],
+    ["The user asked the assistant to push the branch and open a draft when a task is done.", "decision"],
+    ["The user allowed the agent to merge the pull request itself after a clean review.", "decision"],
+    ["Version 2.0.0 of atlas-core is never published from a laptop.", "fact"],
     // Numbers that only say where something comes from
     ["Atlas uses a weak map in its cache since PR #41 fixed the memory leak.", "fact"],
     ["The fix for the memory leak in atlas is a weak map, see PR #41.", "fact"],

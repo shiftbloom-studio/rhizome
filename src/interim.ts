@@ -29,7 +29,11 @@ export const INTERIM_RULES = 1;
 
 /** Said of what holds from now on. Whatever else the sentence says, it is meant to last. */
 const LASTING =
-  /\b(always|never(?! (ran|started|finished|merged|published|deployed)\b)|from now on|going forward|in future|in general|generally|as a rule|by default|every|each|whenever|must|mandatory|prefers?|convention|policy|standing (rule|order)s?|only (ever|when|if|after|once|with)|without (asking|waiting|approval)|on (its|their|your) own|requires?|required(?! ('?[\w-]+'? )?checks?\b)|no longer wants?|does(n't| not) want|should (stay|keep|remain)|(is|are) to (stay|remain)|intentional(ly)?|on purpose|by design|false positives?|pins?|pinned)\b/i;
+  /\b(always|(?<!\b(was|were|has|have|had) )never(?! (ran|started|finished)\b)|from now on|going forward|in future|in general|generally|as a rule|by default|every|each|whenever|must|mandatory|prefers?|convention|policy|standing (rule|order)s?|only (ever|when|if|after|once|with)|without (asking|waiting|approval)|on (its|their|your) own|requires?|required(?! ('?[\w-]+'? )?checks?\b)|no longer wants?|does(n't| not) want|should (stay|keep|remain)|(is|are) to (stay|remain)|intentional(ly)?|on purpose|by design|false positives?|pins?|pinned)\b/i;
+
+/** Said of every time something happens, or of all things of a kind: how it is done, not how far it is. */
+const HABIT =
+  /\b(if|when|while) (?!asked\b)|\b(before|after|without|as) (an? |any )|^(pull requests|prs|merges|deploys|deployments|releases|branches|drafts?|changes) (?!#?\d)/i;
 
 /** Somebody's life, which no rule about work may touch. */
 const LIFE =
@@ -63,11 +67,11 @@ const BLOCKED =
 
 /** An outage of what runs the checks, said as the point of the sentence and not as the reason for something else. */
 const OUTAGE =
-  /\b(github actions|actions|ci|codeql|runners?)\b[^.,;]{0,60} ((is|are|was|were) (still |currently |now )?(down|offline|stuck|locked|suspended|not running)|(has|have) (been (stuck|down|offline|locked)|started no)|(is|are) (still|also) disabled|(is|are) disabled (in|for) the [^.,;]{0,30}\borg|(does|do|did) not (run|start) (in the [^.,;]{0,20}\borg|on any))/i;
+  /\b(github actions|actions|ci|codeql|runners?)\b[^.,;]{0,60} ((is|are|was|were) (still |currently |now )?(down|offline|stuck|locked|suspended|not running)|(has|have) (been (stuck|down|offline|locked)|started no)|(is|are) (still|also) disabled|(is|are) disabled (in|for) the [^.,;]{0,30}\borg|(does|do|did) not (run|start) (in the [^.,;]{0,20}\borg|on any (pull request|pr|branch|repository)\b(?! (that|with|from|of))))/i;
 
 /** A question to the person, or something that waits for their word. */
 const YOUR_TURN =
-  /\b((has|have|had) not (yet )?(answered|replied|responded|confirmed)|(there is|got|with) no (answer|reply) yet|(awaits?|awaiting|(is|are|was|were) (still )?waiting for) (the (user|owner|person)'s|their) ([\w-]+ )?(answer|reply|yes|ok|go-ahead|approval|confirmation|decision|review|merge|feedback|word)|open questions? (remains?|(to|for) the (user|owner))|it is (still )?open whether)\b/i;
+  /\b((the (user|owner|person)|[A-Z]\w+) (has|have|had) not (yet )?(answered|replied|responded|confirmed)|(has|have) not yet (answered|replied)|(there is|got|with) no (answer|reply) yet|(awaits?|awaiting|(is|are|was|were) (still )?waiting for) (the (user|owner|person)'s|their) ([\w-]+ )?(answer|reply|yes|ok|go-ahead|approval|confirmation|decision|review|merge|feedback|word)|open questions? (remains?|(to|for) the (user|owner))|it is (still )?open whether)\b/i;
 
 /** That it counts up to the next run of something, whatever kind of note it is. */
 const UNTIL_NEXT = /\b(from|until|till) the next (run|build|round|session|release|week|month)\b/i;
@@ -121,16 +125,17 @@ export function fadingEnabled(env: { FADING?: string }): boolean {
 /** Days a note holds after it was last said, or null when it lasts. `kind` is its note_kind. */
 export function holdsFor(content: string, kind: string, scope?: string): number | null {
   if (LASTING.test(content) || LIFE.test(content)) return null;
+  const habit = HABIT.test(content) && !LOGGED.test(content);
   if (scope === "profile" && !LOGGED.test(content)) return null;
   if (UNTIL_NEXT.test(content)) return INTERIM_DAYS;
   if (kind === "learning" || kind === "preference") return null;
   if (kind !== "fact" && kind !== "decision" && content.length > SEVERAL) return null;
-  if (PAUSED.test(content) || YOUR_TURN.test(content) || OUTAGE.test(content.split(REASON)[0]!)) return INTERIM_DAYS;
+  if (PAUSED.test(content) || (!habit && (YOUR_TURN.test(content) || OUTAGE.test(content.split(REASON)[0]!)))) return INTERIM_DAYS;
   const reason = REASON.test(content);
   const work = WORK.test(content);
   const numbered = work && NUMBERED.test(content) && !COLOUR.test(content);
   if (work) {
-    if (ASKED.test(content) || ((ORDER.test(content) || YES.test(content)) && ONE_STEP.test(content.replace(SPOKE, " ")))) return INTERIM_DAYS;
+    if (ASKED.test(content) || (!habit && (ORDER.test(content) || YES.test(content)) && ONE_STEP.test(content.replace(SPOKE, " ")))) return INTERIM_DAYS;
     if (FOR_NOW.test(content) || BLOCKED.test(content) || (HELD.test(content) && (numbered || TICKET.test(content)))) return INTERIM_DAYS;
   }
   if (VERSION.test(content) && !reason) return INTERIM_DAYS;

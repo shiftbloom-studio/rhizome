@@ -3,6 +3,7 @@
 // Walls between projects: which are set, what a conversation was given from behind one, and where it may
 // write. Rules are in src/walls.ts.
 
+import { settleInterim } from "../interim";
 import { isAtomId } from "../atom-store";
 import {
   apart,
@@ -190,6 +191,8 @@ export class ProjectWalls extends Part {
       else if (decision === "release" && String(row.scope) !== scope) {
         this.sql.exec("UPDATE items SET scope = ?, updated_at = ? WHERE id = ?", scope, now, itemId);
         for (const a of this.memory.atoms.ofNotes([itemId])) this.memory.atoms.move(a, scope, now);
+        // In the profile fewer notes fade.
+        settleInterim(this.sql, itemId);
         // Questions about the decision's reasons are read and answered where the decision is, and so is the checklist.
         this.sql.exec("UPDATE dream_changes SET scope = ? WHERE note = ? AND action IN ('reason', 'missing')", scope, itemId);
         // The vector index filters by scope: write the new scope there too.
