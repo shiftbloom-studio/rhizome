@@ -50,6 +50,11 @@ describe("what is interim", () => {
     ["The user asked the assistant to hold off on the deploy because a merge is currently in progress.", "decision"],
     ["PR #41 of atlas is still open and waits for a review.", "fact"],
     ["GitHub Actions is blocked for the whole organisation.", "fact"],
+    ["GitHub Actions is not running in atlas, so CI never started on PRs #41 and #42.", "fact"],
+    ["GitHub Actions has been stuck in the queue for days, so the required 'test' check was skipped.", "fact"],
+    ["The CI of atlas does not start on any pull request because the runners are offline.", "fact"],
+    ["It is open whether atlas gets a dark mode, and the user has not yet answered.", "fact"],
+    ["The new name of atlas is proposed and awaits the user's decision.", "note"],
     ["Atlas still depends on tile-kit ^0.1.0.", "fact"],
     ["The user paused the agent's work on atlas.", "fact"],
     ["The tile counts of atlas were estimates, so they can only be compared from the next run on.", "learning"],
@@ -80,7 +85,22 @@ describe("what is interim", () => {
     ["Mira stopped smoking in 2024.", "fact"],
     ["Mira currently works as a release manager.", "fact"],
     ["Mira's mother is waiting for her test results.", "fact"],
+    ["The user told the agent not to push to main.", "decision"],
+    ["The user asked the assistant not to merge pull requests without a review.", "decision"],
+    ["The user asked the agent to open pull requests as drafts.", "decision"],
+    ["The user told Claude to merge pull requests by squash.", "decision"],
+    ["The user told the assistant to check the visibility of a repository before a push.", "decision"],
+    ["The user instructed the agent to review its own diff before it opens a pull request.", "fact"],
+    ["The user approved the release process of atlas with trusted publishing.", "decision"],
+    ["The user allowed the agent to push to feature branches.", "decision"],
+    // Numbers that only say where something comes from
+    ["Atlas uses a weak map in its cache since PR #41 fixed the memory leak.", "fact"],
+    ["The fix for the memory leak in atlas is a weak map, see PR #41.", "fact"],
+    ["Atlas dropped support for Node 20 with release 2.0.0.", "fact"],
+    ["The dependency tile-kit 4.0.4 is the last one that works in a Worker.", "fact"],
     // How a repository is set up, and why
+    ["Atlas currently runs on Cloudflare Workers and deploys from main.", "fact"],
+    ["Atlas deploys through Workers Builds because GitHub Actions is down too often.", "fact"],
     ["Direct pushes to main are blocked by branch protection.", "fact"],
     ["The package atlas-core is private and not published to npm.", "fact"],
     ["The deploy job waits for CI before it uploads.", "fact"],
@@ -239,6 +259,21 @@ describe("dreaming", () => {
     const dreamed = s.db.prepare("SELECT content FROM items WHERE dreamed_at IS NOT NULL").all().map((r) => (r as { content: string }).content);
     expect(dreamed).toContain(LASTS);
     expect(dreamed).not.toContain(STUCK);
+  });
+});
+
+describe("in the profile", () => {
+  it.each(["The user's visa application is under review.", "The user's driving test is still pending.", "The user's book is not yet published."])("words of work are words of life: %s", (text) => {
+    expect(holdsFor(text, "fact", "profile")).toBeNull();
+  });
+  it("what names a pull request still fades", () => expect(holdsFor("PR #41 of atlas is still open.", "fact", "profile")).toBe(INTERIM_DAYS));
+  it("a note moved there lasts", async () => {
+    const id = await write("The user's visa application is under review.");
+    const pr = await write("PR #41 of atlas is still open.");
+    await settle();
+    expect(fades(id)).not.toBeNull();
+    for (const n of [id, pr]) expect(await mo.moveToProfile(person, n)).toMatchObject({ to: "profile" });
+    expect([fades(id), fades(pr) === null]).toEqual([null, false]);
   });
 });
 
